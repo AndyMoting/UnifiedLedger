@@ -80,6 +80,10 @@ from typing import Callable, ClassVar
 
 APP_PACKAGE = "com.unifiedledger.android"
 MAIN_ACTIVITY = f"{APP_PACKAGE}/.MainActivity"
+# The launcher label the platform prints in the system "… isn't responding" dialog's title. The
+# product's manifest declares it (`android:label` on the application), and the rig compares the
+# dialog title against it so an unresponsive PRODUCT app is never dismissed as a transient.
+PRODUCT_APP_LABEL = "UnifiedLedger"
 
 # The app's stable-storage host (`androidStableStoragePaths` in AndroidLedgerFileSystem.kt): the
 # host is the app-private `databases/` directory, and `databases/ledger.db` is the legacy path the
@@ -517,6 +521,30 @@ PERMISSION_DIALOG_READBACK_INTERVAL_S = 0.8
 # enabled-services read that no longer describes binding), and both explanations stay live, so the
 # deny is retried with the alternating gesture: inferred, other, inferred again.
 PERMISSION_DIALOG_GESTURE_ATTEMPTS = 3
+# D-369 (run 46182410748): the AVD also raised the SYSTEM "application not responding" dialog for
+# Android Accessibility Suite, and it owns the window while it is up. `light-1.0/wait.xml` and
+# `scroll-probe.xml` ARE that dialog (captured while the rig scrolled the technical screen, whose
+# 30 s change window then ran out), and `light-1.3/talkback-prefs-before.xml` is the same dialog,
+# which the log-level route reported as "the developer preferences screen exposed no Log output
+# level summary". The dialog is recognised structurally — the platform's own `android:id/aerr_close`
+# and `android:id/aerr_wait` buttons plus `android:id/alertTitle`, every one of them owned by package
+# `android` — so no wording, locale or other app's dialog can match on text alone. It is dismissed
+# by its "Wait" button only: "Close app" would kill the process whose screens this rig photographs.
+SYSTEM_ANR_PACKAGE = "android"
+SYSTEM_ANR_TITLE_ID = "android:id/alertTitle"
+SYSTEM_ANR_CLOSE_ID = "android:id/aerr_close"
+SYSTEM_ANR_WAIT_ID = "android:id/aerr_wait"
+# A press that missed leaves the dialog up with no host-visible cause, so it is retried; the bound
+# is small because a dialog that outlives it is an observation the run reports, not something a
+# longer loop could settle. The readback reuses the permission prompt's measured 0.8 s spacing for
+# the same reason that guard chose it: the window is cleared by another process, so the first frame
+# read after the press can still render the dialog.
+SYSTEM_ANR_DISMISSAL_BUDGET = 3
+SYSTEM_ANR_CLOSE_READBACK_ATTEMPTS = 4
+SYSTEM_ANR_CLOSE_READBACK_INTERVAL_S = 0.8
+# One line per press and its own readback, appended for the whole run: the file is the record of
+# every system dialog this evidence set had to clear. The gate never reads it.
+SYSTEM_ANR_ARTIFACT = "system-anr.txt"
 # P8-07 batch D r4 (T1): enabling the service is not the same as TalkBack having taken over. On the
 # first real-device round the probe's first command reached the framework while TalkBack was still
 # announcing itself, the focus request was refused (accepted=false), and the notification prompt
@@ -1111,6 +1139,42 @@ def notification_permission_dialog_identity(tree: str) -> bool:
     return dialog and message
 
 
+def system_anr_dialog_identity(tree: str) -> str | None:
+    """The dialog's own title when `tree` IS the system "not responding" dialog, else None.
+
+    The identity is structural: the platform's `android:id/aerr_close` and `android:id/aerr_wait`
+    buttons plus an `android:id/alertTitle`, each owned by package `android`, must all be present.
+    No wording is tested — the title is returned so the caller can decide who is unresponsive — and
+    a dialog-shaped tree from any other package never matches. The None-versus-a-string distinction
+    carries the identity, so an empty title still identifies the dialog.
+    """
+    close = wait = title = False
+    label = ""
+    for node in _nodes(tree):
+        if (node.get("package") or "") != SYSTEM_ANR_PACKAGE:
+            continue
+        resource_id = node.get("resource-id") or ""
+        if resource_id == SYSTEM_ANR_CLOSE_ID:
+            close = True
+        elif resource_id == SYSTEM_ANR_WAIT_ID:
+            wait = True
+        elif resource_id == SYSTEM_ANR_TITLE_ID:
+            title = True
+            label = (node.get("text") or "").strip()
+    return label if close and wait and title else None
+
+
+def system_anr_dialog_names_product(label: str) -> bool:
+    """True when the dialog's title names this product's own app.
+
+    The platform titles the dialog with the unresponsive application's label, so a title carrying
+    the product's label (or its package, which a stripped build may render instead) is a statement
+    about this product. Waiting it out would turn a product finding into a transient.
+    """
+    folded = label.casefold()
+    return PRODUCT_APP_LABEL.casefold() in folded or APP_PACKAGE.casefold() in folded
+
+
 def enabled_accessibility_components(enabled_services: str) -> list[str]:
     """The colon-separated components `enabled_accessibility_services` currently lists."""
     return [
@@ -1225,6 +1289,13 @@ def permission_dialog_readback_delays() -> tuple[float, ...]:
     """The wait before each readback of the prompt, so one poll cannot disagree with another."""
     return (0.0,) + (PERMISSION_DIALOG_READBACK_INTERVAL_S,) * (
         PERMISSION_DIALOG_READBACK_ATTEMPTS - 1
+    )
+
+
+def system_anr_readback_delays() -> tuple[float, ...]:
+    """The wait before each readback of the system dialog; the first read is immediate."""
+    return (0.0,) + (SYSTEM_ANR_CLOSE_READBACK_INTERVAL_S,) * (
+        SYSTEM_ANR_CLOSE_READBACK_ATTEMPTS - 1
     )
 
 
@@ -3366,6 +3437,11 @@ class Sampler:
         tree carried a VERBOSE entry — as `talkback-prefs-level-<attempt>.xml`/`.txt`. Only a route
         that fails every attempt reports `not-obtained`, so the gate's `success` + `VERBOSE`
         requirement is exactly as strict as before; the bound only removes one-gesture death.
+
+        Every preferences frame is read through the system-dialog guard: run 46182410748's light-1.3
+        `talkback-prefs-before.xml` was the system not-responding dialog, the route read it as "the
+        developer preferences screen exposed no Log output level summary", and the level stayed at
+        ERROR, so 16 screens produced no speech fragments at all.
         """
         record: dict[str, object] = {
             "status": "not-obtained",
@@ -3395,7 +3471,13 @@ class Sampler:
             tree = ""
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
-                tree = self.dump("talkback-prefs-before")
+                # The system not-responding dialog owns the window when it is up, so a frame that is
+                # that dialog is cleared and re-read here instead of being read as "the developer
+                # preferences screen exposed no Log output level summary" (run 46182410748's
+                # light-1.3 `talkback-prefs-before.xml` is exactly that dialog).
+                tree = self.dump_without_system_dialog(
+                    "talkback-prefs-before", "the TalkBack developer preferences frame"
+                )
                 if find_talkback_level_summary(tree) is not None:
                     break
                 time.sleep(3)
@@ -3406,7 +3488,10 @@ class Sampler:
                     x1, y1, x2, y2 = scroll_swipe_points(tree)
                     self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
                     time.sleep(2)
-                    tree = self.dump("talkback-prefs-before")
+                    tree = self.dump_without_system_dialog(
+                        "talkback-prefs-before",
+                        "the TalkBack developer preferences frame after a swipe",
+                    )
                     if find_talkback_level_summary(tree) is not None:
                         break
                 else:
@@ -3430,12 +3515,20 @@ class Sampler:
                     "artifact": f"talkback-prefs-level-{attempt_index}.xml",
                 }
                 attempts.append(attempt)
-                tree = self.dump("talkback-prefs-before")
+                # Each attempt starts from a fresh frame, so a dialog that landed between attempts
+                # is cleared before the row is derived again rather than reported as a missing row.
+                tree = self.dump_without_system_dialog(
+                    "talkback-prefs-before",
+                    f"the TalkBack developer preferences frame (attempt {attempt_index})",
+                )
                 if talkback_level_summary_value(tree) is None:
                     # Not the preference screen: a failed attempt can leave the level list (or a
                     # confirmation dialog) above it, so BACK first and re-read.
                     self.press_back()
-                    tree = self.dump("talkback-prefs-before")
+                    tree = self.dump_without_system_dialog(
+                        "talkback-prefs-before",
+                        f"the TalkBack developer preferences frame after BACK (attempt {attempt_index})",
+                    )
                 # The row is addressed by its OWN summary node, never by the first level-named node
                 # in the tree: an accidentally open level list renders all seven names as rows.
                 summary = talkback_level_summary_value(tree)
@@ -3935,12 +4028,18 @@ class Sampler:
 
         A cold cloud AVD spends several seconds on the startup screen (正在打开本地账本…), so a
         fixed sleep would capture the loading frame and call it a sample. The last dump stays on
-        disk as `wait.xml` when the wait fails, so a red run still shows what the device held.
+        disk as `wait.xml` when the wait fails, so a red run still shows what the device held. A
+        polled frame that is the system not-responding dialog is cleared and polled past, never kept
+        as the app's frame: that dialog carries none of the app's own content.
         """
         deadline = time.monotonic() + timeout_s
         last = ""
         while time.monotonic() < deadline:
-            last = self.dump("wait")
+            frame = self.dump("wait")
+            if self.handle_system_anr_dialog(f"a frame awaited for {needle!r}", tree=frame):
+                time.sleep(3)
+                continue
+            last = frame
             if dump_contains(last, needle):
                 return last
             time.sleep(3)
@@ -3950,12 +4049,19 @@ class Sampler:
         """Poll until the tree differs from `previous` — proof that the step landed.
 
         首页 and 分析 both render 账本为空, so the copy alone cannot prove the tab changed; the
-        frame that follows the tap has to be a different frame.
+        frame that follows the tap has to be a different frame. The system not-responding dialog is
+        never that frame: it is cleared and polled past against the caller's own baseline, so a
+        dialog that appears mid-step can neither pass as the step's result nor reset what "changed"
+        is measured from.
         """
         deadline = time.monotonic() + timeout_s
         last = previous
         while time.monotonic() < deadline:
-            last = self.dump("wait")
+            frame = self.dump("wait")
+            if self.handle_system_anr_dialog("a frame awaited after a step", tree=frame):
+                time.sleep(2)
+                continue
+            last = frame
             if last != previous:
                 return last
             time.sleep(2)
@@ -4092,6 +4198,97 @@ class Sampler:
         (self.evidence / "permission-dialog-gesture.txt").write_text(
             "\n".join(lines) + "\n", encoding="utf-8"
         )
+
+    def handle_system_anr_dialog(self, context: str, tree: str | None = None) -> bool:
+        """Clear the system "application not responding" dialog when the frame IS that dialog.
+
+        The dialog owns the window it covers: `wait.xml` in run 46182410748's light-1.0 is that
+        dialog, so the scroll loop's own change detection had nothing of the app left to compare
+        and burned its 30 s window. `android:id/aerr_wait` is the only button pressed — "Close app"
+        would kill the process the evidence is about. A dialog naming THIS product is never
+        dismissed: an unresponsive product app is a product finding, so the run fails instead of
+        waiting it out. The frame given is used as read (a polling caller must not spend a second
+        dump on it); without one the guard reads its own `system-anr` frame. Every dismissal is
+        appended to `system-anr.txt`, because a rig that waits out system dialogs silently would
+        make them invisible in the artifacts.
+        """
+        frame = self.dump("system-anr") if tree is None else tree
+        label = system_anr_dialog_identity(frame)
+        if label is None:
+            return False
+        if system_anr_dialog_names_product(label):
+            raise SampleError(
+                f"{context}: the system not-responding dialog names this product ({label!r}); an "
+                "unresponsive product app is a product finding, so it is left standing and never "
+                "dismissed as a transient; see system-anr.xml"
+            )
+        center = find_resource_center(frame, SYSTEM_ANR_WAIT_ID)
+        if center is None:
+            raise SampleError(
+                f"{context}: the system not-responding dialog for {label!r} renders no tappable "
+                f"Wait button ({SYSTEM_ANR_WAIT_ID}); see system-anr.xml"
+            )
+        closed = False
+        for attempt in range(1, SYSTEM_ANR_DISMISSAL_BUDGET + 1):
+            self.adb("shell", "input", "tap", str(center[0]), str(center[1]))
+            closed = self.read_system_anr_closed()
+            self.append_system_anr_dismissal(context, label, center, attempt, closed)
+            if closed:
+                break
+        if not closed:
+            raise SampleError(
+                f"{context}: the system not-responding dialog for {label!r} did not close after "
+                f"{SYSTEM_ANR_DISMISSAL_BUDGET} Wait presses at {center}; see {SYSTEM_ANR_ARTIFACT} "
+                "and system-anr-after.xml"
+            )
+        return True
+
+    def read_system_anr_closed(self) -> bool:
+        """Read the dialog back until it is gone, bounded; the last frame stays on disk.
+
+        The window is cleared by the system process, so one frame is not proof either way. A dialog
+        still rendered after every readback is reported to the caller, which owns the verdict and
+        the retry.
+        """
+        for delay in system_anr_readback_delays():
+            time.sleep(delay)
+            after = self.dump("system-anr-after")
+            if system_anr_dialog_identity(after) is None:
+                return True
+        return False
+
+    def append_system_anr_dismissal(
+        self,
+        context: str,
+        label: str,
+        center: tuple[int, int],
+        attempt: int,
+        closed: bool,
+    ) -> None:
+        """Append one press and its readback, so the artifact names what was cleared and why.
+
+        The line carries the caller's context as written: a dialog cleared in the middle of a scroll
+        or a preferences read is only diagnosable when the artifact says which one it interrupted.
+        """
+        line = (
+            f"context={context} label={label!r} press={SYSTEM_ANR_WAIT_ID}@{center[0]},{center[1]} "
+            f"attempt={attempt} closed={'true' if closed else 'false'}"
+        )
+        with (self.evidence / SYSTEM_ANR_ARTIFACT).open("a", encoding="utf-8") as artifact:
+            artifact.write(line + "\n")
+
+    def dump_without_system_dialog(self, stem: str, context: str) -> str:
+        """The frame `stem` names, re-read once when the first read was the not-responding dialog.
+
+        A polling caller cannot compare an app frame with a dialog frame, so the dialog is cleared
+        before the frame is used. One re-read is the bound: a loop that meets the dialog again reads
+        it again on its next pass, while a single-shot read must not spend the caller's budget on
+        unrelated dumps.
+        """
+        tree = self.dump(stem)
+        if self.handle_system_anr_dialog(context, tree=tree):
+            tree = self.dump(stem)
+        return tree
 
     def wait_talkback_ready(self, stem: str) -> dict[str, object]:
         """Wait, bounded, for TalkBack itself to speak before any focus command is issued.
@@ -4316,10 +4513,13 @@ class Sampler:
         """Swipe the content region until `label` is on screen; each swipe must change the frame."""
         if not label:
             raise SampleError("an empty scroll label would match every screen")
-        # A system permission prompt would swallow the swipes; clear the one observed P806 prompt
-        # before the first frame is read. Other profiles never set the guard.
+        # A system permission prompt or the system not-responding dialog would swallow the swipes;
+        # clear the one observed P806 prompt before the first frame is read, and clear the dialog
+        # whenever the frame in hand turns out to be it. Other profiles never set the prompt guard.
         self.handle_notification_permission_dialog()
-        tree = self.dump("scroll-probe")
+        tree = self.dump_without_system_dialog(
+            "scroll-probe", f"the scroll to {label!r} before its first frame"
+        )
 
         def on_screen(frame: str) -> bool:
             if find_reachable_center(frame, label) is None:
@@ -4329,8 +4529,11 @@ class Sampler:
         for _ in range(max_swipes):
             if on_screen(tree):
                 return tree
-            # A prompt raised between two swipes would swallow the next one and freeze the frame.
+            # A prompt or dialog raised between two swipes would swallow the next one and freeze
+            # the frame.
             self.handle_notification_permission_dialog()
+            if self.handle_system_anr_dialog(f"the scroll to {label!r} before a swipe", tree=tree):
+                tree = self.dump("scroll-probe")
             x1, y1, x2, y2 = scroll_swipe_points(tree)
             self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
             tree = self.wait_for_change(tree, timeout_s=30)
@@ -4352,12 +4555,19 @@ class Sampler:
         """
         if not marker:
             raise SampleError("an empty body marker would match every screen")
-        tree = self.dump("scroll-probe")
+        tree = self.dump_without_system_dialog(
+            "scroll-probe", f"the scroll to the body end under {marker!r}"
+        )
         if not expanded_body_problems(tree, marker):
             return tree
         for _ in range(max_swipes):
-            # A prompt raised between two swipes would swallow the next one and freeze the frame.
+            # A prompt or the system not-responding dialog raised between two swipes would swallow
+            # the next one and freeze the frame; the dialog's own frame is re-read before swiping.
             self.handle_notification_permission_dialog()
+            if self.handle_system_anr_dialog(
+                f"the scroll to the body end under {marker!r} before a swipe", tree=tree
+            ):
+                tree = self.dump("scroll-probe")
             x1, y1, x2, y2 = scroll_swipe_points(tree)
             self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
             try:
@@ -4488,11 +4698,25 @@ def run(args: argparse.Namespace) -> int:
     sampler.notification_dialog_guard = talkback
 
     def dismiss_notification_prompt(context: str) -> None:
-        """Deny the Accessibility Suite prompt, naming what was under way when it fails."""
+        """Clear both system dialogs, naming what was under way when either fails.
+
+        The Accessibility Suite prompt and the system not-responding dialog are the two windows this
+        AVD raises over the app; each is cleared at every step, screen marker and swipe, so a dialog
+        can never swallow the step it landed on. The context is the same string for both, because it
+        names the work that was interrupted, not the guard. The not-responding dialog is not an
+        Accessibility Suite behaviour, so it carries no profile switch of its own: its identity
+        check costs one dump and it presses nothing unless that dump IS the dialog.
+        """
         try:
             sampler.handle_notification_permission_dialog()
         except SampleError as error:
             raise SampleError(f"{context}: clearing the notification prompt: {error}") from error
+        try:
+            sampler.handle_system_anr_dialog(context)
+        except SampleError as error:
+            raise SampleError(
+                f"{context}: clearing the system not-responding dialog: {error}"
+            ) from error
 
     sampler.adb("shell", "mkdir", "-p", Sampler.DUMP_DIR, best_effort=True)
     applied = sampler.apply_font_scale()

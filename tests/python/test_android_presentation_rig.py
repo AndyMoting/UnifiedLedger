@@ -22,6 +22,7 @@ from android_fontscale.sampler import (
     NOTIFICATION_DIALOG_SETTLE_ROUNDS,
     P8_00_ASSET_TARGET,
     P806_REPORT_TITLE,
+    P806_TALKBACK_LEVEL,
     PRESENTATION_CALENDAR_EMPTY_MARKER,
     PRESENTATION_CALENDAR_EMPTY_TITLE,
     PRESENTATION_CALENDAR_EMPTY_VISIBLE_ABSENT,
@@ -67,11 +68,16 @@ from android_fontscale.sampler import (
     PRESENTATION_TECHNICAL_EXPAND_LABEL,
     PRESENTATION_TECHNICAL_HEADER,
     PRESENTATION_TECHNICAL_ROW_COUNT,
+    PRODUCT_APP_LABEL,
     PROFILES,
     RECONCILIATION_TITLE,
     SCROLL_END_TIMEOUT_S,
     SEEDED_ACCOUNT_NAME,
     SEEDED_QUEUE_MARKER,
+    SYSTEM_ANR_ARTIFACT,
+    SYSTEM_ANR_CLOSE_ID,
+    SYSTEM_ANR_DISMISSAL_BUDGET,
+    SYSTEM_ANR_WAIT_ID,
     Sampler,
     SampleError,
     ScrollStep,
@@ -97,6 +103,8 @@ from android_fontscale.sampler import (
     scroll_until,
     scroll_until_body_end,
     speech_fragments,
+    system_anr_dialog_identity,
+    system_anr_dialog_names_product,
     talkback_check_verdict,
     talkback_lost_command_retry_reason,
     talkback_never_ended_retry_reason,
@@ -2623,6 +2631,347 @@ class UiModeApplyWiring(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual("light", mode)
         self.assertEqual(["write", "restart", "read"], self._shape(calls))
+
+
+# The system "application not responding" dialog of run 46182410748, rebuilt from the ids and titles
+# in that run's `raw/light-1.0/wait.xml`, `scroll-probe.xml` and `raw/light-1.3/talkback-prefs-before.xml`:
+# package `android`, the platform's own `aerr_close` / `aerr_wait` buttons and an `alertTitle`.
+ANR_DIALOG_TITLE = "Android Accessibility Suite isn't responding"
+ANR_WAIT_TAP = ("shell", "input", "tap", "540", "1387")
+# "Close app" sits above "Wait" in the same dialog; no press may ever land on it.
+ANR_CLOSE_TAP = ("shell", "input", "tap", "540", "1261")
+
+
+def _anr_dialog(label: str = ANR_DIALOG_TITLE, *, package: str = "android") -> str:
+    """The dialog tree in the cloud frame's shape, with every node's owning package set."""
+    return (
+        '<hierarchy rotation="0">'
+        f'<node index="0" class="android.widget.FrameLayout" package="{package}" '
+        'resource-id="" bounds="[28,952][1052,1513]">'
+        f'<node index="0" class="android.widget.TextView" package="{package}" '
+        f'resource-id="android:id/alertTitle" text="{label}" bounds="[133,1041][947,1159]"/>'
+        f'<node index="1" class="android.widget.Button" package="{package}" '
+        'resource-id="android:id/aerr_close" text="Close app" bounds="[70,1198][1010,1324]"/>'
+        f'<node index="2" class="android.widget.Button" package="{package}" '
+        'resource-id="android:id/aerr_wait" text="Wait" bounds="[70,1324][1010,1450]"/>'
+        "</node></hierarchy>"
+    )
+
+
+ANR_DIALOG = _anr_dialog()
+
+
+def _app_frame(text: str) -> str:
+    return (
+        '<hierarchy rotation="0"><node package="com.unifiedledger.android" resource-id="" '
+        f'text="{text}" bounds="[0,0][1080,2400]"/></hierarchy>'
+    )
+
+
+_SCROLL_ABSENT = _app_frame("首页")
+_SCROLL_PRESENT = (
+    '<hierarchy rotation="0"><node package="com.unifiedledger.android" resource-id="" '
+    'text="" bounds="[0,0][1080,2400]"/>'
+    '<node package="com.unifiedledger.android" resource-id="" text="继续" '
+    'bounds="[0,900][400,1000]"/></hierarchy>'
+)
+
+
+def _prefs_summary_frame(level: str) -> str:
+    """The developer preferences screen with its Log output level row rendering `level`."""
+    return (
+        '<hierarchy rotation="0"><node package="com.google.android.marvin.talkback" '
+        'resource-id="" bounds="[0,0][1080,2400]">'
+        '<node package="com.google.android.marvin.talkback" resource-id="android:id/summary" '
+        f'text="{level}" bounds="[84,600][996,700]"/>'
+        "</node></hierarchy>"
+    )
+
+
+class _DialogFrameSampler(Sampler):
+    """A scripted device: per-stem frame queues and recorded commands, with no device behind them.
+
+    A queue of one frame repeats it, so "the dialog never closes" and "the app frame stays put" are
+    both expressible; a stem with no queue raises, which pins the guard's own dumps instead of
+    letting an unscripted read look like an absent dialog.
+    """
+
+    def __init__(self, evidence: Path, frames: dict[str, list[str]] | None = None) -> None:
+        super().__init__(
+            adb_serial=None, evidence=evidence, font_scale=1.3, avd_name="ul-presentation"
+        )
+        self.frames = {stem: list(queue) for stem, queue in (frames or {}).items()}
+        self.stems: list[str] = []
+        self.commands: list[tuple[str, ...]] = []
+
+    def dump(self, stem: str) -> str:
+        self.stems.append(stem)
+        queue = self.frames.get(stem)
+        if not queue:
+            raise AssertionError(f"the guard read {stem!r} with no frame scripted for it")
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def adb(self, *args: str, **kwargs: object) -> str:
+        self.commands.append(args)
+        return ""
+
+
+class SystemAnrDialogIdentityTests(unittest.TestCase):
+    """D-369: the system not-responding dialog is recognised by structure, never by wording."""
+
+    def test_the_dialog_is_read_by_its_own_ids_and_package(self) -> None:
+        self.assertEqual(ANR_DIALOG_TITLE, system_anr_dialog_identity(ANR_DIALOG))
+        # Each limb is required on its own: the owning package, both platform buttons and the title.
+        self.assertIsNone(system_anr_dialog_identity(_anr_dialog(package="com.example.other")))
+        self.assertIsNone(
+            system_anr_dialog_identity(
+                ANR_DIALOG.replace(f'resource-id="{SYSTEM_ANR_WAIT_ID}"', 'resource-id=""')
+            )
+        )
+        self.assertIsNone(
+            system_anr_dialog_identity(
+                ANR_DIALOG.replace(f'resource-id="{SYSTEM_ANR_CLOSE_ID}"', 'resource-id=""')
+            )
+        )
+        self.assertIsNone(
+            system_anr_dialog_identity(
+                ANR_DIALOG.replace('resource-id="android:id/alertTitle"', 'resource-id=""')
+            )
+        )
+
+    def test_the_notification_prompt_and_an_app_frame_are_not_this_dialog(self) -> None:
+        prompt = (
+            '<hierarchy rotation="0"><node package="com.google.android.permissioncontroller" '
+            'resource-id="com.android.permissioncontroller:id/grant_dialog" bounds="[0,0][1080,2400]">'
+            '<node package="com.google.android.permissioncontroller" '
+            'resource-id="com.android.permissioncontroller:id/permission_message" '
+            'text="Allow Android Accessibility Suite to send you notifications?" '
+            'bounds="[0,100][1080,200]"/>'
+            '<node package="com.google.android.permissioncontroller" '
+            'resource-id="com.android.permissioncontroller:id/permission_deny_button" '
+            'text="Don\'t allow" bounds="[0,300][1080,400]"/></node></hierarchy>'
+        )
+        self.assertIsNone(system_anr_dialog_identity(prompt))
+        self.assertIsNone(system_anr_dialog_identity(_app_frame(PRESENTATION_HOME_COUNT)))
+        # The dialog's own words on an app frame are not an identity: the platform ids decide.
+        decoy = (
+            '<hierarchy rotation="0">'
+            '<node package="com.unifiedledger.android" text="Close app" bounds="[0,0][10,10]"/>'
+            '<node package="com.unifiedledger.android" text="Wait" bounds="[0,10][10,20]"/>'
+            '<node package="com.unifiedledger.android" resource-id="android:id/alertTitle" '
+            'text="Wait" bounds="[0,20][10,30]"/></hierarchy>'
+        )
+        self.assertIsNone(system_anr_dialog_identity(decoy))
+
+
+class SystemAnrDialogDismissalTests(unittest.TestCase):
+    """D-369: a foreign app's dialog is waited out; this product's own is never dismissed."""
+
+    def test_dismissal_presses_wait_and_appends_one_line_per_dialog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _DialogFrameSampler(evidence, {"system-anr-after": [_app_frame("首页")]})
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                self.assertTrue(
+                    sampler.handle_system_anr_dialog("the scroll to 技术信息", tree=ANR_DIALOG)
+                )
+                self.assertTrue(
+                    sampler.handle_system_anr_dialog("the scroll to 技术信息", tree=ANR_DIALOG)
+                )
+                # An ordinary app frame is not the dialog and costs no press.
+                self.assertFalse(
+                    sampler.handle_system_anr_dialog(
+                        "the scroll to 技术信息", tree=_app_frame(PRESENTATION_HOME_COUNT)
+                    )
+                )
+            lines = (evidence / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(2, len(lines))
+        self.assertIn(ANR_WAIT_TAP, sampler.commands)
+        self.assertNotIn(ANR_CLOSE_TAP, sampler.commands)
+        self.assertEqual(2, len(sampler.commands))
+        self.assertIn("context=the scroll to 技术信息", lines[0])
+        self.assertIn(f"label={ANR_DIALOG_TITLE!r}", lines[0])
+        self.assertIn(f"press={SYSTEM_ANR_WAIT_ID}@540,1387 attempt=1 closed=true", lines[0])
+
+    def test_an_unresponsive_product_app_raises_and_presses_nothing(self) -> None:
+        for name in (PRODUCT_APP_LABEL, APP_PACKAGE):
+            label = f"{name} isn't responding"
+            with tempfile.TemporaryDirectory() as tmp:
+                evidence = Path(tmp)
+                sampler = _DialogFrameSampler(evidence)
+                with self.assertRaises(SampleError) as raised:
+                    sampler.handle_system_anr_dialog(
+                        "screen 'presentation-home' marker '流水 · 共 6 笔'", tree=_anr_dialog(label)
+                    )
+                self.assertIn("names this product", str(raised.exception))
+                self.assertIn(label, str(raised.exception))
+                self.assertEqual([], sampler.commands)
+                self.assertFalse((evidence / SYSTEM_ANR_ARTIFACT).exists())
+        # A foreign app is the case the guard exists for, so it must not read as this product.
+        self.assertFalse(system_anr_dialog_names_product(ANR_DIALOG_TITLE))
+
+    def test_a_dialog_that_will_not_close_raises_with_its_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _DialogFrameSampler(evidence, {"system-anr-after": [ANR_DIALOG]})
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                with self.assertRaises(SampleError) as raised:
+                    sampler.handle_system_anr_dialog("the launch frame", tree=ANR_DIALOG)
+            lines = (evidence / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        message = str(raised.exception)
+        self.assertIn(SYSTEM_ANR_ARTIFACT, message)
+        self.assertIn(
+            f"did not close after {SYSTEM_ANR_DISMISSAL_BUDGET} Wait presses", message
+        )
+        self.assertEqual(SYSTEM_ANR_DISMISSAL_BUDGET, len(lines))
+        self.assertTrue(all("closed=false" in line for line in lines), lines)
+        self.assertNotIn(ANR_CLOSE_TAP, sampler.commands)
+        self.assertEqual(SYSTEM_ANR_DISMISSAL_BUDGET, len(sampler.commands))
+
+
+class SystemAnrDialogPollingTests(unittest.TestCase):
+    """D-369: a polled frame that IS the dialog is cleared, never taken as the app's frame."""
+
+    def test_wait_for_change_keeps_the_original_baseline_across_the_dialog(self) -> None:
+        previous = _app_frame("流水 · 共 5 笔")
+        following = _app_frame(PRESENTATION_HOME_COUNT)
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _DialogFrameSampler(
+                evidence,
+                {
+                    # The dialog, then the unchanged frame, then the step's own result. Adopting the
+                    # dialog as the new baseline would return the unchanged frame as the answer.
+                    "wait": [ANR_DIALOG, previous, following],
+                    "system-anr-after": [previous],
+                },
+            )
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                frame = sampler.wait_for_change(previous, timeout_s=60)
+            lines = (evidence / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(following, frame)
+        self.assertEqual(1, len(lines))
+        self.assertIn("context=a frame awaited after a step", lines[0])
+        # Two polls for the unchanged frame, and the dialog's own dismissal between them.
+        self.assertEqual(["wait", "system-anr-after", "wait", "wait"], sampler.stems)
+
+    def test_wait_for_polls_past_the_dialog_and_returns_the_app_frame(self) -> None:
+        app = _app_frame(PRESENTATION_HOME_COUNT)
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _DialogFrameSampler(
+                Path(tmp), {"wait": [ANR_DIALOG, app], "system-anr-after": [app]}
+            )
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                frame = sampler.wait_for(PRESENTATION_HOME_COUNT, timeout_s=60)
+        self.assertEqual(app, frame)
+        # The dialog frame was never read as the app's own: it was dismissed, then polled past.
+        self.assertEqual(["wait", "system-anr-after", "wait"], sampler.stems)
+
+
+class _ScrollEndDialogSampler(_DialogFrameSampler):
+    """The body-end end-of-scroll signal, without spending six real seconds to prove it.
+
+    Production reads the same thing as `wait_for_change`'s own timeout: a swipe that leaves the
+    frame unchanged is the end of the content. Here the unchanged frame raises it at once.
+    """
+
+    def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+        frame = self.dump("wait")
+        if frame == previous:
+            raise SampleError(f"the screen did not change within {timeout_s}s after the step")
+        return frame
+
+
+class SystemAnrDialogScrollTests(unittest.TestCase):
+    """D-369: the dialog is cleared before a swipe, so it cannot swallow one and freeze the frame."""
+
+    def _assert_cleared_before_first_swipe(
+        self, sampler: _DialogFrameSampler, *, swipes: int
+    ) -> None:
+        """The Wait press is dispatched before the first swipe, and the swipe count is the bound."""
+        kinds = [command[:3] for command in sampler.commands]
+        taps = [index for index, kind in enumerate(kinds) if kind == ("shell", "input", "tap")]
+        swipes_at = [
+            index for index, kind in enumerate(kinds) if kind == ("shell", "input", "swipe")
+        ]
+        self.assertTrue(taps and swipes_at, sampler.commands)
+        self.assertLess(taps[0], swipes_at[0])
+        self.assertEqual(swipes, len(swipes_at))
+
+    def test_scroll_to_clears_the_dialog_before_the_first_swipe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _DialogFrameSampler(
+                Path(tmp),
+                {
+                    "scroll-probe": [ANR_DIALOG, _SCROLL_ABSENT, _SCROLL_ABSENT],
+                    "system-anr-after": [_SCROLL_ABSENT],
+                    "wait": [_SCROLL_PRESENT],
+                },
+            )
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                tree = sampler.scroll_to("继续", max_swipes=3)
+        self.assertEqual(_SCROLL_PRESENT, tree)
+        self._assert_cleared_before_first_swipe(sampler, swipes=1)
+        self.assertEqual(ANR_WAIT_TAP, sampler.commands[0])
+        self.assertNotIn(ANR_CLOSE_TAP, sampler.commands)
+        # The dialog's own frame was re-read as `scroll-probe` before the swipe was dispatched.
+        self.assertEqual(
+            ["scroll-probe", "system-anr-after", "scroll-probe", "wait"], sampler.stems
+        )
+
+    def test_scroll_to_body_end_clears_the_dialog_before_the_first_swipe(self) -> None:
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        complete = _expanded_dump("[84,2017][812,2357]")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _ScrollEndDialogSampler(
+                Path(tmp),
+                {
+                    "scroll-probe": [ANR_DIALOG, clipped, clipped],
+                    "system-anr-after": [clipped],
+                    # The first swipe moves the content; the second one leaves it still, which is
+                    # the end-of-scroll signal whose frame is the complete body.
+                    "wait": [complete, complete],
+                    "scroll-end": [complete],
+                },
+            )
+            tree = sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=3)
+        self.assertEqual(complete, tree)
+        self._assert_cleared_before_first_swipe(sampler, swipes=2)
+        self.assertEqual(ANR_WAIT_TAP, sampler.commands[0])
+        self.assertNotIn(ANR_CLOSE_TAP, sampler.commands)
+        self.assertEqual(
+            ["scroll-probe", "system-anr-after", "scroll-probe", "wait", "wait", "scroll-end"],
+            sampler.stems,
+        )
+
+
+class SystemAnrDialogPrefsRetryTests(unittest.TestCase):
+    """D-369: a preferences read that lands on the dialog is retried, not reported as a missing row."""
+
+    def test_talkback_log_level_setup_reads_past_the_dialog(self) -> None:
+        prefs = _prefs_summary_frame(P806_TALKBACK_LEVEL)
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _DialogFrameSampler(
+                evidence,
+                {
+                    # The level route's first read is the dialog, which is exactly the light-1.3
+                    # shape: dismissing it proves the level was already VERBOSE instead of reporting
+                    # "the developer preferences screen exposed no Log output level summary".
+                    "talkback-prefs-before": [ANR_DIALOG, prefs],
+                    "system-anr-after": [prefs],
+                },
+            )
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                record = sampler.talkback_log_level_setup()
+            lines = (evidence / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        self.assertEqual("success", record["status"])
+        self.assertEqual(P806_TALKBACK_LEVEL, record["value"])
+        self.assertEqual("already selected", record["reason"])
+        self.assertNotIn("no Log output level summary", str(record["reason"]))
+        self.assertIn(ANR_WAIT_TAP, sampler.commands)
+        self.assertIn("context=the TalkBack developer preferences frame", lines[0])
+
 
 if __name__ == "__main__":
     unittest.main()
