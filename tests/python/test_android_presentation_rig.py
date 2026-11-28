@@ -3153,6 +3153,8 @@ class SystemAnrCoverageDocumentation(unittest.TestCase):
             "每次滑动前",
             "`wait_for`/`wait_for_change`",
             "TalkBack 偏好页的每次读取",
+            # N-1: the settle clears the system dialog before its own per-round read.
+            "settle 的每轮读面板之前",
         ):
             self.assertIn(phrase, sentence)
         # The bind-time clear is excluded here, because it clears only the notification prompt.
