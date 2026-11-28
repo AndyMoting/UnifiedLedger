@@ -30,9 +30,9 @@
 # the seed digest, and each ordered TalkBack target window classified as success). "No visual
 # overflow", contrast, 48 dp targets and the per-image review stay human judgements on the artifact.
 # All eight plan scenarios are captured, including the cross-day reconciliation queue and the
-# technical-information collapse/expand pair. The expanded frame is scrolled (bounded) until the
-# body's own laid-out region is on screen before the png; the merged announcement is semantics, not
-# pixel evidence, so the per-image review still reads the body text.
+# technical-information collapse/expand pair. The expanded frame is scrolled (bounded) to the end of
+# the content, then accepted only when the body node itself ends above the scroll viewport edge; the
+# merged announcement is semantics, not pixel evidence, so the per-image review still reads the body.
 #
 # WHY CLOUD
 # ---------

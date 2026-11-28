@@ -389,9 +389,10 @@ PRESENTATION_CROSS_DAY_UTC_ERROR = f"{PRESENTATION_CROSS_DAY_DATE_A} · {PRESENT
 #   are :1097-1099. The toggle merges its children, and the expanded body is
 #   clearAndSetSemantics (P503LedgerView.kt:915), so the announcement — built from the SAME
 #   disclosure rows — is what both states expose to the accessibility tree; the body's characters
-#   never enter it. The body's own laid-out node does, and the expanded capture requires that
-#   region below the announcement (`body_below`) to be on screen before the screenshot: the
-#   announcement's merged description never substitutes for those pixels. The seed's multi-category
+#   never enter it. The body's own laid-out node does, and the expanded capture scrolls to the end
+#   of the scroll content (`expanded_body`, `scroll_until_body_end`) before the screenshot, requiring
+#   the body rect to end above the scroll viewport edge: the announcement's merged description never
+#   substitutes for those pixels. The seed's multi-category
 #   row has five legs, so
 #   cTransactionDetailTechnicalRows (P503LedgerViewPresentation.kt:1166-1172) yields 3 + 5 = 8 rows,
 #   and their values are the seed writer's own ids (P369PresentationSeedWriterTest:
@@ -943,45 +944,72 @@ def visible_absent_problems(xml_text: str, visible_absent: tuple[str, ...]) -> l
     ]
 
 
-def body_below_problems(xml_text: str, announcement: str) -> list[str]:
-    """The expanded body's own laid-out region must sit below `announcement` and be on screen.
+def _parent_map(nodes: list[ET.Element]) -> dict[ET.Element, ET.Element]:
+    """Every node's direct parent, for the disclosure's structural sibling lookup."""
+    return {child: parent for parent in nodes for child in parent}
+
+
+def _scroll_viewport(
+    row: ET.Element, parents: dict[ET.Element, ET.Element]
+) -> tuple[int, int, int, int] | None:
+    """The nearest enclosing scroll container's rect, or None outside a scroll view."""
+    node = parents.get(row)
+    while node is not None:
+        if (node.get("class") or "").endswith("ScrollView"):
+            return _rect(node)
+        node = parents.get(node)
+    return None
+
+
+def expanded_body_problems(xml_text: str, announcement: str) -> list[str]:
+    """The expanded body must be the disclosure's own next sibling, ending above the viewport edge.
 
     `TechnicalInfoSection` clears the body Text's semantics (P503LedgerView.kt:915), so the body's
-    characters never enter the accessibility tree; the node that carries its laid-out rect does.
-    Requiring that separate region — taller than the toggle row — keeps the merged announcement
-    from standing in for the pixels: the announcement only marks where the body starts. The
-    screenshot stays the evidence a reviewer reads for the text itself.
+    characters never enter the accessibility tree; the node that carries its rect does. The node is
+    identified structurally, not by height or by sharing a row edge: the announcement's parent is the
+    toggle row, the body is that row's immediate next sibling under the same column, and the
+    enclosing ScrollView is its viewport. A taller decoy elsewhere on the same row edge is ignored.
+
+    The platform clamps a node cut by the scroll viewport to the viewport edge, so "complete" means
+    the body rect sits inside the viewport and its bottom is strictly above the edge. The body that
+    ends flush with the edge fails closed. Wrapping, truncation and contrast are never asserted
+    here; the screenshot review owns them.
     """
     nodes = _nodes(xml_text)
     if not nodes:
         return ["the accessibility dump has no nodes"]
-    window = _rect(nodes[0])
-    toggles = [
-        node for node in nodes if (node.get("content-desc") or "").startswith(announcement)
-    ]
-    if not toggles:
+    parents = _parent_map(nodes)
+    toggle = next(
+        (node for node in nodes if (node.get("content-desc") or "").startswith(announcement)),
+        None,
+    )
+    if toggle is None:
         return [f"expanded announcement {announcement!r} is absent"]
-    toggle = _rect(toggles[0])
-    toggle_height = toggle[3] - toggle[1]
-    bodies: list[tuple[int, int, int, int]] = []
-    for node in nodes:
-        if node is toggles[0]:
-            continue
-        rect = _rect(node)
-        if rect[1] == toggle[3] and rect[0] >= toggle[0] and rect[2] <= toggle[2]:
-            bodies.append(rect)
-    bodies = [rect for rect in bodies if rect[3] > rect[1]]
-    if not bodies:
+    row = parents.get(toggle)
+    column = parents.get(row) if row is not None else None
+    body: ET.Element | None = None
+    if column is not None:
+        siblings = list(column)
+        index = siblings.index(row)
+        if index + 1 < len(siblings):
+            body = siblings[index + 1]
+    if body is None:
+        return ["the expanded body is not the disclosure's next sibling"]
+    body_rect = _rect(body)
+    viewport = _scroll_viewport(row, parents) if row is not None else None
+    if viewport is None:
+        viewport = _rect(nodes[0])
+    if body_rect[3] <= body_rect[1]:
         return ["the expanded body region below the announcement is absent"]
-    body = max(bodies, key=lambda rect: rect[3] - rect[1])
-    height = body[3] - body[1]
-    if height <= toggle_height:
+    if body_rect[1] < viewport[1] or body_rect[3] >= viewport[3]:
         return [
-            "the expanded body region below the announcement is clipped "
-            f"to {height}px (the toggle row is {toggle_height}px)"
+            "the expanded body is clipped at the scroll viewport edge "
+            f"(body {body_rect!r}, viewport {viewport!r})"
         ]
-    if body[0] < window[0] or body[1] < window[1] or body[2] > window[2] or body[3] > window[3]:
-        return [f"the expanded body region {body!r} is outside the window {window!r}"]
+    if body_rect[0] < viewport[0] or body_rect[2] > viewport[2]:
+        return [
+            f"the expanded body region {body_rect!r} is outside the scroll viewport {viewport!r}"
+        ]
     return []
 
 
@@ -1026,8 +1054,8 @@ def screen_problems(xml_text: str, screen: Screen) -> list[str]:
     problems = marker_problems(xml_text, screen.marker, screen.absent)
     problems += required_problems(xml_text, screen.required)
     problems += visible_absent_problems(xml_text, screen.visible_absent)
-    if screen.body_below:
-        problems += body_below_problems(xml_text, screen.body_below)
+    if screen.expanded_body:
+        problems += expanded_body_problems(xml_text, screen.expanded_body)
     if screen.marker_in_viewport:
         problems += viewport_problems(xml_text, screen.marker)
     return problems
@@ -1861,9 +1889,9 @@ class ScrollStep:
     # Also require the label node's whole rect inside the window (the supplemental report frame
     # must show the natural-day statement in full, not merely its centre).
     fully: bool = False
-    # Target the laid-out body region below `label` instead of the label node itself. The expanded
-    # technical body is semantics-cleared, so only its rect is addressable.
-    body: bool = False
+    # Swipe until the expanded body reaches the end of the scroll content instead of its first
+    # visible rect; the body is semantics-cleared, so only its rect is addressable.
+    body_end: bool = False
 
 
 BACK = BackStep()
@@ -1902,12 +1930,19 @@ def scroll_until(label: str, max_swipes: int = 6, fully: bool = False) -> Scroll
     return ScrollStep(label, max_swipes, fully)
 
 
-def scroll_until_body(marker: str, max_swipes: int = 8) -> ScrollStep:
-    """The step that swipes until the body region below `marker` is laid out on screen."""
+# A delivered swipe that leaves the dump unchanged for this long is the end-of-scroll signal. The
+# window bounds the wait, not the content: a renderer that stalls longer is indistinguishable from a
+# native scroll end without a second data source, so the frame is only accepted when the body rect
+# itself ends above the viewport edge. Pixel wrapping stays a human review.
+SCROLL_END_TIMEOUT_S = 6
+
+
+def scroll_until_body_end(marker: str, max_swipes: int = 8) -> ScrollStep:
+    """The step that swipes until the content ends and the body is complete above the viewport."""
     if not marker:
         raise SampleError("an empty body marker would match every screen")
     if max_swipes <= 0:
-        raise SampleError(f"scroll_until_body needs a positive swipe budget, got {max_swipes}")
+        raise SampleError(f"scroll_until_body_end needs a positive swipe budget, got {max_swipes}")
     return ScrollStep(marker, max_swipes, False, True)
 
 
@@ -1922,8 +1957,8 @@ def describe_step(step: Step) -> str:
     if isinstance(step, DismissImeStep):
         return "dismiss ime"
     if isinstance(step, ScrollStep):
-        if step.body:
-            suffix = ", body visible"
+        if step.body_end:
+            suffix = ", body end"
         elif step.fully:
             suffix = ", fully visible"
         else:
@@ -1968,9 +2003,10 @@ class Screen:
     # Capture-time proof that the marker's WHOLE rect is inside the window, not merely that the
     # string exists in a scrollable tree (the supplemental report frame needs this).
     marker_in_viewport: bool = False
-    # The expanded disclosure's own body region must be laid out below the node carrying this
-    # announcement (`body_below_problems`); None keeps every other screen unchanged.
-    body_below: str | None = None
+    # The expanded disclosure body must end above its scroll viewport edge, with the body node
+    # identified as the announcement row's own next sibling (`expanded_body_problems`); None keeps
+    # every other screen unchanged.
+    expanded_body: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2309,9 +2345,9 @@ PRESENTATION_SCREENS: tuple[Screen, ...] = (
         (
             TapStep(PRESENTATION_TECHNICAL_COLLAPSED),
             # The toggle sits at the viewport's bottom on the 1.3 captures, so the body was laid out
-            # below it and never photographed. Scroll until the body's own region is on screen; the
-            # budget only bounds the loop, it never turns a red frame green.
-            scroll_until_body(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8),
+            # below it and never photographed. Scroll to the end of the content and require the body
+            # to end above the viewport edge; the budget only bounds the loop, never a pass.
+            scroll_until_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8),
         ),
         PRESENTATION_TECHNICAL_EXPANDED,
         absent=(PRESENTATION_TECHNICAL_COLLAPSED,),
@@ -2326,7 +2362,7 @@ PRESENTATION_SCREENS: tuple[Screen, ...] = (
                 (PRESENTATION_MULTI_CATEGORY_VERSION_ID, PRESENTATION_MULTI_CATEGORY_PAYMENT_POSTING_ID),
             ),
         ),
-        body_below=PRESENTATION_TECHNICAL_EXPANDED,
+        expanded_body=PRESENTATION_TECHNICAL_EXPANDED,
     ),
     Screen(
         "presentation-multiple-categories",
@@ -4274,7 +4310,7 @@ class Sampler:
                 raise SampleError("the software keyboard stayed up after KEYCODE_BACK")
         return self.dump("after-ime")
 
-    def scroll_to(self, label: str, max_swipes: int = 6, fully: bool = False, body: bool = False) -> str:
+    def scroll_to(self, label: str, max_swipes: int = 6, fully: bool = False) -> str:
         """Swipe the content region until `label` is on screen; each swipe must change the frame."""
         if not label:
             raise SampleError("an empty scroll label would match every screen")
@@ -4284,8 +4320,6 @@ class Sampler:
         tree = self.dump("scroll-probe")
 
         def on_screen(frame: str) -> bool:
-            if body:
-                return not body_below_problems(frame, label)
             if find_reachable_center(frame, label) is None:
                 return False
             return not fully or not viewport_problems(frame, label)
@@ -4300,11 +4334,49 @@ class Sampler:
             tree = self.wait_for_change(tree, timeout_s=30)
         if on_screen(tree):
             return tree
-        if body:
-            raise SampleError(
-                f"the expanded body under {label!r} is not on screen after {max_swipes} swipes"
-            )
         raise SampleError(f"scroll target {label!r} is not on screen after {max_swipes} swipes")
+
+    def scroll_to_body_end(self, marker: str, max_swipes: int = 8) -> str:
+        """Swipe until a real downward scroll stops moving and the body ends above the edge.
+
+        A frame whose body already ends above the viewport edge needs no swipe: the body's own tail
+        is visible. Otherwise each swipe must move the content, and the first swipe that changes
+        nothing is the end-of-scroll signal. That fresh frame is accepted only when the body is
+        complete above the edge; a scroll end that leaves a clipped or absent body fails, so a
+        static 9 px sliver can never become a capture. A renderer that stalls longer than the
+        end window is indistinguishable from a native scroll end without a second data source; the
+        body-rect guard means a body that has not laid out yet fails instead of passing, and the
+        caller's screenshot plus the per-image review still own wrapping, truncation and contrast.
+        """
+        if not marker:
+            raise SampleError("an empty body marker would match every screen")
+        tree = self.dump("scroll-probe")
+        if not expanded_body_problems(tree, marker):
+            return tree
+        for _ in range(max_swipes):
+            # A prompt raised between two swipes would swallow the next one and freeze the frame.
+            self.handle_notification_permission_dialog()
+            x1, y1, x2, y2 = scroll_swipe_points(tree)
+            self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
+            try:
+                tree = self.wait_for_change(tree, timeout_s=SCROLL_END_TIMEOUT_S)
+            except SampleError as error:
+                # Only the "frame never changed" timeout is the end signal; a dump failure must not
+                # be mistaken for a native scroll end.
+                if "did not change within" not in str(error):
+                    raise
+                fresh = self.dump("scroll-end")
+                problems = expanded_body_problems(fresh, marker)
+                if problems:
+                    raise SampleError(
+                        "the expanded technical body reached the end of the content but is not "
+                        f"complete above the viewport edge: {'; '.join(problems)}"
+                    )
+                return fresh
+        raise SampleError(
+            f"the expanded body under {marker!r} did not reach the end of the content within "
+            f"{max_swipes} swipes"
+        )
 
     def apply_step(self, step: Step, previous: str) -> str:
         """Run one step and wait for the tree to change; returns the new frame."""
@@ -4322,10 +4394,8 @@ class Sampler:
         if isinstance(step, DismissImeStep):
             return self.hide_ime()
         if isinstance(step, ScrollStep):
-            if step.body:
-                return self.scroll_to(
-                    step.label, max_swipes=step.max_swipes, fully=step.fully, body=True
-                )
+            if step.body_end:
+                return self.scroll_to_body_end(step.label, max_swipes=step.max_swipes)
             return self.scroll_to(step.label, max_swipes=step.max_swipes, fully=step.fully)
         raise SampleError(f"unknown step {step!r}")
 
