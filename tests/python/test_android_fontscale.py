@@ -30,6 +30,7 @@ from android_fontscale.sampler import (
     Screen,
     ScrollStep,
     SpeechCheck,
+    SYSTEM_ANR_ARTIFACT,
     TALKBACK_VERSION_ARTIFACT,
     TapStep,
     accessibility_services_bound,
@@ -2048,6 +2049,77 @@ class NotificationPromptSettle(unittest.TestCase):
         self.assertIn("round=2 prompt=false", artifact)
         self.assertIn("round=3 prompt=false", artifact)
         self.assertIn("system_dialog_rounds=1", artifact)
+
+    def test_a_panel_read_that_is_the_dialog_is_not_a_quiet_round(self) -> None:
+        """D-369: the dialog can arrive between the round's clear and its own panel read.
+
+        The prompt guard's frame is then the dialog, its prompt identity is false, and without the
+        hand-over the round would count as quiet — the same incident window one gap later. The frame
+        the guard already read is handed to the system-dialog guard, so the round is classified like
+        a cleared round and no second dump is spent on it.
+        """
+        import tempfile
+
+        dialog = (
+            '<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="android" '
+            'bounds="[28,952][1052,1513]">'
+            '<node class="android.widget.TextView" package="android" '
+            'resource-id="android:id/alertTitle" text="Android Accessibility Suite isn\'t responding" '
+            'bounds="[133,1041][947,1159]"/>'
+            '<node class="android.widget.Button" package="android" resource-id="android:id/aerr_close" '
+            'text="Close app" bounds="[70,1198][1010,1324]"/>'
+            '<node class="android.widget.Button" package="android" resource-id="android:id/aerr_wait" '
+            'text="Wait" bounds="[70,1324][1010,1450]"/>'
+            "</node></hierarchy>"
+        )
+        app = (
+            '<hierarchy rotation="0"><node class="android.view.View" '
+            'package="com.unifiedledger.android" bounds="[0,0][1080,2400]"/></hierarchy>'
+        )
+
+        class _PanelSampler(Sampler):
+            """The real prompt guard, with its panel read scripted to be the dialog once."""
+
+            def __init__(self, evidence: Path) -> None:
+                super().__init__(
+                    adb_serial=None, evidence=evidence, font_scale=1.3, avd_name="ul-fontscale"
+                )
+                self.frames = {
+                    "system-anr": [app],
+                    "permission-dialog": [dialog, app],
+                    "system-anr-after": [app],
+                }
+                self.stems: list[str] = []
+                self.notification_dialog_guard = True
+
+            def dump(self, stem: str) -> str:
+                self.stems.append(stem)
+                queue = self.frames[stem]
+                return queue.pop(0) if len(queue) > 1 else queue[0]
+
+            def adb(self, *args: str, **kwargs: object) -> str:
+                return ""
+
+        with tempfile.TemporaryDirectory() as temp:
+            evidence = Path(temp)
+            sampler = _PanelSampler(evidence)
+            with patch("android_fontscale.sampler.NOTIFICATION_DIALOG_SETTLE_INTERVAL_S", 0.0):
+                record = sampler.settle_notification_permission_dialog("home")
+            artifact = (evidence / "notification-dialog-home.txt").read_text(encoding="utf-8")
+            cleared_artifact = evidence / SYSTEM_ANR_ARTIFACT
+            self.assertTrue(
+                cleared_artifact.exists(),
+                "the panel read that was the dialog was never cleared: no system-anr.txt",
+            )
+            cleared = cleared_artifact.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(3, record["quiet_after_round"])
+        self.assertEqual(1, record["system_dialog_rounds"])
+        self.assertIn("round=1 prompt=system-dialog", artifact)
+        self.assertIn("context=the notification settle round 1 panel", cleared[0])
+        # The panel check spends no dump of its own: one `system-anr` read per round, and one
+        # readback for the dismissal.
+        self.assertEqual(3, sampler.stems.count("system-anr"))
+        self.assertEqual(1, sampler.stems.count("system-anr-after"))
 
     def test_a_prompt_that_keeps_returning_stops_at_the_round_bound(self) -> None:
         import tempfile

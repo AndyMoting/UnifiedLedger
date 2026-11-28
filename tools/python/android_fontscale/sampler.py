@@ -3045,6 +3045,10 @@ class Sampler:
     # The gesture sequence tried by the LAST prompt-guard call. The shared gesture file is
     # overwritten by every call, so a caller that keeps one failure's record reads it from here.
     permission_dialog_gestures: tuple[str, ...] = ()
+    # The frame the LAST prompt-guard call read as its panel, empty when that call read none. A
+    # caller that follows the prompt read with the system-dialog guard hands this frame over instead
+    # of spending a second dump on the same instant, so the two guards see one window, not two.
+    prompt_dialog_frame: str = ""
     # The image's exported preferences activity, discovered from its package dump.
     talkback_prefs_activity: str = P806_TALKBACK_PREFS_ACTIVITY
     # The logcat read that carried the probe's own `service connected` acknowledgement for the
@@ -4139,6 +4143,9 @@ class Sampler:
         if not self.notification_dialog_guard:
             return False
         tree = self.dump("permission-dialog")
+        # Kept before the identity check: the panel read is what a following guard needs whether or
+        # not the prompt was there, and the frame has already been paid for.
+        self.prompt_dialog_frame = tree
         if not notification_permission_dialog_identity(tree):
             return False
         center = find_resource_center(
@@ -4395,8 +4402,11 @@ class Sampler:
         window, so a read taken under it renders no prompt and would count as quiet, and two such
         rounds would pass the settle and send the first speech command into the dialog. A round that
         had to clear it is recorded as `system-dialog` in the artifact and in
-        `system_dialog_rounds`, and is not counted as quiet. The pass condition, the round count and
-        the waits are unchanged: this adds a clear, not a condition.
+        `system_dialog_rounds`, and is not counted as quiet. The round's own panel read is handed to
+        the same guard, so a dialog that appeared between the clear and that read is classified the
+        same way instead of being read as quiet. The pass condition, the round count and the waits
+        are unchanged: this adds one clear and one non-quiet classification of a round, no new
+        condition.
         """
         artifact_name = f"notification-dialog-{stem}.txt"
         started = time.monotonic()
@@ -4420,9 +4430,9 @@ class Sampler:
             )
             state = "false"
             round_reason = ""
+            prompt_cleared = False
             try:
-                if self.handle_notification_permission_dialog():
-                    state = "true"
+                prompt_cleared = self.handle_notification_permission_dialog()
             except SampleError as error:
                 # The prompt is still on screen and this round's gestures could not close it. That
                 # is an observation, not a verdict: the gesture record stays on disk from the
@@ -4430,6 +4440,17 @@ class Sampler:
                 # round only; keeping it past a later quiet round would blame the wrong round.
                 state = "still-present"
                 round_reason = str(error)
+            # The panel frame just read can itself be the dialog, when it appeared between this
+            # round's own clear and that read. It is handed over as read — no second dump — and the
+            # round is classified like the clear above rather than as quiet. A frame the guard never
+            # read (a scripted caller answers the prompt guard without one) has nothing to hand.
+            if self.prompt_dialog_frame and self.handle_system_anr_dialog(
+                f"the notification settle round {round_index} panel",
+                tree=self.prompt_dialog_frame,
+            ):
+                dialog_cleared = True
+            if prompt_cleared:
+                state = "true"
             if dialog_cleared and state == "false":
                 # The round is recorded as the clear it was, not as a quiet read: the app's own
                 # window was never observed here, so it cannot be one of the two consecutive quiet
