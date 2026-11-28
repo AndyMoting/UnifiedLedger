@@ -1962,6 +1962,18 @@ class HostProvenanceChannel(unittest.TestCase):
         with self.environment(**self.HOSTED_LINUX):
             self.assertEqual("cloud", sampler_module.resolve_provenance("cloud", False))
 
+    def test_a_development_host_refuses_the_cloud_provenance(self) -> None:
+        # Reached through the decision, not through `require_cloud_runner` directly: the refusal a
+        # host without the runner triple gets is the cloud branch's own guard, so a device run can
+        # never stamp the one class `gate` accepts.
+        with self.environment():
+            with self.assertRaises(SampleError) as refused:
+                sampler_module.resolve_provenance("cloud", False)
+        self.assertIn(
+            "this rig only runs on a GitHub-hosted Linux runner",
+            str(refused.exception),
+        )
+
     def test_both_factors_admit_a_local_diagnostic(self) -> None:
         with self.environment(**{sampler_module.LOCAL_DIAGNOSTIC_ENV: "1"}):
             self.assertEqual(
