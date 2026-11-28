@@ -69,6 +69,7 @@ from android_fontscale.sampler import (
     PRESENTATION_TECHNICAL_ROW_COUNT,
     PROFILES,
     RECONCILIATION_TITLE,
+    SCROLL_END_TIMEOUT_S,
     SEEDED_ACCOUNT_NAME,
     SEEDED_QUEUE_MARKER,
     Sampler,
@@ -85,6 +86,7 @@ from android_fontscale.sampler import (
     UI_MODE_READBACK_ATTEMPTS,
     UI_MODE_READBACK_INTERVAL_S,
     UI_MODES,
+    expanded_body_problems,
     gate_evidence_plan_problems,
     gate_profile_problems,
     gate_ui_mode_problems,
@@ -92,6 +94,8 @@ from android_fontscale.sampler import (
     marker_problems,
     profile_by_name,
     screen_problems,
+    scroll_until,
+    scroll_until_body_end,
     speech_fragments,
     talkback_check_verdict,
     talkback_lost_command_retry_reason,
@@ -754,10 +758,19 @@ class UiModeReadbackRetry(unittest.TestCase):
             ScrollStep(PRESENTATION_TECHNICAL_COLLAPSED, 8),
             collapsed.steps[-1],
         )
-        # Expanded: the SAME toggle after exactly one tap, its marker the expanded announcement
-        # prefix and the collapsed sentence now absent (a missed tap leaves it in place).
-        self.assertEqual((TapStep(PRESENTATION_TECHNICAL_COLLAPSED),), expanded.steps)
+        # Expanded: the SAME toggle after exactly one tap, then a bounded scroll to the CONTENT END,
+        # not to the first rect that looks tall enough. The body Text is clearAndSetSemantics in the
+        # product, so the announcement below only marks the row; the separate next-sibling body node
+        # is the contract, never the merged description.
+        self.assertEqual(
+            (
+                TapStep(PRESENTATION_TECHNICAL_COLLAPSED),
+                scroll_until_body_end(PRESENTATION_TECHNICAL_EXPANDED, 8),
+            ),
+            expanded.steps,
+        )
         self.assertEqual(PRESENTATION_TECHNICAL_EXPANDED, expanded.marker)
+        self.assertEqual(PRESENTATION_TECHNICAL_EXPANDED, expanded.expanded_body)
         self.assertEqual((PRESENTATION_TECHNICAL_COLLAPSED,), expanded.absent)
         self.assertEqual(
             (
@@ -790,6 +803,269 @@ class UiModeReadbackRetry(unittest.TestCase):
             (PRESENTATION_MULTI_CATEGORY_VERSION_ID, PRESENTATION_MULTI_CATEGORY_PAYMENT_POSTING_ID),
             expanded.speech[0].required,
         )
+
+    def test_the_expanded_frame_requires_the_body_to_end_above_the_scroll_viewport(self):
+        expanded = next(
+            screen for screen in PRESENTATION_SCREENS if screen.stem == "presentation-technical-expanded"
+        )
+        # The 1.0 cloud shape: the body is the row's next sibling and its rect ends one pixel above
+        # the scroll viewport edge (2357 < 2358), so the expansion is complete in that frame.
+        complete = _expanded_dump(
+            "[84,2017][812,2357]",
+            "账本 ID：ledger-local-test&#10;交易 ID：p369-multi-category",
+        )
+        self.assertEqual([], screen_problems(complete, expanded))
+        # The 1.3 cloud shape: the same node is the 9 px sliver clamped to the viewport edge.
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        problems = screen_problems(clipped, expanded)
+        self.assertTrue(
+            any("clipped at the scroll viewport edge" in problem for problem in problems), problems
+        )
+        # 200 px is taller than the 126 px row and still only a clipped part of the body: the
+        # viewport edge, not a height comparison, decides.
+        partial = _expanded_dump("[84,2158][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        self.assertTrue(any("clipped" in problem for problem in screen_problems(partial, expanded)))
+        # A taller empty decoy on the same row edge in ANOTHER parent must not be picked: the body is
+        # the row's own next sibling, and that node is complete here.
+        decoy = _expanded_dump("[84,2017][812,2357]", decoy_bounds="[84,2017][996,2640]")
+        self.assertEqual([], screen_problems(decoy, expanded))
+        # Missing sibling, zero-height body, body outside the viewport, and a missing announcement.
+        self.assertEqual(
+            ["the expanded body is not the disclosure's next sibling"],
+            screen_problems(_expanded_dump(None), expanded),
+        )
+        self.assertEqual(
+            ["the expanded body region below the announcement is absent"],
+            screen_problems(_expanded_dump("[84,2017][996,2017]"), expanded),
+        )
+        outside = _expanded_dump("[84,2017][1200,2357]")
+        self.assertTrue(
+            any(
+                "outside the scroll viewport" in problem
+                for problem in screen_problems(outside, expanded)
+            )
+        )
+        # No enclosing ScrollView: fail closed. The root window is 2400 px tall, so a root fallback
+        # would turn the clipped 1.3 9 px body (and any clipped body) into a false pass.
+        no_viewport = clipped.replace(
+            'class="android.widget.ScrollView"', 'class="android.view.View"'
+        )
+        self.assertEqual(
+            ["the expanded body's scroll viewport is absent"],
+            screen_problems(no_viewport, expanded),
+        )
+        complete_without_viewport = complete.replace(
+            'class="android.widget.ScrollView"', 'class="android.view.View"'
+        )
+        self.assertEqual(
+            ["the expanded body's scroll viewport is absent"],
+            screen_problems(complete_without_viewport, expanded),
+        )
+        no_announcement = _expanded_dump("[84,2017][812,2357]").replace(
+            PRESENTATION_TECHNICAL_EXPANDED, "技术信息，已展开："
+        )
+        self.assertEqual(
+            [f"expanded announcement {PRESENTATION_TECHNICAL_EXPANDED!r} is absent"],
+            expanded_body_problems(no_announcement, PRESENTATION_TECHNICAL_EXPANDED),
+        )
+
+    def test_the_expanded_body_scroll_stops_only_at_the_content_end(self):
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        partial = _expanded_dump("[84,2158][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        complete = _expanded_dump("[84,2017][812,2357]")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _ScrollEndSampler(
+                Path(tmp), [clipped, partial, complete], static_swipes={3}
+            )
+            tree = sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8)
+        self.assertEqual(complete, tree)
+        self.assertEqual(3, sampler.swipes)
+        self.assertIn("scroll-end", sampler.dumps)
+
+    def test_a_partial_body_at_the_content_end_fails_instead_of_passing(self):
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        partial = _expanded_dump("[84,2158][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _ScrollEndSampler(Path(tmp), [clipped, partial], static_swipes={2})
+            with self.assertRaises(SampleError) as raised:
+                sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8)
+        self.assertEqual(2, sampler.swipes)
+        self.assertIn("end of the content", str(raised.exception))
+        self.assertIn("clipped", str(raised.exception))
+
+    def test_the_expanded_body_scroll_fails_when_the_budget_runs_out_mid_scroll(self):
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        partial = _expanded_dump("[84,2158][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        complete = _expanded_dump("[84,2017][812,2357]")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _ScrollEndSampler(Path(tmp), [clipped, partial, complete], static_swipes=set())
+            with self.assertRaises(SampleError) as raised:
+                sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=2)
+        self.assertEqual(2, sampler.swipes)
+        self.assertIn("did not reach the end", str(raised.exception))
+
+    def test_an_already_complete_body_is_accepted_without_a_swipe(self):
+        complete = _expanded_dump("[84,2017][812,2357]")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _ScrollEndSampler(Path(tmp), [complete], static_swipes=set())
+            tree = sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8)
+        self.assertEqual(complete, tree)
+        self.assertEqual(0, sampler.swipes)
+
+    def test_only_the_no_change_timeout_is_the_end_and_an_empty_marker_is_refused(self):
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        complete = _expanded_dump("[84,2017][812,2357]")
+
+        class _DumpFailure(_ScrollEndSampler):
+            def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+                self.timeouts.append(timeout_s)
+                raise SampleError("the accessibility dump failed after the swipe")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            failing = _DumpFailure(Path(tmp), [clipped], static_swipes=set())
+            with self.assertRaises(SampleError) as raised:
+                failing.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8)
+            self.assertEqual([SCROLL_END_TIMEOUT_S], failing.timeouts)
+            self.assertNotIn("scroll-end", failing.dumps)
+
+            sampler = _ScrollEndSampler(Path(tmp), [clipped, complete], static_swipes={1})
+            self.assertEqual(
+                complete, sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8)
+            )
+            with self.assertRaises(SampleError) as empty:
+                sampler.scroll_to_body_end("", max_swipes=8)
+        self.assertEqual("the accessibility dump failed after the swipe", str(raised.exception))
+        self.assertEqual(SCROLL_END_TIMEOUT_S, 6)
+        self.assertEqual([6], sampler.timeouts)
+        self.assertIn("empty body marker", str(empty.exception))
+
+    def test_apply_step_dispatches_the_body_end_scroll_and_keeps_the_old_scroll_path(self):
+        class _DispatchSampler(Sampler):
+            def __init__(self, evidence: Path) -> None:
+                super().__init__(
+                    adb_serial=None, evidence=evidence, font_scale=1.3, avd_name="ul-presentation"
+                )
+                self.calls: list[tuple[object, ...]] = []
+
+            def scroll_to(self, label: str, max_swipes: int = 6, fully: bool = False) -> str:
+                # The pre-body signature: a non-body ScrollStep must still dispatch here unchanged.
+                self.calls.append(("scroll", label, max_swipes, fully))
+                return "tree"
+
+            def scroll_to_body_end(self, marker: str, max_swipes: int = 8) -> str:
+                self.calls.append(("body-end", marker, max_swipes))
+                return "tree"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _DispatchSampler(Path(tmp))
+            self.assertEqual("tree", sampler.apply_step(scroll_until("继续"), "tree"))
+            self.assertEqual(
+                "tree",
+                sampler.apply_step(
+                    scroll_until_body_end(PRESENTATION_TECHNICAL_EXPANDED, 5), "tree"
+                ),
+            )
+        self.assertEqual(
+            [("scroll", "继续", 6, False), ("body-end", PRESENTATION_TECHNICAL_EXPANDED, 5)],
+            sampler.calls,
+        )
+
+
+def _expanded_dump(
+    body_bounds: str | None,
+    body_text: str = "",
+    toggle_bounds: str = "[84,1891][996,2017]",
+    decoy_bounds: str | None = None,
+) -> str:
+    """An expanded 技术信息 frame in the cloud frames' shape.
+
+    The announcement node sits inside the toggle row; the body is the row's immediate next sibling
+    under the card column, and the enclosing ScrollView is the viewport. `decoy_bounds` adds a taller
+    empty node on the same row edge in ANOTHER parent: it must never be mistaken for the body. The
+    body text is the product's `label：value` line; production clears it, so the gate reads the rect.
+    """
+    description = (
+        PRESENTATION_TECHNICAL_EXPANDED
+        + "账本 ID ledger-local-test；交易 ID p369-multi-category；"
+        + "当前版本 ID p369-multi-category-version；"
+        + "分录 ID p369-multi-category-food-breakfast；分录 ID p369-multi-category-food-lunch；"
+        + "分录 ID p369-multi-category-transport-breakfast；"
+        + "分录 ID p369-multi-category-daily-snack；分录 ID p369-multi-category-payment"
+    )
+    body = (
+        '<node index="6" class="android.view.View" text="'
+        + body_text
+        + '" content-desc="" bounds="'
+        + body_bounds
+        + '"/>'
+        if body_bounds
+        else ""
+    )
+    decoy = (
+        '<node index="8" class="android.view.View" bounds="[42,2017][1038,2640]">'
+        '<node index="9" class="android.view.View" text="" content-desc="" bounds="'
+        + decoy_bounds
+        + '"/></node>'
+        if decoy_bounds
+        else ""
+    )
+    return (
+        '<hierarchy rotation="0">'
+        '<node index="0" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">'
+        '<node index="1" class="android.widget.ScrollView" bounds="[42,170][1038,2358]">'
+        '<node index="2" class="android.view.View" bounds="[42,871][1038,2358]">'
+        '<node index="3" class="android.view.View" bounds="'
+        + toggle_bounds
+        + '">'
+        '<node index="4" class="android.view.View" text="" content-desc="'
+        + description
+        + '" bounds="'
+        + toggle_bounds
+        + '"/>'
+        '<node index="5" class="android.widget.TextView" text="'
+        + PRESENTATION_TECHNICAL_HEADER
+        + '" bounds="[84,1931][984,1977]"/>'
+        "</node>"
+        + body
+        + "</node>"
+        + decoy
+        + "</node></node></hierarchy>"
+    )
+
+
+class _ScrollEndSampler(Sampler):
+    """A scripted device: each dump returns the next frame; selected swipes end in a static timeout."""
+
+    def __init__(self, evidence: Path, frames: list[str], *, static_swipes: set[int]) -> None:
+        super().__init__(
+            adb_serial=None, evidence=evidence, font_scale=1.3, avd_name="ul-presentation"
+        )
+        self.frames = list(frames)
+        self.static_swipes = set(static_swipes)
+        self.reads = 0
+        self.swipes = 0
+        self.dumps: list[str] = []
+        self.timeouts: list[int] = []
+
+    def dump(self, stem: str) -> str:
+        self.dumps.append(stem)
+        frame = self.frames[min(self.reads, len(self.frames) - 1)]
+        self.reads += 1
+        return frame
+
+    def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+        self.timeouts.append(timeout_s)
+        if self.swipes in self.static_swipes:
+            raise SampleError(f"the screen did not change within {timeout_s}s after the step")
+        return self.dump("wait")
+
+    def adb(self, *args: str, **kwargs: object) -> str:
+        if args[:2] == ("shell", "input"):
+            self.swipes += 1
+        return ""
+
+    def handle_notification_permission_dialog(self) -> bool:
+        return False
 
 
 class VisibleAbsentTests(unittest.TestCase):

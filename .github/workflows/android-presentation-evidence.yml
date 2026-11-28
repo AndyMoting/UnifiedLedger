@@ -29,7 +29,13 @@
 # previous-screen strings are gone, the visible-only absence criterion of the empty-day calendar,
 # the seed digest, and each ordered TalkBack target window classified as success). "No visual
 # overflow", contrast, 48 dp targets and the per-image review stay human judgements on the artifact.
-# Block B's cross-day reconciliation and technical-collapse screens are not captured here.
+# All eight plan scenarios are captured, including the cross-day reconciliation queue and the
+# technical-information collapse/expand pair. The expanded frame is scrolled (bounded) to the end of
+# the content: a real swipe followed by six seconds without a frame change is the end signal, and the
+# frame is accepted only when the body node itself ends above the scroll viewport edge. Each dump's
+# device read time counts inside the same 45-minute combination budget. The merged announcement is
+# semantics, not pixel evidence; the gate is not OCR and does not estimate font height, so the
+# per-image review still reads the body text and its wrapping.
 #
 # WHY CLOUD
 # ---------
