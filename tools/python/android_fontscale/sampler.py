@@ -1088,14 +1088,21 @@ def permission_deny_tap_command(center: tuple[int, int], gesture: str) -> tuple[
 def notification_settle_quiet_display(settled: dict[str, object]) -> str:
     """How `quiet_after_round` reads in an artifact when no quiet round decided.
 
-    `None` has two shapes: the last round still carried the prompt, or the last round was quiet but
-    only one quiet read in a row had been seen. The verdict still tests `quiet_after_round` itself;
-    this text is for the artifact only.
+    An integer quiet round keeps its number. `None` names the settle's terminal round: `false` means
+    the last round was quiet but only one quiet read in a row had been seen; `true` or
+    `still-present` means that round still carried the prompt. A missing or unknown terminal state is
+    `state-unknown` — never presented as a prompt sighting. The verdict still tests
+    `quiet_after_round` itself; this text is for the artifact only.
     """
     quiet_after = settled.get("quiet_after_round")
     if quiet_after is not None:
         return str(quiet_after)
-    return "insufficient-quiet" if settled.get("last_state") == "false" else "still-present"
+    last_state = settled.get("last_state")
+    if last_state == "false":
+        return "insufficient-quiet"
+    if last_state in ("true", "still-present"):
+        return "still-present"
+    return "state-unknown"
 
 
 def notification_settle_failure_note(settled: dict[str, object]) -> str:
@@ -4091,10 +4098,8 @@ class Sampler:
                 break
             if round_index < NOTIFICATION_DIALOG_SETTLE_ROUNDS:
                 time.sleep(NOTIFICATION_DIALOG_SETTLE_INTERVAL_S * round_index)
-        quiet_display = (
-            str(quiet_after)
-            if quiet_after is not None
-            else ("insufficient-quiet" if last_state == "false" else "still-present")
+        quiet_display = notification_settle_quiet_display(
+            {"quiet_after_round": quiet_after, "last_state": last_state}
         )
         lines = [
             f"# stem: {stem}",

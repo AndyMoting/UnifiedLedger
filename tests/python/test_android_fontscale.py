@@ -54,6 +54,7 @@ from android_fontscale.sampler import (
     marker_problems,
     notification_permission_dialog_identity,
     notification_settle_failure_note,
+    notification_settle_quiet_display,
     overall_speech_status,
     p806_gate_problems,
     p806_rollover_problem,
@@ -2134,7 +2135,7 @@ class NotificationPromptSettle(unittest.TestCase):
         # Clears without an observed return must not be described as a recurrence.
         no_return = notification_settle_failure_note(
             {
-                "clears": 2,
+                "clears": 1,
                 "quiet_after_round": None,
                 "reason": "",
                 "last_state": "true",
@@ -2186,6 +2187,32 @@ class NotificationPromptSettle(unittest.TestCase):
                 }
             ),
         )
+
+    def test_the_quiet_display_names_a_missing_terminal_state_as_unknown(self) -> None:
+        # The artifact text, directly: an integer quiet round keeps its number.
+        self.assertEqual("3", notification_settle_quiet_display({"quiet_after_round": 3}))
+        # A decided terminal round names its own shape.
+        self.assertEqual(
+            "insufficient-quiet",
+            notification_settle_quiet_display({"quiet_after_round": None, "last_state": "false"}),
+        )
+        self.assertEqual(
+            "still-present",
+            notification_settle_quiet_display({"quiet_after_round": None, "last_state": "true"}),
+        )
+        self.assertEqual(
+            "still-present",
+            notification_settle_quiet_display(
+                {"quiet_after_round": None, "last_state": "still-present"}
+            ),
+        )
+        # A missing, empty or unknown terminal state must never read as a prompt still on screen.
+        for settled in (
+            {"quiet_after_round": None},
+            {"quiet_after_round": None, "last_state": ""},
+            {"quiet_after_round": None, "last_state": "unexpected"},
+        ):
+            self.assertEqual("state-unknown", notification_settle_quiet_display(settled), settled)
 
     def test_an_earlier_rounds_failure_is_not_the_terminal_reason(self) -> None:
         import tempfile

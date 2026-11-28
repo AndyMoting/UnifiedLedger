@@ -1836,6 +1836,11 @@ class PresentationSettleGate(unittest.TestCase):
         rounds = NOTIFICATION_DIALOG_SETTLE_ROUNDS
         self.assertIn("quiet_after_round=still-present", settle)
         self.assertIn(f"clears={rounds}", settle)
+        # The talkback header must repeat the same label, so the helper is proven at its call site
+        # rather than only in the settle artifact's own text.
+        self.assertIn(
+            f"# notification-prompt: clears={rounds} quiet_after_round=still-present", artifact
+        )
         self.assertIn(f"closed {rounds} times", artifact)
         self.assertIn(f"{rounds - 1} of the following observations", artifact)
         self.assertIn(
@@ -1859,6 +1864,10 @@ class PresentationSettleGate(unittest.TestCase):
         self.assertIn("quiet_after_round=insufficient-quiet", settle)
         self.assertIn(f"round={rounds} prompt=false", settle)
         self.assertIn(f"clears={rounds - 1}", settle)
+        self.assertIn(
+            f"# notification-prompt: clears={rounds - 1} quiet_after_round=insufficient-quiet",
+            artifact,
+        )
         self.assertIn("never reached 2 consecutive quiet reads", artifact)
         self.assertIn(
             "did not reach 2 consecutive quiet reads within " f"{rounds} rounds",
