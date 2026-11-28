@@ -1692,29 +1692,34 @@ class TalkbackFailureStage(unittest.TestCase):
             }
         )
         self.assertIn("# enable: success", artifact)
+        # The bound no longer claims the prompt was still there: a last round that was quiet once
+        # still ends red, so the red is "no two consecutive quiet reads within the bound".
         self.assertIn(
-            "# notification-prompt failed: the Accessibility Suite notification prompt was still "
-            "present",
+            "# notification-prompt failed: the Accessibility Suite notification prompt did not "
+            "reach 2 consecutive quiet reads within",
             artifact,
         )
+        self.assertIn("the last round still rendered the prompt", artifact)
         self.assertNotIn("# enable failed:", artifact)
         self.assertNotIn("# speech failed:", artifact)
 
     def test_a_prompt_closed_in_every_round_but_returning_is_not_a_missed_close(self) -> None:
         # The real shape that froze `presentation-home`: every round closed the prompt, no round
         # stayed quiet, and no round raised its own reason. Calling that "the last round did not
-        # close it" is false; the note must report the clears and the return.
+        # close it" is false; the note must report the terminal round's clears and observed returns.
         artifact = self._drive(
             settle={
                 "clears": 4,
                 "quiet_after_round": None,
                 "reason": "",
+                "last_state": "true",
+                "observed_returns": 3,
                 "artifact": "notification-dialog-presentation-home.txt",
             }
         )
         self.assertIn("# notification-prompt failed:", artifact)
-        self.assertIn("clears=4", artifact)
-        self.assertIn("observed again in the next round", artifact)
+        self.assertIn("closed 4 times", artifact)
+        self.assertIn("3 of the following observations", artifact)
         self.assertNotIn("the last round did not close it", artifact)
         self.assertNotIn("# command:", artifact)
 
@@ -1758,7 +1763,9 @@ class PresentationSettleGate(unittest.TestCase):
             return Sampler.settle_notification_permission_dialog(self, stem)
 
         def handle_notification_permission_dialog(self) -> bool:
-            answer = self.answers.pop(0) if self.answers else False
+            if not self.answers:
+                raise AssertionError("the settle read past the scripted answers")
+            answer = self.answers.pop(0)
             if answer == "fail":
                 raise SampleError(
                     "the Accessibility Suite notification prompt did not close after "
@@ -1808,8 +1815,56 @@ class PresentationSettleGate(unittest.TestCase):
         self.assertEqual("not-obtained", record["status"])
         self.assertEqual([], focus_ids)
         self.assertIn("quiet_after_round=still-present", settle)
-        self.assertIn(f"after {NOTIFICATION_DIALOG_SETTLE_ROUNDS} rounds", artifact)
+        self.assertIn(
+            "did not reach 2 consecutive quiet reads within "
+            f"{NOTIFICATION_DIALOG_SETTLE_ROUNDS} rounds",
+            artifact,
+        )
+        # The terminal round raised its own reason; it is quoted, not replaced by a bound claim.
+        self.assertIn("did not close after 3 gestures", artifact)
         self.assertIn("# notification-prompt failed:", artifact)
+        self.assertNotIn("# command:", artifact)
+
+    def test_a_prompt_closed_every_round_without_a_quiet_read_keeps_the_gate_shut(self) -> None:
+        # The real production wiring, not a stub: the settle itself returns clears=6,
+        # observed_returns=5 (no baseline on round 1), last_state=true and no quiet round.
+        record, focus_ids, artifact, settle = self._drive(
+            [True] * NOTIFICATION_DIALOG_SETTLE_ROUNDS, []
+        )
+        self.assertEqual("not-obtained", record["status"])
+        self.assertEqual([], focus_ids)
+        rounds = NOTIFICATION_DIALOG_SETTLE_ROUNDS
+        self.assertIn("quiet_after_round=still-present", settle)
+        self.assertIn(f"clears={rounds}", settle)
+        self.assertIn(f"closed {rounds} times", artifact)
+        self.assertIn(f"{rounds - 1} of the following observations", artifact)
+        self.assertIn(
+            "did not reach 2 consecutive quiet reads within "
+            f"{rounds} rounds",
+            artifact,
+        )
+        self.assertNotIn("# command:", artifact)
+
+    def test_a_last_round_quiet_once_reports_insufficient_quiet_and_keeps_the_gate_shut(
+        self,
+    ) -> None:
+        # Five closes then one quiet read: the bound ended one quiet read short, so the artifact
+        # must not say the prompt was still present, and no command may be driven.
+        rounds = NOTIFICATION_DIALOG_SETTLE_ROUNDS
+        record, focus_ids, artifact, settle = self._drive(
+            [True] * (rounds - 1) + [False], []
+        )
+        self.assertEqual("not-obtained", record["status"])
+        self.assertEqual([], focus_ids)
+        self.assertIn("quiet_after_round=insufficient-quiet", settle)
+        self.assertIn(f"round={rounds} prompt=false", settle)
+        self.assertIn(f"clears={rounds - 1}", settle)
+        self.assertIn("never reached 2 consecutive quiet reads", artifact)
+        self.assertIn(
+            "did not reach 2 consecutive quiet reads within " f"{rounds} rounds",
+            artifact,
+        )
+        self.assertNotIn("present again", artifact)
         self.assertNotIn("# command:", artifact)
 
 

@@ -1085,22 +1085,56 @@ def permission_deny_tap_command(center: tuple[int, int], gesture: str) -> tuple[
     return press + (";", "sleep", str(P806_TALKBACK_DOUBLE_TAP_INTERVAL_S), ";") + press
 
 
-def notification_settle_failure_note(settled: dict[str, object]) -> str:
-    """The phrase naming why the settle ended without a quiet window.
+def notification_settle_quiet_display(settled: dict[str, object]) -> str:
+    """How `quiet_after_round` reads in an artifact when no quiet round decided.
 
-    A round's own observation is authoritative when it raised one. With no reason, a pass that
-    closed the prompt in some rounds but still saw it return must not claim the last round failed
-    to close it: `clears > 0` says a close happened and the prompt came back afterwards.
+    `None` has two shapes: the last round still carried the prompt, or the last round was quiet but
+    only one quiet read in a row had been seen. The verdict still tests `quiet_after_round` itself;
+    this text is for the artifact only.
+    """
+    quiet_after = settled.get("quiet_after_round")
+    if quiet_after is not None:
+        return str(quiet_after)
+    return "insufficient-quiet" if settled.get("last_state") == "false" else "still-present"
+
+
+def notification_settle_failure_note(settled: dict[str, object]) -> str:
+    """The phrase naming why the settle ended without two consecutive quiet reads.
+
+    Dispatches on the terminal round's own state, never on `clears > 0`: a close count alone says
+    nothing about whether the prompt was ever observed again. A terminal round that raised keeps its
+    own reason — the reason is reset every round, so an earlier round's exception cannot describe the
+    end. A shape without a terminal state is described fail-closed rather than guessed.
     """
     reason = settled.get("reason")
     if isinstance(reason, str) and reason:
         return reason
+    last_state = settled.get("last_state")
     clears = settled.get("clears")
-    if isinstance(clears, int) and clears > 0:
+    observed_returns = settled.get("observed_returns")
+    if last_state == "false":
         return (
-            f"the prompt was closed clears={clears} times but was observed again in the next round"
+            "the last round rendered no prompt but never reached "
+            f"{NOTIFICATION_DIALOG_QUIET_READS} consecutive quiet reads"
         )
-    return "the last round did not close it"
+    if last_state == "true":
+        if not isinstance(clears, int):
+            return "the last round closed the prompt, but no close count was recorded"
+        if isinstance(observed_returns, int) and observed_returns > 0:
+            return (
+                f"the prompt was closed {clears} times, and on {observed_returns} of the following "
+                "observations it was present again"
+            )
+        return (
+            f"the prompt was closed {clears} times; the bound ended without a quiet read and the "
+            "record holds no observed return"
+        )
+    if last_state == "still-present":
+        return "the last round could not close the present prompt and recorded no reason"
+    return (
+        "the settle ended without two consecutive quiet reads and did not record the last round's "
+        "state"
+    )
 
 
 def permission_dialog_readback_delays() -> tuple[float, ...]:
@@ -3567,22 +3601,23 @@ class Sampler:
             settled_quiet = settled.get("quiet_after_round")
             header.append(
                 f"# notification-prompt: clears={settled.get('clears')} quiet_after_round="
-                f"{settled_quiet if settled_quiet is not None else 'still-present'}"
+                f"{notification_settle_quiet_display(settled)}"
             )
             if settled_quiet is None:
-                # The settle's own observation is the authority (r6 T1): the prompt outlived every
-                # round, so no command is driven into a window it steals. The message names the
-                # bound and the growing wait, because that is what distinguishes this red from the
-                # old single-gesture failure.
+                # The settle's own observation is the authority (r6 T1): no command is driven into a
+                # window the bound did not settle. The message states what was not achieved within
+                # the bound (two consecutive quiet reads) and quotes the terminal round's own note;
+                # "the prompt was still there after N rounds" is not a sufficient reading, because a
+                # last round that was quiet still needs one more quiet read.
                 waits = ", ".join(
                     f"{NOTIFICATION_DIALOG_SETTLE_INTERVAL_S * round_index:g} s"
                     for round_index in range(1, NOTIFICATION_DIALOG_SETTLE_ROUNDS)
                 )
                 settle_artifact = settled.get("artifact") or f"notification-dialog-{screen.stem}.txt"
                 raise SampleError(
-                    "the Accessibility Suite notification prompt was still present after "
-                    f"{NOTIFICATION_DIALOG_SETTLE_ROUNDS} rounds (waits {waits}, "
-                    f"{NOTIFICATION_DIALOG_QUIET_READS} consecutive quiet reads required): "
+                    "the Accessibility Suite notification prompt did not reach "
+                    f"{NOTIFICATION_DIALOG_QUIET_READS} consecutive quiet reads within "
+                    f"{NOTIFICATION_DIALOG_SETTLE_ROUNDS} rounds (waits {waits}): "
                     f"{notification_settle_failure_note(settled)}; see "
                     f"{settle_artifact}"
                 )
@@ -3996,9 +4031,10 @@ class Sampler:
         bounded at NOTIFICATION_DIALOG_SETTLE_ROUNDS, with the wait growing every round. A prompt
         that outlives one round's three gestures is not fatal on its own (r6): the round is recorded
         as `still-present` and the next round re-reads and retries after a longer wait, so the pass
-        pays for the whole bound instead of dying on one gesture miss. Only a prompt that outlives
-        every round is reported as `quiet_after_round=still-present`, and the screen's driver turns
-        that into the pass's own red.
+        pays for the whole bound instead of dying on one gesture miss. A bound that ends without two
+        consecutive quiet reads reports its terminal round: `quiet_after_round=still-present` when
+        the last round still carried the prompt, `quiet_after_round=insufficient-quiet` when the last
+        round was quiet but only one quiet read in a row had been seen.
 
         Each round also records two monotonic readings for diagnosis, never for the verdict: the
         `elapsed` seconds from the settle's start, read after that round's own observation (so the
@@ -4013,28 +4049,37 @@ class Sampler:
         quiet = 0
         quiet_after: int | None = None
         last_reason = ""
+        last_state = ""
         last_clear_at: float | None = None
+        observed_returns = 0
         for round_index in range(1, NOTIFICATION_DIALOG_SETTLE_ROUNDS + 1):
             state = "false"
+            round_reason = ""
             try:
                 if self.handle_notification_permission_dialog():
                     state = "true"
             except SampleError as error:
                 # The prompt is still on screen and this round's gestures could not close it. That
                 # is an observation, not a verdict: the gesture record stays on disk from the
-                # guard itself, and the next round reads the panel again.
+                # guard itself, and the next round reads the panel again. The reason belongs to this
+                # round only; keeping it past a later quiet round would blame the wrong round.
                 state = "still-present"
-                last_reason = str(error)
+                round_reason = str(error)
+            last_reason = round_reason
             observed_at = time.monotonic()
             elapsed = observed_at - started
+            had_clear_baseline = last_clear_at is not None
             since_clear = (
                 observed_at - last_clear_at
-                if state != "false" and last_clear_at is not None
+                if state != "false" and had_clear_baseline
                 else None
             )
+            if state != "false" and had_clear_baseline:
+                observed_returns += 1
             if state == "true":
                 last_clear_at = observed_at
             rounds.append((round_index, state, elapsed, since_clear))
+            last_state = state
             if state == "false":
                 quiet += 1
             else:
@@ -4046,12 +4091,16 @@ class Sampler:
                 break
             if round_index < NOTIFICATION_DIALOG_SETTLE_ROUNDS:
                 time.sleep(NOTIFICATION_DIALOG_SETTLE_INTERVAL_S * round_index)
+        quiet_display = (
+            str(quiet_after)
+            if quiet_after is not None
+            else ("insufficient-quiet" if last_state == "false" else "still-present")
+        )
         lines = [
             f"# stem: {stem}",
             f"clears={clears}",
             f"quiet_reads={quiet}",
-            "quiet_after_round="
-            + (str(quiet_after) if quiet_after is not None else "still-present"),
+            "quiet_after_round=" + quiet_display,
             f"space={NOTIFICATION_DIALOG_SETTLE_INTERVAL_S:g} s "
             f"rounds={NOTIFICATION_DIALOG_SETTLE_ROUNDS} "
             f"quiet_required={NOTIFICATION_DIALOG_QUIET_READS}",
@@ -4070,6 +4119,8 @@ class Sampler:
             "quiet_reads": quiet,
             "quiet_after_round": quiet_after,
             "rounds": len(rounds),
+            "last_state": last_state,
+            "observed_returns": observed_returns,
             "artifact": artifact_name,
             "reason": last_reason,
         }
