@@ -1906,8 +1906,8 @@ class HostProvenanceChannel(unittest.TestCase):
     Five decision branches: (a) the hosted runner records `cloud`, (b) both local factors admit
     `local-diagnostic`, (c) one factor alone keeps today's refusal word for word, (d) GitHub
     Actions never relabels its own output, (e) the gate fails closed on a `local-diagnostic`
-    artifact before any per-screen criterion runs. The remaining tests carry those decisions into
-    the CLI and the `host.json` stamp.
+    artifact and on any provenance value it does not accept, before any per-screen criterion runs.
+    The remaining tests carry those decisions into the CLI and the `host.json` stamp.
     """
 
     SHA = "a" * 40
@@ -1930,12 +1930,16 @@ class HostProvenanceChannel(unittest.TestCase):
             os.environ, {**{key: "" for key in self.ENVIRONMENT_KEYS}, **overrides}
         )
 
-    def gate(self, evidence: Path, provenance: object) -> tuple[int, str, mock.Mock, mock.Mock]:
+    def gate(
+        self, evidence: Path, provenance: object, *, null_value: bool = False
+    ) -> tuple[int, str, mock.Mock, mock.Mock]:
         """Write one host.json and run the real gate entry; the criteria are stubbed out."""
         evidence.mkdir(parents=True, exist_ok=True)
         host: dict[str, object] = {"sha": self.SHA, "profile": "presentation"}
         if provenance is not None:
             host["provenance"] = provenance
+        elif null_value:
+            host["provenance"] = None
         (evidence / "host.json").write_text(json.dumps(host), encoding="utf-8")
         criteria = mock.Mock(return_value=[])
         plan = mock.Mock(return_value=[])
@@ -2021,6 +2025,19 @@ class HostProvenanceChannel(unittest.TestCase):
         plan.assert_not_called()
         self.assertNotIn("screenshot missing", stderr)
 
+    def test_the_gate_fails_closed_on_an_unknown_provenance(self) -> None:
+        # `cloud` is the one class a device run may claim, and a keyless artifact is the pre-key
+        # window. A typo, a hand-edit or a future class is neither, so it must not reach the
+        # criteria that could assemble a pass out of it — and it must not read as the local channel.
+        with tempfile.TemporaryDirectory() as temp:
+            code, stderr, criteria, plan = self.gate(Path(temp), "local")
+        self.assertEqual(1, code)
+        self.assertIn("'local'", stderr)
+        self.assertIn("unknown provenance", stderr)
+        self.assertNotIn("local diagnostic", stderr)
+        criteria.assert_not_called()
+        plan.assert_not_called()
+
     def test_a_cloud_artifact_reaches_the_criteria(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             code, stderr, criteria, plan = self.gate(Path(temp), "cloud")
@@ -2033,11 +2050,19 @@ class HostProvenanceChannel(unittest.TestCase):
         plan.assert_called_once()
 
     def test_an_artifact_without_the_key_keeps_todays_judging(self) -> None:
-        # Deliberate: the provenance rule rejects only an explicit `local-diagnostic`, so evidence
+        # Deliberate: the provenance rule judges a keyless artifact as `cloud`, so evidence
         # captured before the key existed is judged exactly as before. Recorded as a residual.
         with tempfile.TemporaryDirectory() as temp:
             _code, stderr, criteria, plan = self.gate(Path(temp), None)
         self.assertNotIn("local diagnostic", stderr)
+        criteria.assert_called_once()
+        plan.assert_called_once()
+
+    def test_an_explicit_null_provenance_is_judged_like_a_missing_key(self) -> None:
+        # The compatibility window covers both shapes of "the key carries nothing": a replayed
+        # artifact is not refused over a key whose value it never filled in.
+        with tempfile.TemporaryDirectory() as temp:
+            _code, _stderr, criteria, plan = self.gate(Path(temp), None, null_value=True)
         criteria.assert_called_once()
         plan.assert_called_once()
 
@@ -2086,6 +2111,7 @@ class HostProvenanceChannel(unittest.TestCase):
             "provenance = resolve_provenance(args.provenance, args.diagnostic_opt_in)", body
         )
         self.assertIn('"provenance": provenance', body)
+
 
 class UiModeApplyWiring(unittest.TestCase):
     """`Sampler.apply_ui_mode` must DELEGATE the bounded retry, not read back once itself.

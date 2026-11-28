@@ -4148,7 +4148,9 @@ class Sampler:
 
 # What a host.json declares about where its evidence came from (D-369 E2). `cloud` is the only
 # class a gate accepts as device evidence; `local-diagnostic` is the on-host channel the user
-# authorized for diagnosis, and `gate` refuses it outright. Both factors below open that channel.
+# authorized for diagnosis, and `gate` refuses it outright. An artifact that carries no key (older
+# evidence, replayed for diagnosis) is judged as `cloud`, and every other value fails closed there
+# too. Both factors below open that channel.
 CLOUD_PROVENANCE = "cloud"
 LOCAL_DIAGNOSTIC_PROVENANCE = "local-diagnostic"
 PROVENANCES: tuple[str, ...] = (CLOUD_PROVENANCE, LOCAL_DIAGNOSTIC_PROVENANCE)
@@ -4765,14 +4767,25 @@ def gate(args: argparse.Namespace) -> int:
         print("gate: host.json is missing — the run produced no evidence", file=sys.stderr)
         return 1
     host = json.loads(host_path.read_text(encoding="utf-8"))
-    if host.get("provenance") == LOCAL_DIAGNOSTIC_PROVENANCE:
-        # Fail closed and early: a local diagnostic exists for the on-host loop only, so no
-        # per-screen criterion below may run and no pass may be assembled out of one.
-        print(
-            "gate: host.json records provenance 'local-diagnostic' — a local diagnostic is not "
-            "device evidence; re-capture on the GitHub-hosted Linux rig",
-            file=sys.stderr,
-        )
+    provenance = host.get("provenance", CLOUD_PROVENANCE)
+    if provenance not in (None, CLOUD_PROVENANCE):
+        # Fail closed and early: every class but `cloud` — and the keyless/null shape of an artifact
+        # written before the key existed — exists for the on-host loop only or is not a provenance
+        # this rig writes at all, so no per-screen criterion below may run and no pass may be
+        # assembled out of one.
+        if provenance == LOCAL_DIAGNOSTIC_PROVENANCE:
+            print(
+                "gate: host.json records provenance 'local-diagnostic' — a local diagnostic is not "
+                "device evidence; re-capture on the GitHub-hosted Linux rig",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"gate: host.json records provenance {provenance!r} — an unknown provenance this "
+                f"gate does not accept; only {CLOUD_PROVENANCE!r}, or the missing/null key of an "
+                "artifact written before it existed, is judged; no per-screen criterion ran",
+                file=sys.stderr,
+            )
         return 1
     problems: list[str] = gate_profile_problems(host, profile.name)
     problems.extend(gate_evidence_plan_problems(profile.name))
