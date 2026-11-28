@@ -53,6 +53,8 @@ from android_fontscale.sampler import (
     isolate_talkback_window,
     marker_problems,
     notification_permission_dialog_identity,
+    notification_settle_failure_note,
+    notification_settle_quiet_display,
     overall_speech_status,
     p806_gate_problems,
     p806_rollover_problem,
@@ -1955,16 +1957,37 @@ class NotificationPromptSettle(unittest.TestCase):
     """T2: the prompt that follows TalkBack's announcement is cleared in bounded rounds."""
 
     class _SettleSampler(Sampler):
-        def __init__(self, evidence: Path, answers: list[bool]) -> None:
+        def __init__(
+            self, evidence: Path, answers: list[object], clock: object | None = None
+        ) -> None:
             super().__init__(
                 adb_serial=None, evidence=evidence, font_scale=1.3, avd_name="ul-fontscale"
             )
             self.answers = list(answers)
             self.reads = 0
+            self.clock = clock
 
         def handle_notification_permission_dialog(self) -> bool:
+            if not self.answers:
+                raise AssertionError("the settle read past the scripted answers")
             self.reads += 1
-            return self.answers.pop(0) if self.answers else False
+            answer = self.answers.pop(0)
+            if self.clock is not None:
+                # The settle reads its clock immediately AFTER this observation returns, so at this
+                # point only the settle start and the previous rounds' reads have happened. A read
+                # placed before the observation makes this count one too high.
+                expected = 1 + (self.reads - 1)
+                if self.clock.call_count != expected:
+                    raise AssertionError(
+                        "the round's clock read happened before its observation: "
+                        f"call_count={self.clock.call_count}, expected {expected}"
+                    )
+            if answer == "fail":
+                raise SampleError(
+                    "the Accessibility Suite notification prompt did not close after "
+                    "3 gestures (double, single, double)"
+                )
+            return bool(answer)
 
     def test_a_prompt_that_only_appears_after_readiness_is_cleared_and_counted(self) -> None:
         import tempfile
@@ -1995,6 +2018,10 @@ class NotificationPromptSettle(unittest.TestCase):
             self.assertEqual(NOTIFICATION_DIALOG_SETTLE_ROUNDS, record["clears"])
             self.assertEqual(NOTIFICATION_DIALOG_SETTLE_ROUNDS, sampler.reads)
             self.assertIsNone(record["quiet_after_round"])
+            # The terminal round carried the prompt, and every round after the first close
+            # observed it again; the first round has no previous close to count against.
+            self.assertEqual("true", record["last_state"])
+            self.assertEqual(NOTIFICATION_DIALOG_SETTLE_ROUNDS - 1, record["observed_returns"])
             artifact = (evidence / "notification-dialog-home.txt").read_text(encoding="utf-8")
             self.assertIn("quiet_after_round=still-present", artifact)
             self.assertIn(
@@ -2014,13 +2041,13 @@ class NotificationPromptSettle(unittest.TestCase):
                 record = sampler.settle_notification_permission_dialog("home")
             waits = [call.args[0] for call in sleeper.call_args_list]
             artifact = (evidence / "notification-dialog-home.txt").read_text(encoding="utf-8")
-        self.assertEqual([2.0, 4.0, 6.0], waits)
-        self.assertEqual(4, record["rounds"])
-        self.assertEqual(4, sampler.reads)
-        # The documented promise: at most 4 rounds, spaced 2 / 4 / 6 s.
-        self.assertEqual(4, NOTIFICATION_DIALOG_SETTLE_ROUNDS)
+        self.assertEqual([2.0, 4.0, 6.0, 8.0, 10.0], waits)
+        self.assertEqual(6, record["rounds"])
+        self.assertEqual(6, sampler.reads)
+        # The documented promise: at most 6 rounds, spaced 2 / 4 / 6 / 8 / 10 s.
+        self.assertEqual(6, NOTIFICATION_DIALOG_SETTLE_ROUNDS)
         self.assertEqual(2.0, NOTIFICATION_DIALOG_SETTLE_INTERVAL_S)
-        self.assertIn("space=2 s rounds=4 quiet_required=2", artifact)
+        self.assertIn("space=2 s rounds=6 quiet_required=2", artifact)
 
     def test_two_consecutive_quiet_reads_stop_the_settle_short_of_the_bound(self) -> None:
         import tempfile
@@ -2044,16 +2071,162 @@ class NotificationPromptSettle(unittest.TestCase):
     def test_one_quiet_read_does_not_stop_the_settle(self) -> None:
         import tempfile
 
-        # Alternating reads: every quiet one is broken by a returning prompt, so the counter never
-        # reaches two in a row and only the round bound ends the loop.
+        # Alternating reads across all six rounds: every quiet one is broken by a returning prompt,
+        # so the counter never reaches two in a row and only the round bound ends the loop. The
+        # answers are spelled out to six so an exhausted list's default `False` cannot supply an
+        # accidental second quiet read that would stop the settle early.
         with tempfile.TemporaryDirectory() as temp:
             evidence = Path(temp)
-            sampler = self._SettleSampler(evidence, [False, True, False, True, True])
+            sampler = self._SettleSampler(evidence, [False, True, False, True, False, True])
             with patch("android_fontscale.sampler.time.sleep"):
                 record = sampler.settle_notification_permission_dialog("home")
-        self.assertEqual(4, record["rounds"])
-        self.assertEqual(4, sampler.reads)
+        self.assertEqual(6, record["rounds"])
+        self.assertEqual(6, sampler.reads)
         self.assertIsNone(record["quiet_after_round"])
+
+    def test_each_round_records_its_monotonic_reading_for_diagnosis(self) -> None:
+        import tempfile
+
+        # Deterministic clock: the settle start, then one reading per round AFTER that round's
+        # observation. The waits are patched away, so only elapsed/since-clear arithmetic is tested.
+        # The sampler receives the same mock so its guard can prove each observation precedes its
+        # round's clock read.
+        with tempfile.TemporaryDirectory() as temp:
+            evidence = Path(temp)
+            with (
+                patch(
+                    "android_fontscale.sampler.time.monotonic",
+                    side_effect=[100.0, 101.5, 104.0, 106.0, 108.0],
+                ) as clock,
+                patch("android_fontscale.sampler.time.sleep") as sleeper,
+            ):
+                sampler = self._SettleSampler(
+                    evidence, [True, True, False, False], clock=clock
+                )
+                record = sampler.settle_notification_permission_dialog("home")
+            artifact = (evidence / "notification-dialog-home.txt").read_text(encoding="utf-8")
+        self.assertEqual(5, clock.call_count)
+        self.assertEqual(4, record["quiet_after_round"])
+        self.assertEqual([2.0, 4.0, 6.0], [call.args[0] for call in sleeper.call_args_list])
+        # elapsed is measured from the settle start; since_clear is the observation's own upper
+        # bound on when the prompt came back after the previous successful close (2.5 s here).
+        self.assertIn("round=1 prompt=true elapsed=1.500 since_clear=none", artifact)
+        self.assertIn("round=2 prompt=true elapsed=4.000 since_clear=2.500", artifact)
+        self.assertIn("round=3 prompt=false elapsed=6.000 since_clear=none", artifact)
+        self.assertIn("round=4 prompt=false elapsed=8.000 since_clear=none", artifact)
+        # The readings are diagnostic: they never replace the two-quiet-read pass condition.
+        self.assertIn("quiet_reads=2", artifact)
+
+    def test_the_note_describes_the_terminal_round_not_the_close_count(self) -> None:
+        # The real terminal shape: every round closed the prompt, and every round after the first
+        # close observed it again. The note reports both counts and never infers from clears alone.
+        note = notification_settle_failure_note(
+            {
+                "clears": 4,
+                "quiet_after_round": None,
+                "reason": "",
+                "last_state": "true",
+                "observed_returns": 3,
+            }
+        )
+        self.assertIn("closed 4 times", note)
+        self.assertIn("3 of the following observations", note)
+        self.assertNotIn("did not close", note)
+        # Clears without an observed return must not be described as a recurrence.
+        no_return = notification_settle_failure_note(
+            {
+                "clears": 1,
+                "quiet_after_round": None,
+                "reason": "",
+                "last_state": "true",
+                "observed_returns": 0,
+            }
+        )
+        self.assertNotIn("present again", no_return)
+        self.assertNotIn("observed again", no_return)
+        # The last round was quiet once: the bound ended one quiet read short, not with a prompt.
+        quiet_once = notification_settle_failure_note(
+            {
+                "clears": 5,
+                "quiet_after_round": None,
+                "reason": "",
+                "last_state": "false",
+                "observed_returns": 4,
+            }
+        )
+        self.assertIn("never reached 2 consecutive quiet reads", quiet_once)
+        self.assertNotIn("present again", quiet_once)
+        # A terminal still-present round without a reason stays fail-closed.
+        self.assertIn(
+            "could not close",
+            notification_settle_failure_note(
+                {
+                    "clears": 0,
+                    "quiet_after_round": None,
+                    "reason": "",
+                    "last_state": "still-present",
+                }
+            ),
+        )
+        # A legacy shape without terminal fields is not guessed from clears.
+        legacy = notification_settle_failure_note(
+            {"clears": 4, "quiet_after_round": None, "reason": ""}
+        )
+        self.assertIn("did not record the last round's state", legacy)
+        self.assertNotIn("present again", legacy)
+        # A round that observed its own failure keeps its exact reason.
+        original = "the prompt did not close after 3 gestures (double, single, double)"
+        self.assertEqual(
+            original,
+            notification_settle_failure_note(
+                {
+                    "clears": 0,
+                    "quiet_after_round": None,
+                    "reason": original,
+                    "last_state": "still-present",
+                }
+            ),
+        )
+
+    def test_the_quiet_display_names_a_missing_terminal_state_as_unknown(self) -> None:
+        # The artifact text, directly: an integer quiet round keeps its number.
+        self.assertEqual("3", notification_settle_quiet_display({"quiet_after_round": 3}))
+        # A decided terminal round names its own shape.
+        self.assertEqual(
+            "insufficient-quiet",
+            notification_settle_quiet_display({"quiet_after_round": None, "last_state": "false"}),
+        )
+        self.assertEqual(
+            "still-present",
+            notification_settle_quiet_display({"quiet_after_round": None, "last_state": "true"}),
+        )
+        self.assertEqual(
+            "still-present",
+            notification_settle_quiet_display(
+                {"quiet_after_round": None, "last_state": "still-present"}
+            ),
+        )
+        # A missing, empty or unknown terminal state must never read as a prompt still on screen.
+        for settled in (
+            {"quiet_after_round": None},
+            {"quiet_after_round": None, "last_state": ""},
+            {"quiet_after_round": None, "last_state": "unexpected"},
+        ):
+            self.assertEqual("state-unknown", notification_settle_quiet_display(settled), settled)
+
+    def test_an_earlier_rounds_failure_is_not_the_terminal_reason(self) -> None:
+        import tempfile
+
+        # Round 1 could not close it, rounds 2-3 were quiet: the pass ends green and the recorded
+        # reason describes the terminal round (none), never the earlier exception.
+        with tempfile.TemporaryDirectory() as temp:
+            evidence = Path(temp)
+            sampler = self._SettleSampler(evidence, ["fail", False, False])
+            with patch("android_fontscale.sampler.time.sleep"):
+                record = sampler.settle_notification_permission_dialog("home")
+        self.assertEqual(3, record["quiet_after_round"])
+        self.assertEqual("", record["reason"])
+        self.assertEqual("false", record["last_state"])
 
     class _RoundTolerantSampler(Sampler):
         """The real settle over a guard that raises in round 1 and answers "gone" afterwards."""
@@ -2292,6 +2465,8 @@ class NotificationPromptAuthority(unittest.TestCase):
                     "quiet_reads": 0,
                     "quiet_after_round": None,
                     "rounds": NOTIFICATION_DIALOG_SETTLE_ROUNDS,
+                    "last_state": "still-present",
+                    "observed_returns": 0,
                     "artifact": f"notification-dialog-{stem}.txt",
                     "reason": "the prompt did not close after 3 gestures (double, single, double)",
                 }
