@@ -2810,6 +2810,22 @@ class SystemAnrDialogDismissalTests(unittest.TestCase):
         # A foreign app is the case the guard exists for, so it must not read as this product.
         self.assertFalse(system_anr_dialog_names_product(ANR_DIALOG_TITLE))
 
+    def test_a_supplied_frame_that_fails_is_persisted_under_the_named_artifact(self) -> None:
+        # Both fail-closed messages of this branch name `system-anr.xml`, and a polling caller's
+        # frame was only on disk as `wait.xml`/`scroll-probe.xml`: a red run must not point at a
+        # file it never wrote.
+        own = _anr_dialog(f"{PRODUCT_APP_LABEL} isn't responding")
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _DialogFrameSampler(evidence)
+            with self.assertRaises(SampleError) as raised:
+                sampler.handle_system_anr_dialog("the scroll to 技术信息", tree=own)
+            self.assertIn("see system-anr.xml", str(raised.exception))
+            persisted = (evidence / "system-anr.xml").read_text(encoding="utf-8")
+        self.assertEqual(own, persisted)
+        # The supplied frame is persisted, not re-read: the guard spends no dump of its own.
+        self.assertEqual([], sampler.stems)
+
     def test_a_dialog_that_will_not_close_raises_with_its_artifact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp)

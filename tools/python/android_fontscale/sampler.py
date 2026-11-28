@@ -4208,7 +4208,8 @@ class Sampler:
         would kill the process the evidence is about. A dialog naming THIS product is never
         dismissed: an unresponsive product app is a product finding, so the run fails instead of
         waiting it out. The frame given is used as read (a polling caller must not spend a second
-        dump on it); without one the guard reads its own `system-anr` frame. Every dismissal is
+        dump on it); without one the guard reads its own `system-anr` frame. Either way the dialog's
+        frame is kept as `system-anr.xml`, because the messages below name it. Every dismissal is
         appended to `system-anr.txt`, because a rig that waits out system dialogs silently would
         make them invisible in the artifacts.
         """
@@ -4216,6 +4217,12 @@ class Sampler:
         label = system_anr_dialog_identity(frame)
         if label is None:
             return False
+        if tree is not None:
+            # The caller's frame already sits on disk under the stem it read (`wait`,
+            # `scroll-probe`), and every fail-closed message below names `system-anr.xml`: without
+            # this copy a red run would point at a file the run never wrote. The guard's own dump
+            # writes that name already, and this copy is not a second dump — the frame is unchanged.
+            (self.evidence / "system-anr.xml").write_text(frame, encoding="utf-8")
         if system_anr_dialog_names_product(label):
             raise SampleError(
                 f"{context}: the system not-responding dialog names this product ({label!r}); an "
