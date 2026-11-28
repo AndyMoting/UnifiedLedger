@@ -14,6 +14,7 @@ from android_fontscale.sampler import (
     BACK,
     BackStep,
     DEFAULT_UI_MODE,
+    NOTIFICATION_DIALOG_SETTLE_ROUNDS,
     P8_00_ASSET_TARGET,
     P806_REPORT_TITLE,
     PRESENTATION_CALENDAR_EMPTY_MARKER,
@@ -1699,6 +1700,24 @@ class TalkbackFailureStage(unittest.TestCase):
         self.assertNotIn("# enable failed:", artifact)
         self.assertNotIn("# speech failed:", artifact)
 
+    def test_a_prompt_closed_in_every_round_but_returning_is_not_a_missed_close(self) -> None:
+        # The real shape that froze `presentation-home`: every round closed the prompt, no round
+        # stayed quiet, and no round raised its own reason. Calling that "the last round did not
+        # close it" is false; the note must report the clears and the return.
+        artifact = self._drive(
+            settle={
+                "clears": 4,
+                "quiet_after_round": None,
+                "reason": "",
+                "artifact": "notification-dialog-presentation-home.txt",
+            }
+        )
+        self.assertIn("# notification-prompt failed:", artifact)
+        self.assertIn("clears=4", artifact)
+        self.assertIn("observed again in the next round", artifact)
+        self.assertNotIn("the last round did not close it", artifact)
+        self.assertNotIn("# command:", artifact)
+
     def test_a_screenshot_failure_in_the_speech_pass_names_the_speech_gate(self) -> None:
         # The only SampleError the speech pass itself raises is a blank/missing screenshot, after
         # the target's window decided; it must not be blamed on an earlier gate.
@@ -1714,6 +1733,84 @@ class TalkbackFailureStage(unittest.TestCase):
         )
         self.assertNotIn("# enable failed:", artifact)
         self.assertNotIn("# notification-prompt failed:", artifact)
+
+
+class PresentationSettleGate(unittest.TestCase):
+    """`presentation-home`'s zero-command failure: the settle gate decides before any speech.
+
+    A prompt-free settle passes on two consecutive quiet reads and the target's own command goes
+    out. A prompt that survives the bounded rounds keeps the command gate shut, so no speech can be
+    driven into the window it owns.
+    """
+
+    TARGET = "日用品"
+
+    class _RealSettleSampler(TalkbackSilentWindowRetry._RetrySampler):
+        """The production settle over a scripted guard: `True` closed, `False` quiet, `"fail"` raised."""
+
+        def __init__(
+            self, evidence: Path, windows: list[dict[str, object]], answers: list[object]
+        ) -> None:
+            super().__init__(evidence, windows)
+            self.answers = list(answers)
+
+        def settle_notification_permission_dialog(self, stem: str) -> dict[str, object]:
+            return Sampler.settle_notification_permission_dialog(self, stem)
+
+        def handle_notification_permission_dialog(self) -> bool:
+            answer = self.answers.pop(0) if self.answers else False
+            if answer == "fail":
+                raise SampleError(
+                    "the Accessibility Suite notification prompt did not close after "
+                    "3 gestures (double, single, double)"
+                )
+            return bool(answer)
+
+    def _drive(
+        self,
+        answers: list[object],
+        windows: list[dict[str, object]],
+    ) -> tuple[dict[str, object], list[int], str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = self._RealSettleSampler(evidence, windows, answers)
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                record = sampler.p806_talkback_screen(
+                    Screen(
+                        "presentation-home",
+                        (),
+                        PRESENTATION_CATEGORY_DAILY,
+                        speech=(SpeechCheck(self.TARGET, (self.TARGET,)),),
+                    ),
+                    target_screenshots=False,
+                )
+            artifact = (evidence / "talkback-presentation-home.txt").read_text(encoding="utf-8")
+            settle = (evidence / "notification-dialog-presentation-home.txt").read_text(
+                encoding="utf-8"
+            )
+        return record, sampler.focus_ids, artifact, settle
+
+    def test_no_prompt_passes_after_two_quiet_reads_and_drives_the_command(self) -> None:
+        windows = [_probe_window(command_id=1, target=self.TARGET, fragments=(self.TARGET,))]
+        record, focus_ids, artifact, settle = self._drive([False, False], windows)
+        self.assertEqual("success", record["status"])
+        self.assertEqual([1], focus_ids)
+        self.assertIn("# notification-prompt: clears=0 quiet_after_round=2", artifact)
+        self.assertIn("round=1 prompt=false", settle)
+        self.assertIn("round=2 prompt=false", settle)
+        self.assertNotIn("round=3", settle)
+        self.assertNotIn("# notification-prompt failed:", artifact)
+
+    def test_a_prompt_that_never_settles_keeps_the_command_gate_shut(self) -> None:
+        record, focus_ids, artifact, settle = self._drive(
+            ["fail"] * NOTIFICATION_DIALOG_SETTLE_ROUNDS, []
+        )
+        self.assertEqual("not-obtained", record["status"])
+        self.assertEqual([], focus_ids)
+        self.assertIn("quiet_after_round=still-present", settle)
+        self.assertIn(f"after {NOTIFICATION_DIALOG_SETTLE_ROUNDS} rounds", artifact)
+        self.assertIn("# notification-prompt failed:", artifact)
+        self.assertNotIn("# command:", artifact)
 
 
 class TalkbackRetryPredicates(unittest.TestCase):

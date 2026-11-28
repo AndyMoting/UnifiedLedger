@@ -561,8 +561,10 @@ TALKBACK_COMMAND_ATTEMPTS = (
 )
 # P8-07 batch D r4 (T2): the prompt arrives AFTER that announcement, so one clear at the enable
 # boundary cannot cover it. The panel is re-read in bounded rounds, spaced further apart, until
-# NOTIFICATION_DIALOG_QUIET_READS consecutive reads render no prompt at all.
-NOTIFICATION_DIALOG_SETTLE_ROUNDS = 4
+# NOTIFICATION_DIALOG_QUIET_READS consecutive reads render no prompt at all. Six rounds widen this
+# bounded window (waits 2/4/6/8/10 s) without relaxing that pass condition; the per-round artifact
+# also records diagnostic monotonic readings, which no gate reads.
+NOTIFICATION_DIALOG_SETTLE_ROUNDS = 6
 NOTIFICATION_DIALOG_SETTLE_INTERVAL_S = 2.0
 NOTIFICATION_DIALOG_QUIET_READS = 2
 # The exported developer-settings entry point verified in google/talkback source: the preferences
@@ -1081,6 +1083,24 @@ def permission_deny_tap_command(center: tuple[int, int], gesture: str) -> tuple[
     if gesture != "double":
         return press
     return press + (";", "sleep", str(P806_TALKBACK_DOUBLE_TAP_INTERVAL_S), ";") + press
+
+
+def notification_settle_failure_note(settled: dict[str, object]) -> str:
+    """The phrase naming why the settle ended without a quiet window.
+
+    A round's own observation is authoritative when it raised one. With no reason, a pass that
+    closed the prompt in some rounds but still saw it return must not claim the last round failed
+    to close it: `clears > 0` says a close happened and the prompt came back afterwards.
+    """
+    reason = settled.get("reason")
+    if isinstance(reason, str) and reason:
+        return reason
+    clears = settled.get("clears")
+    if isinstance(clears, int) and clears > 0:
+        return (
+            f"the prompt was closed clears={clears} times but was observed again in the next round"
+        )
+    return "the last round did not close it"
 
 
 def permission_dialog_readback_delays() -> tuple[float, ...]:
@@ -3563,7 +3583,7 @@ class Sampler:
                     "the Accessibility Suite notification prompt was still present after "
                     f"{NOTIFICATION_DIALOG_SETTLE_ROUNDS} rounds (waits {waits}, "
                     f"{NOTIFICATION_DIALOG_QUIET_READS} consecutive quiet reads required): "
-                    f"{settled.get('reason') or 'the last round did not close it'}; see "
+                    f"{notification_settle_failure_note(settled)}; see "
                     f"{settle_artifact}"
                 )
             polls = ready.get("polls")
@@ -3979,13 +3999,21 @@ class Sampler:
         pays for the whole bound instead of dying on one gesture miss. Only a prompt that outlives
         every round is reported as `quiet_after_round=still-present`, and the screen's driver turns
         that into the pass's own red.
+
+        Each round also records two monotonic readings for diagnosis, never for the verdict: the
+        `elapsed` seconds from the settle's start, read after that round's own observation (so the
+        waits and gestures are inside it), and, when the prompt is observed again after a successful
+        close, `since_clear` — the seconds since that close. `since_clear` is the next observation's
+        upper bound on when the prompt returned, not the system's reappearance instant.
         """
         artifact_name = f"notification-dialog-{stem}.txt"
-        rounds: list[tuple[int, str]] = []
+        started = time.monotonic()
+        rounds: list[tuple[int, str, float, float | None]] = []
         clears = 0
         quiet = 0
         quiet_after: int | None = None
         last_reason = ""
+        last_clear_at: float | None = None
         for round_index in range(1, NOTIFICATION_DIALOG_SETTLE_ROUNDS + 1):
             state = "false"
             try:
@@ -3997,7 +4025,16 @@ class Sampler:
                 # guard itself, and the next round reads the panel again.
                 state = "still-present"
                 last_reason = str(error)
-            rounds.append((round_index, state))
+            observed_at = time.monotonic()
+            elapsed = observed_at - started
+            since_clear = (
+                observed_at - last_clear_at
+                if state != "false" and last_clear_at is not None
+                else None
+            )
+            if state == "true":
+                last_clear_at = observed_at
+            rounds.append((round_index, state, elapsed, since_clear))
             if state == "false":
                 quiet += 1
             else:
@@ -4018,8 +4055,15 @@ class Sampler:
             f"space={NOTIFICATION_DIALOG_SETTLE_INTERVAL_S:g} s "
             f"rounds={NOTIFICATION_DIALOG_SETTLE_ROUNDS} "
             f"quiet_required={NOTIFICATION_DIALOG_QUIET_READS}",
+            "# observations: elapsed/s since settle start; since_clear/s since the previous close "
+            "(an observation upper bound, not the system's reappearance instant)",
         ]
-        lines.extend(f"round={index} prompt={state}" for index, state in rounds)
+        lines.extend(
+            f"round={index} prompt={state} elapsed={elapsed:.3f} "
+            + "since_clear="
+            + ("none" if since_clear is None else f"{since_clear:.3f}")
+            for index, state, elapsed, since_clear in rounds
+        )
         (self.evidence / artifact_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
         return {
             "clears": clears,
