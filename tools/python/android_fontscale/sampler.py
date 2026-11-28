@@ -972,8 +972,10 @@ def expanded_body_problems(xml_text: str, announcement: str) -> list[str]:
 
     The platform clamps a node cut by the scroll viewport to the viewport edge, so "complete" means
     the body rect sits inside the viewport and its bottom is strictly above the edge. The body that
-    ends flush with the edge fails closed. Wrapping, truncation and contrast are never asserted
-    here; the screenshot review owns them.
+    ends flush with the edge fails closed. A dump with no enclosing ScrollView fails closed too: the
+    root window is taller than every viewport, so judging against it would turn a clipped body into
+    a pass. Wrapping, truncation and contrast are never asserted here; the screenshot review owns
+    them.
     """
     nodes = _nodes(xml_text)
     if not nodes:
@@ -998,7 +1000,7 @@ def expanded_body_problems(xml_text: str, announcement: str) -> list[str]:
     body_rect = _rect(body)
     viewport = _scroll_viewport(row, parents) if row is not None else None
     if viewport is None:
-        viewport = _rect(nodes[0])
+        return ["the expanded body's scroll viewport is absent"]
     if body_rect[3] <= body_rect[1]:
         return ["the expanded body region below the announcement is absent"]
     if body_rect[1] < viewport[1] or body_rect[3] >= viewport[3]:

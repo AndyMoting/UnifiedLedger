@@ -69,6 +69,7 @@ from android_fontscale.sampler import (
     PRESENTATION_TECHNICAL_ROW_COUNT,
     PROFILES,
     RECONCILIATION_TITLE,
+    SCROLL_END_TIMEOUT_S,
     SEEDED_ACCOUNT_NAME,
     SEEDED_QUEUE_MARKER,
     Sampler,
@@ -844,6 +845,22 @@ class UiModeReadbackRetry(unittest.TestCase):
                 for problem in screen_problems(outside, expanded)
             )
         )
+        # No enclosing ScrollView: fail closed. The root window is 2400 px tall, so a root fallback
+        # would turn the clipped 1.3 9 px body (and any clipped body) into a false pass.
+        no_viewport = clipped.replace(
+            'class="android.widget.ScrollView"', 'class="android.view.View"'
+        )
+        self.assertEqual(
+            ["the expanded body's scroll viewport is absent"],
+            screen_problems(no_viewport, expanded),
+        )
+        complete_without_viewport = complete.replace(
+            'class="android.widget.ScrollView"', 'class="android.view.View"'
+        )
+        self.assertEqual(
+            ["the expanded body's scroll viewport is absent"],
+            screen_problems(complete_without_viewport, expanded),
+        )
         no_announcement = _expanded_dump("[84,2017][812,2357]").replace(
             PRESENTATION_TECHNICAL_EXPANDED, "技术信息，已展开："
         )
@@ -894,6 +911,33 @@ class UiModeReadbackRetry(unittest.TestCase):
             tree = sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8)
         self.assertEqual(complete, tree)
         self.assertEqual(0, sampler.swipes)
+
+    def test_only_the_no_change_timeout_is_the_end_and_an_empty_marker_is_refused(self):
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        complete = _expanded_dump("[84,2017][812,2357]")
+
+        class _DumpFailure(_ScrollEndSampler):
+            def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+                self.timeouts.append(timeout_s)
+                raise SampleError("the accessibility dump failed after the swipe")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            failing = _DumpFailure(Path(tmp), [clipped], static_swipes=set())
+            with self.assertRaises(SampleError) as raised:
+                failing.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8)
+            self.assertEqual([SCROLL_END_TIMEOUT_S], failing.timeouts)
+            self.assertNotIn("scroll-end", failing.dumps)
+
+            sampler = _ScrollEndSampler(Path(tmp), [clipped, complete], static_swipes={1})
+            self.assertEqual(
+                complete, sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8)
+            )
+            with self.assertRaises(SampleError) as empty:
+                sampler.scroll_to_body_end("", max_swipes=8)
+        self.assertEqual("the accessibility dump failed after the swipe", str(raised.exception))
+        self.assertEqual(SCROLL_END_TIMEOUT_S, 6)
+        self.assertEqual([6], sampler.timeouts)
+        self.assertIn("empty body marker", str(empty.exception))
 
     def test_apply_step_dispatches_the_body_end_scroll_and_keeps_the_old_scroll_path(self):
         class _DispatchSampler(Sampler):
@@ -1001,6 +1045,7 @@ class _ScrollEndSampler(Sampler):
         self.reads = 0
         self.swipes = 0
         self.dumps: list[str] = []
+        self.timeouts: list[int] = []
 
     def dump(self, stem: str) -> str:
         self.dumps.append(stem)
@@ -1009,6 +1054,7 @@ class _ScrollEndSampler(Sampler):
         return frame
 
     def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+        self.timeouts.append(timeout_s)
         if self.swipes in self.static_swipes:
             raise SampleError(f"the screen did not change within {timeout_s}s after the step")
         return self.dump("wait")
