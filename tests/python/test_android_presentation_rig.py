@@ -2688,6 +2688,29 @@ def _prefs_summary_frame(level: str) -> str:
     )
 
 
+def _level_list_frame() -> str:
+    """The single-choice level list the row's tap opens, with the literal VERBOSE entry."""
+    return (
+        '<hierarchy rotation="0"><node package="com.google.android.marvin.talkback" '
+        'resource-id="" bounds="[0,0][1080,2400]">'
+        '<node package="com.google.android.marvin.talkback" resource-id="" text="NONE" '
+        'bounds="[84,200][996,300]"/>'
+        '<node package="com.google.android.marvin.talkback" resource-id="" '
+        f'text="{P806_TALKBACK_LEVEL}" bounds="[84,900][996,1000]"/>'
+        "</node></hierarchy>"
+    )
+
+
+def _level_confirm_frame() -> str:
+    """The framework confirmation dialog raised by the level change (`android:id/button1`)."""
+    return (
+        '<hierarchy rotation="0"><node package="android" resource-id="" bounds="[0,0][1080,2400]">'
+        '<node package="android" resource-id="android:id/button1" text="OK" '
+        'bounds="[600,1200][1000,1300]"/>'
+        "</node></hierarchy>"
+    )
+
+
 class _DialogFrameSampler(Sampler):
     """A scripted device: per-stem frame queues and recorded commands, with no device behind them.
 
@@ -2960,6 +2983,57 @@ class SystemAnrDialogScrollTests(unittest.TestCase):
             sampler.stems,
         )
 
+    def _assert_swiped_from_the_app_window(
+        self, sampler: _DialogFrameSampler, *, swipes: int
+    ) -> None:
+        """Every swipe comes from the app's 1080×2400 rect, never from the dialog's [28,952][1052,1513]."""
+        self._assert_cleared_before_first_swipe(sampler, swipes=swipes)
+        self.assertEqual(
+            [("shell", "input", "swipe", "540", "1600", "540", "800", "400")] * swipes,
+            [command for command in sampler.commands if command[:3] == ("shell", "input", "swipe")],
+        )
+        # Two presses in the first frame path, one more when the re-read was the dialog again.
+        self.assertEqual(
+            3,
+            len([command for command in sampler.commands if command[:3] == ("shell", "input", "tap")]),
+            sampler.commands,
+        )
+
+    def test_scroll_to_never_swipes_from_a_dialog_it_re_read(self) -> None:
+        # The guard re-reads once after a dismissal, and that re-read can land on a dialog that has
+        # just come back. A bare dump would make it both the swipe's geometry source and the
+        # change baseline, so the swipe would be derived from the dialog's own rect.
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _DialogFrameSampler(
+                Path(tmp),
+                {
+                    "scroll-probe": [ANR_DIALOG, ANR_DIALOG, ANR_DIALOG, _SCROLL_ABSENT],
+                    "system-anr-after": [_SCROLL_ABSENT],
+                    "wait": [_SCROLL_PRESENT],
+                },
+            )
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                tree = sampler.scroll_to("继续", max_swipes=3)
+        self.assertEqual(_SCROLL_PRESENT, tree)
+        self._assert_swiped_from_the_app_window(sampler, swipes=1)
+
+    def test_the_body_end_scroll_never_swipes_from_a_dialog_it_re_read(self) -> None:
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        complete = _expanded_dump("[84,2017][812,2357]")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _ScrollEndDialogSampler(
+                Path(tmp),
+                {
+                    "scroll-probe": [ANR_DIALOG, ANR_DIALOG, ANR_DIALOG, clipped],
+                    "system-anr-after": [clipped],
+                    "wait": [complete],
+                    "scroll-end": [complete],
+                },
+            )
+            tree = sampler.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=3)
+        self.assertEqual(complete, tree)
+        self._assert_swiped_from_the_app_window(sampler, swipes=2)
+
 
 class SystemAnrDialogPrefsRetryTests(unittest.TestCase):
     """D-369: a preferences read that lands on the dialog is retried, not reported as a missing row."""
@@ -2987,6 +3061,68 @@ class SystemAnrDialogPrefsRetryTests(unittest.TestCase):
         self.assertNotIn("no Log output level summary", str(record["reason"]))
         self.assertIn(ANR_WAIT_TAP, sampler.commands)
         self.assertIn("context=the TalkBack developer preferences frame", lines[0])
+
+    def test_a_dialog_on_the_level_list_read_is_cleared_and_the_attempt_continues(self) -> None:
+        # This attempt got past the preferences frame, so a dialog on the LEVEL LIST read now used to
+        # read as "list-not-opened" — a TalkBack fault the route never had. It is cleared and re-read
+        # instead, and the attempt runs on to the level change.
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _DialogFrameSampler(
+                evidence,
+                {
+                    "talkback-prefs-before": [_prefs_summary_frame("ERROR")],
+                    "talkback-prefs-dialog": [ANR_DIALOG, _level_list_frame()],
+                    "system-anr-after": [_level_list_frame()],
+                    "talkback-prefs-confirm": [_level_confirm_frame()],
+                    "talkback-prefs-after": [_prefs_summary_frame(P806_TALKBACK_LEVEL)],
+                },
+            )
+            with mock.patch("android_fontscale.sampler.time.sleep"), mock.patch(
+                "android_fontscale.sampler.TALKBACK_LEVEL_ENTRY_TIMEOUT_S", 1
+            ):
+                record = sampler.talkback_log_level_setup()
+            artifact = evidence / SYSTEM_ANR_ARTIFACT
+            self.assertTrue(
+                artifact.exists(),
+                "the dialog on the level-list read was never cleared: no system-anr.txt",
+            )
+            lines = artifact.read_text(encoding="utf-8").splitlines()
+        self.assertEqual("success", record["status"])
+        self.assertEqual(P806_TALKBACK_LEVEL, record["value"])
+        self.assertEqual("success", record["attempts"][0]["outcome"])
+        self.assertNotIn("list-not-opened", str(record["attempts"]))
+        self.assertIn("context=the level list read for attempt 1", lines[0])
+        self.assertIn(ANR_WAIT_TAP, sampler.commands)
+
+
+class SystemAnrCoverageDocumentation(unittest.TestCase):
+    """B1: the rig documentation names the sites the ANR guard actually covers.
+
+    The sentence sits beside the notification prompt's own call-site list, one of whose sites — the
+    enable-binding clear inside `enable_talkback` — clears only that prompt (and absorbs its failure
+    into `bind_failures`). Naming the ANR sites explicitly keeps the document from promising a
+    coverage the guard does not have.
+    """
+
+    def test_the_anr_sentence_names_its_own_sites_and_excludes_the_bind_clear(self) -> None:
+        contributing = (
+            Path(__file__).resolve().parents[2] / "docs" / "CONTRIBUTING.md"
+        ).read_text(encoding="utf-8")
+        sentence = next(line for line in contributing.splitlines() if "aerr_wait" in line)
+        # The sites it covers, stated by the document itself.
+        for phrase in (
+            "启动帧",
+            "每步",
+            "每屏标记",
+            "每次滑动前",
+            "`wait_for`/`wait_for_change`",
+            "TalkBack 偏好页的每次读取",
+        ):
+            self.assertIn(phrase, sentence)
+        # The bind-time clear is excluded here, because it clears only the notification prompt.
+        self.assertIn("启用绑定期那一次不在其列", sentence)
+        self.assertNotIn("同一批调用位置", sentence)
 
 
 if __name__ == "__main__":

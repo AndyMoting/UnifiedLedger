@@ -3547,7 +3547,12 @@ class Sampler:
                 stale = 0
                 deadline = time.monotonic() + TALKBACK_LEVEL_ENTRY_TIMEOUT_S
                 while time.monotonic() < deadline:
-                    tree = self.dump("talkback-prefs-dialog")
+                    # The system not-responding dialog can own the window here; read past it, or
+                    # this attempt reports a TalkBack fault ("list-not-opened") the app never had.
+                    tree = self.dump_without_system_dialog(
+                        "talkback-prefs-dialog",
+                        f"the level list read for attempt {attempt_index}",
+                    )
                     if find_center(tree, P806_TALKBACK_LEVEL) is not None:
                         opened = True
                         break
@@ -3576,7 +3581,10 @@ class Sampler:
                         x1, y1, x2, y2 = scroll_swipe_points(tree)
                         self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
                         time.sleep(2)
-                        tree = self.dump("talkback-prefs-dialog")
+                        tree = self.dump_without_system_dialog(
+                            "talkback-prefs-dialog",
+                            f"the level list read for attempt {attempt_index} after a swipe",
+                        )
                         if find_center(tree, P806_TALKBACK_LEVEL) is not None:
                             opened = True
                             break
@@ -3603,7 +3611,10 @@ class Sampler:
                 deadline = time.monotonic() + 20
                 confirmed = False
                 while time.monotonic() < deadline:
-                    tree = self.dump("talkback-prefs-confirm")
+                    tree = self.dump_without_system_dialog(
+                        "talkback-prefs-confirm",
+                        f"the confirmation dialog read for attempt {attempt_index}",
+                    )
                     button = find_resource_center(tree, "android:id/button1")
                     if button is not None:
                         self.adb("shell", "input", "tap", str(button[0]), str(button[1]))
@@ -3626,7 +3637,10 @@ class Sampler:
                     continue
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
-                    tree = self.dump("talkback-prefs-after")
+                    tree = self.dump_without_system_dialog(
+                        "talkback-prefs-after",
+                        f"the level summary read after confirming attempt {attempt_index}",
+                    )
                     if talkback_level_summary_value(tree) == P806_TALKBACK_LEVEL:
                         attempt["outcome"] = "success"
                         record.update(
@@ -4209,8 +4223,11 @@ class Sampler:
         dismissed: an unresponsive product app is a product finding, so the run fails instead of
         waiting it out. The frame given is used as read (a polling caller must not spend a second
         dump on it); without one the guard reads its own `system-anr` frame. Either way the dialog's
-        frame is kept as `system-anr.xml`, because the messages below name it. Every dismissal is
-        appended to `system-anr.txt`, because a rig that waits out system dialogs silently would
+        frame is kept as `system-anr.xml`, because the messages below name it. All three platform
+        ids must be present for a tree to BE this dialog at all, so a tree without
+        `android:id/aerr_wait` is not identified here — the missing-button failure below covers the
+        id-present-but-unusable shape only. Every dismissal is appended to `system-anr.txt`, because
+        a rig that waits out system dialogs silently would
         make them invisible in the artifacts.
         """
         frame = self.dump("system-anr") if tree is None else tree
@@ -4537,10 +4554,13 @@ class Sampler:
             if on_screen(tree):
                 return tree
             # A prompt or dialog raised between two swipes would swallow the next one and freeze
-            # the frame.
+            # the frame. The re-read after a cleared dialog goes through the same guard: a dialog
+            # frame there must not become this swipe's source or the change baseline.
             self.handle_notification_permission_dialog()
             if self.handle_system_anr_dialog(f"the scroll to {label!r} before a swipe", tree=tree):
-                tree = self.dump("scroll-probe")
+                tree = self.dump_without_system_dialog(
+                    "scroll-probe", f"the scroll to {label!r} before a swipe"
+                )
             x1, y1, x2, y2 = scroll_swipe_points(tree)
             self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
             tree = self.wait_for_change(tree, timeout_s=30)
@@ -4574,7 +4594,9 @@ class Sampler:
             if self.handle_system_anr_dialog(
                 f"the scroll to the body end under {marker!r} before a swipe", tree=tree
             ):
-                tree = self.dump("scroll-probe")
+                tree = self.dump_without_system_dialog(
+                    "scroll-probe", f"the scroll to the body end under {marker!r} before a swipe"
+                )
             x1, y1, x2, y2 = scroll_swipe_points(tree)
             self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
             try:
