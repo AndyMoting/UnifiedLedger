@@ -1958,7 +1958,11 @@ class NotificationPromptSettle(unittest.TestCase):
 
     class _SettleSampler(Sampler):
         def __init__(
-            self, evidence: Path, answers: list[object], clock: object | None = None
+            self,
+            evidence: Path,
+            answers: list[object],
+            clock: object | None = None,
+            dialog_rounds: set[int] | None = None,
         ) -> None:
             super().__init__(
                 adb_serial=None, evidence=evidence, font_scale=1.3, avd_name="ul-fontscale"
@@ -1966,6 +1970,14 @@ class NotificationPromptSettle(unittest.TestCase):
             self.answers = list(answers)
             self.reads = 0
             self.clock = clock
+            self.dialog_rounds = set(dialog_rounds or ())
+            self.dialog_contexts: list[str] = []
+
+        def handle_system_anr_dialog(self, context: str, tree: str | None = None) -> bool:
+            # The system not-responding dialog is a second, separately scripted answer: `dialog_rounds`
+            # names the settle rounds whose window it owns, by this call's own ordinal.
+            self.dialog_contexts.append(context)
+            return len(self.dialog_contexts) in self.dialog_rounds
 
         def handle_notification_permission_dialog(self) -> bool:
             if not self.answers:
@@ -2006,6 +2018,36 @@ class NotificationPromptSettle(unittest.TestCase):
             self.assertIn("round=1 prompt=true", artifact)
             self.assertIn("round=2 prompt=false", artifact)
             self.assertIn("round=3 prompt=false", artifact)
+
+    def test_a_round_that_had_to_clear_the_system_dialog_is_not_a_quiet_round(self) -> None:
+        """D-369: a dialog-occupied window cannot be read as the prompt staying away.
+
+        Round 1's window belongs to the system not-responding dialog, which the settle clears; the
+        prompt's own identity is unreadable under it, so that round is not evidence of a quiet
+        window. Rounds 2 and 3 are then the two consecutive quiet reads that pass the settle. Counting
+        round 1 as quiet would pass the settle one round early and send the first speech command into
+        the dialog — the incident window itself.
+        """
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            evidence = Path(temp)
+            sampler = self._SettleSampler(
+                evidence, [False, False, False], dialog_rounds={1}
+            )
+            with patch("android_fontscale.sampler.NOTIFICATION_DIALOG_SETTLE_INTERVAL_S", 0.0):
+                record = sampler.settle_notification_permission_dialog("home")
+            artifact = (evidence / "notification-dialog-home.txt").read_text(encoding="utf-8")
+        self.assertEqual(3, record["quiet_after_round"])
+        self.assertEqual(1, record["system_dialog_rounds"])
+        self.assertEqual(0, record["clears"])
+        # The clear ran before that round's own read, and its context names the round.
+        self.assertEqual("the notification settle round 1", sampler.dialog_contexts[0])
+        # The artifact distinguishes the cleared round from a genuinely quiet one.
+        self.assertIn("round=1 prompt=system-dialog", artifact)
+        self.assertIn("round=2 prompt=false", artifact)
+        self.assertIn("round=3 prompt=false", artifact)
+        self.assertIn("system_dialog_rounds=1", artifact)
 
     def test_a_prompt_that_keeps_returning_stops_at_the_round_bound(self) -> None:
         import tempfile
@@ -2257,6 +2299,10 @@ class NotificationPromptSettle(unittest.TestCase):
                     "the Accessibility Suite notification prompt did not close after "
                     "3 gestures (double, single, double)"
                 )
+            return False
+
+        def handle_system_anr_dialog(self, context: str, tree: str | None = None) -> bool:
+            # Every round's window is the app's own: this test is about the prompt's gesture miss.
             return False
 
         def talkback_focus(self, target: str, command_id: int) -> dict[str, object]:

@@ -9,6 +9,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -2062,6 +2063,10 @@ class PresentationSettleGate(unittest.TestCase):
                 )
             return bool(answer)
 
+        def handle_system_anr_dialog(self, context: str, tree: str | None = None) -> bool:
+            # These rounds' scripted answers are the prompt's; every window here is the app's own.
+            return False
+
     def _drive(
         self,
         answers: list[object],
@@ -3096,6 +3101,30 @@ class SystemAnrDialogPrefsRetryTests(unittest.TestCase):
         self.assertIn(ANR_WAIT_TAP, sampler.commands)
 
 
+class ProductLabelIdentityTests(unittest.TestCase):
+    """Q2: the guard's product label IS the manifest's `android:label`, not a copy of it.
+
+    The fail-closed branch — a dialog titled with this product's name is never dismissed — hangs on
+    `PRODUCT_APP_LABEL` matching what the platform renders. If the manifest label moves and the
+    constant does not, that branch goes silently dead and only a device would ever show it.
+    """
+
+    def test_the_guard_label_is_the_manifest_label(self) -> None:
+        manifest = ET.parse(
+            Path(__file__).resolve().parents[2]
+            / "android-app"
+            / "src"
+            / "main"
+            / "AndroidManifest.xml"
+        )
+        application = manifest.getroot().find("application")
+        self.assertIsNotNone(application, "the manifest declares no <application> element")
+        self.assertEqual(
+            PRODUCT_APP_LABEL,
+            application.get("{http://schemas.android.com/apk/res/android}label"),
+        )
+
+
 class SystemAnrCoverageDocumentation(unittest.TestCase):
     """B1: the rig documentation names the sites the ANR guard actually covers.
 
@@ -3109,7 +3138,13 @@ class SystemAnrCoverageDocumentation(unittest.TestCase):
         contributing = (
             Path(__file__).resolve().parents[2] / "docs" / "CONTRIBUTING.md"
         ).read_text(encoding="utf-8")
-        sentence = next(line for line in contributing.splitlines() if "aerr_wait" in line)
+        sentences = [line for line in contributing.splitlines() if "aerr_wait" in line]
+        # A reflowed or renamed paragraph must fail with this message, not with StopIteration.
+        self.assertTrue(
+            sentences, "docs/CONTRIBUTING.md has no sentence naming android:id/aerr_wait"
+        )
+        sentence = sentences[0]
+        self.assertTrue(sentence.strip(), "the ANR sentence is empty")
         # The sites it covers, stated by the document itself.
         for phrase in (
             "启动帧",
@@ -3122,6 +3157,10 @@ class SystemAnrCoverageDocumentation(unittest.TestCase):
             self.assertIn(phrase, sentence)
         # The bind-time clear is excluded here, because it clears only the notification prompt.
         self.assertIn("启用绑定期那一次不在其列", sentence)
+        # Q3: no profile switch, and the same `run()` closure serves every profile.
+        self.assertIn("没有档位开关", sentence)
+        for profile in ("`empty`", "`seeded`", "`refund`", "`p806`"):
+            self.assertIn(profile, sentence)
         self.assertNotIn("同一批调用位置", sentence)
 
 

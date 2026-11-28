@@ -1231,9 +1231,10 @@ def notification_settle_quiet_display(settled: dict[str, object]) -> str:
 
     An integer quiet round keeps its number. `None` names the settle's terminal round: `false` means
     the last round was quiet but only one quiet read in a row had been seen; `true` or
-    `still-present` means that round still carried the prompt. A missing or unknown terminal state is
-    `state-unknown` — never presented as a prompt sighting. The verdict still tests
-    `quiet_after_round` itself; this text is for the artifact only.
+    `still-present` means that round still carried the prompt; `system-dialog` means the window was
+    owned by the system not-responding dialog, which that round cleared. A missing or unknown
+    terminal state is `state-unknown` — never presented as a prompt sighting. The verdict still
+    tests `quiet_after_round` itself; this text is for the artifact only.
     """
     quiet_after = settled.get("quiet_after_round")
     if quiet_after is not None:
@@ -1243,6 +1244,8 @@ def notification_settle_quiet_display(settled: dict[str, object]) -> str:
         return "insufficient-quiet"
     if last_state in ("true", "still-present"):
         return "still-present"
+    if last_state == "system-dialog":
+        return "system-dialog"
     return "state-unknown"
 
 
@@ -1279,6 +1282,11 @@ def notification_settle_failure_note(settled: dict[str, object]) -> str:
         )
     if last_state == "still-present":
         return "the last round could not close the present prompt and recorded no reason"
+    if last_state == "system-dialog":
+        return (
+            "the last round's window was owned by the system not-responding dialog, which was "
+            "cleared; that round is not a quiet read of the app's own window"
+        )
     return (
         "the settle ended without two consecutive quiet reads and did not record the last round's "
         "state"
@@ -3827,7 +3835,8 @@ class Sampler:
             settled_quiet = settled.get("quiet_after_round")
             header.append(
                 f"# notification-prompt: clears={settled.get('clears')} quiet_after_round="
-                f"{notification_settle_quiet_display(settled)}"
+                f"{notification_settle_quiet_display(settled)} "
+                f"system_dialog_rounds={settled.get('system_dialog_rounds', 0)}"
             )
             if settled_quiet is None:
                 # The settle's own observation is the authority (r6 T1): no command is driven into a
@@ -4381,18 +4390,34 @@ class Sampler:
         waits and gestures are inside it), and, when the prompt is observed again after a successful
         close, `since_clear` — the seconds since that close. `since_clear` is the next observation's
         upper bound on when the prompt returned, not the system's reappearance instant.
+
+        The system not-responding dialog is cleared before each round's own read (D-369): it owns the
+        window, so a read taken under it renders no prompt and would count as quiet, and two such
+        rounds would pass the settle and send the first speech command into the dialog. A round that
+        had to clear it is recorded as `system-dialog` in the artifact and in
+        `system_dialog_rounds`, and is not counted as quiet. The pass condition, the round count and
+        the waits are unchanged: this adds a clear, not a condition.
         """
         artifact_name = f"notification-dialog-{stem}.txt"
         started = time.monotonic()
         rounds: list[tuple[int, str, float, float | None]] = []
         clears = 0
         quiet = 0
+        system_dialog_rounds = 0
         quiet_after: int | None = None
         last_reason = ""
         last_state = ""
         last_clear_at: float | None = None
         observed_returns = 0
         for round_index in range(1, NOTIFICATION_DIALOG_SETTLE_ROUNDS + 1):
+            # The system not-responding dialog owns the window while it is up, and the prompt's own
+            # identity cannot be read from under it: that read would count as a QUIET round, two of
+            # them would pass the settle, and the first speech command would go into the dialog
+            # (run 46182410748's incident window). The clear is bounded by the guard's own press
+            # bound; a dialog that outlives it raises rather than leaving an unobservable window.
+            dialog_cleared = self.handle_system_anr_dialog(
+                f"the notification settle round {round_index}"
+            )
             state = "false"
             round_reason = ""
             try:
@@ -4405,16 +4430,22 @@ class Sampler:
                 # round only; keeping it past a later quiet round would blame the wrong round.
                 state = "still-present"
                 round_reason = str(error)
+            if dialog_cleared and state == "false":
+                # The round is recorded as the clear it was, not as a quiet read: the app's own
+                # window was never observed here, so it cannot be one of the two consecutive quiet
+                # rounds the settle passes on.
+                state = "system-dialog"
             last_reason = round_reason
             observed_at = time.monotonic()
             elapsed = observed_at - started
             had_clear_baseline = last_clear_at is not None
+            prompt_observed = state in ("true", "still-present")
             since_clear = (
                 observed_at - last_clear_at
-                if state != "false" and had_clear_baseline
+                if prompt_observed and had_clear_baseline
                 else None
             )
-            if state != "false" and had_clear_baseline:
+            if prompt_observed and had_clear_baseline:
                 observed_returns += 1
             if state == "true":
                 last_clear_at = observed_at
@@ -4426,6 +4457,8 @@ class Sampler:
                 quiet = 0
                 if state == "true":
                     clears += 1
+                elif state == "system-dialog":
+                    system_dialog_rounds += 1
             if quiet >= NOTIFICATION_DIALOG_QUIET_READS:
                 quiet_after = round_index
                 break
@@ -4442,6 +4475,9 @@ class Sampler:
             f"space={NOTIFICATION_DIALOG_SETTLE_INTERVAL_S:g} s "
             f"rounds={NOTIFICATION_DIALOG_SETTLE_ROUNDS} "
             f"quiet_required={NOTIFICATION_DIALOG_QUIET_READS}",
+            f"system_dialog_rounds={system_dialog_rounds}",
+            "# prompt=system-dialog: the system not-responding dialog owned the window on that round "
+            "and this settle cleared it; the round is not a quiet read of the app's own window",
             "# observations: elapsed/s since settle start; since_clear/s since the previous close "
             "(an observation upper bound, not the system's reappearance instant)",
         ]
@@ -4459,6 +4495,7 @@ class Sampler:
             "rounds": len(rounds),
             "last_state": last_state,
             "observed_returns": observed_returns,
+            "system_dialog_rounds": system_dialog_rounds,
             "artifact": artifact_name,
             "reason": last_reason,
         }
