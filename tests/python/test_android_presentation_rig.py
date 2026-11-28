@@ -85,6 +85,7 @@ from android_fontscale.sampler import (
     UI_MODE_READBACK_ATTEMPTS,
     UI_MODE_READBACK_INTERVAL_S,
     UI_MODES,
+    body_below_problems,
     gate_evidence_plan_problems,
     gate_profile_problems,
     gate_ui_mode_problems,
@@ -92,6 +93,7 @@ from android_fontscale.sampler import (
     marker_problems,
     profile_by_name,
     screen_problems,
+    scroll_until_body,
     speech_fragments,
     talkback_check_verdict,
     talkback_lost_command_retry_reason,
@@ -754,10 +756,19 @@ class UiModeReadbackRetry(unittest.TestCase):
             ScrollStep(PRESENTATION_TECHNICAL_COLLAPSED, 8),
             collapsed.steps[-1],
         )
-        # Expanded: the SAME toggle after exactly one tap, its marker the expanded announcement
-        # prefix and the collapsed sentence now absent (a missed tap leaves it in place).
-        self.assertEqual((TapStep(PRESENTATION_TECHNICAL_COLLAPSED),), expanded.steps)
+        # Expanded: the SAME toggle after exactly one tap, then a bounded scroll that puts the
+        # body's own laid-out region on screen before the frame is kept. The body Text is
+        # clearAndSetSemantics in the product, so the announcement below only marks where the body
+        # starts; the body contract is a separate node, never the merged description.
+        self.assertEqual(
+            (
+                TapStep(PRESENTATION_TECHNICAL_COLLAPSED),
+                scroll_until_body(PRESENTATION_TECHNICAL_EXPANDED, 8),
+            ),
+            expanded.steps,
+        )
         self.assertEqual(PRESENTATION_TECHNICAL_EXPANDED, expanded.marker)
+        self.assertEqual(PRESENTATION_TECHNICAL_EXPANDED, expanded.body_below)
         self.assertEqual((PRESENTATION_TECHNICAL_COLLAPSED,), expanded.absent)
         self.assertEqual(
             (
@@ -790,6 +801,123 @@ class UiModeReadbackRetry(unittest.TestCase):
             (PRESENTATION_MULTI_CATEGORY_VERSION_ID, PRESENTATION_MULTI_CATEGORY_PAYMENT_POSTING_ID),
             expanded.speech[0].required,
         )
+
+    def test_the_expanded_frame_requires_the_visible_body_below_the_announcement(self):
+        expanded = next(
+            screen for screen in PRESENTATION_SCREENS if screen.stem == "presentation-technical-expanded"
+        )
+        # The 1.0 cloud shape: the body is its own node below the toggle, fully on screen and taller
+        # than the toggle row. The visible line is the product's `label：value` text.
+        visible = _expanded_dump(
+            "[84,2017][812,2357]",
+            "账本 ID：ledger-local-test&#10;交易 ID：p369-multi-category",
+        )
+        self.assertEqual([], screen_problems(visible, expanded))
+        # The 1.3 cloud shape: the body node is the sliver clipped at the viewport edge. The merged
+        # announcement still carries the expanded sentence and every id, and this must still fail.
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        problems = screen_problems(clipped, expanded)
+        self.assertTrue(any("expanded body" in problem for problem in problems), problems)
+        self.assertTrue(any("clipped" in problem for problem in problems), problems)
+        # No body node at all: the merged description is product semantics, not pixel evidence.
+        self.assertEqual(
+            ["the expanded body region below the announcement is absent"],
+            screen_problems(_expanded_dump(""), expanded),
+        )
+        # An empty body rect is also absent, not a zero-height pass.
+        self.assertEqual(
+            ["the expanded body region below the announcement is absent"],
+            screen_problems(_expanded_dump("[84,2017][996,2017]"), expanded),
+        )
+
+    def test_the_expanded_body_scroll_runs_after_the_tap_and_stops_when_the_body_is_visible(self):
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        visible = _expanded_dump("[84,2017][812,2357]")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _BodyScrollSampler(Path(tmp), [clipped, visible])
+            tree = sampler.scroll_to(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=8, body=True)
+        self.assertEqual(visible, tree)
+        self.assertEqual(1, sampler.swipes)
+
+    def test_the_expanded_body_scroll_stops_at_its_swipe_budget(self):
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _BodyScrollSampler(Path(tmp), [clipped])
+            with self.assertRaises(SampleError) as raised:
+                sampler.scroll_to(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=3, body=True)
+        self.assertEqual(3, sampler.swipes)
+        self.assertIn("expanded body", str(raised.exception))
+
+
+def _expanded_dump(
+    body_bounds: str,
+    body_text: str = "",
+    toggle_bounds: str = "[84,1891][996,2017]",
+) -> str:
+    """An expanded 技术信息 frame: the merged announcement plus (optionally) the body node.
+
+    Copied from the cloud frames' shape: the announcement node owns the toggle row and the body is
+    a separate sibling below it. The product clears the body Text's semantics
+    (P503LedgerView.kt:915), so the production body carries no characters in the tree; this fixture
+    can still spell the visible line for the shape where a renderer exposes it. The default toggle
+    bounds are the 1.0 capture's; the 1.3 capture puts the same row at the viewport's bottom.
+    """
+    description = (
+        PRESENTATION_TECHNICAL_EXPANDED
+        + "账本 ID ledger-local-test；交易 ID p369-multi-category；"
+        + "当前版本 ID p369-multi-category-version；"
+        + "分录 ID p369-multi-category-food-breakfast；分录 ID p369-multi-category-food-lunch；"
+        + "分录 ID p369-multi-category-transport-breakfast；"
+        + "分录 ID p369-multi-category-daily-snack；分录 ID p369-multi-category-payment"
+    )
+    body = (
+        '<node index="2" class="android.view.View" text="'
+        + body_text
+        + '" content-desc="" bounds="'
+        + body_bounds
+        + '"/>'
+        if body_bounds
+        else ""
+    )
+    return (
+        '<hierarchy rotation="0">'
+        '<node index="0" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">'
+        '<node index="1" class="android.view.View" text="" content-desc="'
+        + description
+        + '" bounds="'
+        + toggle_bounds
+        + '"/>'
+        + body
+        + "</node></hierarchy>"
+    )
+
+
+class _BodyScrollSampler(Sampler):
+    """A scripted device that answers each `dump` with the next frame and counts swipes."""
+
+    def __init__(self, evidence: Path, frames: list[str]) -> None:
+        super().__init__(
+            adb_serial=None, evidence=evidence, font_scale=1.3, avd_name="ul-presentation"
+        )
+        self.frames = list(frames)
+        self.reads = 0
+        self.swipes = 0
+
+    def dump(self, stem: str) -> str:
+        frame = self.frames[min(self.reads, len(self.frames) - 1)]
+        self.reads += 1
+        return frame
+
+    def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+        return self.dump("wait")
+
+    def adb(self, *args: str, **kwargs: object) -> str:
+        if args[:2] == ("shell", "input"):
+            self.swipes += 1
+        return ""
+
+    def handle_notification_permission_dialog(self) -> bool:
+        return False
 
 
 class VisibleAbsentTests(unittest.TestCase):

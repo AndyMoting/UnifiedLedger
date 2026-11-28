@@ -29,7 +29,10 @@
 # previous-screen strings are gone, the visible-only absence criterion of the empty-day calendar,
 # the seed digest, and each ordered TalkBack target window classified as success). "No visual
 # overflow", contrast, 48 dp targets and the per-image review stay human judgements on the artifact.
-# Block B's cross-day reconciliation and technical-collapse screens are not captured here.
+# All eight plan scenarios are captured, including the cross-day reconciliation queue and the
+# technical-information collapse/expand pair. The expanded frame is scrolled (bounded) until the
+# body's own laid-out region is on screen before the png; the merged announcement is semantics, not
+# pixel evidence, so the per-image review still reads the body text.
 #
 # WHY CLOUD
 # ---------
