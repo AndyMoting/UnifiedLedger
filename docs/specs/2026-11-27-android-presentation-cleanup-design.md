@@ -56,7 +56,7 @@ A 批的可检查结论：
 
 字号机新增独立档：
 
-- `profile=presentation`：使用专用的 P369 呈现种子（六笔交易：普通支出、转账、多分类、多币种与两笔固定时刻跨日界转账；《E 批设备证据补齐：实施计划》（主会话裁决版）§2.1），由 `P369PresentationSeedWriterTest` 在设备会话之外先写出，不复用共享的 P8-01 种子；当前取景集合 18 屏，屏幕集合与既有 `empty / seeded / refund / p806` 互不替代。
+- `profile=presentation`：使用专用的 P369 呈现种子（六笔交易：普通支出、转账、多分类、多币种与两笔固定时刻跨日界转账；形状见 `P369PresentationSeedWriterTest`），由该测试在设备会话之外先写出，不复用共享的 P8-01 种子；当前取景集合 18 屏，屏幕集合与既有 `empty / seeded / refund / p806` 互不替代。
 - `ui_mode=light|dark`：默认 `light`，由 `cmd uimode night no|yes` 应用并回读；驱动与 `gate` 都记录/比对。
 - `PRESENTATION_EVIDENCE_PLAN` 固定八个场景名：普通支出、多分类、转账、多币种、空日、单分类排行、跨日界对账、技术折叠。`PRESENTATION_SCENARIO_STEMS` 把八项映射到 10 个 stem（技术折叠占收起与展开两帧），`PRESENTATION_MANAGEMENT_STEMS` 校验管理路线的 4 个屏，没有延后出口；`gate` 重算该映射，缺屏即红。B/C/D 落地各自的面后已补齐屏幕与判据。
 - 已有 profile 的屏幕集合、marker、TalkBack 目标与屏幕/朗读判据不变；新增的 `ui_mode` 记录与比对只约束该配置字段，`light` 是托管 AVD 的启动状态，因此既有读数不变。

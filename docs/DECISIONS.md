@@ -8354,7 +8354,7 @@ Q3 三档的候选身份：每档 `host.json` 的 `talkback.version=16.0.0.73866
 - `dark-1.0`（8 屏）：`has no accepted focus result`（1）= `presentation-reconciliation`；`carries no begin stage`（3）= `presentation-reconciliation-cross-day`、`presentation-catalog-management`、`presentation-catalog-categories-middle`；`began more than one window`（4）= `presentation-catalog-categories-upper`、`presentation-catalog-categories-lower`、`presentation-analysis`、`presentation-calendar-empty`；`presentation-asset` 在该组通过。
 - `dark-1.3`：18 屏全部成功，零失败。
 
-**主导签名。** `light-1.0` 以 mid-window rebind（`began more than one window`）为主（14/18）；`light-1.3` 以 `carries no begin stage` 为主（5/7）；`light-1.3` 与 `dark-1.0` 合计也以 `carries no begin stage` 为主（8 屏，其余为 4 屏 rebind、2 屏焦点结果、1 屏片段缺失）。`light-1.0` 不是「整组命令通道丢失」：18 屏都是未取得，`the command never reached the probe` 只出现在 `presentation-home` 的重试行。
+**主导签名。** `light-1.0` 以 mid-window rebind（`began more than one window`）为主（14/18）；`light-1.3` 以 `carries no begin stage` 为主（5/7）；`light-1.3` 与 `dark-1.0` 合计也以 `carries no begin stage` 为主（8 屏，其余为 4 屏 rebind、2 屏无被接受焦点结果、1 屏片段缺失）。`light-1.0` 不是「整组命令通道丢失」：18 屏都是未取得，`the command never reached the probe` 只出现在 `presentation-home` 的重试行。
 
 上述失败均未在本地 AVD 复现。该 AVD 经用户授权仅用于诊断，运行 provenance 为 `local-diagnostic`，`gate` 按其设计拒绝该 provenance。
 
