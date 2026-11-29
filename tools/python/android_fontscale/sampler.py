@@ -546,9 +546,9 @@ SYSTEM_ANR_CLOSE_READBACK_INTERVAL_S = 0.8
 # every system dialog this evidence set had to clear. The gate never reads it.
 SYSTEM_ANR_ARTIFACT = "system-anr.txt"
 # Run 46202357780 (sha 28e27a27) showed why a wait's budget and the dismissal budget have to be
-# separate: that light-1.0 combination recorded 16 dismissals, 9 of them inside the single 30 s wait
+# separate: that light-1.0 combination recorded 16 dismissals, 9 of them inside the single 60 s wait
 # its `presentation-technical-collapsed` BACK step opened, and the wait then reported "the screen did
-# not change within 30s after the step" — it had spent its own budget clearing the storm. Clearing is
+# not change within 60s after the step" — it had spent its own budget clearing the storm. Clearing is
 # time the app never had to render anything, so each wait adds the monotonic time its own dismissals
 # spent back to its deadline, and this cap bounds that addition per wait; a wait that cleared nothing
 # keeps its exact original deadline. A bounded extension is what makes the storm survivable; reaching
@@ -4112,7 +4112,7 @@ class Sampler:
 
         The time a dismissal costs is added back to this wait's deadline, bounded by
         `SYSTEM_ANR_WAIT_EXTENSION_S`: it is time the app had to render nothing, and run
-        46202357780's light-1.0 spent most of a 30 s wait clearing the storm. A wait that cleared
+        46202357780's light-1.0 spent most of a 60 s wait clearing the storm. A wait that cleared
         nothing runs against its exact original deadline.
         """
         deadline = time.monotonic() + timeout_s

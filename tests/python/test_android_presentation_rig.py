@@ -3315,6 +3315,92 @@ class SystemStepReissueTests(unittest.TestCase):
         self.assertEqual(1, sampler.typed)
         self.assertEqual(1, sampler.dismissed)
 
+    def test_a_swallowed_body_end_swipe_is_not_a_scroll_end_and_is_reissued(self) -> None:
+        # `scroll_to_body_end` reads its native end signal from the same `wait_for_change` timeout,
+        # so the one branch that must not take it is the wait that cleared a dialog: the swipe was
+        # swallowed, and only the step-level re-issue may answer that. This pins the branch the
+        # cloud run needs and keeps the normal static-swipe end path untouched.
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+
+        class _SwallowedSwipe(_DialogFrameSampler):
+            """Every body-end swipe's wait is a dialog-clearing timeout, never a change."""
+
+            def __init__(self, evidence: Path, frame: str) -> None:
+                super().__init__(evidence, {"scroll-probe": [frame]})
+                self.body_end_calls = 0
+
+            def scroll_to_body_end(self, marker: str, max_swipes: int = 8) -> str:
+                self.body_end_calls += 1
+                return super().scroll_to_body_end(marker, max_swipes=max_swipes)
+
+            def wait_for_change(
+                self, previous: str, timeout_s: int = 60, target: str = ""
+            ) -> str:
+                raise SystemDialogWaitTimeout(
+                    f"the screen did not change within {timeout_s}s after the step",
+                    cleared=1,
+                    capped=False,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            direct = _SwallowedSwipe(Path(tmp), clipped)
+            with self.assertRaises(SystemDialogWaitTimeout):
+                direct.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=2)
+            # It reached the wait after one swipe and never read the end frame.
+            self.assertEqual(1, direct.body_end_calls)
+            self.assertEqual(
+                1,
+                len([c for c in direct.commands if c[:3] == ("shell", "input", "swipe")]),
+            )
+            self.assertNotIn("scroll-end", direct.stems)
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _SwallowedSwipe(evidence, clipped)
+            with self.assertRaises(SampleError) as raised:
+                sampler.apply_step(scroll_until_body_end(PRESENTATION_TECHNICAL_EXPANDED, 2), "tree")
+            lines = (evidence / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        # The step was dispatched twice — the first swallow, then the one re-issue — and the second
+        # swallow is red through the same precise error.
+        self.assertEqual(1 + SYSTEM_STEP_REISSUE_BUDGET, sampler.body_end_calls)
+        self.assertIn("swallowed again", str(raised.exception))
+        self.assertIn("1 system not-responding dialog(s)", str(raised.exception))
+        self.assertEqual(1, len([line for line in lines if line.startswith("# reissue=")]))
+
+    def test_a_capped_wait_is_not_reissued_and_surfaces_capped(self) -> None:
+        # Reaching the per-wait extension cap says the storm outgrew the wait, not that this step's
+        # input was swallowed: spending the input a second time would be an unobserved re-press, and
+        # the capped observation must reach the caller intact.
+        class _CappedWait(_DialogFrameSampler):
+            def __init__(self, evidence: Path) -> None:
+                super().__init__(evidence)
+                self.waits = 0
+
+            def wait_for_change(
+                self, previous: str, timeout_s: int = 60, target: str = ""
+            ) -> str:
+                self.waits += 1
+                raise SystemDialogWaitTimeout(
+                    "the system-dialog wait extension cap (60s) was reached",
+                    cleared=2,
+                    capped=True,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _CappedWait(evidence)
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                with self.assertRaises(SystemDialogWaitTimeout) as raised:
+                    sampler.apply_step(BACK, "tree")
+            # No re-issue line: the capped shape never enters the swallow path.
+            self.assertFalse((evidence / SYSTEM_ANR_ARTIFACT).exists())
+        self.assertTrue(raised.exception.capped)
+        self.assertEqual(2, raised.exception.cleared)
+        self.assertEqual(1, sampler.waits)
+        presses = [
+            command for command in sampler.commands if command[:3] == ("shell", "input", "keyevent")
+        ]
+        self.assertEqual(1, len(presses))
+
 
 class ProductLabelIdentityTests(unittest.TestCase):
     """Q2: the guard's product label IS the manifest's `android:label`, not a copy of it.
