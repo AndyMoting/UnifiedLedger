@@ -545,6 +545,23 @@ SYSTEM_ANR_CLOSE_READBACK_INTERVAL_S = 0.8
 # One line per press and its own readback, appended for the whole run: the file is the record of
 # every system dialog this evidence set had to clear. The gate never reads it.
 SYSTEM_ANR_ARTIFACT = "system-anr.txt"
+# Run 46202357780 (sha 28e27a27) showed why a wait's budget and the dismissal budget have to be
+# separate: that light-1.0 combination recorded 16 dismissals, 9 of them inside the single 30 s wait
+# its `presentation-technical-collapsed` BACK step opened, and the wait then reported "the screen did
+# not change within 30s after the step" — it had spent its own budget clearing the storm. Clearing is
+# time the app never had to render anything, so each wait adds the monotonic time its own dismissals
+# spent back to its deadline, and this cap bounds that addition per wait; a wait that cleared nothing
+# keeps its exact original deadline. A bounded extension is what makes the storm survivable; reaching
+# the cap still fails closed below, because no fixed extension can settle a storm that outgrows it.
+SYSTEM_ANR_WAIT_EXTENSION_S = 60.0
+# A press delivered while the dialog owns the window is swallowed, and the wait that follows can only
+# time out — that is the light-1.0 abort above (its step 0 `back` never changed the screen while 9
+# dialogs were cleared inside the wait). A step whose landing `wait_for_change` proves is therefore
+# re-issued ONCE when its own wait cleared at least one dialog, so a bounded storm costs a re-press
+# instead of the whole combination, and the re-issue is recorded in `system-anr.txt`. Typing is
+# excluded on purpose: a second `input text` would duplicate the text, so `InputTextStep` and
+# `DismissImeStep` are never re-issued, and a second swallow on a re-issued step is red.
+SYSTEM_STEP_REISSUE_BUDGET = 1
 # P8-07 batch D r4 (T1): enabling the service is not the same as TalkBack having taken over. On the
 # first real-device round the probe's first command reached the framework while TalkBack was still
 # announcing itself, the focus request was refused (accepted=false), and the notification prompt
@@ -664,6 +681,40 @@ DEFAULT_TIMEOUT = 60
 
 class SampleError(RuntimeError):
     """A precondition or observation failed; the run must not be read as evidence."""
+
+
+class SystemDialogWaitTimeout(SampleError):
+    """A wait that cleared system dialogs still saw no change by its own deadline.
+
+    Kept apart from a plain timeout because only this shape may have lost the step's input to the
+    dialog that was cleared: `cleared` is what the fail-closed messages count, and `capped` says the
+    per-wait extension bound, not the deadline, ended the wait — a cap failure is never re-issued. A
+    wait that cleared nothing raises the historical plain message, so every existing caller and
+    test reads it unchanged.
+    """
+
+    def __init__(self, message: str, *, cleared: int, capped: bool) -> None:
+        super().__init__(message)
+        self.cleared = cleared
+        self.capped = capped
+
+
+def system_dialog_wait_error(
+    reason: str, target: str, cleared: int, *, capped: bool
+) -> SystemDialogWaitTimeout:
+    """The fail-closed error a dialog-clearing wait raises: how many, what it awaited, where.
+
+    The count is the dialogs that wait itself cleared, never a run total: a storm the rig survives is
+    not evidence against the app, but one it cannot survive has to name its own scale and the
+    artifact that records every press (`system-anr.txt`) — the gate never reads that file, so this
+    message is where a red run learns what happened.
+    """
+    return SystemDialogWaitTimeout(
+        f"{reason}: {cleared} system not-responding dialog(s) were cleared during this wait for "
+        f"{target}; see {SYSTEM_ANR_ARTIFACT} and wait.xml",
+        cleared=cleared,
+        capped=capped,
+    )
 
 
 def parse_bounds(bounds: str) -> tuple[int, int, int, int]:
@@ -4058,21 +4109,44 @@ class Sampler:
         disk as `wait.xml` when the wait fails, so a red run still shows what the device held. A
         polled frame that is the system not-responding dialog is cleared and polled past, never kept
         as the app's frame: that dialog carries none of the app's own content.
+
+        The time a dismissal costs is added back to this wait's deadline, bounded by
+        `SYSTEM_ANR_WAIT_EXTENSION_S`: it is time the app had to render nothing, and run
+        46202357780's light-1.0 spent most of a 30 s wait clearing the storm. A wait that cleared
+        nothing runs against its exact original deadline.
         """
         deadline = time.monotonic() + timeout_s
+        cleared = 0
+        extended = 0.0
         last = ""
         while time.monotonic() < deadline:
             frame = self.dump("wait")
-            if self.handle_system_anr_dialog(f"a frame awaited for {needle!r}", tree=frame):
+            spent = self.clear_system_anr_in_wait(f"a frame awaited for {needle!r}", frame)
+            if spent is not None:
+                cleared += 1
+                extended += spent
+                if extended > SYSTEM_ANR_WAIT_EXTENSION_S:
+                    raise system_dialog_wait_error(
+                        "the system-dialog wait extension cap "
+                        f"({SYSTEM_ANR_WAIT_EXTENSION_S:g}s) was reached",
+                        repr(needle),
+                        cleared,
+                        capped=True,
+                    )
+                deadline += spent
                 time.sleep(3)
                 continue
             last = frame
             if dump_contains(last, needle):
                 return last
             time.sleep(3)
+        if cleared:
+            raise system_dialog_wait_error(
+                f"timed out after {timeout_s}s", repr(needle), cleared, capped=False
+            )
         raise SampleError(f"timed out after {timeout_s}s waiting for {needle!r}; see wait.xml")
 
-    def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+    def wait_for_change(self, previous: str, timeout_s: int = 60, target: str = "") -> str:
         """Poll until the tree differs from `previous` — proof that the step landed.
 
         首页 and 分析 both render 账本为空, so the copy alone cannot prove the tab changed; the
@@ -4080,18 +4154,46 @@ class Sampler:
         never that frame: it is cleared and polled past against the caller's own baseline, so a
         dialog that appears mid-step can neither pass as the step's result nor reset what "changed"
         is measured from.
+
+        `target` names what the step was trying to reach, for the fail-closed messages. The clearing
+        time is added back to the deadline exactly as `wait_for` does, bounded the same way. A wait
+        that cleared at least one dialog raises `SystemDialogWaitTimeout` instead of the plain
+        timeout, because the dialog may have swallowed the step's own input; only that shape may be
+        re-issued by `apply_step`, while a wait that cleared nothing keeps today's message word for
+        word.
         """
         deadline = time.monotonic() + timeout_s
+        cleared = 0
+        extended = 0.0
         last = previous
         while time.monotonic() < deadline:
             frame = self.dump("wait")
-            if self.handle_system_anr_dialog("a frame awaited after a step", tree=frame):
+            spent = self.clear_system_anr_in_wait("a frame awaited after a step", frame)
+            if spent is not None:
+                cleared += 1
+                extended += spent
+                if extended > SYSTEM_ANR_WAIT_EXTENSION_S:
+                    raise system_dialog_wait_error(
+                        "the system-dialog wait extension cap "
+                        f"({SYSTEM_ANR_WAIT_EXTENSION_S:g}s) was reached",
+                        target or "the step",
+                        cleared,
+                        capped=True,
+                    )
+                deadline += spent
                 time.sleep(2)
                 continue
             last = frame
             if last != previous:
                 return last
             time.sleep(2)
+        if cleared:
+            raise system_dialog_wait_error(
+                f"the screen did not change within {timeout_s}s after the step",
+                target or "the step",
+                cleared,
+                capped=False,
+            )
         raise SampleError(f"the screen did not change within {timeout_s}s after the step; see wait.xml")
 
     def screenshot(self, stem: str) -> Path:
@@ -4316,6 +4418,31 @@ class Sampler:
         )
         with (self.evidence / SYSTEM_ANR_ARTIFACT).open("a", encoding="utf-8") as artifact:
             artifact.write(line + "\n")
+
+    def append_system_step_reissue(self, target: str, cleared: int, reissue: int) -> None:
+        """Append one step re-issue to `system-anr.txt`, beside the dismissals that caused it.
+
+        One file then answers both questions a red run has — how big the storm was and what the rig
+        did about it — and it is the artifact the fail-closed messages already name. The `#` prefix
+        keeps the line from ever reading as a press record; the gate reads neither shape.
+        """
+        line = f"# reissue={reissue} target={target!r} cleared={cleared}"
+        with (self.evidence / SYSTEM_ANR_ARTIFACT).open("a", encoding="utf-8") as artifact:
+            artifact.write(line + "\n")
+
+    def clear_system_anr_in_wait(self, context: str, frame: str) -> float | None:
+        """Clear the dialog on `frame`; report the monotonic seconds that dismissal spent, or None.
+
+        The polling waits hand over the frame they just read, so this spends no second dump. The
+        measurement wraps only the guard's own work — the Wait press and its read-backs — because
+        that is the time the wait's budget was never meant to include; the caller's dump is the app
+        observation the deadline exists to bound. `None` separates "this frame was the app's own"
+        from a dismissal that measured no time, so a caller never counts a dialog it never cleared.
+        """
+        started = time.monotonic()
+        if not self.handle_system_anr_dialog(context, tree=frame):
+            return None
+        return time.monotonic() - started
 
     def dump_without_system_dialog(self, stem: str, context: str) -> str:
         """The frame `stem` names, re-read once when the first read was the not-responding dialog.
@@ -4621,7 +4748,7 @@ class Sampler:
                 )
             x1, y1, x2, y2 = scroll_swipe_points(tree)
             self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
-            tree = self.wait_for_change(tree, timeout_s=30)
+            tree = self.wait_for_change(tree, timeout_s=30, target=f"the scroll to {label!r}")
         if on_screen(tree):
             return tree
         raise SampleError(f"scroll target {label!r} is not on screen after {max_swipes} swipes")
@@ -4658,7 +4785,16 @@ class Sampler:
             x1, y1, x2, y2 = scroll_swipe_points(tree)
             self.adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), "400")
             try:
-                tree = self.wait_for_change(tree, timeout_s=SCROLL_END_TIMEOUT_S)
+                tree = self.wait_for_change(
+                    tree,
+                    timeout_s=SCROLL_END_TIMEOUT_S,
+                    target=f"the scroll to the body end under {marker!r}",
+                )
+            except SystemDialogWaitTimeout:
+                # A dialog cleared inside this wait means the swipe itself was swallowed, so the
+                # unchanged frame is not the native scroll end it signals otherwise: the step-level
+                # re-issue owns that case. Only a wait that cleared nothing stays an end signal.
+                raise
             except SampleError as error:
                 # Only the "frame never changed" timeout is the end signal; a dump failure must not
                 # be mistaken for a native scroll end.
@@ -4678,20 +4814,53 @@ class Sampler:
         )
 
     def apply_step(self, step: Step, previous: str) -> str:
-        """Run one step and wait for the tree to change; returns the new frame."""
-        if isinstance(step, TapStep):
-            return self.wait_for_change(self.tap_label(step.target, contains=step.contains))
-        if isinstance(step, BackStep):
-            if not previous:
-                raise SampleError("the back step has no frame to compare against")
-            self.press_back()
-            return self.wait_for_change(previous)
-        if isinstance(step, RadioStep):
-            return self.wait_for_change(self.tap_radio(step.label, contains=step.contains))
+        """Run one step and wait for the tree to change; returns the new frame.
+
+        A step whose landing `wait_for_change` proves can lose its own input: a system
+        not-responding dialog that arrives between the press and the first poll owns the window, so
+        the press is swallowed and the wait can only time out — run 46202357780's light-1.0 aborted
+        on exactly its first BACK that way. Such a step is re-issued once
+        (`SYSTEM_STEP_REISSUE_BUDGET`) when its wait cleared at least one dialog, and the re-issue is
+        appended to `system-anr.txt` so the evidence keeps the storm and its cost together. Typing
+        and the IME dismissal are never re-issued: a second `input text` would duplicate the text.
+        """
         if isinstance(step, InputTextStep):
             return self.type_into_field(step.field_label, step.text)
         if isinstance(step, DismissImeStep):
             return self.hide_ime()
+        target = describe_step(step)
+        reissues = 0
+        while True:
+            try:
+                return self._apply_landing_step(step, previous, target)
+            except SystemDialogWaitTimeout as error:
+                if error.capped:
+                    raise
+                if reissues >= SYSTEM_STEP_REISSUE_BUDGET:
+                    raise system_dialog_wait_error(
+                        "the step was re-issued once and its input was swallowed again",
+                        target,
+                        error.cleared,
+                        capped=False,
+                    ) from error
+                reissues += 1
+                self.append_system_step_reissue(target, error.cleared, reissues)
+
+    def _apply_landing_step(self, step: Step, previous: str, target: str) -> str:
+        """Dispatch one step whose landing is proven by a changed frame; `target` names it."""
+        if isinstance(step, TapStep):
+            return self.wait_for_change(
+                self.tap_label(step.target, contains=step.contains), target=target
+            )
+        if isinstance(step, BackStep):
+            if not previous:
+                raise SampleError("the back step has no frame to compare against")
+            self.press_back()
+            return self.wait_for_change(previous, target=target)
+        if isinstance(step, RadioStep):
+            return self.wait_for_change(
+                self.tap_radio(step.label, contains=step.contains), target=target
+            )
         if isinstance(step, ScrollStep):
             if step.body_end:
                 return self.scroll_to_body_end(step.label, max_swipes=step.max_swipes)

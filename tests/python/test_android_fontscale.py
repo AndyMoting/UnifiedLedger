@@ -395,7 +395,7 @@ class _StubSampler(Sampler):
         self.dump_stems.append(stem)
         return self.tree
 
-    def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+    def wait_for_change(self, previous: str, timeout_s: int = 60, target: str = "") -> str:
         return self.tree
 
 
