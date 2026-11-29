@@ -81,7 +81,7 @@ on:
         required: true
         type: string
       profile:
-        description: 'empty = 三个空账本屏；seeded = 搜索引导 + 搜索结果 + 交易详情 + 账户对账（4 屏）；refund = 退款到账入口 + 确认页（2 屏）；p806 = 报表 + 报表自然日说明 + 日历日格 + 日明细（4 屏）；presentation = 呈现专项 E1 屏表（12 屏，独立 P369 种子）；均含真实 TalkBack 朗读'
+        description: 'empty = 三个空账本屏；seeded = 搜索引导 + 搜索结果 + 交易详情 + 账户对账（4 屏）；refund = 退款到账入口 + 确认页（2 屏）；p806 = 报表 + 报表自然日说明 + 日历日格 + 日明细（4 屏）；presentation = 呈现专项 E1/E2 屏表（18 屏，独立 P369 种子）；四组合（light/dark × 字号 1.0/1.3）sweep 见 android-presentation-evidence.yml；均含真实 TalkBack 朗读'
         required: false
         default: 'empty'
         type: choice
