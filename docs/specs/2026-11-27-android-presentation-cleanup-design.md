@@ -56,9 +56,9 @@ A 批的可检查结论：
 
 字号机新增独立档：
 
-- `profile=presentation`：复用共享的 P8-01 数据种子，捕获呈现基座当前可呈现的面；屏幕集合与既有 `empty / seeded / refund / p806` 互不替代。
+- `profile=presentation`：使用专用的 P369 呈现种子（六笔交易：普通支出、转账、多分类、多币种与两笔固定时刻跨日界转账；形状见 `P369PresentationSeedWriterTest`），由该测试在设备会话之外先写出，不复用共享的 P8-01 种子；当前取景集合 18 屏，屏幕集合与既有 `empty / seeded / refund / p806` 互不替代。
 - `ui_mode=light|dark`：默认 `light`，由 `cmd uimode night no|yes` 应用并回读；驱动与 `gate` 都记录/比对。
-- `PRESENTATION_EVIDENCE_PLAN` 固定八个未来场景名：普通支出、多分类、转账、多币种、空日、单分类排行、跨日界对账、技术折叠。A 只冻结该配置；B/C/D 落地各自的面后再加屏幕与判据。
+- `PRESENTATION_EVIDENCE_PLAN` 固定八个场景名：普通支出、多分类、转账、多币种、空日、单分类排行、跨日界对账、技术折叠。`PRESENTATION_SCENARIO_STEMS` 把八项映射到 10 个 stem（技术折叠占收起与展开两帧），`PRESENTATION_MANAGEMENT_STEMS` 校验管理路线的 4 个屏，没有延后出口；`gate` 重算该映射，缺屏即红。B/C/D 落地各自的面后已补齐屏幕与判据。
 - 已有 profile 的屏幕集合、marker、TalkBack 目标与屏幕/朗读判据不变；新增的 `ui_mode` 记录与比对只约束该配置字段，`light` 是托管 AVD 的启动状态，因此既有读数不变。
 
 ## 4. 显示规则
@@ -249,7 +249,7 @@ D 批落地（2026-11-27）：
 
 - 在固定候选上取得 `profile=presentation` 的 PNG、语义树、配置与真实 TalkBack 证据。
 - 八场景逐项有证据或登记缺证；不把 A 的配置当验收结果。
-- 收口另开决定，不在本规格内宣称完成。
+- 执行状态（2026-11-29）：`ed8be2bf` 上的四组合 sweep `46216790677` 四组均跑完、`sweep.json` failures 0，`gate` 仅 1/4 通过（只有 `dark-1.3`）；其余三组的逐屏窗口签名与计数见 `D-370`。E 未接受，收口另开决定。
 
 ## 8. 非目标与残余
 
@@ -262,11 +262,11 @@ D 批落地（2026-11-27）：
 
 残余（登记，不并入任何 PASS）：
 
-1. `profile=presentation` 的八场景屏幕尚未齐全，当前屏幕只覆盖既有面；后续批次补屏与判据。
+1. 八场景经 `PRESENTATION_SCENARIO_STEMS` 映射到 10 个 stem；取景集合 18 屏，其中管理路线 4 屏由 `PRESENTATION_MANAGEMENT_STEMS` 校验，没有延后出口。E 的云端验收尚未取得，见 `D-370`。
 2. 分类色板的具体色值未批准，A 只给稳定 `CategoryId` 映射 helper。
 3. 技术信息折叠控件：A 只冻结「事实与日志不删」的契约；C 已实现交易详情/历史/注释、对账审计与确认、绑定目标账户 ID 的折叠与展开/收起标签；剩余是 E 批在固定候选上取得真实 TalkBack 逐目标窗口证据。
 4. 占比舍入后各行之和可能不等于 `100.0%`；显示精确表并保留一位小数是冻结口径，不做强制配平。
-5. `profile=presentation` 的新导航与 marker 未在设备上实跑；A 只登记配置与计划，不产生或引用任何设备证据。
+5. `profile=presentation` 的新导航与 marker 已在 `ed8be2bf` 的四组合 sweep `46216790677` 上实跑；`gate` 仅 1/4 通过，逐屏失败与 rig 限制见 `D-370`，不据此记 E 通过。
 6. 多币种占比的图表分母按单一币种；跨币种排序与合并仍不在范围内。
 7. A 批登记 `QueryTransactionDetail`、`MonthlyBuckets`、`P806Folds`、`QueryRecycleBin` 四处对重复 `posting_account_id` 仍按 `associateBy` last-wins 的差异（A 的投影按稳定 id 文本 first-wins，四处生产文件不在 A 修改）。C 批已用共享 `categoryByPostingAccountFirstWins` 统一这四处，差异消除；该 fold 即 `D-369` 第 3 条批准的对齐，只影响异常的重复映射，且 Android 与 Desktop 两端一致取最小 `CategoryId`，其余 Desktop 的 LEGACY 输出不变。无遗留的旧差异条目。
 8. C 导入面其余正常面内部值登记为残余，不在 C 继续扩面（`D-369` 边界）：下列位置仍按既有形态显示，改成语义化文案需要产品批准的中文词表，C 不现场发明词汇；其中没有技术信息折叠容器的行，需要先加容器才能把原值移出正常面。本项只登记，不并入任何 PASS。

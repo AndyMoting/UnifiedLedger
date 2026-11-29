@@ -8321,3 +8321,60 @@ Q3 三档的候选身份：每档 `host.json` 的 `talkback.version=16.0.0.73866
 **残余（登记，不并入任何 PASS）：** ①`profile=presentation` 的八场景屏幕尚未齐全，当前只覆盖既有面，且新导航与 marker 未在设备上实跑；②分类色板色值未批准；③技术信息折叠控件未实现；④占比舍入后各行之和可能不等于 `100.0%`；⑤多币种占比只按单一币种分母，跨币种排序/合并不在范围内；⑥`QueryTransactionDetail`、`MonthlyBuckets`、`P806Folds`、`QueryRecycleBin` 四处的重复 `posting_account_id` last-wins 与本批 first-wins 的差异留 C 批统一，A 不改这四处生产文件。
 
 **关联决定：** `D-301`（P8-00 呈现基线，本条承接未落地显示差距）、`D-311`（P8-02 收口，本条纳入其裸 UTC 披露范围）、`D-343`（报表与下钻设计，时间/期间口径）、`D-367`（阶段 8 收口）、`D-300`（阶段 8 改向 Android）、`D-305`（P8-00 验收先例）。
+
+## D-370 Android 呈现专项：A–D 交付、E 未接受
+
+**状态：** 已登记（2026-11-29）。纯文档批：不改产品代码、测试、工作流行为、`gate` 判据或任何验收结论；不把设备侧窗口失败记成产品缺陷，也不把本地诊断记成验收证据。
+
+**背景：** `D-369` 的 A–D 四批已交付：A 呈现基座（#451，squash `d6d63b84`）、B 主 Tab（#454，`51821c05`）、C 二级页面（#453，`51db1c12`）、D widget 与 launcher（#452，`a2d076e3`）；E1 设备取证 rig（#455，`ad6531a5`）与 E2 屏幕覆盖（#457，`88f4958b`）亦已落地。当前取景集合 18 屏；八场景经 `PRESENTATION_SCENARIO_STEMS` 映射到 10 个 stem（技术折叠占收起与展开两帧），管理路线的 4 个屏另由 `PRESENTATION_MANAGEMENT_STEMS` 校验。两者是 E 的取证能力与屏幕覆盖，不是 E 的验收通过。E 的验收与收口按 `D-369` 第 1 条另开决定，本条不代判。
+
+**对 `D-369` 第 7 条的取代。** `D-369` 第 7 条在 A 批时计划 `profile=presentation` 复用共享 P8-01 种子；自 `#455`（E1，squash `ad6531a5`）起，实现改为由专用 `P369PresentationSeedWriterTest` 写出独立的 P369 种子。`D-369` 保持原文作为当时的历史记录，不回改。
+
+首轮设备轮次之后又有三项 rig 修复落地：
+
+1. `#464`（squash `8633113d`）：展开的技术正文在两个 1.3 组合里都被拍成 9 px 的窄条。取景现在先以有界滚动到内容末端，再要求正文是展开开关行的直系下一个兄弟节点、且其真实矩形底边严格高于 ScrollView 视口边缘；被裁成 9 px 或贴边即判红。
+2. `#465`（squash `28e27a27`）：系统「应用无响应」框此前没有守卫，它盖住应用（`light-1.0`）并在 `light-1.3` 被读成 TalkBack 开发者偏好页，该轮 `light-1.3` 的日志级别路由为 `not-obtained`（开发者偏好页没有暴露 `Log output level` 摘要），16 屏没有语音。rig 现在按结构识别该框，只按 Wait，回读确认后把每次清除记进 `system-anr.txt`，标题点名本产品时 fail-closed。
+3. `#466`（squash `ed8be2bf`）：清框耗时不再吃掉一次 wait 自己的截止时间（每次 wait 按清框耗时回补、有界，上限 60 秒）；被清框吞掉输入的步骤重发一次，输入文本与 IME 收起从不重发；由清框造成的正文末尾超时不再读成原生滚动到底。
+
+**最近一次 sweep。** `ed8be2bf` 上的四组合 sweep `46216790677` 四组均跑到完成：`sweep.json` failures 0，总耗时 4535.967 s。四组均未生成 `system-anr.txt`（该文件只在清除系统框或重发步骤时打开），即没有清除或重发记录；四组只有 `system-anr.xml`。`gate` 仍只有 1/4 通过，仅 `dark-1.3` 通过；本条不把该比例读成接近通过。
+
+**剩余失败（按窗口签名逐屏记，不合并为「两类」）。** 四个组合的取景集合都是 18 屏；`dark-1.3` 零失败，其余三组共 33 屏未取得。窗口签名有四种，另有一条片段缺失：
+
+| 组合 | `began more than one window` | `carries no begin stage` | `has no accepted focus result` | `never began a speech window` | `fragments-missing` | 合计 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `light-1.0` | 14 | 2 | 1 | 1 | 0 | 18 |
+| `light-1.3` | 0 | 5 | 1 | 0 | 1 | 7 |
+| `dark-1.0` | 4 | 3 | 1 | 0 | 0 | 8 |
+| `dark-1.3` | 0 | 0 | 0 | 0 | 0 | 0 |
+
+逐屏归属：
+
+- `light-1.0`（18 屏全部未取得）：`began more than one window`（14）= `presentation-detail`、`presentation-technical-collapsed`、`presentation-technical-expanded`、`presentation-multiple-categories`、`presentation-multi-currency`、`presentation-asset`、`presentation-account-flow`、`presentation-reconciliation`、`presentation-reconciliation-cross-day`、`presentation-catalog-management`、`presentation-catalog-categories-upper`、`presentation-catalog-categories-middle`、`presentation-analysis`、`presentation-calendar-empty`；`carries no begin stage`（2）= `presentation-ordinary-expense`、`presentation-catalog-categories-lower`；`has no accepted focus result`（1）= `presentation-search-results`；`never began a speech window`（1）= `presentation-home`，且只有 `presentation-home` 的重试行写 `the command never reached the probe`。
+- `light-1.3`（7 屏）：`fragments-missing`（1）= `presentation-asset`（窗口已接受但 `the accepted window produced no TalkBack fragment`）；`has no accepted focus result`（1）= `presentation-catalog-management`；`carries no begin stage`（5）= `presentation-catalog-categories-upper`、`presentation-catalog-categories-middle`、`presentation-catalog-categories-lower`、`presentation-analysis`、`presentation-calendar-empty`。
+- `dark-1.0`（8 屏）：`has no accepted focus result`（1）= `presentation-reconciliation`；`carries no begin stage`（3）= `presentation-reconciliation-cross-day`、`presentation-catalog-management`、`presentation-catalog-categories-middle`；`began more than one window`（4）= `presentation-catalog-categories-upper`、`presentation-catalog-categories-lower`、`presentation-analysis`、`presentation-calendar-empty`；`presentation-asset` 在该组通过。
+- `dark-1.3`：18 屏全部成功，零失败。
+
+**主导签名。** `light-1.0` 以 mid-window rebind（`began more than one window`）为主（14/18）；`light-1.3` 以 `carries no begin stage` 为主（5/7）；`light-1.3` 与 `dark-1.0` 合计也以 `carries no begin stage` 为主（8 屏，其余为 4 屏 rebind、2 屏无被接受焦点结果、1 屏片段缺失）。`light-1.0` 不是「整组命令通道丢失」：18 屏都是未取得，`the command never reached the probe` 只出现在 `presentation-home` 的重试行。
+
+上述失败均未在本地 AVD 复现。该 AVD 经用户授权仅用于诊断，运行 provenance 为 `local-diagnostic`，`gate` 按其设计拒绝该 provenance。
+
+**已登记、未修的 rig 限制：**
+
+- `dump()` 的远端文件探针在 dump 失败时可能返回上一帧。
+- `system-anr.xml` 会被后续帧覆盖；`system-anr.txt` 是唯一权威的清除记录，且 `gate` 从不读它。
+- 抛异常的 settle 轮不写 settle 工件。
+- 轮询级 ANR 上下文是一个常量字符串。
+- `scroll_to_body_end` 仍无法区分长时间渲染停顿与原生滚动到底。
+
+**决定：**
+
+1. **E 未接受。** 本条不声称任何组合、屏幕或场景通过呈现验收；`gate` 1/4 是当前读数，不是结论。
+2. **云端证据是唯一验收通道。** 本地 `local-diagnostic` 运行只作补充诊断，不是验收证据；本地未复现不能反证云端失败不存在。
+3. **剩余工作是工作项，不是带日期的承诺：** 在设备侧定位并修复或明确吸收这些窗口失败；在固定候选上用云端四组合 sweep 取得四组 `gate` 全部通过；再按 `D-369` 第 1 条与规格 §7.4 另开收口决定。
+4. **A–D 的交付结论不变。** 本条不改写 `D-369` 的批次批准、既有设备证据或任何已登记披露。
+
+**影响：** `docs/CURRENT_STATE.md`、`docs/ROADMAP.md`、`docs/CONTRIBUTING.md`、`docs/PRODUCT_REQUIREMENTS.md` 与规格 §3.2／§7.4／§8 按本条同步状态；`D-369` 的正文与 A–D 的交付记录不回改；工作流文件只改注释与输入的人类可读描述，不改任何命令或输入定义。
+
+**边界：** 入 = 本条、`docs/CURRENT_STATE.md` 的专项状态段、`docs/ROADMAP.md` 的专项阶段行、`docs/CONTRIBUTING.md` 的呈现证据已知限制段、`docs/PRODUCT_REQUIREMENTS.md` 的专项状态句、规格 §3.2／§7.4／§8、`.github/workflows/android-fontscale-sample.yml` 的注释与 `profile` 输入描述。出 = 产品代码／测试／工作流行为／`gate` 判据与 verdict／`.external`；不改任何既有验收结论。
+
+**关联决定：** `D-369`（专项批准与 A–D 交付）、`D-368`（朗读焦点接受证据的三条路径）、`D-292`（焦点探针）、`D-363`／`D-367`（验收与收口先例）、`D-301`／`D-311`（专项承接的显示差距）。
