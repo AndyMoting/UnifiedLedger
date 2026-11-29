@@ -79,8 +79,11 @@ from android_fontscale.sampler import (
     SYSTEM_ANR_CLOSE_ID,
     SYSTEM_ANR_DISMISSAL_BUDGET,
     SYSTEM_ANR_WAIT_ID,
+    SYSTEM_ANR_WAIT_EXTENSION_S,
+    SYSTEM_STEP_REISSUE_BUDGET,
     Sampler,
     SampleError,
+    SystemDialogWaitTimeout,
     ScrollStep,
     Screen,
     SpeechCheck,
@@ -93,10 +96,12 @@ from android_fontscale.sampler import (
     UI_MODE_READBACK_ATTEMPTS,
     UI_MODE_READBACK_INTERVAL_S,
     UI_MODES,
+    dismiss_ime,
     expanded_body_problems,
     gate_evidence_plan_problems,
     gate_profile_problems,
     gate_ui_mode_problems,
+    input_text,
     isolate_talkback_window,
     marker_problems,
     profile_by_name,
@@ -926,7 +931,7 @@ class UiModeReadbackRetry(unittest.TestCase):
         complete = _expanded_dump("[84,2017][812,2357]")
 
         class _DumpFailure(_ScrollEndSampler):
-            def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+            def wait_for_change(self, previous: str, timeout_s: int = 60, target: str = "") -> str:
                 self.timeouts.append(timeout_s)
                 raise SampleError("the accessibility dump failed after the swipe")
 
@@ -1062,7 +1067,7 @@ class _ScrollEndSampler(Sampler):
         self.reads += 1
         return frame
 
-    def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+    def wait_for_change(self, previous: str, timeout_s: int = 60, target: str = "") -> str:
         self.timeouts.append(timeout_s)
         if self.swipes in self.static_swipes:
             raise SampleError(f"the screen did not change within {timeout_s}s after the step")
@@ -2919,7 +2924,7 @@ class _ScrollEndDialogSampler(_DialogFrameSampler):
     frame unchanged is the end of the content. Here the unchanged frame raises it at once.
     """
 
-    def wait_for_change(self, previous: str, timeout_s: int = 60) -> str:
+    def wait_for_change(self, previous: str, timeout_s: int = 60, target: str = "") -> str:
         frame = self.dump("wait")
         if frame == previous:
             raise SampleError(f"the screen did not change within {timeout_s}s after the step")
@@ -3099,6 +3104,302 @@ class SystemAnrDialogPrefsRetryTests(unittest.TestCase):
         self.assertNotIn("list-not-opened", str(record["attempts"]))
         self.assertIn("context=the level list read for attempt 1", lines[0])
         self.assertIn(ANR_WAIT_TAP, sampler.commands)
+
+
+class _ScriptedClock:
+    """A monotonic clock that hands out one scripted value per read, repeating the last.
+
+    The waits are deadline loops over the real clock, so a wall-clock test of the extension would
+    either sleep the whole timeout or never reach it. Every read steps to the next value and the
+    last value repeats, so a wait that must expire ends on a read past its deadline.
+    """
+
+    def __init__(self, *values: float) -> None:
+        self.values = list(values)
+        self.reads = 0
+
+    def __call__(self) -> float:
+        value = self.values[min(self.reads, len(self.values) - 1)]
+        self.reads += 1
+        return value
+
+
+class SystemAnrWaitBudgetTests(unittest.TestCase):
+    """D-369 (run 46202357780): a wait's budget excludes the time it spent clearing dialogs."""
+
+    def test_a_wait_that_spent_its_deadline_clearing_still_observes_the_change(self) -> None:
+        previous = _app_frame("流水 · 共 5 笔")
+        following = _app_frame(PRESENTATION_HOME_COUNT)
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _DialogFrameSampler(
+                Path(tmp),
+                {"wait": [ANR_DIALOG, previous, following], "system-anr-after": [previous]},
+            )
+            # 20 s of the 30 s wait go to one dismissal, so the next poll reads at t=35 — past the
+            # original deadline, inside the extended one — and that is where the change arrives.
+            clock = _ScriptedClock(0, 0, 0, 20, 35)
+            with mock.patch("android_fontscale.sampler.time.sleep"), mock.patch(
+                "android_fontscale.sampler.time.monotonic", clock
+            ):
+                frame = sampler.wait_for_change(previous, timeout_s=30, target="back")
+        self.assertEqual(following, frame)
+
+    def test_wait_for_also_excludes_the_dismissal_time(self) -> None:
+        app = _app_frame(PRESENTATION_HOME_COUNT)
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _DialogFrameSampler(
+                Path(tmp), {"wait": [ANR_DIALOG, app], "system-anr-after": [app]}
+            )
+            clock = _ScriptedClock(0, 0, 0, 45, 50)
+            with mock.patch("android_fontscale.sampler.time.sleep"), mock.patch(
+                "android_fontscale.sampler.time.monotonic", clock
+            ):
+                frame = sampler.wait_for(PRESENTATION_HOME_COUNT, timeout_s=30)
+        self.assertEqual(app, frame)
+
+    def test_the_extension_cap_fails_closed_and_names_the_storm(self) -> None:
+        previous = _app_frame("首页")
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _DialogFrameSampler(
+                Path(tmp), {"wait": [ANR_DIALOG], "system-anr-after": [previous]}
+            )
+            # Two dismissals at 40 s each pass the 60 s per-wait cap; the next read never happens.
+            clock = _ScriptedClock(0, 0, 0, 40, 40, 40, 80)
+            with mock.patch("android_fontscale.sampler.time.sleep"), mock.patch(
+                "android_fontscale.sampler.time.monotonic", clock
+            ):
+                with self.assertRaises(SystemDialogWaitTimeout) as raised:
+                    sampler.wait_for_change(previous, timeout_s=180, target="back")
+        message = str(raised.exception)
+        self.assertTrue(raised.exception.capped)
+        self.assertEqual(2, raised.exception.cleared)
+        self.assertIn("cap", message)
+        self.assertIn(f"({SYSTEM_ANR_WAIT_EXTENSION_S:g}s)", message)
+        self.assertIn("2 system not-responding dialog(s)", message)
+        self.assertIn("for back", message)
+        self.assertIn(SYSTEM_ANR_ARTIFACT, message)
+
+    def test_a_wait_that_cleared_nothing_keeps_the_plain_timeout(self) -> None:
+        app = _app_frame(PRESENTATION_HOME_COUNT)
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _DialogFrameSampler(Path(tmp), {"wait": [app]})
+            clock = _ScriptedClock(0, 0, 0, 0, 100)
+            with mock.patch("android_fontscale.sampler.time.sleep"), mock.patch(
+                "android_fontscale.sampler.time.monotonic", clock
+            ):
+                with self.assertRaises(SampleError) as raised:
+                    sampler.wait_for_change(app, timeout_s=30, target="back")
+        self.assertNotIsInstance(raised.exception, SystemDialogWaitTimeout)
+        self.assertEqual(
+            "the screen did not change within 30s after the step; see wait.xml",
+            str(raised.exception),
+        )
+
+
+class SystemStepReissueTests(unittest.TestCase):
+    """D-369 (run 46202357780): a step whose input a cleared dialog swallowed is re-issued once."""
+
+    def test_a_back_swallowed_by_a_cleared_dialog_is_reissued_once(self) -> None:
+        previous = _app_frame("流水 · 共 5 笔")
+        following = _app_frame(PRESENTATION_HOME_COUNT)
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _DialogFrameSampler(
+                evidence,
+                {
+                    # Attempt 1: the dialog, then the unchanged frame until its wait expires.
+                    # Attempt 2: the re-issued BACK lands and the frame changes.
+                    "wait": [ANR_DIALOG, previous, previous, following],
+                    "system-anr-after": [previous],
+                },
+            )
+            clock = _ScriptedClock(0, 0, 0, 1, 1, 1, 1, 1, 200)
+            with mock.patch("android_fontscale.sampler.time.sleep"), mock.patch(
+                "android_fontscale.sampler.time.monotonic", clock
+            ):
+                frame = sampler.apply_step(BACK, previous)
+            lines = (evidence / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(following, frame)
+        presses = [
+            command for command in sampler.commands if command[:3] == ("shell", "input", "keyevent")
+        ]
+        self.assertEqual(1 + SYSTEM_STEP_REISSUE_BUDGET, len(presses))
+        # The dismissal and the re-issue share one artifact; only the dismissal is a press record.
+        self.assertEqual(1, len([line for line in lines if not line.startswith("#")]))
+        reissues = [line for line in lines if line.startswith("# reissue=")]
+        self.assertEqual(1, len(reissues))
+        self.assertIn("target='back'", reissues[0])
+        self.assertIn("cleared=1", reissues[0])
+
+    def test_a_second_swallow_fails_with_the_same_precise_storm_error(self) -> None:
+        previous = _app_frame("流水 · 共 5 笔")
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _DialogFrameSampler(
+                evidence,
+                {
+                    # Both attempts meet a dialog inside the wait and then leave the frame alone.
+                    "wait": [ANR_DIALOG, previous, previous, ANR_DIALOG, previous, previous],
+                    "system-anr-after": [previous, previous],
+                },
+            )
+            clock = _ScriptedClock(0, 0, 0, 1, 1, 1, 1, 1, 200, 200, 200, 200, 201, 300)
+            with mock.patch("android_fontscale.sampler.time.sleep"), mock.patch(
+                "android_fontscale.sampler.time.monotonic", clock
+            ):
+                with self.assertRaises(SystemDialogWaitTimeout) as raised:
+                    sampler.apply_step(BACK, previous)
+            lines = (evidence / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        message = str(raised.exception)
+        self.assertIn("re-issued once", message)
+        self.assertIn("swallowed again", message)
+        self.assertIn("1 system not-responding dialog(s)", message)
+        self.assertIn("for back", message)
+        self.assertIn(SYSTEM_ANR_ARTIFACT, message)
+        self.assertEqual(1, len([line for line in lines if line.startswith("# reissue=")]))
+        self.assertEqual(2, len([line for line in lines if not line.startswith("#")]))
+        self.assertNotIn(ANR_CLOSE_TAP, sampler.commands)
+
+    def test_a_swallowed_scroll_is_reissued_with_the_same_bounded_rule(self) -> None:
+        class _ScrollSwallow(_DialogFrameSampler):
+            """The first scroll lands on a swallowed swipe; the re-issue returns a changed frame."""
+
+            def __init__(self, evidence: Path) -> None:
+                super().__init__(evidence)
+                self.calls = 0
+
+            def scroll_to(self, label: str, max_swipes: int = 6, fully: bool = False) -> str:
+                self.calls += 1
+                if self.calls == 1:
+                    raise SystemDialogWaitTimeout(
+                        "the screen did not change within 30s after the step",
+                        cleared=9,
+                        capped=False,
+                    )
+                return "changed"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _ScrollSwallow(Path(tmp))
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                frame = sampler.apply_step(scroll_until("继续"), "tree")
+            lines = (Path(tmp) / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        self.assertEqual("changed", frame)
+        self.assertEqual(1 + SYSTEM_STEP_REISSUE_BUDGET, sampler.calls)
+        self.assertIn("# reissue=1", lines[0])
+        self.assertIn("cleared=9", lines[0])
+        self.assertIn("scroll to '继续'", lines[0])
+
+    def test_typing_and_the_ime_dismissal_are_never_reissued(self) -> None:
+        class _SwallowedSteps(_DialogFrameSampler):
+            """The typed and IME steps raise the same shape a landing step would be retried on."""
+
+            def __init__(self, evidence: Path) -> None:
+                super().__init__(evidence)
+                self.typed = 0
+                self.dismissed = 0
+
+            def type_into_field(self, field_label: str, text: str) -> str:
+                self.typed += 1
+                raise SystemDialogWaitTimeout("the wait cleared a dialog", cleared=1, capped=False)
+
+            def hide_ime(self) -> str:
+                self.dismissed += 1
+                raise SystemDialogWaitTimeout("the wait cleared a dialog", cleared=1, capped=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sampler = _SwallowedSteps(Path(tmp))
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                for step in (input_text("退款金额", "3.00"), dismiss_ime()):
+                    with self.assertRaises(SystemDialogWaitTimeout):
+                        sampler.apply_step(step, "tree")
+        self.assertEqual(1, sampler.typed)
+        self.assertEqual(1, sampler.dismissed)
+
+    def test_a_swallowed_body_end_swipe_is_not_a_scroll_end_and_is_reissued(self) -> None:
+        # `scroll_to_body_end` reads its native end signal from the same `wait_for_change` timeout,
+        # so the one branch that must not take it is the wait that cleared a dialog: the swipe was
+        # swallowed, and only the step-level re-issue may answer that. This pins the branch the
+        # cloud run needs and keeps the normal static-swipe end path untouched.
+        clipped = _expanded_dump("[84,2349][996,2358]", toggle_bounds="[84,2223][996,2349]")
+
+        class _SwallowedSwipe(_DialogFrameSampler):
+            """Every body-end swipe's wait is a dialog-clearing timeout, never a change."""
+
+            def __init__(self, evidence: Path, frame: str) -> None:
+                super().__init__(evidence, {"scroll-probe": [frame]})
+                self.body_end_calls = 0
+
+            def scroll_to_body_end(self, marker: str, max_swipes: int = 8) -> str:
+                self.body_end_calls += 1
+                return super().scroll_to_body_end(marker, max_swipes=max_swipes)
+
+            def wait_for_change(
+                self, previous: str, timeout_s: int = 60, target: str = ""
+            ) -> str:
+                raise SystemDialogWaitTimeout(
+                    f"the screen did not change within {timeout_s}s after the step",
+                    cleared=1,
+                    capped=False,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            direct = _SwallowedSwipe(Path(tmp), clipped)
+            with self.assertRaises(SystemDialogWaitTimeout):
+                direct.scroll_to_body_end(PRESENTATION_TECHNICAL_EXPANDED, max_swipes=2)
+            # It reached the wait after one swipe and never read the end frame.
+            self.assertEqual(1, direct.body_end_calls)
+            self.assertEqual(
+                1,
+                len([c for c in direct.commands if c[:3] == ("shell", "input", "swipe")]),
+            )
+            self.assertNotIn("scroll-end", direct.stems)
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _SwallowedSwipe(evidence, clipped)
+            with self.assertRaises(SampleError) as raised:
+                sampler.apply_step(scroll_until_body_end(PRESENTATION_TECHNICAL_EXPANDED, 2), "tree")
+            lines = (evidence / SYSTEM_ANR_ARTIFACT).read_text(encoding="utf-8").splitlines()
+        # The step was dispatched twice — the first swallow, then the one re-issue — and the second
+        # swallow is red through the same precise error.
+        self.assertEqual(1 + SYSTEM_STEP_REISSUE_BUDGET, sampler.body_end_calls)
+        self.assertIn("swallowed again", str(raised.exception))
+        self.assertIn("1 system not-responding dialog(s)", str(raised.exception))
+        self.assertEqual(1, len([line for line in lines if line.startswith("# reissue=")]))
+
+    def test_a_capped_wait_is_not_reissued_and_surfaces_capped(self) -> None:
+        # Reaching the per-wait extension cap says the storm outgrew the wait, not that this step's
+        # input was swallowed: spending the input a second time would be an unobserved re-press, and
+        # the capped observation must reach the caller intact.
+        class _CappedWait(_DialogFrameSampler):
+            def __init__(self, evidence: Path) -> None:
+                super().__init__(evidence)
+                self.waits = 0
+
+            def wait_for_change(
+                self, previous: str, timeout_s: int = 60, target: str = ""
+            ) -> str:
+                self.waits += 1
+                raise SystemDialogWaitTimeout(
+                    "the system-dialog wait extension cap (60s) was reached",
+                    cleared=2,
+                    capped=True,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            sampler = _CappedWait(evidence)
+            with mock.patch("android_fontscale.sampler.time.sleep"):
+                with self.assertRaises(SystemDialogWaitTimeout) as raised:
+                    sampler.apply_step(BACK, "tree")
+            # No re-issue line: the capped shape never enters the swallow path.
+            self.assertFalse((evidence / SYSTEM_ANR_ARTIFACT).exists())
+        self.assertTrue(raised.exception.capped)
+        self.assertEqual(2, raised.exception.cleared)
+        self.assertEqual(1, sampler.waits)
+        presses = [
+            command for command in sampler.commands if command[:3] == ("shell", "input", "keyevent")
+        ]
+        self.assertEqual(1, len(presses))
 
 
 class ProductLabelIdentityTests(unittest.TestCase):
