@@ -24,7 +24,7 @@ class DesktopCatalogMigrationTest {
             assertEquals(27L, queryUserVersion(url))
             JdbcSqliteDriver(url).use { driver ->
                 migrateToCurrentSchema(driver)
-                assertEquals(38L, driver.userVersion())
+                assertEquals(LedgerDatabase.Schema.version, driver.userVersion())
                 val database = LedgerDatabase(driver)
                 assertEquals(0L, database.ledgerQueries.countCatalogAccounts("ledger-local-test").executeAsOne())
             }
@@ -43,10 +43,10 @@ class DesktopCatalogMigrationTest {
         try {
             // The production open path creates and stamps a fresh file at the current version.
             JdbcSqliteDriver(url).use { driver -> migrateToCurrentSchema(driver) }
-            assertEquals(38L, queryUserVersion(url))
+            assertEquals(LedgerDatabase.Schema.version, queryUserVersion(url))
             JdbcSqliteDriver(url).use { driver ->
                 migrateToCurrentSchema(driver)
-                assertEquals(38L, driver.userVersion())
+                assertEquals(LedgerDatabase.Schema.version, driver.userVersion())
             }
         } finally {
             Files.deleteIfExists(path)
@@ -91,7 +91,7 @@ class DesktopCatalogMigrationTest {
 
             JdbcSqliteDriver(url).use { driver ->
                 migrateToCurrentSchema(driver)
-                assertEquals(38L, driver.userVersion())
+                assertEquals(LedgerDatabase.Schema.version, driver.userVersion())
             }
             // The same file still open through the real path, and it still has its tables.
             val graph = openDesktopLedger(url)
@@ -147,12 +147,13 @@ class DesktopCatalogMigrationTest {
                 dropP8V36RefundReceipt(driver)
                 // ... and the D-348 v38 evidence-probe index (37.sqm), for the same reason.
                 dropD348EvidenceProbeIndex(driver)
+                dropD372ImportSession(driver)
                 driver.execute(null, "PRAGMA user_version = 0", 0)
             }
 
             JdbcSqliteDriver(url).use { driver ->
                 migrateToCurrentSchema(driver)
-                assertEquals(38L, driver.userVersion())
+                assertEquals(LedgerDatabase.Schema.version, driver.userVersion())
                 assertEquals(
                     1L,
                     queryLong(driver, "SELECT count(*) FROM sqlite_master WHERE name = 'catalog_version'"),
@@ -184,7 +185,7 @@ class DesktopCatalogMigrationTest {
 
             JdbcSqliteDriver(url).use { driver ->
                 migrateToCurrentSchema(driver)
-                assertEquals(38L, driver.userVersion())
+                assertEquals(LedgerDatabase.Schema.version, driver.userVersion())
                 // No migration ran: the catalog tables were not created, and the v27 objects the
                 // guarded branch would have relied on are still absent.
                 assertEquals(
@@ -236,7 +237,7 @@ class DesktopCatalogMigrationTest {
 
             JdbcSqliteDriver(url).use { driver ->
                 migrateToCurrentSchema(driver)
-                assertEquals(38L, driver.userVersion())
+                assertEquals(LedgerDatabase.Schema.version, driver.userVersion())
                 // The v27-only objects were never created: the guards alone did not pass the gate.
                 assertEquals(
                     0L,
@@ -436,6 +437,28 @@ class DesktopCatalogMigrationTest {
      */
     private fun dropD348EvidenceProbeIndex(driver: JdbcSqliteDriver) {
         driver.execute(null, "DROP INDEX IF EXISTS import_evidence_by_source", 0)
+    }
+
+    /**
+     * D-372 (schema v39) objects of the `38.sqm` edge: the nine import session/route/command tables
+     * and the decision-snapshot route column. A look-alike of an older surface is built from
+     * `Schema.create` (the current version) minus these objects, so the in-place migration's
+     * `38.sqm` does not abort on already-present tables or a duplicate column. Children are
+     * dropped before their parents so the session/command foreign keys never cascade the drop.
+     */
+    private fun dropD372ImportSession(driver: JdbcSqliteDriver) {
+        listOf(
+            "import_command_item_result",
+            "import_command_receipt",
+            "import_command_item",
+            "import_command_request",
+            "import_mapping",
+            "import_source_business_reference",
+            "import_candidate_route_revision",
+            "import_session_item",
+            "import_session",
+        ).forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
+        driver.execute(null, "ALTER TABLE import_candidate_decision_snapshot DROP COLUMN route_sequence", 0)
     }
 
     private fun JdbcSqliteDriver.hasTableForMigrationTest(table: String): Boolean {

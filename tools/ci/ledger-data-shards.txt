@@ -143,3 +143,4 @@
 5	com.unifiedledger.data.SqlDelightLedgerEntryReadAdapterTest
 5	com.unifiedledger.data.SqlDelightRg08StoreTest
 5	com.unifiedledger.data.SqlDelightRg12StoreTest
+1	com.unifiedledger.data.D372ImportSessionMigrationV38ToV39Test

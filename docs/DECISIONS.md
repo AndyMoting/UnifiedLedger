@@ -8378,3 +8378,36 @@ Q3 三档的候选身份：每档 `host.json` 的 `talkback.version=16.0.0.73866
 **边界：** 入 = 本条、`docs/CURRENT_STATE.md` 的专项状态段、`docs/ROADMAP.md` 的专项阶段行、`docs/CONTRIBUTING.md` 的呈现证据已知限制段、`docs/PRODUCT_REQUIREMENTS.md` 的专项状态句、规格 §3.2／§7.4／§8、`.github/workflows/android-fontscale-sample.yml` 的注释与 `profile` 输入描述。出 = 产品代码／测试／工作流行为／`gate` 判据与 verdict／`.external`；不改任何既有验收结论。
 
 **关联决定：** `D-369`（专项批准与 A–D 交付）、`D-368`（朗读焦点接受证据的三条路径）、`D-292`（焦点探针）、`D-363`／`D-367`（验收与收口先例）、`D-301`／`D-311`（专项承接的显示差距）。
+
+## D-372 导入方向修订：默认宽松入账、整批授权、导入后可修复与整批撤销
+
+**状态：** 已批准（2026-11-30 用户批准重新计划）。本条同时登记方向与已交付的持久化基底；后续实施批各自另登记交付事实。
+
+**授权依据：** 用户在 2026-11-30 明确批准「微信/支付宝宽松导入与可修复闭环计划」，七项裁决逐条记录于下。计划正文（路由表、批序、验收公式）随该批准生效，但它是本条的实施分解，不是第二套权威：冲突时以本条与 `PRODUCT_REQUIREMENTS`／`ACCOUNTING_RULES` 的正式表述为准。
+
+**决定（七项已裁决方向）：**
+
+1. **范围**：先做微信、支付宝及其共用导入能力；招行、建行保持现有 parser 与准入行为。PDF、数字人民币、购物订单、AI/网络分类、后台监听导入、亲友代付财务关系、借贷自动识别、多币种换汇不在本方向内。
+2. **默认宽松入账**：只要有可靠金额、时间与资金方向就形成可确认草稿；缺语义不再永久阻塞。缺腿转账与未识别的已结算类型默认按实际方向记普通收入/支出并带复核标记，事后可改路由。零金额、关闭且无资金变化、明确未发生的记录显示「无需入账/跳过」并计数。结构、金额、时间或矛盾事实错误仍硬拒绝。
+3. **退款**：仅在提供者关系证据确定唯一原支出时形成 `REFUND_RECEIPT` 并继承原支出分类；否则经预览明示后形成普通收入「退款返款」并标记未关联原支出。金额或时间相似不构成证明；绝不静默修改原交易。
+4. **批量授权**：所有正式入账仍须用户对当前路由快照的一次明确批量授权，逐项原子提交、可见部分成功、Unknown 暂停核对；没有静默自动入账。疑似重复默认不勾选，其余已解决路由记录默认全选，用户可整组改为仍然导入。
+5. **旧记录可修复**：既有微信/支付宝 `incomplete` 候选可经追加路由决定入账；不删除旧候选、不改写来源事实、不把状态历史改回 `pending_confirmation`。
+6. **整批撤销**：从会话进入「删除本次导入」，按批次整批执行。先用整批依赖预检（当前版本、批内依赖、批外修改/退款关联/对账依赖），任一阻塞即全批零写入并列出全部原因；通过后用既有 void 事实追加逻辑作废，零物理删除，候选保持 `confirmed`。依据[钱迹导入管理](https://docs.qianjiapp.com/other/import_guide2.html)：用户期待「删除该次导入的所有账单」而非半批；UL 以审计式作废与依赖预检实现同一意图，不复制其物理删除与余额另行覆盖。
+7. **硬约束不变**：金额精确、真实账户、平衡分录、来源不可变、确认幂等、版本与审计历史。
+
+**替代关系（明确取代，不静默改写）：**
+
+- `PRODUCT_REQUIREMENTS` 原「来源事实不完整的草稿不可确认」「有疑似重复的草稿必须先完成人工处置后才可勾选」「系统绝不自动去重，也绝不自动入账」「批量确认 … 不承诺整批同时成功」四类表述中，与上述 2/3/4 冲突的部分由本条取代；「不自动入账」「逐项原子、可见部分成功」「重开恢复」仍保留。
+- `D-146` 的 `R-Q10-3`（来源事实不完整一律不可确认、UI 不得编辑来源事实）与 `R-Q10-1`（疑似重复先审后勾，无默认排除）由本条修订：来源事实仍不可编辑，但缺语义行改由**追加路由决定**（新的 append-only 表，不改写 source）入账；疑似重复改为默认排除并允许整组明确导入。
+- `ACCOUNTING_RULES`「导入的退款即使金额、账户和时间完整也默认保持 `pending_confirmation`」保持不变（仍需授权）；「超出或未能分配 … 不得静默变成普通收入」由本条限定：改为普通收入必须经预览明示与批量授权，不构成静默降级。
+- `D-098` 的 raw identity、内容哈希只作诊断、claim-first 原子确认不变；`D-104`/`D-105` 的 `CONFIRMED_DUPLICATE` 阻断不变。
+
+**本批交付（持久化基底，v38→v39，`38.sqm`）：**
+
+加性新增九张非 `rgXX_` 产品表与 2 个索引、3 个 append-only 守卫触发器：`import_session`（`(ledger_id,input_ref)` 为会话身份，`live_intake` 必须有预期行数，`legacy_reconstructed` 不得声称未存储的历史）、`import_session_item`（会话内每一物理行的处置与勾选，含 parser 拒绝与未接治行）、`import_candidate_route_revision`（追加式路由决定，五种 `route_kind` 各对应一种决策形状，`previous_sequence` 链式且唯一 request）、`import_source_business_reference`（订单/转账关系只以加盐摘要保存，不存原始单号、商户或个人标识，不构成第二身份）、`import_mapping`（按提供者中立的语义族复用账户/分类选择）、`import_command_request`/`import_command_item`/`import_command_receipt`/`import_command_item_result`（一次授权一个命令、逐项冻结快照与逐项结果）。唯一重建对象为 `import_candidate_decision_snapshot`：追加尾列 `route_sequence INTEGER NOT NULL DEFAULT 0 CHECK (route_sequence >= 0)`，旧行拷贝后取 0（= 旧单路由）,带 fail-closed 行数守卫；重建 DDL 与 fresh 逐字节一致。
+
+**边界：** 本批零产品代码、零 UI、零 parser 改动；不新增 `record_kind`／`candidate_kind` 值（未识别记录与通用资产退款的枚举扩展随使用它们的批落地，届时须重建受 CHECK 约束的表并保留全部后代）；不做 `incomplete → pending_confirmation` 迁移，不动既有行、既有 replay 与既有状态语义。备份恢复准入白名单随之加入 v38，双端各一处。
+
+**验证路由：** 迁移边由 `D372ImportSessionMigrationV38ToV39Test`（fresh 版本、v38 数据保全与 `route_sequence=0`、fresh=migrated 全链、append-only 与形状 CHECK）与 CI 的 `verifyCommonMainLedgerDatabaseMigration` 覆盖；四个 required checks 与合并守卫照常。本机不重跑整套 Gradle。
+
+**关联决定：** `D-043`、`D-098`、`D-099`、`D-100`、`D-104`、`D-105`、`D-107`、`D-108`、`D-112`、`D-113`、`D-143`、`D-146`、`D-148`、`D-312`、`D-348`。

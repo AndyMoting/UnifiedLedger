@@ -39,7 +39,7 @@ class P705TransferSliceMigrationV35ToV36Test {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(38, LedgerDatabase.Schema.version)
+        assertEquals(39, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -88,12 +88,12 @@ class P705TransferSliceMigrationV35ToV36Test {
         try {
             JdbcSqliteDriver(url, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
-                driver.execute(null, "PRAGMA user_version = 38", 0)
+                driver.execute(null, "PRAGMA user_version = ${LedgerDatabase.Schema.version}", 0)
             }
             JdbcSqliteDriver(url, migrationProperties()).use { driver ->
                 val before = rebuiltTables.associateWith { columnInfo(driver, it) }
-                LedgerDatabase.Schema.migrate(driver, 38, 38)
-                assertEquals(38L, queryLong(driver, "PRAGMA user_version"))
+                LedgerDatabase.Schema.migrate(driver, LedgerDatabase.Schema.version, LedgerDatabase.Schema.version)
+                assertEquals(LedgerDatabase.Schema.version, queryLong(driver, "PRAGMA user_version"))
                 rebuiltTables.forEach { table ->
                     assertEquals(before.getValue(table), columnInfo(driver, table), table)
                 }

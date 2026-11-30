@@ -473,6 +473,7 @@ class P708RestoreRoundtripEquivalenceTest {
             JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}", foreignKeyProperties()).use { isolated ->
                 dropV37RefundOwner(isolated)
                 dropD348EvidenceProbeIndex(isolated)
+                dropD372ImportSession(isolated)
                 val migrated = assertIs<StrictMigrationResult.Migrated>(migrateIsolatedSnapshotStrictlyOn(isolated, 34, setOf(1L, 31L, 32L, 33L, 34L, 35L)))
                 assertEquals(34L, migrated.fromVersion)
                 assertEquals(LedgerDatabase.Schema.version, migrated.targetVersion)
@@ -521,6 +522,7 @@ class P708RestoreRoundtripEquivalenceTest {
             JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}", foreignKeyProperties()).use { isolated ->
                 dropV37RefundOwner(isolated)
                 dropD348EvidenceProbeIndex(isolated)
+                dropD372ImportSession(isolated)
                 assertIs<StrictMigrationResult.Migrated>(migrateIsolatedSnapshotStrictlyOn(isolated, 33, setOf(1L, 31L, 32L, 33L)))
                 // The 11 08.A tables land as the fresh schema (columnInfo contract) and EMPTY —
                 // a purely additive chain never invents annotation rows (zero backfill).
@@ -626,6 +628,7 @@ class P708RestoreRoundtripEquivalenceTest {
             JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}", foreignKeyProperties()).use { isolated ->
                 dropV37RefundOwner(isolated)
                 dropD348EvidenceProbeIndex(isolated)
+                dropD372ImportSession(isolated)
                 isolated.execute(null, "CREATE TABLE manual_annotation_v35_late_sentinel (ok INTEGER NOT NULL CHECK (ok = 1))", 0)
                 assertIs<StrictMigrationResult.Failed>(migrateIsolatedSnapshotStrictlyOn(isolated, 34, setOf(34L)))
                 assertEquals(34L, readAuthoritativeUserVersionOn(isolated))
@@ -2030,6 +2033,29 @@ class P708RestoreRoundtripEquivalenceTest {
      */
     private fun dropD348EvidenceProbeIndex(driver: JdbcSqliteDriver) {
         driver.execute(null, "DROP INDEX IF EXISTS import_evidence_by_source", 0)
+    }
+
+    /**
+     * A pre-v39 snapshot must not carry the D-372 session/route/command owners either: `38.sqm`
+     * creates them and adds the decision-snapshot route column, while this fixture is produced from
+     * the CURRENT schema. Children are dropped before their parents so the session and command
+     * foreign keys never cascade the drop; the column drop restores the v38 decision-snapshot shape
+     * (and removes nothing else, since the table has no dependent objects). Applied to the snapshot
+     * for the same reason as the two helpers above.
+     */
+    private fun dropD372ImportSession(driver: JdbcSqliteDriver) {
+        listOf(
+            "import_command_item_result",
+            "import_command_receipt",
+            "import_command_item",
+            "import_command_request",
+            "import_mapping",
+            "import_source_business_reference",
+            "import_candidate_route_revision",
+            "import_session_item",
+            "import_session",
+        ).forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
+        driver.execute(null, "ALTER TABLE import_candidate_decision_snapshot DROP COLUMN route_sequence", 0)
     }
 
     private fun stageVersion(stage: Stage): Long =
