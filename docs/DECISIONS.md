@@ -8410,4 +8410,6 @@ Q3 三档的候选身份：每档 `host.json` 的 `talkback.version=16.0.0.73866
 
 **验证路由：** 迁移边由 `D372ImportSessionMigrationV38ToV39Test`（fresh 版本、v38 数据保全与 `route_sequence=0`、fresh=migrated 全链、append-only 与形状 CHECK）与 CI 的 `verifyCommonMainLedgerDatabaseMigration` 覆盖；四个 required checks 与合并守卫照常。本机不重跑整套 Gradle。
 
+**实施登记（批 2 后端切片）：** 已合入 `main`（`import-session-v39`，PR #468 之后）：`ImportRouteRevision.kt` 冻结 `ImportRouteKind`（`ordinary_expense`/`ordinary_income`/`account_transfer`/`refund_fallback_income`）、形状谓词、`ReplaceImportCandidateRoute` 与 `ImportRouteRevisionCommitPort`；`SqlDelightImportRouteStore` 以 claim-first 追加修订、事务内解析下一个 `sequence`、等价重放返回原序号、同 id 改内容按 `SPINE_REQUEST_IDENTITY_CONFLICT` 拒绝；`SqlDelightImportSpineStore` 的确认门改为「有路由即按路由形状判定，无路由保持原冻结门」——`incomplete` 仅在存在路由时可确认，`transfer_flow_missing_leg` 因此可由路由正式化为普通支出，新增 `SPINE_ROUTE_SHAPE_INVALID`/`SPINE_ROUTE_NOT_AUTHORIZED`/`SPINE_ROUTE_SEQUENCE_STALE` 三码。`refund_receipt` 路由与通用资产退款确认形状仍不在本切片；`import_request.operation` 未扩枚举，路由请求沿用 `confirm_candidate` 操作类（重放以路由表自身 request id 判别），扩枚举须重建含多个子表的 `import_request`，延后到同时触碰那些子表的批。
+
 **关联决定：** `D-043`、`D-098`、`D-099`、`D-100`、`D-104`、`D-105`、`D-107`、`D-108`、`D-112`、`D-113`、`D-143`、`D-146`、`D-148`、`D-312`、`D-348`。

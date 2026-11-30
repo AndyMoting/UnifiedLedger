@@ -276,6 +276,11 @@ data class ImportCandidateDecisionSnapshot(
     val expectedContentHash: String,
     val explicitConfirmedAt: String?,
     val confirmDecisionFields: ImportConfirmDecisionFields?,
+    /**
+     * D-372: the route revision this confirmation was authorized against, when the decision came
+     * from an appended route. Null keeps every pre-route call site byte-identical.
+     */
+    val routeSequence: Int? = null,
 )
 
 data class ImportCandidateConfirmRequest(
@@ -284,6 +289,8 @@ data class ImportCandidateConfirmRequest(
     val expectedContentHash: String,
     val explicitConfirmedAt: String?,
     val decisionFields: ImportConfirmDecisionFields,
+    /** D-372: null when confirming without a route revision (the pre-route behaviour). */
+    val routeSequence: Int? = null,
 )
 
 data class ImportCandidateRejectRequest(
@@ -366,6 +373,33 @@ object SpineDiagnostics {
         ImportDiagnosticRecord(
             "SPINE_CANDIDATE_INCOMPLETE",
             "invalid",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
+    /** D-372: the requested route revision does not have the shape its kind requires. */
+    fun routeShapeInvalid(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "SPINE_ROUTE_SHAPE_INVALID",
+            "invalid",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
+    /** D-372: the stored route kind has no confirmable decision shape in this build. */
+    fun routeNotAuthorized(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "SPINE_ROUTE_NOT_AUTHORIZED",
+            "invalid",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
+    /** D-372: the caller authorized an older route revision than the one now stored. */
+    fun routeSequenceStale(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "SPINE_ROUTE_SEQUENCE_STALE",
+            "stale",
             "candidate",
             ImportDiagnosticLocation(null, null, null, candidateId),
         )
@@ -721,6 +755,7 @@ class ConfirmImportCandidate(
                 expectedContentHash = request.expectedContentHash,
                 explicitConfirmedAt = request.explicitConfirmedAt,
                 confirmDecisionFields = request.decisionFields,
+                routeSequence = request.routeSequence,
             )
         return commitPort.commitOnce(
             request.identity,
