@@ -23,8 +23,8 @@ import com.unifiedledger.data.db.LedgerDatabase
 class SqlDelightImportRouteStore(
     private val database: LedgerDatabase,
 ) : ImportRouteRevisionCommitPort {
-    override fun commitRouteOnce(request: ImportRouteRevisionRequest): ImportRouteRevisionResult {
-        return try {
+    override fun commitRouteOnce(request: ImportRouteRevisionRequest): ImportRouteRevisionResult =
+        try {
             database.transactionWithResult {
                 database.ledgerQueries.claimImportRequest(
                     request.identity.ledgerId.value,
@@ -40,7 +40,6 @@ class SqlDelightImportRouteStore(
         } catch (failure: RouteFailure) {
             failure.result
         }
-    }
 
     /**
      * The request id was already claimed. An equivalent replay returns the original sequence; a
