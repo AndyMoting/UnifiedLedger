@@ -40,6 +40,7 @@ class ImportEvidenceProbeIndexTest {
         try {
             LedgerDatabase.Schema.create(driver)
             driver.execute(null, "DROP INDEX import_evidence_by_source", 0)
+            dropD372ImportSession(driver)
             driver.execute(null, "PRAGMA user_version = 37", 0)
             assertEquals(
                 emptyList<String>(),
@@ -57,6 +58,26 @@ class ImportEvidenceProbeIndexTest {
     private fun assertSourceProbeIndex(driver: JdbcSqliteDriver) {
         assertEquals(listOf("import_evidence_by_source"), sourceProbeIndexes(driver))
         assertEquals(listOf("ledger_id", "source_id"), indexColumns(driver, "import_evidence_by_source"))
+    }
+
+    /**
+     * D-372 (schema v39) objects of the `38.sqm` edge. The v37 fixture is built from the CURRENT
+     * schema, so these must go or `38.sqm` aborts on an already-present table or column. Children
+     * are dropped before their parents so the session/command foreign keys never cascade.
+     */
+    private fun dropD372ImportSession(driver: JdbcSqliteDriver) {
+        listOf(
+            "import_command_item_result",
+            "import_command_receipt",
+            "import_command_item",
+            "import_command_request",
+            "import_mapping",
+            "import_source_business_reference",
+            "import_candidate_route_revision",
+            "import_session_item",
+            "import_session",
+        ).forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
+        driver.execute(null, "ALTER TABLE import_candidate_decision_snapshot DROP COLUMN route_sequence", 0)
     }
 
     /**

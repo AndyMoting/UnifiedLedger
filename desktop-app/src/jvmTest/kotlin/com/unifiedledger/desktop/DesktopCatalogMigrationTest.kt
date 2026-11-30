@@ -291,6 +291,8 @@ class DesktopCatalogMigrationTest {
             dropP8V36RefundReceipt(driver)
             // ... and the D-348 v38 evidence-probe index (37.sqm), for the same reason.
             dropD348EvidenceProbeIndex(driver)
+            // ... and the D-372 v39 session/route/command owners and the decision-snapshot route column (38.sqm).
+            dropD372ImportSession(driver)
             driver.execute(null, "PRAGMA user_version = 27", 0)
         }
     }

@@ -628,7 +628,6 @@ class P708RestoreRoundtripEquivalenceTest {
             JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}", foreignKeyProperties()).use { isolated ->
                 dropV37RefundOwner(isolated)
                 dropD348EvidenceProbeIndex(isolated)
-                dropD372ImportSession(isolated)
                 isolated.execute(null, "CREATE TABLE manual_annotation_v35_late_sentinel (ok INTEGER NOT NULL CHECK (ok = 1))", 0)
                 assertIs<StrictMigrationResult.Failed>(migrateIsolatedSnapshotStrictlyOn(isolated, 34, setOf(34L)))
                 assertEquals(34L, readAuthoritativeUserVersionOn(isolated))
