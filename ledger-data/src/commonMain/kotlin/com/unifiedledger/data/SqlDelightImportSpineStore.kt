@@ -27,6 +27,8 @@ import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportRouteDecisionShape
+import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportResolvedSourceFacts
 import com.unifiedledger.application.ImportReturnedId
 import com.unifiedledger.application.ImportReturnedIdKind
@@ -34,6 +36,7 @@ import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
+import com.unifiedledger.application.importRouteDecisionShape
 import com.unifiedledger.application.validateImportFormalBindingAgainstCatalog
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.DomainResult
@@ -466,13 +469,24 @@ class SqlDelightImportSpineStore private constructor(
                                 SpineDiagnostics.candidateNotFound(snapshot.candidateId),
                             ),
                         )
+                // D-372: a stored route revision is the authoritative decision for this candidate,
+                // including the legacy `incomplete` state it repairs. Without a route the frozen
+                // gates below stay exactly as they were.
+                val route =
+                    database.ledgerQueries
+                        .selectImportLatestRouteRevision(
+                            identity.ledgerId.value,
+                            snapshot.candidateId.value,
+                        ).executeAsOneOrNull()
                 when (state.status) {
                     "incomplete" ->
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
-                            ),
-                        )
+                        if (route == null) {
+                            abortImportSpine(
+                                ImportCandidateDecisionResult.Rejected(
+                                    SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                                ),
+                            )
+                        }
                     "pending_confirmation" -> Unit
                     else ->
                         abortImportSpine(
@@ -481,13 +495,58 @@ class SqlDelightImportSpineStore private constructor(
                             ),
                         )
                 }
+                // The caller authorized one specific revision; a newer stored route means it
+                // authorized a decision that is no longer current.
+                if (route != null && snapshot.routeSequence != null && snapshot.routeSequence != route.sequence.toInt()) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.routeSequenceStale(snapshot.candidateId),
+                        ),
+                    )
+                }
                 // Kind gate: check candidate_kind against decision fields
                 val candidateKind = state.candidate_kind
                 val decisionFields = snapshot.confirmDecisionFields!!
+                // With a route the candidate kind no longer decides the shape: the route does, and
+                // the request must carry exactly that shape.
+                if (route != null) {
+                    val shape =
+                        ImportRouteKind.fromStorage(route.route_kind)?.let {
+                            importRouteDecisionShape(
+                                it,
+                                route.category_id,
+                                route.funding_account_id,
+                                route.from_account_id,
+                                route.to_account_id,
+                            )
+                        } ?: abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                            ),
+                        )
+                    val matchesRoute =
+                        when (shape) {
+                            is ImportRouteDecisionShape.Ordinary ->
+                                decisionFields is ImportConfirmDecisionFields.OrdinaryFlow &&
+                                    decisionFields.categoryId.value == shape.categoryId.value &&
+                                    decisionFields.fundingAccountId.value == shape.fundingAccountId.value
+                            is ImportRouteDecisionShape.Transfer ->
+                                decisionFields is ImportConfirmDecisionFields.TransferFlow &&
+                                    decisionFields.fromAccountId.value == shape.fromAccountId.value &&
+                                    decisionFields.toAccountId.value == shape.toAccountId.value
+                        }
+                    if (!matchesRoute) {
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
+                            ),
+                        )
+                    }
+                }
                 // P4-06 slice 1 (D-107 section 3.3): the credit kinds gate on candidate kind
                 // + profile variant. The slice-1 mixed_payment structural defense is lifted
                 // by D-108 and replaced by the positive gate in the kind when below.
-                if (candidateKind == "credit_expense") {
+                if (route == null && candidateKind == "credit_expense") {
                     val profile =
                         database.ledgerQueries
                             .selectImportCandidatePaymentProfile(
@@ -509,31 +568,31 @@ class SqlDelightImportSpineStore private constructor(
                     }
                 }
                 when {
-                    candidateKind == "transfer_flow_missing_leg" ->
+                    route == null && candidateKind == "transfer_flow_missing_leg" ->
                         abortImportSpine(
                             ImportCandidateDecisionResult.Rejected(
                                 SpineDiagnostics.transferNotConfirmable(snapshot.candidateId),
                             ),
                         )
-                    candidateKind == "ordinary_flow" && decisionFields !is ImportConfirmDecisionFields.OrdinaryFlow ->
+                    route == null && candidateKind == "ordinary_flow" && decisionFields !is ImportConfirmDecisionFields.OrdinaryFlow ->
                         abortImportSpine(
                             ImportCandidateDecisionResult.Rejected(
                                 SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
                             ),
                         )
-                    candidateKind == "transfer_flow" && decisionFields !is ImportConfirmDecisionFields.TransferFlow ->
+                    route == null && candidateKind == "transfer_flow" && decisionFields !is ImportConfirmDecisionFields.TransferFlow ->
                         abortImportSpine(
                             ImportCandidateDecisionResult.Rejected(
                                 SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
                             ),
                         )
-                    candidateKind == "credit_repayment" && decisionFields !is ImportConfirmDecisionFields.CreditRepaymentFlow ->
+                    route == null && candidateKind == "credit_repayment" && decisionFields !is ImportConfirmDecisionFields.CreditRepaymentFlow ->
                         abortImportSpine(
                             ImportCandidateDecisionResult.Rejected(
                                 SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
                             ),
                         )
-                    candidateKind == "mixed_payment" && decisionFields !is ImportConfirmDecisionFields.MixedPaymentFlow ->
+                    route == null && candidateKind == "mixed_payment" && decisionFields !is ImportConfirmDecisionFields.MixedPaymentFlow ->
                         abortImportSpine(
                             ImportCandidateDecisionResult.Rejected(
                                 SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
@@ -609,8 +668,8 @@ class SqlDelightImportSpineStore private constructor(
                 // leg is insufficient decision data (not a candidate state) — reject with
                 // zero writes, the claim rolls back and stays retryable.
                 val mixedFields = decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow
-                if (candidateKind == "mixed_payment" &&
-                    (mixedFields == null || mixedFields.assetLegMinor == null || mixedFields.creditLegMinor == null)
+                if (mixedFields != null &&
+                    (mixedFields.assetLegMinor == null || mixedFields.creditLegMinor == null)
                 ) {
                     abortImportSpine(
                         ImportCandidateDecisionResult.Rejected(
@@ -622,7 +681,7 @@ class SqlDelightImportSpineStore private constructor(
                 // decision data before allocating IDs or invoking the formal factory; the
                 // claim therefore rolls back and the candidate remains retryable.
                 val mixedConfirmedAt =
-                    if (candidateKind == "mixed_payment") {
+                    if (mixedFields != null) {
                         snapshot.explicitConfirmedAt ?: abortImportSpine(
                             ImportCandidateDecisionResult.Rejected(
                                 SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
@@ -650,7 +709,7 @@ class SqlDelightImportSpineStore private constructor(
                 // Shape gate (spec 4.2 / T-54; D-108 section 4.2): allocated posting IDs
                 // must match the kind's frozen count (3 for mixed_payment, 2 otherwise);
                 // otherwise reject before the factory runs at all (factory zero-call).
-                val expectedPostingCount = if (candidateKind == "mixed_payment") 3 else 2
+                val expectedPostingCount = if (mixedFields != null) 3 else 2
                 if (allocatedIds.formalIds.postingIds.size != expectedPostingCount) {
                     abortImportSpine(
                         ImportCandidateDecisionResult.Rejected(
