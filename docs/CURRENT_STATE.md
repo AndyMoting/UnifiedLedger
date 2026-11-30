@@ -12,7 +12,7 @@
 - P8-04 已交付（六批）；P8-05 已交付（设计门 D-331 + 三批）。
 - P8-06 已按 `D-364` 收口：V-1…V-19 全 PASS（V-12 于 2026-11-24 由设备 run `45233075019` 取证）；批 1–6、报表/日历呈现、身份与余额修订均已落地，最后落地 `412c9dbc`。
 - P8-07 已按 `D-367` 收口：三条跨切片流程、Q3 补证与 Q5 两组规模读数均已在固定候选上取得（固定候选身份、八组读数与残余见 `D-367`）；设计批准仍按 `D-363`，与阶段验收分列。
-- schema 当前为 v38；v1→v38 共 37 个迁移文件。
+- schema 当前为 v39；v1→v39 共 38 个迁移文件。
 - golden v2 的 RG-01～RG-12 共 12 个 case 已全部发布（`golden/rules-v2/`）。
 - 阶段 7 已于 2026-11-05 按 D-296 收口，验收向量账 59 / 62 ≈ 95.2%。
 
@@ -29,7 +29,7 @@
 - 当前 16 GB Windows 主机上 Gradle/Kotlin 验证必须串行，使用单 worker 和 1 GB heap，并在每次运行后停止 Gradle daemon；具体命令见 `docs/CONTRIBUTING.md`。
 - Python 核心测试和文档验证可在 Windows 上运行。
 - `ledger-data` 已有 Android 编译目标；共享模块现含新增 `app-ui`（P5-03，androidTarget + jvm，compose）；`desktop-app` 与 `android-app` 两个组合根模块按 P5-02 建立、按 P5-03 只保留平台入口与组合根装配（共享 UI 由 `app-ui` 承载）。桌面应用经 `.\gradlew.bat :desktop-app:run` 启动；Android 调试 APK 经 `.\gradlew.bat :android-app:assembleDebug` 构建（本机 R-9 OOM 时经 CI artifact 获取）；模拟器安装/启动人工门已于 2026-08-30 关闭。
-- SQLDelight `2.3.2` 与 Android system SQLite 已确定用于当前正式持久化边界；当前 schema 为 v38。CMP 栈与桌面驱动已确定（D-117），导航、依赖注入、同步与更广泛查询方案仍未选择。
+- SQLDelight `2.3.2` 与 Android system SQLite 已确定用于当前正式持久化边界；当前 schema 为 v39。CMP 栈与桌面驱动已确定（D-117），导航、依赖注入、同步与更广泛查询方案仍未选择。
 
 ## 未完成门槛
 

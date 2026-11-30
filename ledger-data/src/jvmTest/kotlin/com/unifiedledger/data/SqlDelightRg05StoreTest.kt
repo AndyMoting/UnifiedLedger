@@ -161,7 +161,7 @@ class SqlDelightRg05StoreTest {
         try {
             LedgerDatabase.Schema.create(driver)
             val database = LedgerDatabase(driver)
-            assertEquals(38, LedgerDatabase.Schema.version)
+            assertEquals(39, LedgerDatabase.Schema.version)
             val catalog = catalog()
             val store =
                 SqlDelightRg05Store(

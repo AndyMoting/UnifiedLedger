@@ -8147,6 +8147,7 @@ CREATE TABLE import_candidate_decision_snapshot (
   asset_leg_minor INTEGER,
   credit_leg_minor INTEGER,
   explicit_confirmed_at TEXT,
+  route_sequence INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (ledger_id, request_id),
   FOREIGN KEY (ledger_id, request_id) REFERENCES import_request(ledger_id, request_id),
   FOREIGN KEY (ledger_id, candidate_id) REFERENCES import_candidate(ledger_id, candidate_id),
@@ -8217,6 +8218,187 @@ CREATE TABLE import_receipt (
   FOREIGN KEY (ledger_id, request_id) REFERENCES import_request(ledger_id, request_id),
   FOREIGN KEY (ledger_id, candidate_id) REFERENCES import_candidate(ledger_id, candidate_id)
 );
+
+-- D-372 import session, route revision and command owners (v38 -> v39, 38.sqm): the
+-- persistence base for a restartable import session, for the user's appended route decision and
+-- for one claimed command per batch. Purely additive except the single route_sequence column on
+-- import_candidate_decision_snapshot above. Definitions here match 38.sqm byte for byte.
+
+-- One row per pick session: the opaque per-pick input_ref is the session identity, so no second
+-- session id is introduced. legacy_reconstructed marks a header derived from pre-v39 rows; such
+-- a header has no recorded expected count and cannot claim parser or selection history it never
+-- stored.
+CREATE TABLE import_session (
+  ledger_id TEXT NOT NULL,
+  input_ref TEXT NOT NULL,
+  format_id TEXT NOT NULL,
+  session_origin TEXT NOT NULL CHECK (session_origin IN ('live_intake', 'legacy_reconstructed')),
+  expected_record_count INTEGER CHECK (expected_record_count IS NULL OR expected_record_count >= 0),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, input_ref),
+  CHECK (session_origin != 'live_intake' OR expected_record_count IS NOT NULL)
+);
+
+-- Every physical source row of a session, including rows the parser rejected or that never
+-- reached the spine, so no row is silently dropped. candidate/source formal state stays owned by
+-- the spine; this table only records intake disposition and the user's selection.
+CREATE TABLE import_session_item (
+  ledger_id TEXT NOT NULL,
+  input_ref TEXT NOT NULL,
+  record_ordinal INTEGER NOT NULL CHECK (record_ordinal >= 0),
+  intake_request_id TEXT,
+  source_id TEXT,
+  intake_disposition TEXT NOT NULL CHECK (intake_disposition IN ('intaken', 'parser_rejected', 'intake_failed', 'skipped_no_funds')),
+  selected INTEGER NOT NULL DEFAULT 1 CHECK (selected IN (0, 1)),
+  diagnostic_code TEXT,
+  diagnostic_severity TEXT,
+  diagnostic_scope TEXT,
+  diagnostic_field_role TEXT,
+  PRIMARY KEY (ledger_id, input_ref, record_ordinal),
+  FOREIGN KEY (ledger_id, input_ref) REFERENCES import_session(ledger_id, input_ref),
+  FOREIGN KEY (ledger_id, intake_request_id) REFERENCES import_request(ledger_id, request_id),
+  FOREIGN KEY (ledger_id, source_id) REFERENCES import_source_record(ledger_id, source_id),
+  CHECK (intake_disposition != 'intaken' OR (source_id IS NOT NULL AND intake_request_id IS NOT NULL))
+);
+CREATE INDEX import_session_item_by_source ON import_session_item(ledger_id, source_id);
+
+-- The user's route decision is an appended revision, never an in-place candidate edit: the
+-- original source facts, candidate kind and every prior revision stay readable. Each shape
+-- mirrors one confirmable decision shape.
+CREATE TABLE import_candidate_route_revision (
+  ledger_id TEXT NOT NULL,
+  candidate_id TEXT NOT NULL,
+  sequence INTEGER NOT NULL CHECK (sequence >= 1),
+  request_id TEXT NOT NULL,
+  previous_sequence INTEGER,
+  route_kind TEXT NOT NULL CHECK (route_kind IN ('ordinary_expense', 'ordinary_income', 'account_transfer', 'refund_receipt', 'refund_fallback_income')),
+  expected_content_hash TEXT NOT NULL,
+  category_id TEXT,
+  funding_account_id TEXT,
+  from_account_id TEXT,
+  to_account_id TEXT,
+  original_transaction_id TEXT,
+  review_flags TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, candidate_id, sequence),
+  UNIQUE (ledger_id, request_id),
+  FOREIGN KEY (ledger_id, candidate_id) REFERENCES import_candidate(ledger_id, candidate_id),
+  FOREIGN KEY (ledger_id, request_id) REFERENCES import_request(ledger_id, request_id),
+  FOREIGN KEY (ledger_id, candidate_id, previous_sequence) REFERENCES import_candidate_route_revision(ledger_id, candidate_id, sequence),
+  FOREIGN KEY (original_transaction_id, ledger_id) REFERENCES ledger_transaction(transaction_id, ledger_id),
+  CHECK ((previous_sequence IS NULL AND sequence = 1) OR (previous_sequence = sequence - 1)),
+  CHECK ((route_kind IN ('ordinary_expense', 'ordinary_income') AND category_id IS NOT NULL AND funding_account_id IS NOT NULL
+          AND from_account_id IS NULL AND to_account_id IS NULL AND original_transaction_id IS NULL)
+         OR (route_kind = 'account_transfer' AND from_account_id IS NOT NULL AND to_account_id IS NOT NULL
+             AND category_id IS NULL AND funding_account_id IS NULL AND original_transaction_id IS NULL)
+         OR (route_kind = 'refund_receipt' AND original_transaction_id IS NOT NULL AND funding_account_id IS NOT NULL
+             AND category_id IS NULL AND from_account_id IS NULL AND to_account_id IS NULL)
+         OR (route_kind = 'refund_fallback_income' AND category_id IS NOT NULL AND funding_account_id IS NOT NULL
+             AND from_account_id IS NULL AND to_account_id IS NULL AND original_transaction_id IS NULL))
+);
+CREATE TRIGGER import_candidate_route_revision_guard_update
+BEFORE UPDATE ON import_candidate_route_revision
+BEGIN
+  SELECT RAISE(ABORT, 'import_candidate_route_revision is append-only');
+END;
+CREATE TRIGGER import_candidate_route_revision_guard_delete
+BEFORE DELETE ON import_candidate_route_revision
+BEGIN
+  SELECT RAISE(ABORT, 'import_candidate_route_revision is append-only');
+END;
+
+-- Provider relationship evidence reduced to a salted digest: it lets a refund be matched to its
+-- original charge without persisting an order number, merchant or any personal identifier, and it
+-- never becomes a second identity.
+CREATE TABLE import_source_business_reference (
+  ledger_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  reference_kind TEXT NOT NULL CHECK (reference_kind IN ('provider_order', 'provider_transfer')),
+  normalized_reference_hash TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, source_id, reference_kind),
+  FOREIGN KEY (ledger_id, source_id) REFERENCES import_source_record(ledger_id, source_id)
+);
+CREATE INDEX import_source_business_reference_by_hash ON import_source_business_reference(ledger_id, reference_kind, normalized_reference_hash);
+
+-- A reusable account/category choice keyed by a provider-neutral semantic family. Updating a
+-- mapping changes only future previews; existing route revisions keep their own resolved ids.
+CREATE TABLE import_mapping (
+  ledger_id TEXT NOT NULL,
+  dimension TEXT NOT NULL CHECK (dimension IN ('funding_account', 'expense_category', 'income_category')),
+  semantic_key TEXT NOT NULL,
+  account_id TEXT,
+  category_id TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, dimension, semantic_key),
+  CHECK ((dimension = 'funding_account' AND account_id IS NOT NULL AND category_id IS NULL)
+         OR (dimension IN ('expense_category', 'income_category') AND category_id IS NOT NULL AND account_id IS NULL))
+);
+
+-- One claimed command per request: session confirm, route replacement or session undo. The
+-- fingerprint plus items freeze the authorized snapshot, so a replayed request reproduces the
+-- original verdict and a changed request conflicts without writing.
+CREATE TABLE import_command_request (
+  ledger_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('session_confirm', 'route_replace', 'session_undo')),
+  scope_id TEXT NOT NULL,
+  request_fingerprint TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, request_id)
+);
+CREATE TABLE import_command_item (
+  ledger_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  item_index INTEGER NOT NULL CHECK (item_index >= 0),
+  member_request_id TEXT,
+  candidate_id TEXT,
+  transaction_id TEXT,
+  expected_route_sequence INTEGER,
+  expected_content_hash TEXT,
+  expected_current_version_id TEXT,
+  expected_void_sequence INTEGER,
+  PRIMARY KEY (ledger_id, request_id, item_index),
+  FOREIGN KEY (ledger_id, request_id) REFERENCES import_command_request(ledger_id, request_id)
+);
+CREATE TABLE import_command_receipt (
+  ledger_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome = 'accepted'),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, request_id),
+  FOREIGN KEY (ledger_id, request_id) REFERENCES import_command_request(ledger_id, request_id)
+);
+CREATE TABLE import_command_item_result (
+  ledger_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  item_index INTEGER NOT NULL CHECK (item_index >= 0),
+  result_kind TEXT NOT NULL CHECK (result_kind IN ('accepted', 'rejected', 'unknown', 'skipped')),
+  diagnostic_code TEXT,
+  member_receipt_request_id TEXT,
+  transaction_id TEXT,
+  PRIMARY KEY (ledger_id, request_id, item_index),
+  FOREIGN KEY (ledger_id, request_id, item_index) REFERENCES import_command_item(ledger_id, request_id, item_index)
+);
+CREATE TRIGGER import_command_item_result_guard_update
+BEFORE UPDATE ON import_command_item_result
+BEGIN
+  SELECT RAISE(ABORT, 'import_command_item_result is append-only');
+END;
+CREATE TRIGGER import_command_item_result_guard_delete
+BEFORE DELETE ON import_command_item_result
+BEGIN
+  SELECT RAISE(ABORT, 'import_command_item_result is append-only');
+END;
+CREATE TRIGGER import_command_receipt_guard_update
+BEFORE UPDATE ON import_command_receipt
+BEGIN
+  SELECT RAISE(ABORT, 'import_command_receipt is append-only');
+END;
+CREATE TRIGGER import_command_receipt_guard_delete
+BEFORE DELETE ON import_command_receipt
+BEGIN
+  SELECT RAISE(ABORT, 'import_command_receipt is append-only');
+END;
 
 -- P4-06 slice 1 (RL-05 credit, D-107 section 4): credit/mixed structures, all built
 -- by the v24 -> v25 migration in one additive step. mixed_payment_group and

@@ -2,6 +2,7 @@ package com.unifiedledger.data
 
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.unifiedledger.data.db.LedgerDatabase
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -32,7 +33,7 @@ class BackupSnapshotDriverTest {
         try {
             driver.execute(null, "CREATE TABLE sample (id INTEGER PRIMARY KEY, value TEXT)", 0)
             driver.execute(null, "INSERT INTO sample (value) VALUES ('a'), ('b'), ('c')", 0)
-            driver.execute(null, "PRAGMA user_version = 38", 0)
+            driver.execute(null, "PRAGMA user_version = ${LedgerDatabase.Schema.version}", 0)
 
             val snapshotFile = File(dir, "snapshot")
             runSnapshotIntoOn(driver, snapshotFile.path)
@@ -47,7 +48,7 @@ class BackupSnapshotDriverTest {
             try {
                 val verification = verifySnapshotOn(verificationDriver)
                 assertTrue(verification.integrityOk)
-                assertEquals(38L, verification.schemaVersion)
+                assertEquals(LedgerDatabase.Schema.version, verification.schemaVersion)
             } finally {
                 verificationDriver.close()
             }
