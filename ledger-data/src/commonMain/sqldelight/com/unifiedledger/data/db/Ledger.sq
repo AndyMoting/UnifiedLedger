@@ -8147,7 +8147,7 @@ CREATE TABLE import_candidate_decision_snapshot (
   asset_leg_minor INTEGER,
   credit_leg_minor INTEGER,
   explicit_confirmed_at TEXT,
-  route_sequence INTEGER NOT NULL DEFAULT 0 CHECK (route_sequence >= 0),
+  route_sequence INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (ledger_id, request_id),
   FOREIGN KEY (ledger_id, request_id) REFERENCES import_request(ledger_id, request_id),
   FOREIGN KEY (ledger_id, candidate_id) REFERENCES import_candidate(ledger_id, candidate_id),
