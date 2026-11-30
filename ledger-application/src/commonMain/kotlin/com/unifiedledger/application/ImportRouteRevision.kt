@@ -93,11 +93,12 @@ fun importRouteDecisionShape(
         ImportRouteKind.ORDINARY_EXPENSE,
         ImportRouteKind.ORDINARY_INCOME,
         ImportRouteKind.REFUND_FALLBACK_INCOME,
-        -> if (categoryId != null && fundingAccountId != null) {
-            ImportRouteDecisionShape.Ordinary(CategoryId(categoryId), AccountId(fundingAccountId))
-        } else {
-            null
-        }
+        ->
+            if (categoryId != null && fundingAccountId != null) {
+                ImportRouteDecisionShape.Ordinary(CategoryId(categoryId), AccountId(fundingAccountId))
+            } else {
+                null
+            }
 
         ImportRouteKind.ACCOUNT_TRANSFER ->
             if (fromAccountId != null && toAccountId != null) {
