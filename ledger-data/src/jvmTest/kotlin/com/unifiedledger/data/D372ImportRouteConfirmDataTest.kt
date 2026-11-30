@@ -112,8 +112,7 @@ class D372ImportRouteConfirmDataTest {
         requestId: String,
         ordinal: Int,
         amountMinor: Long,
-    ): Pair<com.unifiedledger.application.ImportCandidateId, String> =
-        intake(store, requestId, ordinal, amountMinor, ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG, ImportCompleteness.VALID_INCOMPLETE)
+    ): Pair<com.unifiedledger.application.ImportCandidateId, String> = intake(store, requestId, ordinal, amountMinor, ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG, ImportCompleteness.VALID_INCOMPLETE)
 
     /** Intake one settled ordinary row, which lands in the frozen `pending_confirmation` state. */
     private fun intakePendingOrdinary(
@@ -121,8 +120,7 @@ class D372ImportRouteConfirmDataTest {
         requestId: String,
         ordinal: Int,
         amountMinor: Long,
-    ): Pair<com.unifiedledger.application.ImportCandidateId, String> =
-        intake(store, requestId, ordinal, amountMinor, ImportRecordKind.ORDINARY_FLOW_SOURCE, ImportCompleteness.VALID_COMPLETE)
+    ): Pair<com.unifiedledger.application.ImportCandidateId, String> = intake(store, requestId, ordinal, amountMinor, ImportRecordKind.ORDINARY_FLOW_SOURCE, ImportCompleteness.VALID_COMPLETE)
 
     private fun intake(
         store: SqlDelightImportSpineStore,
@@ -325,6 +323,13 @@ class D372ImportRouteConfirmDataTest {
                     route(routes, candidateId, contentHash, "req-route-b1", fundingAccount = AccountId("account-asset-b")),
                 )
             assertEquals("SPINE_REQUEST_IDENTITY_CONFLICT", differentAccount.diagnostic.code)
+            // The authorized content hash is part of the request identity too: the same id with the
+            // same shape but a different hash is a conflict, not a replay.
+            val differentHash =
+                assertIs<ImportRouteRevisionResult.Rejected>(
+                    route(routes, candidateId, "$contentHash-changed", "req-route-b1"),
+                )
+            assertEquals("SPINE_REQUEST_IDENTITY_CONFLICT", differentHash.diagnostic.code)
             // A changed request that reuses a claimed id conflicts instead of overwriting, and the
             // transfer shape has to be valid to reach that branch at all.
             val conflict =

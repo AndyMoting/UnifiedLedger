@@ -63,6 +63,7 @@ class SqlDelightImportRouteStore(
         val equivalent =
             existing.candidate_id == request.candidateId.value &&
                 existing.route_kind == request.routeKind.storageValue &&
+                existing.expected_content_hash == request.expectedContentHash &&
                 existing.category_id == request.categoryId?.value &&
                 existing.funding_account_id == request.fundingAccountId?.value &&
                 existing.from_account_id == request.fromAccountId?.value &&

@@ -449,6 +449,9 @@ class DesktopCatalogMigrationTest {
      * dropped before their parents so the session/command foreign keys never cascade the drop.
      */
     private fun dropD372ImportSession(driver: JdbcSqliteDriver) {
+        // Dropped first: the v40 guard reads the route table this fixture removes, and SQLite
+        // re-validates every trigger that references an altered table.
+        driver.execute(null, "DROP TRIGGER import_status_history_transition_guard", 0)
         listOf(
             "import_command_item_result",
             "import_command_receipt",
