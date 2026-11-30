@@ -1,116 +1,21 @@
 -- D-372 import session, route revision and command persistence (v38 -> v39).
 -- Scope of this edge: the persistence base only. It adds the session/item, route
 -- revision, mapping, business-reference and command tables, and relocates the confirmed
--- decision's route position into an explicit route_sequence column. No backfill beyond the
--- verbatim row copy plus route_sequence = 0 for every pre-v39 row: a legacy decision was
--- confirmed against the candidate's only route, so sequence 0 is the correct lineage start
--- and no existing expectation, hash or status token changes.
+-- decision's route position into an explicit route_sequence column. No backfill: an existing
+-- confirmation reads route_sequence as 0 (the legacy single route), which is the new column's
+-- default, so no expectation, hash or status token changes.
 --
--- Staged rebuild per the 21.sqm template (3.sqm discipline, FK kept ON) for the one existing
--- table that gains a column: import_candidate_decision_snapshot is a child-only table (no
--- other table references it), so it is copied to a constraint-free stage, dropped, re-created
--- with fresh-Ledger.sq-identical text, copied back by explicit column list and guarded by a
--- fail-closed count check. Everything else is purely additive.
+-- The column is appended with ALTER TABLE ... ADD COLUMN (31.sqm precedent) instead of a staged
+-- rebuild: the table's two append-only guard triggers and its foreign keys stay exactly as v38
+-- left them, and every existing row reads the default 0. Everything else is purely additive, and
+-- every definition matches fresh Ledger.sq byte for byte.
 --
--- The caller wraps Schema.migrate in one outer transaction (26.sqm discipline), so any guard
--- failure rolls the whole migration back and the v38 file is left untouched.
+-- The caller wraps Schema.migrate in one outer transaction (26.sqm discipline), so any failure
+-- rolls the whole migration back and the v38 file is left untouched.
 PRAGMA defer_foreign_keys = 1;
 
--- Stage the v38 decision rows (CREATE TABLE AS SELECT copies are constraint-free by design).
-CREATE TABLE import_candidate_decision_snapshot_stage AS SELECT * FROM import_candidate_decision_snapshot;
-DROP TABLE import_candidate_decision_snapshot;
+ALTER TABLE import_candidate_decision_snapshot ADD COLUMN route_sequence INTEGER NOT NULL DEFAULT 0 CHECK (route_sequence >= 0);
 
--- Re-created with the v39 terminal shape: one new trailing column, route_sequence, which
--- records which route revision the confirmation was authorized against (0 = the legacy single
--- route). The definition below matches fresh Ledger.sq byte for byte, so fresh = migrated
--- holds for this edge by construction.
-CREATE TABLE import_candidate_decision_snapshot (
-  ledger_id TEXT NOT NULL,
-  request_id TEXT NOT NULL,
-  decision TEXT NOT NULL CHECK (decision IN ('confirm', 'reject')),
-  candidate_id TEXT NOT NULL,
-  expected_content_hash TEXT NOT NULL,
-  category_id TEXT,
-  funding_account_id TEXT,
-  from_account_id TEXT,
-  to_account_id TEXT,
-  credit_liability_account_id TEXT,
-  asset_account_id TEXT,
-  original_transaction_id TEXT,
-  asset_leg_minor INTEGER,
-  credit_leg_minor INTEGER,
-  explicit_confirmed_at TEXT,
-  route_sequence INTEGER NOT NULL DEFAULT 0 CHECK (route_sequence >= 0),
-  PRIMARY KEY (ledger_id, request_id),
-  FOREIGN KEY (ledger_id, request_id) REFERENCES import_request(ledger_id, request_id),
-  FOREIGN KEY (ledger_id, candidate_id) REFERENCES import_candidate(ledger_id, candidate_id),
-  FOREIGN KEY (original_transaction_id, ledger_id) REFERENCES ledger_transaction(transaction_id, ledger_id),
-  CHECK (decision != 'confirm' OR
-         (category_id IS NOT NULL AND funding_account_id IS NOT NULL
-          AND from_account_id IS NULL AND to_account_id IS NULL
-          AND credit_liability_account_id IS NULL AND asset_account_id IS NULL
-          AND original_transaction_id IS NULL AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL)
-         OR
-         (category_id IS NULL AND funding_account_id IS NULL
-          AND from_account_id IS NOT NULL AND to_account_id IS NOT NULL
-          AND credit_liability_account_id IS NULL AND asset_account_id IS NULL
-          AND original_transaction_id IS NULL AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL)
-         OR
-         (category_id IS NOT NULL AND funding_account_id IS NULL
-          AND from_account_id IS NULL AND to_account_id IS NULL
-          AND credit_liability_account_id IS NOT NULL AND asset_account_id IS NULL
-          AND original_transaction_id IS NULL AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL)
-         OR
-         (category_id IS NOT NULL AND funding_account_id IS NULL
-          AND from_account_id IS NULL AND to_account_id IS NULL
-          AND credit_liability_account_id IS NOT NULL AND asset_account_id IS NULL
-          AND original_transaction_id IS NOT NULL AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL)
-         OR
-         (category_id IS NULL AND funding_account_id IS NULL
-          AND from_account_id IS NULL AND to_account_id IS NULL
-          AND credit_liability_account_id IS NOT NULL AND asset_account_id IS NOT NULL
-          AND original_transaction_id IS NULL AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL)
-         OR
-         (category_id IS NOT NULL AND funding_account_id IS NULL
-          AND from_account_id IS NULL AND to_account_id IS NULL
-          AND credit_liability_account_id IS NOT NULL AND asset_account_id IS NOT NULL
-          AND original_transaction_id IS NULL AND asset_leg_minor IS NOT NULL AND credit_leg_minor IS NOT NULL)),
-  CHECK (decision != 'reject' OR
-         (category_id IS NULL AND funding_account_id IS NULL
-          AND from_account_id IS NULL AND to_account_id IS NULL
-          AND credit_liability_account_id IS NULL AND asset_account_id IS NULL
-          AND original_transaction_id IS NULL AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL))
-);
-INSERT INTO import_candidate_decision_snapshot(
-  ledger_id, request_id, decision, candidate_id, expected_content_hash, category_id,
-  funding_account_id, from_account_id, to_account_id, credit_liability_account_id,
-  asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor,
-  explicit_confirmed_at, route_sequence
-)
-SELECT
-  ledger_id, request_id, decision, candidate_id, expected_content_hash, category_id,
-  funding_account_id, from_account_id, to_account_id, credit_liability_account_id,
-  asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor,
-  explicit_confirmed_at, 0
-FROM import_candidate_decision_snapshot_stage;
-
--- Fail-closed count guard: the rebuild is value-preserving, any row loss aborts the migration.
-CREATE TABLE p372_rebuild_guard (
-  value INTEGER NOT NULL CHECK (value = 0)
-);
-INSERT INTO p372_rebuild_guard(value)
-SELECT 1 WHERE (SELECT count(*) FROM import_candidate_decision_snapshot) != (SELECT count(*) FROM import_candidate_decision_snapshot_stage);
-DROP TABLE p372_rebuild_guard;
-DROP TABLE import_candidate_decision_snapshot_stage;
-
--- The rebuild dropped the table's two append-only guards with it; re-create them with fresh
--- Ledger.sq-identical text, or the migrated file would silently lose the immutability the fresh
--- schema still enforces.
-CREATE TRIGGER import_candidate_decision_snapshot_guard_update BEFORE UPDATE ON import_candidate_decision_snapshot BEGIN SELECT RAISE(ABORT, 'cannot update import decision snapshot'); END;
-CREATE TRIGGER import_candidate_decision_snapshot_guard_delete BEFORE DELETE ON import_candidate_decision_snapshot BEGIN SELECT RAISE(ABORT, 'cannot delete import decision snapshot'); END;
-
--- Purely additive session/route/command owners below. Every definition matches fresh Ledger.sq
--- byte for byte.
 
 -- One row per pick session: the opaque per-pick input_ref is the session identity, so no second
 -- session id is introduced. legacy_reconstructed marks a header derived from pre-v39 rows; such

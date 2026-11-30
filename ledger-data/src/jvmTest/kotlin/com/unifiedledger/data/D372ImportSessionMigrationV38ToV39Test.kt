@@ -14,10 +14,10 @@ import kotlin.test.assertTrue
 /**
  * D-372 v38 -> v39 migration evidence for the import session, route revision and command owners.
  *
- * The edge is additive except one rebuilt table: `import_candidate_decision_snapshot` gains the
- * trailing `route_sequence` column (default 0 = the legacy single route) and is replaced by a
- * staged rebuild; the nine new tables, two indexes and three append-only triggers are created
- * verbatim in `38.sqm` and in the fresh `Ledger.sq`.
+ * The edge is additive except one appended column: `import_candidate_decision_snapshot` gains the
+ * trailing `route_sequence` (default 0 = the legacy single route) through `ALTER TABLE ADD COLUMN`,
+ * so its append-only guards and foreign keys survive untouched; the nine new tables, two indexes
+ * and six append-only triggers are created verbatim in `38.sqm` and in the fresh `Ledger.sq`.
  */
 class D372ImportSessionMigrationV38ToV39Test : MigrationTestSupport() {
     @Test
@@ -132,8 +132,7 @@ class D372ImportSessionMigrationV38ToV39Test : MigrationTestSupport() {
                 )
                 assertEquals(1L, queryCount(driver, "SELECT count(*) FROM import_source_record"))
                 assertEquals(1L, queryCount(driver, "SELECT count(*) FROM import_candidate"))
-                // The staged rebuild drops a table's triggers with it; both append-only guards must
-                // come back or the migrated file silently loses immutability the fresh schema keeps.
+                // Appending a column must not disturb the table's existing immutability guards.
                 assertEquals(
                     1L,
                     queryCount(
