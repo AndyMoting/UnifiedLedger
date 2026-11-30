@@ -11,3 +11,4 @@
 # residue from a parallel session), never as a pre-approval for future work.
 #
 551521f92130819c8b99ea5d019d66c59d9614ae D-331 parallel-session squash trailer
+2efe36640e713608e9446ab75313170cb7c27c1a D-372 squash trailer from the batch-1 session identity
