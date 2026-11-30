@@ -496,8 +496,10 @@ class SqlDelightImportSpineStore private constructor(
                         )
                 }
                 // The caller authorized one specific revision; a newer stored route means it
-                // authorized a decision that is no longer current.
-                if (route != null && snapshot.routeSequence != null && snapshot.routeSequence != route.sequence.toInt()) {
+                // authorized a decision that is no longer current. A route the caller did not name
+                // is equally unverifiable, so a null sequence with a route present fails closed
+                // instead of skipping the check.
+                if (route != null && snapshot.routeSequence != route.sequence.toInt()) {
                     abortImportSpine(
                         ImportCandidateDecisionResult.Rejected(
                             SpineDiagnostics.routeSequenceStale(snapshot.candidateId),
@@ -709,11 +711,19 @@ class SqlDelightImportSpineStore private constructor(
                 // Shape gate (spec 4.2 / T-54; D-108 section 4.2): allocated posting IDs
                 // must match the kind's frozen count (3 for mixed_payment, 2 otherwise);
                 // otherwise reject before the factory runs at all (factory zero-call).
+                // A route decides the shape, and both confirmable route shapes are two-posting
+                // shapes (ordinary expense/income and account transfer); a count that disagrees
+                // means the caller's ID source does not match the shape the route authorized, so
+                // the rejection names that shape mismatch rather than a reference fault.
                 val expectedPostingCount = if (mixedFields != null) 3 else 2
                 if (allocatedIds.formalIds.postingIds.size != expectedPostingCount) {
                     abortImportSpine(
                         ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
+                            if (route != null) {
+                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId)
+                            } else {
+                                SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId)
+                            },
                         ),
                     )
                 }
@@ -862,6 +872,11 @@ class SqlDelightImportSpineStore private constructor(
                     asset_leg_minor = assetLegMinor,
                     credit_leg_minor = creditLegMinor,
                     explicit_confirmed_at = snapshot.explicitConfirmedAt,
+                    // D-372: the authorizing revision, so a replay can tell which route decision
+                    // this confirmation came from. 0 keeps the legacy single-route shape, which is
+                    // exactly the no-route path (and a confirmation is only reachable with a route
+                    // for the legacy `incomplete` state).
+                    route_sequence = route?.sequence ?: 0L,
                 )
                 failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_DECISION_SNAPSHOT)
                 val sequence =
@@ -1003,6 +1018,9 @@ class SqlDelightImportSpineStore private constructor(
                     asset_leg_minor = null,
                     credit_leg_minor = null,
                     explicit_confirmed_at = null,
+                    // A rejection is never authorized by a route, so it carries the legacy
+                    // single-route marker.
+                    route_sequence = 0L,
                 )
                 val sequence =
                     database.ledgerQueries
@@ -1173,7 +1191,10 @@ class SqlDelightImportSpineStore private constructor(
                 stored.original_transaction_id == (snapshot.confirmDecisionFields as? ImportConfirmDecisionFields.CreditExpenseRefundFlow)?.originalTransactionId?.value &&
                 stored.asset_leg_minor == (snapshot.confirmDecisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow)?.assetLegMinor &&
                 stored.credit_leg_minor == (snapshot.confirmDecisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow)?.creditLegMinor &&
-                stored.explicit_confirmed_at == snapshot.explicitConfirmedAt
+                stored.explicit_confirmed_at == snapshot.explicitConfirmedAt &&
+                // D-372: the stored revision is part of the frozen equivalence list, so a replay
+                // authorized against a different route revision is a conflict, not a replay.
+                stored.route_sequence == (snapshot.routeSequence?.toLong() ?: 0L)
         if (!equivalent) {
             return ImportCandidateDecisionResult.Rejected(SpineDiagnostics.requestIdentityConflict(identity.requestId))
         }

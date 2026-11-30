@@ -43,8 +43,10 @@ class SqlDelightImportRouteStore(
 
     /**
      * The request id was already claimed. An equivalent replay returns the original sequence; a
-     * request that names a different candidate or route is a typed conflict, never a silent
-     * overwrite.
+     * request that names a different candidate or a different route shape is a typed conflict,
+     * never a silent overwrite. The comparison covers every shape column, not just the kind, so a
+     * second request under the same id that points the same kind at another account is a conflict
+     * instead of a replay.
      */
     private fun replayOrConflict(request: ImportRouteRevisionRequest): ImportRouteRevisionResult {
         val existing =
@@ -58,7 +60,15 @@ class SqlDelightImportRouteStore(
                         SpineDiagnostics.requestIdentityConflict(request.identity.requestId),
                     ),
                 )
-        if (existing.candidate_id != request.candidateId.value || existing.route_kind != request.routeKind.storageValue) {
+        val equivalent =
+            existing.candidate_id == request.candidateId.value &&
+                existing.route_kind == request.routeKind.storageValue &&
+                existing.category_id == request.categoryId?.value &&
+                existing.funding_account_id == request.fundingAccountId?.value &&
+                existing.from_account_id == request.fromAccountId?.value &&
+                existing.to_account_id == request.toAccountId?.value &&
+                existing.review_flags == request.reviewFlags
+        if (!equivalent) {
             throw RouteFailure(
                 ImportRouteRevisionResult.Rejected(
                     SpineDiagnostics.requestIdentityConflict(request.identity.requestId),

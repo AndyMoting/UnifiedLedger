@@ -74,7 +74,7 @@ import kotlin.time.Instant
  * carries only the default catalog's own names and the fixed amounts.
  *
  * THE OPEN/MIGRATION GATE. `LedgerDatabase.Schema.create` does not stamp `PRAGMA user_version`, and
- * the app's androidx open gates on it, so this writer stamps `Schema.version` (38) explicitly
+ * the app's androidx open gates on it, so this writer stamps `Schema.version` (40) explicitly
  * (the [P801FontscaleSeedWriterTest] precedent).
  *
  * The post-write read-back reopens the FILE and drives the REAL P8-06 composite reads

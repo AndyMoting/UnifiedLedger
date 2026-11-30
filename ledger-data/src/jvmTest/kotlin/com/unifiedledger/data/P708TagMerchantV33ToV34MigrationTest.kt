@@ -78,7 +78,7 @@ class P708TagMerchantV33ToV34MigrationTest {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(39, LedgerDatabase.Schema.version)
+        assertEquals(40, LedgerDatabase.Schema.version)
     }
 
     @Test

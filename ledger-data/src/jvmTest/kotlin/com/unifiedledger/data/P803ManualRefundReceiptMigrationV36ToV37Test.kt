@@ -24,7 +24,7 @@ class P803ManualRefundReceiptMigrationV36ToV37Test : MigrationTestSupport() {
             LedgerDatabase.Schema.create(driver)
             val database = LedgerDatabase(driver)
 
-            assertEquals(39, LedgerDatabase.Schema.version)
+            assertEquals(40, LedgerDatabase.Schema.version)
             assertEquals(0L, database.ledgerQueries.countManualRefundReceipts("ledger-a").executeAsOne())
             assertEquals(
                 listOf(
@@ -100,7 +100,7 @@ class P803ManualRefundReceiptMigrationV36ToV37Test : MigrationTestSupport() {
             }
             JdbcSqliteDriver(url, migrationSqliteProperties()).use { driver ->
                 LedgerDatabase.Schema.migrate(driver, 36, 37)
-                assertEquals(39, LedgerDatabase.Schema.version)
+                assertEquals(40, LedgerDatabase.Schema.version)
                 // Existing data survives value for value and the v37 owner starts empty.
                 assertEquals(2L, queryCount(driver, "SELECT count(*) FROM ledger_transaction"))
                 assertEquals(2L, queryCount(driver, "SELECT count(*) FROM posting"))

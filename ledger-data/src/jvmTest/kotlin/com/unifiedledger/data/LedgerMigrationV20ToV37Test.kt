@@ -24,7 +24,7 @@ class LedgerMigrationV20ToV37Test : MigrationTestSupport() {
             val database = LedgerDatabase(driver)
             SqlDelightConfirmedManualExpenseCommitPort(database, driver)
 
-            assertEquals(39, LedgerDatabase.Schema.version)
+            assertEquals(40, LedgerDatabase.Schema.version)
             assertEquals("1", database.ledgerQueries.foreignKeysEnabled().executeAsOne())
             assertEquals(0, database.ledgerQueries.countRequests().executeAsOne())
             assertEquals(0, database.ledgerQueries.countReceipts().executeAsOne())
@@ -547,7 +547,7 @@ class LedgerMigrationV20ToV37Test : MigrationTestSupport() {
             }
             JdbcSqliteDriver(migratedUrl, migrationSqliteProperties()).use { driver ->
                 val db = LedgerDatabase(driver)
-                assertEquals(39, LedgerDatabase.Schema.version)
+                assertEquals(40, LedgerDatabase.Schema.version)
                 assertEquals(1L, db.ledgerQueries.countEvidenceProjectionRows().executeAsOne())
                 val rows = queryCount(driver, "SELECT count(*) FROM evidence_projection WHERE state='READY' AND normalized_amount_minor=9900 AND rule_id='p408_evidence_projection_backfill_v26'")
                 assertEquals(1L, rows)
@@ -638,7 +638,7 @@ class LedgerMigrationV20ToV37Test : MigrationTestSupport() {
                 driver.execute(null, "INSERT INTO transaction_correction_receipt(ledger_id, request_id, confirmation_id, transaction_id, version_id, expected_current_version_id) VALUES ('ledger-c36','request-c36','confirmation-c36','tx-c36','version-c36-corrected','version-c36-base')", 0)
             }
             JdbcSqliteDriver(migratedUrl, migrationSqliteProperties()).use { driver ->
-                assertEquals(39, LedgerDatabase.Schema.version)
+                assertEquals(40, LedgerDatabase.Schema.version)
                 assertEquals(36L, queryCount(driver, "PRAGMA user_version"))
                 assertEquals(1L, queryCount(driver, "SELECT count(*) FROM transaction_correction_request WHERE destination_account_id IS NULL AND fee_minor = 0"))
             }
