@@ -261,9 +261,10 @@ class D372ImportRouteConfirmDataTest {
             val replayed = assertIs<ImportRouteRevisionResult.NoChange>(route(routes, candidateId, contentHash, "req-route-b1"))
             assertEquals(1, replayed.sequence)
             // A changed request that reuses a claimed id conflicts instead of overwriting.
-            val conflict = assertIs<ImportRouteRevisionResult.Rejected>(
-                route(routes, candidateId, contentHash, "req-route-b1", kind = ImportRouteKind.ACCOUNT_TRANSFER),
-            )
+            val conflict =
+                assertIs<ImportRouteRevisionResult.Rejected>(
+                    route(routes, candidateId, contentHash, "req-route-b1", kind = ImportRouteKind.ACCOUNT_TRANSFER),
+                )
             assertEquals("SPINE_REQUEST_IDENTITY_CONFLICT", conflict.diagnostic.code)
             assertEquals(
                 2L,
