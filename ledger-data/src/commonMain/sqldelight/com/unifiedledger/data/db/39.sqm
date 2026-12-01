@@ -1,0 +1,31 @@
+-- D-372 (docs/DECISIONS.md): legacy `incomplete` repair through an appended route, v39 -> v40.
+-- Scope of this edge: one trigger redefinition. The v20 status-transition guard treated
+-- `incomplete` as terminal, so a D-372 route decision could never append the `confirmed` row the
+-- confirm gate now permits. The guard is dropped and recreated (16.sqm precedent) with a single
+-- new allowance: from `incomplete` the new status may be `confirmed` only when a route revision
+-- row exists for the same (ledger_id, candidate_id). Every other branch is unchanged --
+-- `incomplete` to anything else still aborts, `confirmed` and `rejected` stay terminal, and an
+-- `incomplete` candidate without a route still aborts, so nothing can be confirmed without the
+-- user's appended decision.
+--
+-- Purely a trigger swap: no table, column, index, query or row is touched, no backfill runs, and
+-- an existing file only needs its trigger text replaced. The caller wraps Schema.migrate in one
+-- outer transaction (26.sqm discipline), so any failure rolls the whole migration back and the v39
+-- file is left untouched. The CREATE TRIGGER below matches the fresh Ledger.sq terminal definition
+-- byte for byte, so fresh = migrated holds for this edge by construction.
+DROP TRIGGER IF EXISTS import_status_history_transition_guard;
+CREATE TRIGGER import_status_history_transition_guard BEFORE INSERT ON import_candidate_status_history BEGIN
+  SELECT CASE
+    WHEN (SELECT status FROM import_candidate_status_history WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id ORDER BY sequence DESC LIMIT 1) IS NULL
+      AND new.status NOT IN ('pending_confirmation', 'incomplete') THEN RAISE(ABORT, 'spine status transition')
+    WHEN (SELECT status FROM import_candidate_status_history WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id ORDER BY sequence DESC LIMIT 1) = 'pending_confirmation'
+      AND new.status NOT IN ('confirmed', 'rejected') THEN RAISE(ABORT, 'spine status transition')
+    WHEN (SELECT status FROM import_candidate_status_history WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id ORDER BY sequence DESC LIMIT 1) = 'incomplete'
+      AND (new.status != 'confirmed' OR NOT EXISTS (
+        SELECT 1 FROM import_candidate_route_revision
+        WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id
+      )) THEN RAISE(ABORT, 'spine status terminal')
+    WHEN (SELECT status FROM import_candidate_status_history WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id ORDER BY sequence DESC LIMIT 1) IN ('confirmed', 'rejected')
+      THEN RAISE(ABORT, 'spine status terminal')
+  END;
+END;

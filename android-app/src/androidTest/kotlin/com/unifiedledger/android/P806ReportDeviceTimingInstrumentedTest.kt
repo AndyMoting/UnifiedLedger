@@ -63,7 +63,7 @@ class P806ReportDeviceTimingInstrumentedTest {
         val seeded = P806ReportDeviceTimingFixture("timing")
         fixture = seeded
         seeded.build()
-        assertEquals("the schema must stay at the frozen version", 38L, seeded.schemaVersion)
+        assertEquals("the schema must stay at the frozen version", 40L, seeded.schemaVersion)
         assertEquals("every version row must carry its statistics projection", 0L, seeded.missingProjectionRows)
         assertEquals(
             "the sample is exactly the V-14 tier",

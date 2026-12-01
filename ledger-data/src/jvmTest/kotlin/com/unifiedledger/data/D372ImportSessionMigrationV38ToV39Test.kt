@@ -21,12 +21,12 @@ import kotlin.test.assertTrue
  */
 class D372ImportSessionMigrationV38ToV39Test : MigrationTestSupport() {
     @Test
-    fun freshSchemaIsTheThirtyNinthAndCarriesEveryNewOwner() {
+    fun freshSchemaIsCurrentAndCarriesEveryNewOwner() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(39, LedgerDatabase.Schema.version)
+            assertEquals(40, LedgerDatabase.Schema.version)
             listOf(
                 "import_session",
                 "import_session_item",
@@ -91,6 +91,9 @@ class D372ImportSessionMigrationV38ToV39Test : MigrationTestSupport() {
             }
             JdbcSqliteDriver(url, migrationSqliteProperties()).use { driver ->
                 LedgerDatabase.Schema.migrate(driver, 1, 38)
+                // The JDBC migrate chain does not write `PRAGMA user_version` itself, so a
+                // staged older surface sets it explicitly (the MigrationTestSupport convention).
+                driver.execute(null, "PRAGMA user_version = 38", 0)
                 driver.execute(null, "INSERT INTO import_request VALUES ('ledger-m39','request-m39','intake')", 0)
                 driver.execute(null, "INSERT INTO import_request VALUES ('ledger-m39','request-dec-m39','reject_candidate')", 0)
                 driver.execute(
@@ -118,7 +121,11 @@ class D372ImportSessionMigrationV38ToV39Test : MigrationTestSupport() {
             JdbcSqliteDriver(url, migrationSqliteProperties()).use { driver ->
                 LedgerDatabase.Schema.migrate(driver, 38, 39)
 
-                assertEquals(39, LedgerDatabase.Schema.version)
+                // `Schema.version` is a generated constant, so asserting it after a migrate
+                // measures nothing. A 38 -> 39 run writes no `PRAGMA user_version` (no `.sqm`
+                // stamps it and the JDBC chain does not), so the honest oracle is the stamp the
+                // edge leaves behind: still 38, with the app open wrapper owning the advance.
+                assertEquals(38L, queryLong(driver, "PRAGMA user_version"))
                 // Value-preserving rebuild: the v38 rejection decision is still readable and its
                 // lineage starts at the legacy single route.
                 assertEquals(1L, queryCount(driver, "SELECT count(*) FROM import_candidate_decision_snapshot"))
@@ -287,4 +294,20 @@ class D372ImportSessionMigrationV38ToV39Test : MigrationTestSupport() {
             driver.close()
         }
     }
+
+    private fun queryLong(
+        driver: JdbcSqliteDriver,
+        sql: String,
+    ): Long =
+        driver
+            .executeQuery(
+                null,
+                sql,
+                { cursor ->
+                    check(cursor.next().value)
+                    app.cash.sqldelight.db.QueryResult
+                        .Value(requireNotNull(cursor.getLong(0)))
+                },
+                0,
+            ).value
 }

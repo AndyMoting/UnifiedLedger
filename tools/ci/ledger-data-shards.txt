@@ -1,4 +1,6 @@
 1	com.unifiedledger.data.CatalogV27ToV29MigrationTest
+1	com.unifiedledger.data.D372ImportSessionMigrationV38ToV39Test
+1	com.unifiedledger.data.D372RouteRepairMigrationV39ToV40Test
 1	com.unifiedledger.data.DuplicateMatchCountEquivalenceDataTest
 1	com.unifiedledger.data.EnumerationPerfV29ToV30MigrationTest
 1	com.unifiedledger.data.ImportReview61kReadAttributionTest
@@ -89,6 +91,7 @@
 3	com.unifiedledger.data.SqlDelightRg05StoreTest
 3	com.unifiedledger.data.SqlDelightRg10StoreTest
 3	com.unifiedledger.data.TagMerchantFilterReadTest
+4	com.unifiedledger.data.D372ImportRouteConfirmDataTest
 4	com.unifiedledger.data.DefBFlowPageReadTest
 4	com.unifiedledger.data.ImportSpineBankEndToEndTest
 4	com.unifiedledger.data.LedgerMigrationV11ToV19Test
@@ -143,4 +146,3 @@
 5	com.unifiedledger.data.SqlDelightLedgerEntryReadAdapterTest
 5	com.unifiedledger.data.SqlDelightRg08StoreTest
 5	com.unifiedledger.data.SqlDelightRg12StoreTest
-1	com.unifiedledger.data.D372ImportSessionMigrationV38ToV39Test

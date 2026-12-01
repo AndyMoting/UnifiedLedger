@@ -8872,7 +8872,12 @@ CREATE TRIGGER import_status_history_transition_guard BEFORE INSERT ON import_ca
       AND new.status NOT IN ('pending_confirmation', 'incomplete') THEN RAISE(ABORT, 'spine status transition')
     WHEN (SELECT status FROM import_candidate_status_history WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id ORDER BY sequence DESC LIMIT 1) = 'pending_confirmation'
       AND new.status NOT IN ('confirmed', 'rejected') THEN RAISE(ABORT, 'spine status transition')
-    WHEN (SELECT status FROM import_candidate_status_history WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id ORDER BY sequence DESC LIMIT 1) IN ('confirmed', 'rejected', 'incomplete')
+    WHEN (SELECT status FROM import_candidate_status_history WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id ORDER BY sequence DESC LIMIT 1) = 'incomplete'
+      AND (new.status != 'confirmed' OR NOT EXISTS (
+        SELECT 1 FROM import_candidate_route_revision
+        WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id
+      )) THEN RAISE(ABORT, 'spine status terminal')
+    WHEN (SELECT status FROM import_candidate_status_history WHERE ledger_id = new.ledger_id AND candidate_id = new.candidate_id ORDER BY sequence DESC LIMIT 1) IN ('confirmed', 'rejected')
       THEN RAISE(ABORT, 'spine status terminal')
   END;
 END;
@@ -8960,8 +8965,27 @@ INSERT INTO import_candidate_status_history(ledger_id, candidate_id, sequence, s
 VALUES (?, ?, ?, ?, ?, ?, ?);
 
 insertImportDecisionSnapshot:
-INSERT INTO import_candidate_decision_snapshot(ledger_id, request_id, decision, candidate_id, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO import_candidate_decision_snapshot(ledger_id, request_id, decision, candidate_id, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, route_sequence)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- D-372 route revision owners. The revision is append-only; `original_transaction_id` stays NULL
+-- here because a refund_receipt route is not confirmable in this build (D-372 boundary), and the
+-- table's CHECK keeps that shape honest for later slices.
+insertImportRouteRevision:
+INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id, review_flags, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?);
+
+selectImportLatestRouteRevision:
+SELECT sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id
+FROM import_candidate_route_revision
+WHERE ledger_id = ? AND candidate_id = ?
+ORDER BY sequence DESC
+LIMIT 1;
+
+selectImportRouteRevisionByRequest:
+SELECT candidate_id, sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, review_flags
+FROM import_candidate_route_revision
+WHERE ledger_id = ? AND request_id = ?;
 
 insertImportConfirmation:
 INSERT INTO import_confirmation(ledger_id, confirmation_id, request_id, candidate_id, status_id, transaction_id, operation_class, confirmed_at)
@@ -9032,7 +9056,7 @@ selectImportCandidateLatestSequence:
 SELECT COALESCE(MAX(sequence), 0) FROM import_candidate_status_history WHERE ledger_id = ? AND candidate_id = ?;
 
 selectImportDecisionSnapshotByRequest:
-SELECT decision, candidate_id, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at
+SELECT decision, candidate_id, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, route_sequence
 FROM import_candidate_decision_snapshot
 WHERE ledger_id = ? AND request_id = ?;
 

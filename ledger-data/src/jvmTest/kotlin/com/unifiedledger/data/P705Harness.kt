@@ -567,6 +567,8 @@ internal class P705Database private constructor(
             asset_leg_minor = null,
             credit_leg_minor = null,
             explicit_confirmed_at = P705Fixture.marchStatistics.toString(),
+            // The legacy single-route marker: this fixture predates the D-372 route revisions.
+            route_sequence = 0L,
         )
     }
 

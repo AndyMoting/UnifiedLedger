@@ -276,6 +276,11 @@ data class ImportCandidateDecisionSnapshot(
     val expectedContentHash: String,
     val explicitConfirmedAt: String?,
     val confirmDecisionFields: ImportConfirmDecisionFields?,
+    /**
+     * D-372: the route revision this confirmation was authorized against, when the decision came
+     * from an appended route. Null keeps every pre-route call site byte-identical.
+     */
+    val routeSequence: Int? = null,
 )
 
 data class ImportCandidateConfirmRequest(
@@ -284,6 +289,8 @@ data class ImportCandidateConfirmRequest(
     val expectedContentHash: String,
     val explicitConfirmedAt: String?,
     val decisionFields: ImportConfirmDecisionFields,
+    /** D-372: null when confirming without a route revision (the pre-route behaviour). */
+    val routeSequence: Int? = null,
 )
 
 data class ImportCandidateRejectRequest(
@@ -365,6 +372,46 @@ object SpineDiagnostics {
     fun candidateIncomplete(candidateId: ImportCandidateId): ImportDiagnostic =
         ImportDiagnosticRecord(
             "SPINE_CANDIDATE_INCOMPLETE",
+            "invalid",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
+    /** D-372: the requested route revision does not have the shape its kind requires. */
+    fun routeShapeInvalid(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "SPINE_ROUTE_SHAPE_INVALID",
+            "invalid",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
+    /** D-372: the stored route kind has no confirmable decision shape in this build. */
+    fun routeNotAuthorized(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "SPINE_ROUTE_NOT_AUTHORIZED",
+            "invalid",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
+    /** D-372: the caller authorized an older route revision than the one now stored. */
+    fun routeSequenceStale(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "SPINE_ROUTE_SEQUENCE_STALE",
+            "stale",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
+    /**
+     * D-372: the route kind asserts a direction the source row does not have. The ledger effect
+     * follows the actual direction, so an expense route on an inbound row (or the reverse) is a
+     * contradiction to refuse, never a shape to reinterpret.
+     */
+    fun routeDirectionMismatch(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "SPINE_ROUTE_DIRECTION_MISMATCH",
             "invalid",
             "candidate",
             ImportDiagnosticLocation(null, null, null, candidateId),
@@ -548,9 +595,9 @@ fun interface ImportStatusIdSource {
 
 /**
  * Source facts resolved by the store from the persisted source row and passed to the
- * confirm callback. Callers must not fabricate economic facts. Confirm only resolves
- * pending (valid_complete) sources, so statusToken is non-null in practice; the
- * nullability only mirrors the import_source_record column shape.
+ * confirm callback. Callers must not fabricate economic facts. Confirm resolves pending
+ * sources, and since D-372 also a routed `incomplete` one whose every required fact is
+ * present; statusToken stays nullable because only a valid_complete source must carry it.
  */
 data class ImportResolvedSourceFacts(
     val amountMinor: Long,
@@ -721,6 +768,7 @@ class ConfirmImportCandidate(
                 expectedContentHash = request.expectedContentHash,
                 explicitConfirmedAt = request.explicitConfirmedAt,
                 confirmDecisionFields = request.decisionFields,
+                routeSequence = request.routeSequence,
             )
         return commitPort.commitOnce(
             request.identity,
