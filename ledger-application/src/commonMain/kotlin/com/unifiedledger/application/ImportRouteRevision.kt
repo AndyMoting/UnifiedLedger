@@ -156,8 +156,9 @@ sealed interface ImportRouteRevisionResult {
 
 /**
  * Appends one route revision. Implementations claim the request first, resolve the next sequence
- * inside the same transaction (never pre-computed by the caller), validate the source hash and the
- * route shape, and leave zero residue on rejection so the request id stays reusable.
+ * inside the same transaction (never pre-computed by the caller), validate the source hash, the
+ * route shape and the source direction the kind asserts ([importRouteDirectionMismatch]), and
+ * leave zero residue on rejection so the request id stays reusable.
  */
 fun interface ImportRouteRevisionCommitPort {
     fun commitRouteOnce(request: ImportRouteRevisionRequest): ImportRouteRevisionResult

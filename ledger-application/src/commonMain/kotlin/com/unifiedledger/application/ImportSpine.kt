@@ -595,9 +595,9 @@ fun interface ImportStatusIdSource {
 
 /**
  * Source facts resolved by the store from the persisted source row and passed to the
- * confirm callback. Callers must not fabricate economic facts. Confirm only resolves
- * pending (valid_complete) sources, so statusToken is non-null in practice; the
- * nullability only mirrors the import_source_record column shape.
+ * confirm callback. Callers must not fabricate economic facts. Confirm resolves pending
+ * sources, and since D-372 also a routed `incomplete` one whose every required fact is
+ * present; statusToken stays nullable because only a valid_complete source must carry it.
  */
 data class ImportResolvedSourceFacts(
     val amountMinor: Long,
