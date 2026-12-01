@@ -5,6 +5,7 @@ import com.unifiedledger.application.ImportRouteRevisionRequest
 import com.unifiedledger.application.ImportRouteRevisionResult
 import com.unifiedledger.application.SPINE_ROUTE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
+import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.data.db.LedgerDatabase
 
 /**
@@ -118,6 +119,16 @@ class SqlDelightImportRouteStore(
             throw RouteFailure(
                 ImportRouteRevisionResult.Rejected(
                     SpineDiagnostics.staleFingerprint(request.candidateId),
+                ),
+            )
+        }
+        // D-372 item 2: the ledger effect follows the row's actual direction, so a route kind that
+        // asserts the opposite direction is a contradiction, not a repair. A null token satisfies
+        // no asserting kind and therefore fails closed here instead of reaching the formal factory.
+        if (importRouteDirectionMismatch(request.routeKind, source.direction_token)) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeDirectionMismatch(request.candidateId),
                 ),
             )
         }

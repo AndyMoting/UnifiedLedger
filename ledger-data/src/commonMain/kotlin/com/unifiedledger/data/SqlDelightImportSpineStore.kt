@@ -37,6 +37,7 @@ import com.unifiedledger.application.ImportStatusHistoryId
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.importRouteDecisionShape
+import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.application.validateImportFormalBindingAgainstCatalog
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.DomainResult
@@ -498,8 +499,13 @@ class SqlDelightImportSpineStore private constructor(
                 // The caller authorized one specific revision; a newer stored route means it
                 // authorized a decision that is no longer current. A route the caller did not name
                 // is equally unverifiable, so a null sequence with a route present fails closed
-                // instead of skipping the check.
-                if (route != null && snapshot.routeSequence != route.sequence.toInt()) {
+                // instead of skipping the check. The comparison is symmetric: an absent route means
+                // the only correct sequence is 0, the legacy single-route shape both the snapshot
+                // and the replay equivalence already read a null as, so a caller that names a
+                // non-zero sequence without a route cannot be accepted and then conflict against
+                // the 0 that was stored.
+                val requestedSequence = snapshot.routeSequence ?: 0
+                if (requestedSequence != (route?.sequence?.toInt() ?: 0)) {
                     abortImportSpine(
                         ImportCandidateDecisionResult.Rejected(
                             SpineDiagnostics.routeSequenceStale(snapshot.candidateId),
@@ -619,6 +625,18 @@ class SqlDelightImportSpineStore private constructor(
                         ),
                     )
                 }
+                // D-372 item 2: the ledger effect follows the row's actual direction. The store's
+                // append gate already refuses a contradicting kind, but a route row can also be
+                // seeded without passing through it, so the confirm gate repeats the comparison;
+                // a kind that asserts nothing (a transfer) and the null token are handled by the
+                // predicate itself.
+                if (importRouteDirectionMismatch(route?.route_kind?.let { ImportRouteKind.fromStorage(it) }, source.direction_token)) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.routeDirectionMismatch(snapshot.candidateId),
+                        ),
+                    )
+                }
                 // P4-07 is a narrow formalization gate: only the subject source's latest
                 // CONFIRMED_DUPLICATE review blocks confirmation. No formal IDs or factory
                 // callback may be consumed on this path.
@@ -692,13 +710,35 @@ class SqlDelightImportSpineStore private constructor(
                     } else {
                         null
                     }
+                // The schema permits `valid_incomplete` sources with NULL facts; a route can then
+                // make such a candidate confirmable without the facts a formal transaction needs.
+                // That is insufficient decision data, not a reference fault, so it rejects typed
+                // before any id is allocated and outside the factory try/catch. The claim rolls
+                // back and the request id stays reusable.
+                val amountMinor = source.amount_minor
+                val currencyCode = source.currency_code
+                val currencyPrecision = source.currency_precision
+                val occurredAt = source.occurred_at
+                val directionToken = source.direction_token
+                if (amountMinor == null ||
+                    currencyCode == null ||
+                    currencyPrecision == null ||
+                    occurredAt == null ||
+                    directionToken == null
+                ) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                        ),
+                    )
+                }
                 val resolved =
                     ImportResolvedSourceFacts(
-                        amountMinor = source.amount_minor!!,
-                        currencyCode = source.currency_code!!,
-                        currencyPrecision = source.currency_precision!!.toInt(),
-                        occurredAt = source.occurred_at!!,
-                        directionToken = source.direction_token!!,
+                        amountMinor = amountMinor,
+                        currencyCode = currencyCode,
+                        currencyPrecision = currencyPrecision.toInt(),
+                        occurredAt = occurredAt,
+                        directionToken = directionToken,
                         statusToken = source.status_token,
                     )
                 val input =

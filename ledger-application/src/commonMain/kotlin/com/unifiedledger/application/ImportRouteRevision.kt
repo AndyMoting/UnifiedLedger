@@ -64,6 +64,35 @@ fun importRouteShapeValid(
             categoryId == null && fundingAccountId == null && fromAccountId != null && toAccountId != null
     }
 
+/**
+ * The source direction a route kind asserts, or null when the kind is direction-neutral.
+ *
+ * D-372: the ledger effect follows the row's actual direction, so an expense route is only
+ * meaningful on an outbound row and an income route only on an inbound one. A transfer names both
+ * legs of one event, so either direction token describes it and it carries no assertion.
+ */
+fun importRouteRequiredDirection(kind: ImportRouteKind): String? =
+    when (kind) {
+        ImportRouteKind.ORDINARY_EXPENSE -> "out"
+        ImportRouteKind.ORDINARY_INCOME,
+        ImportRouteKind.REFUND_FALLBACK_INCOME,
+        -> "in"
+        ImportRouteKind.ACCOUNT_TRANSFER -> null
+    }
+
+/**
+ * True when [kind] asserts a direction the source row does not have. A null token cannot satisfy
+ * an asserting kind, so it fails closed; an unknown or neutral kind asserts nothing and is left to
+ * the shape gates.
+ */
+fun importRouteDirectionMismatch(
+    kind: ImportRouteKind?,
+    directionToken: String?,
+): Boolean {
+    val required = kind?.let(::importRouteRequiredDirection) ?: return false
+    return directionToken != required
+}
+
 /** The decision shape a stored route authorizes during confirmation. */
 sealed interface ImportRouteDecisionShape {
     data class Ordinary(

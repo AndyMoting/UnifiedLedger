@@ -69,6 +69,7 @@ class D372ImportRouteConfirmDataTest {
     private val fingerprint = ImportContentFingerprint()
 
     private val expenseCategory = CategoryId("category-food")
+    private val incomeCategory = CategoryId("category-salary")
     private val assetAccount = AccountId("account-asset-a")
 
     private fun catalog(): LedgerCatalog =
@@ -79,11 +80,14 @@ class D372ImportRouteConfirmDataTest {
                         listOf(
                             Account(assetAccount, ledgerId, AccountKind.ASSET, cny, ownedByUser = true, realAccount = true),
                             Account(AccountId("expense-account-food"), ledgerId, AccountKind.EXPENSE, cny, ownedByUser = false, realAccount = false),
+                            Account(AccountId("income-account-salary"), ledgerId, AccountKind.INCOME, cny, ownedByUser = false, realAccount = false),
                         ),
                     categories =
                         listOf(
                             Category(CategoryId("category-primary-food"), ledgerId, parentId = null, postingAccountId = null, active = true, kind = CategoryKind.EXPENSE),
                             Category(expenseCategory, ledgerId, parentId = CategoryId("category-primary-food"), postingAccountId = AccountId("expense-account-food"), active = true, kind = CategoryKind.EXPENSE),
+                            Category(CategoryId("category-primary-salary"), ledgerId, parentId = null, postingAccountId = null, active = true, kind = CategoryKind.INCOME),
+                            Category(incomeCategory, ledgerId, parentId = CategoryId("category-primary-salary"), postingAccountId = AccountId("income-account-salary"), active = true, kind = CategoryKind.INCOME),
                         ),
                 )
         ) {
@@ -112,7 +116,8 @@ class D372ImportRouteConfirmDataTest {
         requestId: String,
         ordinal: Int,
         amountMinor: Long,
-    ): Pair<com.unifiedledger.application.ImportCandidateId, String> = intake(store, requestId, ordinal, amountMinor, ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG, ImportCompleteness.VALID_INCOMPLETE)
+        direction: String = "out",
+    ): Pair<com.unifiedledger.application.ImportCandidateId, String> = intake(store, requestId, ordinal, amountMinor, ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG, ImportCompleteness.VALID_INCOMPLETE, direction)
 
     /** Intake one settled ordinary row, which lands in the frozen `pending_confirmation` state. */
     private fun intakePendingOrdinary(
@@ -129,8 +134,9 @@ class D372ImportRouteConfirmDataTest {
         amountMinor: Long,
         recordKind: ImportRecordKind,
         completeness: ImportCompleteness,
+        direction: String = "out",
     ): Pair<com.unifiedledger.application.ImportCandidateId, String> {
-        val sourceFacts = facts(amountMinor, "out")
+        val sourceFacts = facts(amountMinor, direction)
         val intake =
             ExecuteImportIntake(
                 store,
@@ -171,6 +177,7 @@ class D372ImportRouteConfirmDataTest {
         requestId: String,
         routeSequence: Int?,
         postingCount: Int = 2,
+        category: CategoryId = expenseCategory,
     ): ImportCandidateDecisionResult {
         val commitIds =
             ImportIdSource {
@@ -192,7 +199,7 @@ class D372ImportRouteConfirmDataTest {
                 candidateId = candidateId,
                 expectedContentHash = contentHash,
                 explicitConfirmedAt = "2026-11-30T10:05:00+08:00",
-                decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(expenseCategory, assetAccount),
+                decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(category, assetAccount),
                 routeSequence = routeSequence,
             ),
         )
@@ -516,6 +523,238 @@ class D372ImportRouteConfirmDataTest {
                 )
             assertEquals("SPINE_ROUTE_SHAPE_INVALID", rejected.diagnostic.code)
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_candidate_route_revision"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun anIncomeRouteAgainstAnOutboundRowIsRefusedAtAppend() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val routes = SqlDelightImportRouteStore(database)
+
+            // This row is intaken with the default "out" direction, so an income route contradicts it.
+            val (candidateId, contentHash) = intakeMissingLeg(spine, "req-intake-k", 8, 5_500L)
+            val rejected =
+                assertIs<ImportRouteRevisionResult.Rejected>(
+                    route(routes, candidateId, contentHash, "req-route-k", kind = ImportRouteKind.ORDINARY_INCOME),
+                )
+            assertEquals(
+                "SPINE_ROUTE_DIRECTION_MISMATCH",
+                rejected.diagnostic.code,
+                "the ledger effect follows the row's actual direction, so its opposite kind is refused",
+            )
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_candidate_route_revision"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aRawSeededRouteThatContradictsTheSourceDirectionIsRefused() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+
+            val (candidateId, contentHash) = intakeMissingLeg(spine, "req-intake-l", 9, 6_600L)
+            // A route written directly never passed through the store's direction gate, so the
+            // confirm gate has to repeat the comparison itself.
+            driver.execute(
+                null,
+                "INSERT INTO import_request VALUES ('${ledgerId.value}','req-route-l','confirm_candidate')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, " +
+                    "previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, " +
+                    "created_at) VALUES ('${ledgerId.value}','candidate-9',1,'req-route-l',NULL,'ordinary_income'," +
+                    "'$contentHash','${expenseCategory.value}','${assetAccount.value}','2026-11-30T10:01:00+08:00')",
+                0,
+            )
+
+            val rejected = confirm(spine, catalog(), candidateId, contentHash, "req-confirm-l", 1)
+            assertIs<ImportCandidateDecisionResult.Rejected>(rejected)
+            assertEquals(
+                "SPINE_ROUTE_DIRECTION_MISMATCH",
+                rejected.diagnostic.code,
+                "a stored route contradicting the source direction fails closed",
+            )
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction"))
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_confirmation"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aRoutedConfirmOfASourceWithNullFactsIsATypedRejectionNotAnException() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+
+            // `valid_incomplete` permits NULL source facts. Intake cannot produce such a row
+            // (it always names an amount), so the source and its candidate are seeded directly.
+            // The direction token stays present so the direction gate is not the reason here;
+            // the missing amount is.
+            val hash = "sha256:raw-incomplete"
+            driver.execute(
+                null,
+                "INSERT INTO import_request VALUES ('${ledgerId.value}','req-intake-m','intake')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_source_record(ledger_id, source_id, owner_request_id, input_ref, " +
+                    "record_ordinal, record_kind, content_hash, contract_version, completeness, direction_token) VALUES " +
+                    "('${ledgerId.value}','source-m','req-intake-m','pick-d372-route-raw',0," +
+                    "'transfer_flow_source_missing_leg','$hash',2,'valid_incomplete','out')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_evidence(ledger_id, evidence_id, source_id, evidence_kind) " +
+                    "VALUES ('${ledgerId.value}','evidence-m','source-m','source_observation')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate(ledger_id, candidate_id, source_id, candidate_kind, confidence, " +
+                    "rule, rule_version) VALUES ('${ledgerId.value}','candidate-m','source-m'," +
+                    "'transfer_flow_missing_leg','0.50','transfer_flow_source_missing_leg',1)",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate_status_history(ledger_id, candidate_id, sequence, status_id, " +
+                    "status, request_id, operation_class) VALUES ('${ledgerId.value}','candidate-m',1," +
+                    "'status-m-intake','incomplete','req-intake-m','creation')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_request VALUES ('${ledgerId.value}','req-route-m','confirm_candidate')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, " +
+                    "previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, " +
+                    "created_at) VALUES ('${ledgerId.value}','candidate-m',1,'req-route-m',NULL,'ordinary_expense'," +
+                    "'$hash','${expenseCategory.value}','${assetAccount.value}','2026-11-30T10:01:00+08:00')",
+                0,
+            )
+
+            val candidateId = com.unifiedledger.application.ImportCandidateId("candidate-m")
+            val rejected = confirm(spine, catalog(), candidateId, hash, "req-confirm-m", 1)
+            assertIs<ImportCandidateDecisionResult.Rejected>(rejected)
+            assertEquals("SPINE_CANDIDATE_INCOMPLETE", rejected.diagnostic.code)
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction"))
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_confirmation"))
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_candidate_decision_snapshot"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun anIncomeRouteOnAnInboundRowFormalizesAsIncome() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val routes = SqlDelightImportRouteStore(database)
+            val catalog = catalog()
+
+            // The positive control for the direction gate: the same income kind the gate refuses
+            // on an outbound row is accepted, formalized and booked as INCOME on an inbound one.
+            val (candidateId, contentHash) = intakeMissingLeg(spine, "req-intake-o", 11, 9_900L, direction = "in")
+            val accepted =
+                assertIs<ImportRouteRevisionResult.Accepted>(
+                    route(
+                        routes,
+                        candidateId,
+                        contentHash,
+                        "req-route-o",
+                        kind = ImportRouteKind.ORDINARY_INCOME,
+                        category = incomeCategory,
+                    ),
+                )
+            assertEquals(1, accepted.sequence)
+
+            val confirmed =
+                confirm(
+                    spine,
+                    catalog,
+                    candidateId,
+                    contentHash,
+                    "req-confirm-o",
+                    accepted.sequence,
+                    category = incomeCategory,
+                )
+            val decision = assertIs<ImportCandidateDecisionResult.Accepted>(confirmed)
+            assertEquals("tx-req-confirm-o", decision.receipt.transactionId?.value)
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM ledger_transaction WHERE transaction_id='tx-req-confirm-o' AND kind='INCOME'",
+                ),
+                "an income route on an inbound row formalizes through the ordinary income factory",
+            )
+            // The decision records the positive revision it was authorized against, so a replay can
+            // tell this confirmation from the legacy no-route one.
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM import_candidate_decision_snapshot " +
+                        "WHERE request_id='req-confirm-o' AND decision='confirm' AND route_sequence=1",
+                ),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aSequenceTheCallerNamesWithoutAStoredRouteIsStale() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val catalog = catalog()
+
+            val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-n", 10, 8_800L)
+            // No route exists, so the only correct sequence is 0; a non-zero request would be
+            // stored as 0 and then conflict on replay instead of returning NoChange.
+            val stale = confirm(spine, catalog, candidateId, contentHash, "req-confirm-n", 1)
+            assertIs<ImportCandidateDecisionResult.Rejected>(stale)
+            assertEquals("SPINE_ROUTE_SEQUENCE_STALE", stale.diagnostic.code)
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction"))
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_confirmation"))
+
+            // The legacy no-route confirmation still passes unchanged.
+            val accepted = confirm(spine, catalog, candidateId, contentHash, "req-confirm-n2", null)
+            assertIs<ImportCandidateDecisionResult.Accepted>(accepted)
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM import_candidate_decision_snapshot " +
+                        "WHERE request_id='req-confirm-n2' AND route_sequence=0",
+                ),
+            )
         } finally {
             driver.close()
         }

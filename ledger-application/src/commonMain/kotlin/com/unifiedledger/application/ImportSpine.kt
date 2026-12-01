@@ -404,6 +404,19 @@ object SpineDiagnostics {
             ImportDiagnosticLocation(null, null, null, candidateId),
         )
 
+    /**
+     * D-372: the route kind asserts a direction the source row does not have. The ledger effect
+     * follows the actual direction, so an expense route on an inbound row (or the reverse) is a
+     * contradiction to refuse, never a shape to reinterpret.
+     */
+    fun routeDirectionMismatch(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "SPINE_ROUTE_DIRECTION_MISMATCH",
+            "invalid",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
     fun staleFingerprint(candidateId: ImportCandidateId): ImportDiagnostic =
         ImportDiagnosticRecord(
             "SPINE_STALE_FINGERPRINT",
