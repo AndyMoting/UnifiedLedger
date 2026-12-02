@@ -2,6 +2,7 @@ package com.unifiedledger.application.import
 
 import com.unifiedledger.application.ExecuteImportIntake
 import com.unifiedledger.application.IMPORT_INTAKE_MAX_ACCEPTED_RECORDS
+import com.unifiedledger.application.IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX
 import com.unifiedledger.application.ImportBatchParserDiagnostic
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
@@ -11,6 +12,7 @@ import com.unifiedledger.application.ImportFileIntakePort
 import com.unifiedledger.application.ImportFormatAvailability
 import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportFormatUnavailableReason
+import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportIntakeBatchFailure
 import com.unifiedledger.application.ImportIntakeRecordDisposition
 import com.unifiedledger.application.ImportIntakeRecordSummary
@@ -19,6 +21,10 @@ import com.unifiedledger.application.ImportIntakeResult
 import com.unifiedledger.application.ImportPaymentProfile
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportReturnedIdKind
+import com.unifiedledger.application.ImportSessionItemDisposition
+import com.unifiedledger.application.ImportSessionItemPort
+import com.unifiedledger.application.ImportSessionItemWrite
 import com.unifiedledger.application.ImportSourceFacts
 import com.unifiedledger.application.SelfEntryPrefill
 import com.unifiedledger.application.aggregateImportIntakeRecords
@@ -72,7 +78,10 @@ import kotlin.coroutines.cancellation.CancellationException
  * whose execution raises (DEF-IMPORT-ENOSPC-CRASH-01) stops the dispatch: the remaining
  * records never reach the spine, the call returns the typed
  * [ImportIntakeBatchFailure.StorageUnavailable], and records already committed keep their
- * outcomes. (g) aggregation per the frozen fold.
+ * outcomes. (f2) when a session-item writer is wired, every physical row's disposition is
+ * persisted for the pick — the header's expected count is the parsed physical-row count, and a
+ * NoChange replay recovers the row's spine ids from the original receipt instead of writing a
+ * second effect. (g) aggregation per the frozen fold.
  *
  * Per-row parser rejections are carried in the summaries as safe-location digests only
  * (code/severity/scope/ordinal/field role — D-097/D06); raw row content, file names and
@@ -97,6 +106,11 @@ class JvmImportFileIntake(
     private val executeIntake: ExecuteImportIntake,
     private val candidateGeneratedAt: () -> String,
     private val charsetSupported: (name: String) -> Boolean = Charset::isSupported,
+    /**
+     * D-372 batch 2b: the optional `import_session_item` writer for this file pick's physical
+     * rows. Null (every pre-batch construction) writes no session row at all.
+     */
+    private val sessionItems: ImportSessionItemPort? = null,
 ) : ImportFileIntakePort {
     override fun intake(input: ImportFileIntakeInput): ImportFileIntakeOutcome {
         val descriptor = ImportFormatCapabilities.byIdentifier(input.format)
@@ -165,6 +179,12 @@ class JvmImportFileIntake(
         // (f) Per-record dispatch through the spine use case.
         val summaries = mutableListOf<ImportIntakeRecordSummary>()
         val newCandidateIds = mutableListOf<ImportCandidateId>()
+        // D-372 batch 2b: one session record per physical row, collected for the optional
+        // session-item writer below. The header's expected count and these rows must agree. A
+        // construction without the writer stays byte-identical to the pre-batch behaviour: no
+        // row is collected and no source-id gate fires.
+        val sessionWriter = sessionItems
+        val sessionItemWrites = mutableListOf<ImportSessionItemWrite>()
         for (record in records) {
             when (record) {
                 is ParsedRecord.Rejected -> {
@@ -177,6 +197,18 @@ class JvmImportFileIntake(
                             diagnosticScope = record.diagnostic.scope,
                             diagnosticFieldRole = record.diagnostic.fieldRole,
                         )
+                    if (sessionWriter != null) {
+                        sessionItemWrites +=
+                            ImportSessionItemWrite(
+                                recordOrdinal = record.ordinal,
+                                disposition = ImportSessionItemDisposition.PARSER_REJECTED,
+                                selected = false,
+                                diagnosticCode = record.diagnostic.code,
+                                diagnosticSeverity = record.diagnostic.severity,
+                                diagnosticScope = record.diagnostic.scope,
+                                diagnosticFieldRole = record.diagnostic.fieldRole,
+                            )
+                    }
                 }
                 is ParsedRecord.Accepted -> {
                     // P8-04 i3a (D-18): the self-entry arm matches against the catalog
@@ -257,15 +289,48 @@ class JvmImportFileIntake(
                                     selfEntryPrefill = selfEntryPrefill,
                                 )
                             newCandidateIds += result.receipt.candidateId
+                            // The row's review marker rides its own session item, never the
+                            // diagnostics (a diagnostic would demote the row's completeness).
+                            if (sessionWriter != null) {
+                                sessionItemWrites +=
+                                    sessionItemFor(
+                                        record = record,
+                                        completeness = completeness,
+                                        intakeRequestId = result.receipt.requestId.value,
+                                        sourceId = result.receipt.sourceId?.value,
+                                    ) ?: return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
+                            }
                         }
-                        is ImportIntakeResult.NoChange ->
+                        is ImportIntakeResult.NoChange -> {
                             summaries +=
                                 ImportIntakeRecordSummary(
                                     recordOrdinal = record.ordinal,
                                     disposition = ImportIntakeRecordDisposition.INTAKE_NO_CHANGE,
                                     matchBasis = matchBasis,
                                 )
-                        is ImportIntakeResult.Rejected ->
+                            // Equivalent replay (D-372 batch 2b): the original receipt carries
+                            // the row's spine facts, and its request id is the identity the first
+                            // dispatch used. The raw-identity branch has no receipt, so its
+                            // request id is read back from the source row's own claim below;
+                            // either way the single spine effect is reused, never rewritten.
+                            val sourceId =
+                                result.receipt?.sourceId?.value
+                                    ?: result.returnedIds.firstOrNull { it.kind == ImportReturnedIdKind.SOURCE }?.id
+                            if (sessionWriter != null) {
+                                val requestId =
+                                    result.receipt?.requestId?.value
+                                        ?: ownerRequestIdFor(sessionWriter, sourceId)
+                                        ?: return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
+                                sessionItemWrites +=
+                                    sessionItemFor(
+                                        record = record,
+                                        completeness = completeness,
+                                        intakeRequestId = requestId,
+                                        sourceId = sourceId,
+                                    ) ?: return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
+                            }
+                        }
+                        is ImportIntakeResult.Rejected -> {
                             summaries +=
                                 ImportIntakeRecordSummary(
                                     recordOrdinal = record.ordinal,
@@ -275,13 +340,102 @@ class JvmImportFileIntake(
                                     diagnosticScope = result.diagnostic.scope,
                                     matchBasis = matchBasis,
                                 )
+                            if (sessionWriter != null) {
+                                sessionItemWrites +=
+                                    ImportSessionItemWrite(
+                                        recordOrdinal = record.ordinal,
+                                        disposition = ImportSessionItemDisposition.INTAKE_FAILED,
+                                        selected = false,
+                                        diagnosticCode = result.diagnostic.code,
+                                        diagnosticSeverity = result.diagnostic.severity,
+                                        diagnosticScope = result.diagnostic.scope,
+                                    )
+                            }
+                        }
                     }
                 }
             }
         }
 
+        // (f2) D-372 batch 2b: every physical row reaches the session item writer, if one is
+        // wired — including an empty session, whose header still carries expected_record_count
+        // 0. A failure here is surfaced as the same typed storage failure the per-record dispatch
+        // uses, never swallowed: a lost row would make the session disagree with the spine while
+        // the import reports success. Coroutine cancellation is not a storage verdict and is
+        // rethrown (a fatal `Error` is never caught); records committed before the failure keep
+        // their outcomes, and a retry is keyed on (ledger, input_ref, ordinal), so no row is
+        // rewritten.
+        if (sessionWriter != null) {
+            try {
+                sessionWriter.recordSessionItems(
+                    ledgerId = ledgerId,
+                    inputRef = inputRef,
+                    formatId = descriptor.identifier.value,
+                    expectedRecordCount = records.size,
+                    createdAt = generatedAt,
+                    items = sessionItemWrites,
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
+            }
+        }
+
         // (g) Frozen aggregation fold.
         return aggregateImportIntakeRecords(summaries, newCandidateIds)
+    }
+
+    // D-372 batch 2b: one session record per physical row. A NO_FUNDS source is still committed
+    // by the spine (source, evidence, candidate, the closed/failed duplicate group, status and
+    // receipt) but it forms no formal posting, so the session records `skipped_no_funds` and does
+    // not select it by default — no new routing semantics are added here. An `intaken` row needs
+    // both spine ids (the table's CHECK); losing one is a fail-closed storage failure, never a
+    // silently dropped row. Selection uses the spine's own confirmability predicate (complete
+    // and settled) and defaults to selected only then; the later UI still overrides it against
+    // the authoritative duplicate state.
+    private fun sessionItemFor(
+        record: ParsedRecord.Accepted,
+        completeness: ImportCompleteness,
+        intakeRequestId: String?,
+        sourceId: String?,
+    ): ImportSessionItemWrite? {
+        val disposition =
+            if (record.facts.fundingState == ImportFundingState.NO_FUNDS) {
+                ImportSessionItemDisposition.SKIPPED_NO_FUNDS
+            } else {
+                ImportSessionItemDisposition.INTAKEN
+            }
+        if (disposition == ImportSessionItemDisposition.INTAKEN &&
+            (intakeRequestId == null || sourceId == null)
+        ) {
+            return null
+        }
+        return ImportSessionItemWrite(
+            recordOrdinal = record.ordinal,
+            disposition = disposition,
+            selected = sessionItemSelectedByDefault(disposition, completeness, record.facts.fundingState),
+            intakeRequestId = intakeRequestId,
+            sourceId = sourceId,
+            reviewMarker = record.reviewFlags?.let { IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX + it },
+        )
+    }
+
+    // D-372 batch 2b closure: the raw-identity NoChange result carries no receipt, so its owner
+    // request is read back from the already-written source row. A missing row or read failure is
+    // fail-closed here — never a foreign-key failure at insert time.
+    private fun ownerRequestIdFor(
+        writer: ImportSessionItemPort,
+        sourceId: String?,
+    ): String? {
+        if (sourceId == null) return null
+        return try {
+            writer.ownerRequestId(ledgerId, sourceId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // ------------------------------------------------------------------ parser adapters
@@ -317,6 +471,13 @@ class JvmImportFileIntake(
              * note column — D-016, zero persistence); null on every other arm.
              */
             val noteText: String? = null,
+            /**
+             * D-372 batch 2b: the parser's review markers for this row (WeChat
+             * `refund-marker` for an original expense whose row carries a refund marker).
+             * Never a diagnostic — the row keeps its parsed completeness; null on every arm
+             * whose parser sets none, which keeps those arms byte-identical.
+             */
+            val reviewFlags: String? = null,
         ) : ParsedRecord
 
         class Rejected(
@@ -332,7 +493,7 @@ class JvmImportFileIntake(
         toParsedBatch(WechatBillParser.parse(inputRef, bytes)) { row ->
             when (row) {
                 is WechatRowResult.Accepted ->
-                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, null)
+                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, null, reviewFlags = row.reviewFlags)
                 is WechatRowResult.Rejected -> ParsedRecord.Rejected(row.recordOrdinal, row.diagnostics.first().toDigest())
             }
         }
@@ -420,6 +581,21 @@ class JvmImportFileIntake(
         ): ParsedBatch = batch.diagnostic?.toDigest()?.let { ParsedBatch.WholeBatchRejection(it) } ?: ParsedBatch.Records(batch.rows.map(row))
     }
 }
+
+/**
+ * D-372 batch 2b: the row's initial session selection mirrors the spine's own confirmability
+ * predicate. Only an intaken row that is both VALID_COMPLETE and SETTLED starts selected; a
+ * complete row whose funding state is UNRESOLVED (a future provider path) stays unselected
+ * until the user or the authoritative duplicate state decides.
+ */
+internal fun sessionItemSelectedByDefault(
+    disposition: ImportSessionItemDisposition,
+    completeness: ImportCompleteness,
+    fundingState: ImportFundingState,
+): Boolean =
+    disposition == ImportSessionItemDisposition.INTAKEN &&
+        completeness == ImportCompleteness.VALID_COMPLETE &&
+        fundingState == ImportFundingState.SETTLED
 
 /** Parser diagnostics project onto the D-097 safe-location digest (D06: no raw content). */
 internal fun WechatDiagnostic.toDigest(): ImportBatchParserDiagnostic = ImportBatchParserDiagnostic(code, severity, scope, inputRef, recordOrdinal, fieldRole)

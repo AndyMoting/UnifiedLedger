@@ -37,17 +37,76 @@ object WechatSourceTokens {
     /** Frozen missing-leg transfer type set: counterparty is external third party (spec section 2.1). */
     val TRANSFER_MISSING_LEG_TX_TYPES: Set<String> = setOf("转账", "群收款")
 
-    /** Frozen out-of-scope type set: typed rejection, registered for later batches. */
-    val REJECTED_TX_TYPES: Set<String> = setOf("微信红包")
+    /**
+     * D-372 batch 2b: the two exact 零钱通 internal-transfer type tokens. The type token itself
+     * states the direction (into 零钱通 = out of its source, out of 零钱通 = into 零钱), so the
+     * row never depends on column 6 for its direction. The masked 招商银行 source form is not a
+     * set literal: it is recognized only by [TRANSFER_QIANBAO_BANK_PREFIX]. Both legs belong to
+     * the user, so a refund or counterparty-return marker on such a row is contradictory and
+     * rejects.
+     */
+    val TRANSFER_QIANBAO_TX_TYPES: Set<String> =
+        setOf("转入零钱通-来自零钱", "零钱通转出-到零钱")
 
-    /** Refund rows (type or status token containing this marker) are rejected (judgment order 1). */
+    /**
+     * The bank-card source variant is matched by prefix so a differently masked card still
+     * routes; the masked digits are never read into any output field.
+     *
+     * Only the 招商银行 source form appears in this batch's anonymous baseline evidence. Any
+     * other institution's 零钱通 form stays outside the frozen set and therefore fails closed
+     * as an unknown token; the plan's "institution family" wording opens nothing without its
+     * own evidence.
+     */
+    const val TRANSFER_QIANBAO_BANK_PREFIX: String = "转入零钱通-来自招商银行"
+
+    /** Frozen out-of-scope type set: typed rejection, registered for later batches. */
+    val REJECTED_TX_TYPES: Set<String> = setOf("微信红包", "微信红包（单发）", "微信红包（群红包）")
+
+    /**
+     * Refund marker (judgment order 1). The single frozen string `退款`: `已退还` does not
+     * contain it, so a returned-transfer row is never read as a refund row.
+     */
     const val REFUND_MARKER: String = "退款"
+
+    /**
+     * D-372 batch 2b: the returned-transfer status text `对方已退还`. An outgoing transfer whose
+     * counterparty later returned the money keeps its own transfer record and carries the review
+     * flag, exactly like a refund-marked original expense. It is deliberately NOT a settled status
+     * token and does not contain [REFUND_MARKER], so it never enters the refund-income family.
+     */
+    const val RETURNED_TRANSFER_STATUS: String = "对方已退还"
+
+    /**
+     * Review flag for an original expense whose row reports a later return (D-372 batch 2b): the
+     * refund-marked original row and the returned-transfer original row share this one flag value.
+     */
+    const val REVIEW_FLAG_REFUND_MARKER: String = "refund-marker"
 
     /** Frozen direction mapping; any other token keeps its raw value and stays unresolved. */
     val DIRECTION_TOKEN_MAP: Map<String, String> = mapOf("收入" to "in", "支出" to "out")
 
-    /** Frozen settled-status subset; every other status token stays raw + unresolved. */
-    val SETTLED_STATUS_TOKENS: Set<String> = setOf("支付成功", "已存入零钱", "已到账", "提现已到账")
+    /**
+     * Frozen settled-status subset; every other status token stays raw + unresolved.
+     *
+     * D-372 batch 2b extends the four-token base (`支付成功`, `已存入零钱`, `已到账`,
+     * `提现已到账`) with exactly seven statuses: `已转账`, `已收钱`, `对方已收钱`, `充值完成`,
+     * `已转入零钱通`, `朋友已收钱` from the group table, and `资金已到账` for the 零钱通-outflow
+     * rows (plan group 12).
+     */
+    val SETTLED_STATUS_TOKENS: Set<String> =
+        setOf(
+            "支付成功",
+            "已存入零钱",
+            "已到账",
+            "资金已到账",
+            "提现已到账",
+            "已转账",
+            "已收钱",
+            "对方已收钱",
+            "充值完成",
+            "已转入零钱通",
+            "朋友已收钱",
+        )
     const val STATUS_SETTLED: String = "settled"
 
     /** Frozen evidence constants (D-099:1536); never read from the file at runtime. */

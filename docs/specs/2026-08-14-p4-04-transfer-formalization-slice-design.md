@@ -42,7 +42,7 @@
 | T6 | 零钱提现 | / | "10.00" | 提现已到账 | 接受：direction raw "/" 保留、unresolved → valid_incomplete + REQUIRED_FACT_UNRESOLVED(direction)，`transfer_flow_source`、contract_version 2 |
 | T7 | 零钱提现手续费 | 支出 | "1.00" | 支付成功 | 拒行 SPINE_WEIXIN_UNKNOWN_TOKEN，零 record（不在任何冻结集合，§3） |
 | T8 | 微信红包 | 收入 | "8.80" | 已存入零钱 | 拒行 SPINE_WEIXIN_UNSUPPORTED_TX_TYPE，零 record（红包类维持 fail-closed） |
-| T9 | 转账 | 收入 | "30.00" | 已退款(30.00) | 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1），零 record |
+| T9 | 转账 | 收入 | "30.00" | 已退款(30.00) | 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1），零 record〔D-372 修订判序后仍拒绝：这是一条退款收入行，不是原支出，见 §12〕 |
 | T10 | 商户消费 | 支出 | "12.00" | 支付成功 | 接受：ordinary 路由不变，facts (1200, CNY, 2)/out/settled，`ordinary_flow_source`、contract_version 1 |
 
 事实形状：`facts (amount_minor, currency_code, currency_precision), direction_token, status_token`；occurred_at 恒为 ISO-8601 offset datetime 文本（+08:00），如 T1 = `2026-08-01T12:30:00+08:00`。T6 是 D-097:1447/1453 边界内的 valid_incomplete（方向事实未解析；金额/时间/状态可靠，不构成 record error）。W7 交叉引用：P4-03 规格 §1.2 的 W7（零钱提现/支出/100.00/提现已到账）在本批路由下成为合法 transfer record（P-12/R-03）。
@@ -65,7 +65,7 @@
 - P-06 T6 → valid_incomplete；direction_token = raw "/" 保留、unresolved；其余事实可靠；诊断 {REQUIRED_FACT_UNRESOLVED (incomplete/field, field_role=direction)}；record_kind `transfer_flow_source`。
 - P-07 T7 → 拒行 SPINE_WEIXIN_UNKNOWN_TOKEN（unsupported/record），零 record。
 - P-08 T8 → 拒行 SPINE_WEIXIN_UNSUPPORTED_TX_TYPE，零 record。
-- P-09 T9 → 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1 优先于类型路由），零 record。
+- P-09 T9 → 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1 优先于类型路由），零 record〔D-372 修订判序后仍拒绝：退款收入行不属于原支出保留路径，见 §12〕。
 - P-10 T10 → ordinary record（路由不变）：(1200, CNY, 2)/out/settled，`ordinary_flow_source`，valid_complete。
 - P-11 整批 workbook A（T1-T10）→ outcome = `partial`；6 条 record（T1-T4、T6、T10）；诊断 multiset 钉死 5 条 = {T5: CONFLICTING_SOURCE_FACTS；T6: REQUIRED_FACT_UNRESOLVED(direction)；T7: UNKNOWN_TOKEN；T8: UNSUPPORTED_TX_TYPE；T9: REFUND_UNSUPPORTED}；拒行与 record_error 行零 record。
 - P-12 W7 重解析（P4-03 workbook A 在本批路由下）→ 1 条 record：(10000, CNY, 2)/out/settled，`transfer_flow_source`，valid_complete（状态 `提现已到账` 经 §2 扩展映射为 settled）。
@@ -149,7 +149,7 @@ P4-03 规格 §2 的容器/表头/行定位/金额/时间规则全部不变（�
 - 新冻结集合（provider 中立语义常量，登记于 WechatSourceTokens 的轮 B 修订）：`TRANSFER_SELF_TX_TYPES = {零钱提现, 零钱充值}`；`TRANSFER_MISSING_LEG_TX_TYPES = {转账, 群收款}`。
 - `REJECTED_TX_TYPES` 由 {转账, 群收款, 零钱提现, 零钱充值, 微信红包} 修订为 {微信红包}（四类转入 transfer 路由；微信红包维持 fail-closed，D-099:1539 未分配批次）。
 - `ACCEPTED_TX_TYPES`（五类普通收支）不变。
-- 类型列判定顺序（冻结、确定性，修订 P4-03 §3）：(1) 类型或状态含「退款」→ SPINE_WEIXIN_REFUND_UNSUPPORTED；(2) 类型 ∈ TRANSFER_SELF_TX_TYPES → self-transfer 路由；(3) 类型 ∈ TRANSFER_MISSING_LEG_TX_TYPES → missing-leg 路由；(4) 类型 ∈ REJECTED_TX_TYPES → SPINE_WEIXIN_UNSUPPORTED_TX_TYPE；(5) 类型 ∈ ACCEPTED_TX_TYPES → ordinary 路由；(6) 其余 → SPINE_WEIXIN_UNKNOWN_TOKEN。判定顺序 (1) 与 fail-closed 原则不变（WechatBillParser.kt:121-135 修订点）。
+- 类型列判定顺序（冻结、确定性，修订 P4-03 §3）：(1) 类型或状态含「退款」→ SPINE_WEIXIN_REFUND_UNSUPPORTED；(2) 类型 ∈ TRANSFER_SELF_TX_TYPES → self-transfer 路由；(3) 类型 ∈ TRANSFER_MISSING_LEG_TX_TYPES → missing-leg 路由；(4) 类型 ∈ REJECTED_TX_TYPES → SPINE_WEIXIN_UNSUPPORTED_TX_TYPE；(5) 类型 ∈ ACCEPTED_TX_TYPES → ordinary 路由；(6) 其余 → SPINE_WEIXIN_UNKNOWN_TOKEN。判定顺序 (1) 与 fail-closed 原则不变（WechatBillParser.kt:121-135 修订点）〔D-372 修订：判定 (1) 对「方向 out 的原支出」收窄，零钱通加入 self-transfer 类型族，见 §12〕。
 
 ### 2.2 方向、状态与类型×方向矩阵
 
@@ -175,7 +175,7 @@ P4-03 规格 §2 的容器/表头/行定位/金额/时间规则全部不变（�
 | 转账 | 支出或收入 | 接受：缺腿候选（来源无第二自有账户腿，事件对方为外部第三方） | `transfer_flow_source_missing_leg` / `transfer_flow_missing_leg` | 本片关闭：confirm → SPINE_TRANSFER_NOT_CONFIRMABLE；reject 可作人工处置终态 |
 | 群收款 | 支出或收入 | 同上 | 同上 | 同上 |
 | 微信红包 | 任意 | 拒行 SPINE_WEIXIN_UNSUPPORTED_TX_TYPE | — | 红包类 → 未分配批次（D-099:1539） |
-| `<任意>-退款` 变体或状态含「退款」 | 任意 | 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1） | — | 退款类 → P4-06（D-099:1539） |
+| `<任意>-退款` 变体或状态含「退款」 | 任意 | 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1） | — | 退款类 → P4-06（D-099:1539）〔D-372：方向 out 的原支出保留例外与零钱通矛盾事实拒绝见 §12〕 |
 | 商户消费/扫二维码付款/二维码收款/赞赏码/其他 | 原规则 | 接受（ordinary 路由不变，P4-03 规格 §3） | `ordinary_flow_source` / `ordinary_flow` | 不变 |
 | 未知类型 token | — | 拒行 SPINE_WEIXIN_UNKNOWN_TOKEN | — | fail-closed |
 
@@ -373,7 +373,7 @@ T-13…T-47、T-53、T-54 除各自专项断言外全部调用同一 §1.4 canon
 ## 9. 边界断言（本批不含）
 
 - 不含 matcher/evidence-link、posting 匹配/绑定与 reconciliation（P4-08）；不含 dedup/duplicate 数据合同（P4-07）；不含产品随机 ID 算法与产品/应用 Clock 端口（后续阶段门）；不含 zip 解包与 6 位密码处理（平台适配层）。
-- 不含新接受类型：红包类 fail-closed（未分配批次）、退款类 fail-closed（→ P4-06）、未知 token fail-closed；零钱通/零钱理财类 token 不在冻结集合 → SPINE_WEIXIN_UNKNOWN_TOKEN（RL-03 anchor 的 report 语义由提现/充值 fixture 验证，§11 第 6 项）。
+- 不含新接受类型：红包类 fail-closed（未分配批次）、退款类 fail-closed（→ P4-06）、未知 token fail-closed；零钱通/零钱理财类 token 不在冻结集合 → SPINE_WEIXIN_UNKNOWN_TOKEN（RL-03 anchor 的 report 语义由提现/充值 fixture 验证，§11 第 6 项）〔D-372：三个零钱通 token 形态进入 self-transfer 族，零钱理财仍 unknown，见 §12〕。
 - 手续费：本金-only 平衡转账；`零钱提现手续费` 等手续费类行不在冻结集合 → 现有 fail-closed 路由（D-031 手续费为独立支出，本批不实现）；缺腿候选永不生成第二笔转账/收入（D-033:401 镜像合并留 P4-08）。
 - provider DTO 零引入：交易对方/商品/支付方式/交易单号/商户单号/备注的值与交易类型 token 不进入事实、候选或任何持久化；任何腿账户绝不从上述列推导。
 - schema 变更仅限 §7 范围；golden 冻结契约与 `.external/` 零改动；竖井表零改动（仅作 jvmTest 冻结语料）；ledger-domain 仅允许 §4.3 的一个通用 violation token，既有会计原语零改动。
@@ -395,12 +395,23 @@ T-13…T-47、T-53、T-54 除各自专项断言外全部调用同一 §1.4 canon
 3. R 系列「byte-identical」口径：本规格冻结为 P4-02 30-op 逐值不变；P4-03 除第 1 项列明的三处跨规格修订外逐值不变。推荐采用本口径。
 4. 21.sqm 依赖链重建体积（8 张 spine 表 stage+drop+create）：推荐按 3.sqm 模板执行（FK 保持开启、仓库既有先例）；备选 defer_foreign_keys 方案无仓库先例且 SQLDelight 对 .sqm 内 PRAGMA 的可解析性未验证，不推荐。
 5. `ImportConfirmFields` 名称由 `OrdinaryFlow` 变体取代（字段逐一相同，§4.2）：推荐登记为「P4-02 规格 §8 形状经 D-100 修订」并在批准后不改写 P4-02 规格文件（该文件保持其批次历史）。
-6. RL-03 anchor（零钱通 `GL-A3CB7F3D48BC`）类型不在冻结集合：本规格以提现/充值 fixture 验证其语义（两条资产分录平衡、不进入对外收支）。推荐：批准本口径；零钱通/零钱理财类 token 保持 UNKNOWN_TOKEN fail-closed，其类型集合与方向证据留待后续批次。
+6. RL-03 anchor（零钱通 `GL-A3CB7F3D48BC`）类型不在冻结集合：本规格以提现/充值 fixture 验证其语义（两条资产分录平衡、不进入对外收支）。推荐：批准本口径；零钱通/零钱理财类 token 保持 UNKNOWN_TOKEN fail-closed，其类型集合与方向证据留待后续批次。〔D-372 批 2b 已将三个零钱通 token 形态冻结进 self-transfer 族，见 §12；零钱理财仍 fail-closed〕
 7. 方向门失败载体（§4.3）：本规格冻结沿用 `DomainViolation.InvalidOrdinaryIncome`（ImportSpineWechatEndToEndTest.kt:293 先例；spine 不比较 violation 内容）。备选：(a) 请求改携带 walletAccountId + otherAccountId、由 store 按方向机械派生 from/to（方向违约结构性不可能，但改变 Q4 冻结的 from+to 形状）；(b) 再新增专用方向 violation（超出本次仅增加通用金额可表示性 violation 的最小边界）。推荐维持本规格冻结。
    技术债处置：`InvalidOrdinaryIncome` 名称与转账语义不匹配，轮 B 必须在返回点加兼容性注释并引用本项；下一个获批且允许修改 ledger-domain 的 transfer 批次必须重新评估并优先迁移到专用 violation，不能把该兼容载体默认为长期合同。
 8. 本文件放置（docs/specs/）与命名沿用 P4-02 规格 §11.4 先例；批准后状态标记由 proposal 改为 approved。
 9. docs/PROJECT_MAP.md 是否为本文件与轮 B 的 21.sqm 增加导航条目：属既有文件修改，本批 writer 无权执行，由主代理裁决。
 10. 轮 B 完成后本文件应与本地 checkpoint/plan（PROJECT_STATE.local.md、WORK_PLAN.local.md）的实施登记同步（本地文档由主代理维护）。
+
+## 12. D-372 批 2b 修订（2026-12-03）
+
+D-372（`docs/DECISIONS.md`）批准导入方向修订后，批 2b 在其范围内修订本规格涉及的判序与 token 集合。本节只追加登记被取代的冻结点；其余条款与历史裁决保持原文有效。
+
+- **退款判序 (1) 收窄**：本规格 §2.1 判定顺序 (1) 不再对一切含「退款」的行先行拒绝。方向为 `out`、类型在普通接受集合或已登记红包集合内的原支出行保留自身 record + `refund-marker` 复核标记，落 `pending_confirmation`（P4-03 §10）。退款收入行（如 T9）与其他含「退款」的非原支出行仍按 `SPINE_WEIXIN_REFUND_UNSUPPORTED` 拒绝；T9/P-09 的拒行结论不变。
+- **零钱通并入 self-transfer 族**：`TRANSFER_QIANBAO_TX_TYPES` 冻结 `转入零钱通-来自零钱`（out）、`零钱通转出-到零钱`（in），并以 `TRANSFER_QIANBAO_BANK_PREFIX = 转入零钱通-来自招商银行` 前缀识别 masked-card 变体（out）。方向以类型 token 为准、列 6 仅作交叉校验，冲突 → `CONFLICTING_SOURCE_FACTS`。零钱通是自有账户内部转账，不存在外部对方退还语义：携带「退款」或精确 `对方已退还` 时按矛盾事实硬拒绝（`CONFLICTING_SOURCE_FACTS`），任何方向与卡前缀变体都不改记普通收支。
+- **`对方已退还`（非零钱通）**：仅按冻结精确 token 识别。方向为 `out` 的原转账保留自身 missing-leg record + 复核标记，不声明 settled，确认门不变（本片仍 `SPINE_TRANSFER_NOT_CONFIRMABLE`，路由后由 D-372 后续批服务）。带后缀或其他未知形态不猜新 token，保持 raw + unresolved（`valid_incomplete`）。
+- **红包**：红包收入与无标记红包支出维持 `SPINE_WEIXIN_UNSUPPORTED_TX_TYPE`；三个已登记红包类型写法在方向为 `out` 且携带「退款」时保留原支出（ordinary 原支出路径，非 transfer），见 P4-03 §10。
+- **七状态扩展**：`已转账`、`已收钱`、`对方已收钱`、`充值完成`、`已转入零钱通`、`朋友已收钱`、`资金已到账`（在四 token 基线上追加）。
+- **机构范围**：仅 `转入零钱通-来自招商银行` 前缀有匿名基线证据；其他机构的零钱通形态维持 `SPINE_WEIXIN_UNKNOWN_TOKEN` fail-closed，计划中的「机构族」措辞不构成放开依据。零钱理财类 token 仍 fail-closed。
 
 ## 轮 B 建议文件布局（仅建议，不创建）
 

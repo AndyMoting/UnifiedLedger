@@ -68,6 +68,7 @@
 2	com.unifiedledger.data.P807SharedAcceptanceSeedWriterTest
 3	com.unifiedledger.data.AndroidSnapshotOpenCorruptionPolicyTest
 3	com.unifiedledger.data.BackupSnapshotDriverTest
+3	com.unifiedledger.data.D372ImportSessionItemReviewFlagTest
 3	com.unifiedledger.data.ImportEvidenceProbeIndexTest
 3	com.unifiedledger.data.ImportSpineAlipayEndToEndTest
 3	com.unifiedledger.data.ImportSpineMigrationCoexistenceTest

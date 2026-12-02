@@ -48,7 +48,7 @@
 | W6 | 商户消费 | / | "0.00" | 支付成功 | 2026-08-10 08:00 | 两者合成 | direction raw "/" 保留、unresolved → valid_incomplete（REQUIRED_FACT_UNRESOLVED, direction） |
 | W7 | 零钱提现 | 支出 | "100.00" | 提现已到账 | 2026-08-10 09:30 | 两者合成 | 拒行：SPINE_WEIXIN_UNSUPPORTED_TX_TYPE，零 record |
 | W8 | 商户消费-退款 | 收入 | "128.50" | 已退款¥128.50 | 2026-08-11 11:00 | 两者合成 | 拒行：SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record |
-| W9 | 商户消费 | 支出 | "10.00" | 已退款(10.00) | 2026-08-11 12:00 | 两者合成 | 拒行：SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record |
+| W9 | 商户消费 | 支出 | "10.00" | 已退款(10.00) | 2026-08-11 12:00 | 两者合成 | 〔D-372 §10 取代本行结论：原支出保留 + refund-marker〕拒行：SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record |
 | W10 | 商户消费 | 出账 | "20.00" | 支付成功 | 2026-08-11 13:00 | 两者合成 | direction raw "出账" 保留、unresolved → valid_incomplete（REQUIRED_FACT_UNRESOLVED, direction） |
 | W11 | 商户消费 | 支出 | "abc"（文本格） | 支付成功 | 2026-08-12 07:30 | 两者合成 | FIELD_AMOUNT_INVALID（record_error/field），零 record |
 | W12 | 神秘交易类型 | 支出 | "9.90" | 支付成功 | 2026-08-12 08:45 | 两者合成 | 拒行：SPINE_WEIXIN_UNKNOWN_TOKEN，零 record |
@@ -77,12 +77,12 @@ W1'（intake 级合成 facts fixture）：input_ref 同 W1（`batch-p403-a`）�
 - P-06 W6 → valid_incomplete；direction_token = raw "/" 保留（不猜测、不静默映射）；amount (0, CNY, 2)/occurred_at/settled 事实仍可靠；诊断 {REQUIRED_FACT_UNRESOLVED (incomplete/field, field_role=direction)}。
 - P-07 W7 → 拒行 SPINE_WEIXIN_UNSUPPORTED_TX_TYPE（unsupported/record），零 record。
 - P-08 W8 → 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（unsupported/record），零 record（类型含「退款」变体 `商户消费-退款` 优先判定，§3）。
-- P-09 W9 → 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record（状态含「退款」变体 `已退款(10.00)`）。
+- P-09 W9 → 〔D-372 §10 取代本行结论：改为保留原支出 + 复核标记〕拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record（状态含「退款」变体 `已退款(10.00)`）。
 - P-10 W10 → valid_incomplete；direction_token = raw "出账" 保留、unresolved；其余事实可靠。
 - P-11 W11 → FIELD_AMOUNT_INVALID（record_error/field, field_role=amount），零 record（金额格为文本；不降格 incomplete，D-097:1447）。
 - P-12 W12 → 拒行 SPINE_WEIXIN_UNKNOWN_TOKEN（unsupported/record），零 record（类型 token 未知）。
 - P-13 W13 → FIELD_TIME_INVALID（record_error/field, field_role=occurred_at），零 record（时间格为文本；不降格 incomplete）。
-- P-14 整批 workbook A → outcome = `partial`；8 条 record（W1-W5 valid_complete + W6/W10/W14 valid_incomplete）；诊断 multiset 钉死 9 条 = {W6（direction）、W10（direction）、W14（status）: REQUIRED_FACT_UNRESOLVED；W7: UNSUPPORTED_TX_TYPE；W8、W9: REFUND_UNSUPPORTED；W11: FIELD_AMOUNT_INVALID；W12: UNKNOWN_TOKEN；W13: FIELD_TIME_INVALID}；拒行与 record_error 行零 record。
+- 〔已被 §10 取代；修订后计数 10 accepted / 4 rejected / 7 诊断〕P-14 整批 workbook A → outcome = `partial`；8 条 record（W1-W5 valid_complete + W6/W10/W14 valid_incomplete）；诊断 multiset 钉死 9 条 = {W6（direction）、W10（direction）、W14（status）: REQUIRED_FACT_UNRESOLVED；W7: UNSUPPORTED_TX_TYPE；W8、W9: REFUND_UNSUPPORTED；W11: FIELD_AMOUNT_INVALID；W12: UNKNOWN_TOKEN；W13: FIELD_TIME_INVALID}；拒行与 record_error 行零 record。
 - P-15 元数据区（M-01）：rows 0-16 被整体跳过——解析输出、诊断、日志与任何持久化痕迹中不出现元数据区任何 cell 值（含合成昵称）；断言 = 元数据 cell 值集合与解析输出全部字符串集合不相交。
 - P-16 表头不匹配（H-01）：row 17 任一列名 token、顺序或列数与冻结 11 列清单不符——缺列/多列/错位/差一字四类变体各用独立 input ref（`batch-p403-b1`…`batch-p403-b4`）→ 批次 `rejected`、零 record，诊断 {STRUCTURE_MISMATCH (fatal/structure, {input_ref})}；不触发任何行号扫描或漂移容差。行结构变体（H-04，`batch-p403-f`）：数据行列数 12（> 11）或列 0-7 中任一必需列缺失（10 列变体）→ 该行 STRUCTURE_MISMATCH（fatal，record 级，{input_ref, record_ordinal}）、零 record，其余记录保留；列 8/9/10 尾随空 cell 缺失不触发（§2.2）。
 - P-17 宏容器（H-02，`batch-p403-c`）：.xlsm 内容 → 批次 `rejected`、零 record，诊断 {INPUT_UNSAFE_OR_OVER_LIMIT (fatal/container, {input_ref})}；即便内含合法形状行也不解析。
@@ -145,7 +145,7 @@ spine 端到端（沿用 P4-02 §1.3 的 Δ 形状与 claim-first 语义；候�
 | 10 备注 | 文本 | 不持久化 |
 
 - 金额精度派生（冻结向量）：格文本 `"128.50"`→(12850, 2)；`"12.5"`→(125, 1)；`"88"`→(88, 0)；`"0.00"`→(0, 2)；`"0.0"`→(0, 1)；`"0"`→(0, 0)。金额格非数值（文本/空白）→ FIELD_AMOUNT_INVALID；负金额无来源先例 → FIELD_AMOUNT_INVALID（本批 fail-closed 范围 + D-097:1447 无效金额语义）。
-- 状态接受映射子集（冻结）：`支付成功` → settled；`已存入零钱` → settled；`已到账` → settled。冻结登记：该映射子集必须覆盖全部接受类型 fixtures 行（W1-W5 状态均落于子集内）；其余状态 token（含 15+ 枚举中未映射项）走 unresolved 保留（raw 保留），不拒行；含「退款」的 token 仍先于 unresolved 判定拒行（§3）。
+- 状态接受映射子集（冻结）：`支付成功` → settled；`已存入零钱` → settled；`已到账` → settled。冻结登记：该映射子集必须覆盖全部接受类型 fixtures 行（W1-W5 状态均落于子集内）；其余状态 token（含 15+ 枚举中未映射项）走 unresolved 保留（raw 保留），不拒行；含「退款」的 token 仍先于 unresolved 判定拒行（§3）〔D-372：子集扩七个、原支出带标记行保留，见 §10〕。
 - currency_code="CNY" 的 provenance 登记：格式契约常量 + 行为证据来源（D-099:1536），非运行时默认、非 source_declared；运行时不从文件任何区域读取币种声明。rule `currency_v1`、version 1、confidence `exact`（D-097:1455 分层）。
 - 方向/状态映射的 provenance：rule `direction_token_v1` / `status_token_v1`、version 1、confidence `exact`（已映射）或 `unresolved`（保留 raw）（D-097:1455）。
 - 证据冻结常量：offset `+08:00` 与 currency `CNY` 均为证据冻结常量（D-099:1536 行为证据登记），运行时不从文件任何区域（含元数据区）读取时区/币种声明；元数据区 rows 0-16 零读取（§2.2）。
@@ -170,8 +170,8 @@ spine 端到端（沿用 P4-02 §1.3 的 Δ 形状与 claim-first 语义；候�
 | 二维码收款 | 接受 | 收入 → in；已存入零钱/已到账 → settled |
 | 赞赏码 | 接受 | 收入 → in；已存入零钱/已到账 → settled |
 | 其他 | 接受 | 支出 → out；支付成功 → settled |
-| `<任意>-退款` 变体（如 商户消费-退款） | 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1） | 退款经济事件独立（AGENTS.md 边界），本批零写入；登记为后续批次类型：退款类 → P4-06（RG-07 退款边界复用） |
-| 状态含「退款」的行（已退款/已退款¥<金额>/已退款(<金额>)/已全额退款/退款成功 等） | 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1） | 即便类型在普通集合内也一律拒绝、零写入（D-099:1539）；登记为后续批次类型：退款类 → P4-06（RG-07 退款边界复用） |
+| `<任意>-退款` 变体（如 商户消费-退款） | 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1） | 退款经济事件独立（AGENTS.md 边界），本批零写入；登记为后续批次类型：退款类 → P4-06（RG-07 退款边界复用）〔D-372：原支出带标记行的保留例外见 §10〕 |
+| 状态含「退款」的行（已退款/已退款¥<金额>/已退款(<金额>)/已全额退款/退款成功 等） | 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（判定顺序 1） | 即便类型在普通集合内也一律拒绝、零写入（D-099:1539）；登记为后续批次类型：退款类 → P4-06（RG-07 退款边界复用）〔D-372：原支出带标记行的保留例外见 §10〕 |
 | 转账 | 拒行 SPINE_WEIXIN_UNSUPPORTED_TX_TYPE | 登记为后续批次类型：P4-04（Transfer Slice）维度（转账/提现/充值类） |
 | 微信红包 | 拒行（同上） | 登记为后续批次类型：红包类 → 未分配批次维度，留待后续合同决定 |
 | 群收款 | 拒行（同上） | 登记为后续批次类型：P4-04（Transfer Slice）维度（转账/提现/充值类） |
@@ -256,6 +256,18 @@ jvmTest（ledger-application；合成 xlsx 由测试构建器生成，不携带�
 6. POI 依赖 jvm-only 放置与未来 Android 目标适配（无官方 Android 声明）：本批冻结 JVM-only（§6），Android 侧留平台适配门。
 8. excel datetime serial 转换的精确实现（无浮点漂移、确定性）与钉死向量留轮 B；本规格只冻结语义（+08:00、minute 粒度、确定性）。
 9. 本文件放置（docs/specs/）与命名沿用 P4-02 §11 第 4 项先例；批准后状态标记由 proposal 改为 approved。
+
+## 10. D-372 批 2b 修订（2026-12-03）
+
+D-372（`docs/DECISIONS.md`）批准导入方向修订后，批 2b 在已批准范围内按该方向修订微信组路由。本节只追加登记被取代的冻结点与当前 oracle 计数；§1-§9 中未列出的契约继续有效，历史裁决保持原文不动。
+
+- **W9 / P-09 原支出保留**：§1.2 的 W9（`商户消费`/支出/`已退款(10.00)`）与 §1.3 P-09 不再拒行。方向为 `out`、类型在普通接受集合或已登记红包集合内的原支出行，保留自身 record，携带 `refund-marker` 复核标记，落 `pending_confirmation`（本金与退款关联仍等 C1，批 3）。
+- **P-14 当前计数**：workbook A = 10 条 accepted（W1-W5、W6、W7、W9、W10、W14；W7 已是 P4-04 冻结的 transfer record）、4 条 rejected（W8、W11、W12、W13）、7 条诊断（W6/W10/W14 的 `REQUIRED_FACT_UNRESOLVED` ×3 + W8 `REFUND_UNSUPPORTED` + W11 `FIELD_AMOUNT_INVALID` + W12 `UNKNOWN_TOKEN` + W13 `FIELD_TIME_INVALID`）。§1.3 P-14 与 §7 T-14 的 8/9 计数由本项取代，E-12 的 10 accepted/4 rejected 形状同步。
+- **七状态扩展**：§2.3 的状态接受子集由四 token 扩为 `支付成功`、`已存入零钱`、`已到账`、`提现已到账`、`已转账`、`已收钱`、`对方已收钱`、`充值完成`、`已转入零钱通`、`朋友已收钱`、`资金已到账`；其余状态仍保留 raw + unresolved。`资金已到账` 是第 12 组零钱通转出行（`零钱通转出-到零钱`）的可靠状态。
+- **红包裁决**：红包收入与无 `退款` 标记的红包支出维持已登记 unsupported/S 路径（`SPINE_WEIXIN_UNSUPPORTED_TX_TYPE`）；三个已登记红包类型写法（`微信红包`、`微信红包（单发）`、`微信红包（群红包）`）在方向为 `out` 且携带 `退款` 时保留原支出 + 复核标记，形成 `pending_confirmation`。
+- **零钱通裁决**：零钱通类型（`转入零钱通-来自零钱`、`零钱通转出-到零钱`，以及 `转入零钱通-来自招商银行` 前缀变体）是自有账户内部转账。内部转账没有外部对方退还语义：携带 `退款` 或精确 `对方已退还` 时按矛盾事实硬拒绝（`CONFLICTING_SOURCE_FACTS`），不得改记普通收支。方向由类型 token 声明并作交叉校验。
+- **非零钱通转账的退还标记**：`对方已退还` 仅按冻结精确 token 处理；原文保留在 facts 上、不声明 settled，方向为 `out` 的原转账保留 record + 复核标记。带后缀或其他未知形态不猜新 token，保持 raw + unresolved（`valid_incomplete`）。
+- **机构范围**：零钱通 bank 变体只按当前匿名基线的 `转入零钱通-来自招商银行` 前缀识别；其他机构形态不在冻结集合，维持 `SPINE_WEIXIN_UNKNOWN_TOKEN` fail-closed，不因计划中的「机构族」措辞放开。
 
 ## 轮 B 建议文件布局（仅建议，不创建）
 
