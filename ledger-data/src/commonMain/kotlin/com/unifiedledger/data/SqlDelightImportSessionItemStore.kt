@@ -43,7 +43,10 @@ class SqlDelightImportSessionItemStore(
             "record_ordinal must be unique within one session"
         }
         items.forEach { item ->
-            require(item.reviewMarker == null || item.reviewMarker.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX)) {
+            // The write type is declared in another module, so its property is not smart-castable;
+            // read it once into a local stable value and check that.
+            val reviewMarker = item.reviewMarker
+            require(reviewMarker == null || reviewMarker.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX)) {
                 "review marker must carry the review: prefix"
             }
         }
