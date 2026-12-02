@@ -82,8 +82,7 @@ class P503ImportRouteReducerTest {
                 },
         )
 
-    private fun found(row: ImportReviewRow): ImportCandidateDetailResult =
-        ImportCandidateDetailResult.Found(ImportCandidateDetailRow(row = row, statusHistoryCount = 1L))
+    private fun found(row: ImportReviewRow): ImportCandidateDetailResult = ImportCandidateDetailResult.Found(ImportCandidateDetailRow(row = row, statusHistoryCount = 1L))
 
     private fun overview(vararg rows: ImportReviewRow): P503AppState.OverviewEmpty =
         P503AppState.OverviewEmpty(
@@ -131,8 +130,22 @@ class P503ImportRouteReducerTest {
         assertEquals(state.form, detailState.form)
         assertEquals(state.notice, detailState.notice)
         assertNull(detailState.overview.importReview?.notice)
-        assertEquals(2, detailState.overview.importReview?.rows?.first { it.candidateId == ImportCandidateId("candidate-a") }?.route?.sequence)
-        assertEquals(1, detailState.overview.importReview?.rows?.first { it.candidateId == ImportCandidateId("candidate-b") }?.route?.sequence)
+        assertEquals(
+            2,
+            detailState.overview.importReview
+                ?.rows
+                ?.first { it.candidateId == ImportCandidateId("candidate-a") }
+                ?.route
+                ?.sequence,
+        )
+        assertEquals(
+            1,
+            detailState.overview.importReview
+                ?.rows
+                ?.first { it.candidateId == ImportCandidateId("candidate-b") }
+                ?.route
+                ?.sequence,
+        )
     }
 
     @Test
@@ -180,7 +193,11 @@ class P503ImportRouteReducerTest {
         assertEquals(ImportRouteWriteState.NONE, confirmed.routeWriteState)
         assertNull(confirmed.routeWriteSequence)
         assertNull(confirmed.notice)
-        assertEquals(1, confirmed.detail.let { (it as ImportCandidateDetailResult.Found).detail.row.route?.sequence })
+        assertEquals(
+            1,
+            confirmed.detail
+                .let { (it as ImportCandidateDetailResult.Found).detail.row.route?.sequence },
+        )
     }
 
     @Test
@@ -239,7 +256,14 @@ class P503ImportRouteReducerTest {
                 ),
             )
         // The detail now shows the landed route AND the carried list was refreshed with it.
-        assertEquals(1, next.overview.importReview?.rows?.single()?.route?.sequence)
+        assertEquals(
+            1,
+            next.overview.importReview
+                ?.rows
+                ?.single()
+                ?.route
+                ?.sequence,
+        )
         assertEquals(ImportRouteWriteState.NONE, next.routeWriteState)
         assertIs<ImportReviewNotice.ReviewRejected>(next.notice)
     }
