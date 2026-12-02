@@ -33,6 +33,13 @@ sealed interface WechatRowResult {
         val facts: ImportSourceFacts,
         val completeness: ImportCompleteness,
         override val diagnostics: List<WechatDiagnostic>,
+        /**
+         * D-372 batch 2b: the row's review markers (`refund-marker` for an original expense whose
+         * row carries a refund marker, and for a returned-transfer original expense). Deliberately
+         * NOT a diagnostic: a diagnostic would demote a complete row to VALID_INCOMPLETE and make
+         * it unconfirmable.
+         */
+        val reviewFlags: String? = null,
     ) : WechatRowResult
 
     /** Rejected rows carry exactly one diagnostic and produce no record (zero write). */

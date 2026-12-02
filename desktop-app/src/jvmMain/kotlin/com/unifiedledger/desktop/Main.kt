@@ -138,6 +138,7 @@ import com.unifiedledger.data.SqlDelightCreationEntryBatchReader
 import com.unifiedledger.data.SqlDelightEntryPreferenceStore
 import com.unifiedledger.data.SqlDelightEvidenceProjectionStore
 import com.unifiedledger.data.SqlDelightImportReviewReadAdapter
+import com.unifiedledger.data.SqlDelightImportSessionItemStore
 import com.unifiedledger.data.SqlDelightImportSpineStore
 import com.unifiedledger.data.SqlDelightLedgerCurrentStateReadAdapter
 import com.unifiedledger.data.SqlDelightManualRefundCandidatesReadAdapter
@@ -1074,6 +1075,7 @@ internal fun buildLedgerGraph(
             ledgerId = ledgerId,
             executeIntake = executeImportIntake,
             candidateGeneratedAt = { ledgerClock.now().toString() },
+            sessionItems = SqlDelightImportSessionItemStore(database),
         )
     // The desktop pick port: the real Swing chooser dialog plus FileInputStream. P7-04.C wires the
     // results into the shared channel; the modal chooser blocks the calling (UI event handler)

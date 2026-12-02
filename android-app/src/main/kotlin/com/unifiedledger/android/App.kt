@@ -140,6 +140,7 @@ import com.unifiedledger.data.CatalogBootstrapResult
 import com.unifiedledger.data.SqlDelightCreationEntryBatchReader
 import com.unifiedledger.data.SqlDelightEvidenceProjectionStore
 import com.unifiedledger.data.SqlDelightImportReviewReadAdapter
+import com.unifiedledger.data.SqlDelightImportSessionItemStore
 import com.unifiedledger.data.SqlDelightLedgerCurrentStateReadAdapter
 import com.unifiedledger.data.SqlDelightManualRefundCandidatesReadAdapter
 import com.unifiedledger.data.SqlDelightManualRefundReceiptStore
@@ -1454,6 +1455,7 @@ private fun buildLedgerGraph(
             ledgerId = ledgerId,
             executeIntake = executeImportIntake,
             candidateGeneratedAt = { ledgerClock.now().toString() },
+            sessionItems = SqlDelightImportSessionItemStore(database),
         )
     // P7-04.C (D-146; spec sections 4.5/6.1): the import review read surface over the same
     // database — the adapter over the handle's platform-configured connection, the three read

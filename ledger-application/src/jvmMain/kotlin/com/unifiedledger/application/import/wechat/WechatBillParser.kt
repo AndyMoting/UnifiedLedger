@@ -144,16 +144,36 @@ object WechatBillParser {
     ): WechatRowResult {
         val typeToken = textOf(row.getCell(1))
         val statusTokenRaw = textOf(row.getCell(7))
-        // Judgment order 1: refund (unchanged)
-        if (typeToken.contains(WechatSourceTokens.REFUND_MARKER) ||
-            statusTokenRaw.contains(WechatSourceTokens.REFUND_MARKER)
-        ) {
+        val directionRaw = textOf(row.getCell(4))
+        val directionMapped = WechatSourceTokens.DIRECTION_TOKEN_MAP[directionRaw]
+        // Judgment order 1 (D-372 batch 2b): an ORIGINAL expense row that merely reports a later
+        // refund keeps its own row and lands as an ordinary expense with a review flag. Every
+        // other refund row is still the refund-income family and rejects fail-closed.
+        val carriesRefundMarker =
+            typeToken.contains(WechatSourceTokens.REFUND_MARKER) ||
+                statusTokenRaw.contains(WechatSourceTokens.REFUND_MARKER)
+        val originalExpenseWithRefund =
+            carriesRefundMarker &&
+                directionMapped == "out" &&
+                (typeToken in WechatSourceTokens.ACCEPTED_TX_TYPES || isQianbaoTxType(typeToken))
+        if (carriesRefundMarker && !originalExpenseWithRefund) {
             return WechatRowResult.Rejected(ordinal, listOf(WechatDiagnostics.refundUnsupported(inputRef, ordinal)))
         }
-        // Determine recordKind via type routing (judgment orders 2-6)
+        // D-372 batch 2b: an outgoing transfer whose counterparty later returned the money is the
+        // original transfer event, still a transfer whose leg is unknown — never a refund income
+        // row. The status text is not settled, so it is resolved like a refund-marked original
+        // expense: the row keeps its own record and lands pending_confirmation with a review flag.
+        val returnedTransferOriginal =
+            (typeToken in WechatSourceTokens.TRANSFER_MISSING_LEG_TX_TYPES || isQianbaoTxType(typeToken)) &&
+                directionMapped == "out" &&
+                statusTokenRaw == WechatSourceTokens.RETURNED_TRANSFER_STATUS
+        // Determine recordKind via type routing (judgment orders 2-6); an original expense that
+        // carries a refund marker stays an ordinary expense (its own row), never a transfer. A
+        // returned-transfer row takes the kind its type token already routes to, never ORDINARY.
         val recordKind =
             when {
-                typeToken in WechatSourceTokens.TRANSFER_SELF_TX_TYPES ->
+                originalExpenseWithRefund -> ImportRecordKind.ORDINARY_FLOW_SOURCE
+                typeToken in WechatSourceTokens.TRANSFER_SELF_TX_TYPES || isQianbaoTxType(typeToken) ->
                     ImportRecordKind.TRANSFER_FLOW_SOURCE
                 typeToken in WechatSourceTokens.TRANSFER_MISSING_LEG_TX_TYPES ->
                     ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG
@@ -170,11 +190,13 @@ object WechatBillParser {
         val amount =
             parseAmount(row.getCell(5))
                 ?: return WechatRowResult.Rejected(ordinal, listOf(WechatDiagnostics.fieldAmountInvalid(inputRef, ordinal)))
-        val directionRaw = textOf(row.getCell(4))
-        val directionMapped = WechatSourceTokens.DIRECTION_TOKEN_MAP[directionRaw]
         val statusMapped = statusTokenRaw in WechatSourceTokens.SETTLED_STATUS_TOKENS
+        // D-372 batch 2b: a 零钱通 row states its direction in the type token, so column 6 is
+        // only a cross-check for that family (a mapped token that disagrees rejects below).
+        val qianbaoTokenDirection = if (isQianbaoTxType(typeToken)) expectedSelfTransferDirection(typeToken) else null
+        val effectiveDirection = qianbaoTokenDirection ?: directionMapped
         val diagnostics = mutableListOf<WechatDiagnostic>()
-        if (directionMapped == null) {
+        if (effectiveDirection == null) {
             diagnostics +=
                 WechatDiagnostics.requiredFactUnresolved(
                     inputRef,
@@ -182,22 +204,22 @@ object WechatBillParser {
                     WechatSourceTokens.FIELD_ROLE_DIRECTION,
                 )
         }
-        // Self-transfer direction matrix check (spec section 2.2)
-        if (recordKind == ImportRecordKind.TRANSFER_FLOW_SOURCE && directionMapped != null) {
-            val expectedDirection =
-                when (typeToken) {
-                    "零钱提现" -> "out"
-                    "零钱充值" -> "in"
-                    else -> null
-                }
-            if (expectedDirection != null && directionMapped != expectedDirection) {
+        // Self-transfer direction matrix check (spec section 2.2; D-372 batch 2b extends the same
+        // matrix with the 零钱通 family: the type token text states the direction).
+        if (recordKind == ImportRecordKind.TRANSFER_FLOW_SOURCE) {
+            val expectedDirection = expectedSelfTransferDirection(typeToken)
+            if (directionMapped != null && expectedDirection != null && directionMapped != expectedDirection) {
                 return WechatRowResult.Rejected(
                     ordinal,
                     listOf(WechatDiagnostics.conflictingSourceFacts(inputRef, ordinal)),
                 )
             }
         }
-        if (!statusMapped) {
+        // A refund-marked ORIGINAL expense or a returned-transfer original is already settled: its
+        // status text describes the later return of money that did move, so the status slot is
+        // resolved without claiming a settled token (the raw text stays on the facts). Every other
+        // unmapped status keeps the unresolved diagnostic.
+        if (!statusMapped && !originalExpenseWithRefund && !returnedTransferOriginal) {
             diagnostics +=
                 WechatDiagnostics.requiredFactUnresolved(
                     inputRef,
@@ -214,14 +236,39 @@ object WechatBillParser {
                 currencyCode = WechatSourceTokens.CURRENCY_CNY,
                 currencyPrecision = amount.precision,
                 occurredAt = occurredAt,
-                directionToken = directionMapped ?: directionRaw,
+                directionToken = effectiveDirection ?: directionRaw,
                 statusToken = if (statusMapped) WechatSourceTokens.STATUS_SETTLED else statusTokenRaw.ifEmpty { null },
                 fundingState = ImportFundingState.SETTLED,
                 fundingRuleId = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
                 fundingRuleVersion = 1,
             )
-        return WechatRowResult.Accepted(ordinal, recordKind, facts, completeness, diagnostics)
+        // Both review channels share the existing flag: each marks an original expense that a
+        // later return message describes, so the row needs review before confirmation.
+        val reviewFlags =
+            if (originalExpenseWithRefund || returnedTransferOriginal) WechatSourceTokens.REVIEW_FLAG_REFUND_MARKER else null
+        return WechatRowResult.Accepted(ordinal, recordKind, facts, completeness, diagnostics, reviewFlags)
     }
+
+    /**
+     * The expected direction of one self-transfer type token, or null when the token makes no
+     * direction claim. `转入零钱通-来自零钱` moves funds out of 零钱; the 零钱通 outflow form moves
+     * funds into 零钱; the 招商银行 form moves funds out of the bank card. The bank variant matches
+     * by prefix so a differently masked card still routes — the digits are never read.
+     */
+    private fun expectedSelfTransferDirection(typeToken: String): String? =
+        when {
+            typeToken == "零钱提现" -> "out"
+            typeToken == "零钱充值" -> "in"
+            typeToken == "转入零钱通-来自零钱" -> "out"
+            typeToken == "零钱通转出-到零钱" -> "in"
+            typeToken.startsWith(WechatSourceTokens.TRANSFER_QIANBAO_BANK_PREFIX) -> "out"
+            else -> null
+        }
+
+    /** The 零钱通 type family: the two frozen tokens plus any 招商银行 masked-card variant. */
+    private fun isQianbaoTxType(typeToken: String): Boolean =
+        typeToken in WechatSourceTokens.TRANSFER_QIANBAO_TX_TYPES ||
+            typeToken.startsWith(WechatSourceTokens.TRANSFER_QIANBAO_BANK_PREFIX)
 
     private data class ParsedAmount(
         val minor: Long,

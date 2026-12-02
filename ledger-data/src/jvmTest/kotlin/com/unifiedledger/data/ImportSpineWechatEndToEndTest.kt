@@ -681,7 +681,7 @@ class ImportSpineWechatEndToEndTest {
     // ---- E-12 batch ledger + T-21 privacy ----
 
     @Test
-    fun e12BatchLedgerIntakesNineRecordsAndRejectsFiveRowsWithZeroWrites() {
+    fun e12BatchLedgerIntakesTenRecordsAndRejectsFourRowsWithZeroWrites() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
@@ -690,9 +690,9 @@ class ImportSpineWechatEndToEndTest {
             assertEquals(WechatBatchOutcome.PARTIAL, result.outcome)
             val acceptedRows = result.rows.filterIsInstance<WechatRowResult.Accepted>()
             val rejectedRows = result.rows.filterIsInstance<WechatRowResult.Rejected>()
-            assertEquals(9, acceptedRows.size)
-            assertEquals(5, rejectedRows.size)
-            assertEquals(8, result.rows.flatMap { it.diagnostics }.size)
+            assertEquals(10, acceptedRows.size)
+            assertEquals(4, rejectedRows.size)
+            assertEquals(7, result.rows.flatMap { it.diagnostics }.size)
 
             val batches = acceptedRows.map { row -> intakeIds("w${row.recordOrdinal}", "status-w${row.recordOrdinal}-1") }
             val executor =
@@ -710,13 +710,15 @@ class ImportSpineWechatEndToEndTest {
                     executor.intake(intakeRequest(batchLedgerId, "req-batch-${row.recordOrdinal}", row.recordOrdinal, row.facts, row.completeness, row.recordKind)),
                 )
             }
-            // Rejected rows produced no intake call and no write: only nine owners exist.
-            assertEquals(listOf(9L, 9L, 9L, 9L, 9L, 0L, 0L, 9L), spineCounts(database))
+            // Rejected rows produced no intake call and no write: only ten owners exist.
+            assertEquals(listOf(10L, 10L, 10L, 10L, 10L, 0L, 0L, 10L), spineCounts(database))
             assertEquals(listOf(0L, 0L, 0L), formalCounts(database))
 
-            // C1..C5 (ordinals 0..4) pending_confirmation; C6 (W6, ordinal 5), C7 (W7,
-            // ordinal 6) transfer pending, C8 (W10, ordinal 9) and C9 (W14, ordinal 13) incomplete.
-            listOf(0, 1, 2, 3, 4, 6).forEach { ordinal ->
+            // C1..C5 (ordinals 0..4) and C9 (W9, ordinal 8: an original expense carrying a
+            // refund marker keeps its own row) pending_confirmation; C6 (W6, ordinal 5), C7
+            // (W7, ordinal 6) transfer pending, C8 (W10, ordinal 9) and C10 (W14, ordinal 13)
+            // incomplete.
+            listOf(0, 1, 2, 3, 4, 6, 8).forEach { ordinal ->
                 val history = database.ledgerQueries.selectImportStatusHistoryByCandidate(batchLedgerId.value, "candidate-w$ordinal").executeAsList()
                 assertEquals(1, history.size)
                 assertEquals("pending_confirmation", history[0].status)

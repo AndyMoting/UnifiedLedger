@@ -19,6 +19,8 @@ import com.unifiedledger.application.ImportIntakeResult
 import com.unifiedledger.application.ImportPaymentProfile
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportSessionItemPort
+import com.unifiedledger.application.ImportSessionItemWrite
 import com.unifiedledger.application.ImportSourceFacts
 import com.unifiedledger.application.SelfEntryPrefill
 import com.unifiedledger.application.aggregateImportIntakeRecords
@@ -97,6 +99,11 @@ class JvmImportFileIntake(
     private val executeIntake: ExecuteImportIntake,
     private val candidateGeneratedAt: () -> String,
     private val charsetSupported: (name: String) -> Boolean = Charset::isSupported,
+    /**
+     * D-372 batch 2b: the optional `import_session_item` writer for this batch's row review
+     * markers. Null (every pre-batch construction) writes no session row at all.
+     */
+    private val sessionItems: ImportSessionItemPort? = null,
 ) : ImportFileIntakePort {
     override fun intake(input: ImportFileIntakeInput): ImportFileIntakeOutcome {
         val descriptor = ImportFormatCapabilities.byIdentifier(input.format)
@@ -165,6 +172,9 @@ class JvmImportFileIntake(
         // (f) Per-record dispatch through the spine use case.
         val summaries = mutableListOf<ImportIntakeRecordSummary>()
         val newCandidateIds = mutableListOf<ImportCandidateId>()
+        // D-372 batch 2b: the flagged rows of this dispatch, collected only to reach the
+        // optional session-item writer below; empty (and thus a no-op) without a marker.
+        val flaggedSessionItems = mutableListOf<ImportSessionItemWrite>()
         for (record in records) {
             when (record) {
                 is ParsedRecord.Rejected -> {
@@ -257,6 +267,20 @@ class JvmImportFileIntake(
                                     selfEntryPrefill = selfEntryPrefill,
                                 )
                             newCandidateIds += result.receipt.candidateId
+                            // The row's review marker rides its own session item, never the
+                            // diagnostics (a diagnostic would demote the row's completeness).
+                            if (record.reviewFlags != null) {
+                                val sourceId = result.receipt.sourceId
+                                if (sourceId != null) {
+                                    flaggedSessionItems +=
+                                        ImportSessionItemWrite(
+                                            recordOrdinal = record.ordinal,
+                                            intakeRequestId = result.receipt.requestId.value,
+                                            sourceId = sourceId.value,
+                                            reviewMarker = record.reviewFlags,
+                                        )
+                                }
+                            }
                         }
                         is ImportIntakeResult.NoChange ->
                             summaries +=
@@ -277,6 +301,26 @@ class JvmImportFileIntake(
                                 )
                     }
                 }
+            }
+        }
+
+        // (f2) D-372 batch 2b: the flagged rows reach the session item writer, if one is wired.
+        // A failure here is surfaced as the same typed storage failure the per-record dispatch
+        // uses, never swallowed: a lost marker would silently drop the row's review flag while
+        // the import reports success. Records committed before it keep their outcomes, and a
+        // session-item retry is keyed on (ledger, input_ref, ordinal), so a re-dispatch is safe.
+        if (flaggedSessionItems.isNotEmpty()) {
+            try {
+                sessionItems?.recordSessionItems(
+                    ledgerId = ledgerId,
+                    inputRef = inputRef,
+                    formatId = descriptor.identifier.value,
+                    expectedRecordCount = records.size,
+                    createdAt = generatedAt,
+                    items = flaggedSessionItems,
+                )
+            } catch (_: Exception) {
+                return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
             }
         }
 
@@ -317,6 +361,13 @@ class JvmImportFileIntake(
              * note column — D-016, zero persistence); null on every other arm.
              */
             val noteText: String? = null,
+            /**
+             * D-372 batch 2b: the parser's review markers for this row (WeChat
+             * `refund-marker` for an original expense whose row carries a refund marker).
+             * Never a diagnostic — the row keeps its parsed completeness; null on every arm
+             * whose parser sets none, which keeps those arms byte-identical.
+             */
+            val reviewFlags: String? = null,
         ) : ParsedRecord
 
         class Rejected(
@@ -332,7 +383,7 @@ class JvmImportFileIntake(
         toParsedBatch(WechatBillParser.parse(inputRef, bytes)) { row ->
             when (row) {
                 is WechatRowResult.Accepted ->
-                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, null)
+                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, null, reviewFlags = row.reviewFlags)
                 is WechatRowResult.Rejected -> ParsedRecord.Rejected(row.recordOrdinal, row.diagnostics.first().toDigest())
             }
         }
