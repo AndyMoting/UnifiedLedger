@@ -23,10 +23,14 @@ import com.unifiedledger.application.ImportIntakeSnapshot
 import com.unifiedledger.application.ImportPlatformKind
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportSessionItemDisposition
+import com.unifiedledger.application.ImportSessionItemPort
+import com.unifiedledger.application.ImportSessionItemWrite
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SelfEntryMatchBasis
+import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.UuidV7Generator
 import com.unifiedledger.application.aggregateImportIntakeRecords
 import com.unifiedledger.application.import.selfentry.SelfEntryTemplateGenerator
@@ -129,11 +133,13 @@ class JvmImportFileIntakeJvmTest {
         port: ImportIntakeCommitPort,
         idSource: ImportIntakeIdSource = CountingIntakeIdSource(),
         charsetSupported: (String) -> Boolean = { true },
+        sessionItems: ImportSessionItemPort? = null,
     ) = JvmImportFileIntake(
         ledgerId = ledgerId,
         executeIntake = ExecuteImportIntake(port, idSource, ImportContentFingerprint()),
         candidateGeneratedAt = { "2026-09-01T00:00:00Z" },
         charsetSupported = charsetSupported,
+        sessionItems = sessionItems,
     )
 
     // ---------------------------------------------------------------- CMB CSV fixtures
@@ -385,6 +391,229 @@ class JvmImportFileIntakeJvmTest {
         val port = ThrowingIntakePort(CancellationException("cancelled"))
         assertFailsWith<CancellationException> {
             orchestrator(port).intake(cmbInput(newSession(), listOf(cmbRow())))
+        }
+        assertEquals(1, port.snapshots.size)
+    }
+
+    // ------------------------------------------------ D-372 batch 2b: the session-item writer
+
+    private class RecordingSessionItemPort : ImportSessionItemPort {
+        data class Call(
+            val inputRef: String,
+            val formatId: String,
+            val expectedRecordCount: Int,
+            val items: List<ImportSessionItemWrite>,
+        )
+
+        val calls = mutableListOf<Call>()
+
+        override fun recordSessionItems(
+            ledgerId: LedgerId,
+            inputRef: String,
+            formatId: String,
+            expectedRecordCount: Int,
+            createdAt: String,
+            items: List<ImportSessionItemWrite>,
+        ) {
+            calls += Call(inputRef, formatId, expectedRecordCount, items)
+        }
+    }
+
+    private class ThrowingSessionItemPort(
+        private val throwable: Throwable,
+    ) : ImportSessionItemPort {
+        override fun recordSessionItems(
+            ledgerId: LedgerId,
+            inputRef: String,
+            formatId: String,
+            expectedRecordCount: Int,
+            createdAt: String,
+            items: List<ImportSessionItemWrite>,
+        ): Unit = throw throwable
+    }
+
+    private class RejectingIntakePort(
+        private val rejectOrdinal: Int,
+    ) : ImportIntakeCommitPort {
+        override fun commitIntake(
+            identity: ImportRequestIdentity,
+            snapshot: ImportIntakeSnapshot,
+            allocateIds: (requiredDuplicateIds: Int) -> ImportIntakeIds,
+        ): ImportIntakeResult {
+            if (snapshot.recordOrdinal == rejectOrdinal) {
+                return ImportIntakeResult.Rejected(SpineDiagnostics.candidateNotPending(ImportCandidateId("candidate-rejected")))
+            }
+            val ids = allocateIds(0)
+            return ImportIntakeResult.Accepted(
+                receipt = ImportReceipt(identity.requestId, ids.sourceId, ids.evidenceId, ids.candidateId, null, null),
+                returnedIds = emptyList(),
+            )
+        }
+    }
+
+    private class NullSourceAcceptedPort : ImportIntakeCommitPort {
+        override fun commitIntake(
+            identity: ImportRequestIdentity,
+            snapshot: ImportIntakeSnapshot,
+            allocateIds: (requiredDuplicateIds: Int) -> ImportIntakeIds,
+        ): ImportIntakeResult {
+            val ids = allocateIds(0)
+            return ImportIntakeResult.Accepted(
+                receipt = ImportReceipt(identity.requestId, null, ids.evidenceId, ids.candidateId, null, null),
+                returnedIds = emptyList(),
+            )
+        }
+    }
+
+    /**
+     * D-372 batch 2b: every physical row reaches the optional writer with the disposition its
+     * own outcome produced — intaken, parser_rejected, intake_failed and skipped_no_funds —
+     * and the header carries the parsed physical-row count. The NO_FUNDS row exists only on
+     * the self-entry arm (a 转账 missing its second leg), so that format supplies it.
+     */
+    @Test
+    fun theSessionWriterReceivesEveryPhysicalRowWithItsDisposition() {
+        val writer = RecordingSessionItemPort()
+        val session = newSession()
+        val rows =
+            listOf(
+                listOf("支出", "2026-03-01 08:00:00", "5.00", "CNY", "餐饮", "", "现金", "", "ok"),
+                listOf("未知类型", "2026-03-02 09:00:00", "6.00", "CNY", "", "", "", "", "bad"),
+                listOf("转账", "2026-03-03 10:00:00", "7.00", "CNY", "", "", "现金", "", "missing-leg"),
+            )
+        val outcome =
+            orchestrator(RecordingIntakePort(), sessionItems = writer).intake(
+                ImportFileIntakeInput(
+                    format = ImportFormatCapabilities.SELF_ENTRY_XLSX.identifier,
+                    platform = ImportPlatformKind.DESKTOP,
+                    session = session,
+                    bytes = selfEntryVariant(rows),
+                ),
+            )
+
+        val accepted = assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
+        assertEquals(
+            listOf(
+                ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
+                ImportIntakeRecordDisposition.PARSER_REJECTED,
+                ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
+            ),
+            accepted.records.map { it.disposition },
+        )
+        val call = writer.calls.single()
+        assertEquals(session.inputRef, call.inputRef)
+        assertEquals("self-entry-xlsx", call.formatId)
+        assertEquals(3, call.expectedRecordCount)
+        assertEquals(listOf(0, 1, 2), call.items.map { it.recordOrdinal })
+        assertEquals(
+            listOf(
+                ImportSessionItemDisposition.INTAKEN,
+                ImportSessionItemDisposition.PARSER_REJECTED,
+                ImportSessionItemDisposition.SKIPPED_NO_FUNDS,
+            ),
+            call.items.map { it.disposition },
+        )
+        assertEquals("REQUIRED_FACT_MISSING", call.items[1].diagnosticCode)
+        assertEquals("incomplete", call.items[1].diagnosticSeverity)
+        assertEquals("field", call.items[1].diagnosticScope)
+        assertEquals("type", call.items[1].diagnosticFieldRole)
+        assertEquals(null, call.items[1].intakeRequestId)
+        assertEquals(null, call.items[1].sourceId)
+        assertEquals(null, call.items[0].reviewMarker)
+        assertTrue(!call.items[0].intakeRequestId.isNullOrEmpty())
+        assertTrue(!call.items[0].sourceId.isNullOrEmpty())
+        assertTrue(!call.items[2].sourceId.isNullOrEmpty())
+    }
+
+    /** A spine rejection is the row's `intake_failed` disposition, never a silent omission. */
+    @Test
+    fun aRejectedRowReachesTheSessionWriterAsIntakeFailed() {
+        val writer = RecordingSessionItemPort()
+        val session = newSession()
+        val outcome =
+            orchestrator(RejectingIntakePort(rejectOrdinal = 1), sessionItems = writer).intake(
+                cmbInput(session, listOf(cmbRow(), cmbRow(date = "20260902"))),
+            )
+
+        val accepted = assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
+        assertEquals(
+            listOf(ImportIntakeRecordDisposition.INTAKE_ACCEPTED, ImportIntakeRecordDisposition.INTAKE_REJECTED),
+            accepted.records.map { it.disposition },
+        )
+        val call = writer.calls.single()
+        assertEquals(2, call.expectedRecordCount)
+        assertEquals(
+            listOf(ImportSessionItemDisposition.INTAKEN, ImportSessionItemDisposition.INTAKE_FAILED),
+            call.items.map { it.disposition },
+        )
+        assertEquals("SPINE_CANDIDATE_NOT_PENDING", call.items[1].diagnosticCode)
+    }
+
+    /** An empty-record session still writes its `expected_record_count = 0` header. */
+    @Test
+    fun anEmptyRecordSessionStillWritesItsZeroExpectedCountHeader() {
+        val writer = RecordingSessionItemPort()
+        val outcome =
+            orchestrator(RecordingIntakePort(), sessionItems = writer).intake(
+                ImportFileIntakeInput(
+                    format = ImportFormatCapabilities.SELF_ENTRY_XLSX.identifier,
+                    platform = ImportPlatformKind.DESKTOP,
+                    session = newSession(),
+                    bytes = selfEntryVariant(emptyList()),
+                ),
+            )
+
+        val accepted = assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
+        assertEquals(0, accepted.records.size)
+        val call = writer.calls.single()
+        assertEquals(0, call.expectedRecordCount)
+        assertEquals(emptyList(), call.items)
+    }
+
+    /**
+     * A row that did reach the spine as intaken cannot be written without its source id (the
+     * table's CHECK forbids it); losing the marker silently is worse, so the batch fails closed
+     * with the existing payload-free typed storage failure and writes no session item.
+     */
+    @Test
+    fun anAcceptedRowWithoutASourceIdFailsClosed() {
+        val writer = RecordingSessionItemPort()
+        val outcome = orchestrator(NullSourceAcceptedPort(), sessionItems = writer).intake(cmbInput(newSession(), listOf(cmbRow())))
+
+        val rejected = assertIs<ImportFileIntakeOutcome.Rejected>(outcome)
+        assertEquals(ImportIntakeBatchFailure.StorageUnavailable, rejected.failure)
+        assertEquals(emptyList(), writer.calls)
+    }
+
+    /** The NoChange replay path has the same requirement: recover the source or fail closed. */
+    @Test
+    fun aNoChangeWithoutARecoverableSourceIdFailsClosed() {
+        val writer = RecordingSessionItemPort()
+        val outcome =
+            orchestrator(RecordingIntakePort(RecordingIntakePort.Mode.NO_CHANGE), sessionItems = writer)
+                .intake(cmbInput(newSession(), listOf(cmbRow())))
+
+        val rejected = assertIs<ImportFileIntakeOutcome.Rejected>(outcome)
+        assertEquals(ImportIntakeBatchFailure.StorageUnavailable, rejected.failure)
+        assertEquals(emptyList(), writer.calls)
+    }
+
+    @Test
+    fun aCancellationFromTheSessionWriterIsRethrown() {
+        val port = RecordingIntakePort()
+        assertFailsWith<CancellationException> {
+            orchestrator(port, sessionItems = ThrowingSessionItemPort(CancellationException("cancelled")))
+                .intake(cmbInput(newSession(), listOf(cmbRow())))
+        }
+        assertEquals(1, port.snapshots.size)
+    }
+
+    @Test
+    fun aFatalErrorFromTheSessionWriterPropagates() {
+        val port = RecordingIntakePort()
+        assertFailsWith<OutOfMemoryError> {
+            orchestrator(port, sessionItems = ThrowingSessionItemPort(OutOfMemoryError("injected")))
+                .intake(cmbInput(newSession(), listOf(cmbRow())))
         }
         assertEquals(1, port.snapshots.size)
     }

@@ -77,9 +77,24 @@ object WechatSourceTokens {
     /** Frozen direction mapping; any other token keeps its raw value and stays unresolved. */
     val DIRECTION_TOKEN_MAP: Map<String, String> = mapOf("收入" to "in", "支出" to "out")
 
-    /** Frozen settled-status subset; every other status token stays raw + unresolved. */
+    /**
+     * Frozen settled-status subset; every other status token stays raw + unresolved.
+     * D-372 batch 2b adds `资金已到账` (plan group 12's 零钱通-outflow status).
+     */
     val SETTLED_STATUS_TOKENS: Set<String> =
-        setOf("支付成功", "已存入零钱", "已到账", "提现已到账", "已转账", "已收钱", "对方已收钱", "充值完成", "已转入零钱通", "朋友已收钱")
+        setOf(
+            "支付成功",
+            "已存入零钱",
+            "已到账",
+            "资金已到账",
+            "提现已到账",
+            "已转账",
+            "已收钱",
+            "对方已收钱",
+            "充值完成",
+            "已转入零钱通",
+            "朋友已收钱",
+        )
     const val STATUS_SETTLED: String = "settled"
 
     /** Frozen evidence constants (D-099:1536); never read from the file at runtime. */

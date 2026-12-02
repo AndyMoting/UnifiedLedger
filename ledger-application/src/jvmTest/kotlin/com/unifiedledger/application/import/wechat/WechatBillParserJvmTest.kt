@@ -375,7 +375,7 @@ class WechatBillParserJvmTest {
     // ------------------------------------------------- D-372 batch 2b (widened WeChat groups)
 
     @Test
-    fun extendedSettledStatusTokenMakesItsRowValidCompleteAndReturnedTransferKeepsTheRow() {
+    fun extendedSettledStatusTokensMakeTheirRowValidCompleteAndReturnedTransferKeepsTheRow() {
         val builder =
             WorkbookBuilder()
                 .apply {
@@ -386,8 +386,8 @@ class WechatBillParserJvmTest {
                     // 对方已退还 is a returned-transfer marker: not a refund, not settled, and the
                     // row keeps its own transfer record because the counterparty leg stays unknown.
                     dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 20), 11, 0)), "转账", "支出", num(30.0), "对方已退还"))
-                    // The 零钱通 family takes the same branch: its type token states the direction.
-                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 20), 11, 30)), "转入零钱通-来自零钱", "支出", num(40.0), "对方已退还"))
+                    // Group 12: the 零钱通 outflow row reports 资金已到账, this batch's new settled token.
+                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 20), 11, 30)), "零钱通转出-到零钱", "收入", num(40.0), "资金已到账"))
                 }
         val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("20.0" to "20.00", "30.0" to "30.00", "40.0" to "40.00")))
 
@@ -405,12 +405,14 @@ class WechatBillParserJvmTest {
         assertEquals(emptyList(), returned.diagnostics)
         assertEquals(WechatSourceTokens.REVIEW_FLAG_REFUND_MARKER, returned.reviewFlags)
 
-        // The 零钱通 arm takes the branch too, keeping the kind its type token already routes to.
-        val qianbaoReturned = accepted(result.rows, 2)
-        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, qianbaoReturned.recordKind)
-        assertEquals("对方已退还", qianbaoReturned.facts.statusToken)
-        assertEquals(ImportCompleteness.VALID_COMPLETE, qianbaoReturned.completeness)
-        assertEquals(WechatSourceTokens.REVIEW_FLAG_REFUND_MARKER, qianbaoReturned.reviewFlags)
+        // 资金已到账 resolves the status slot: the row completes and keeps its transfer kind.
+        val arrived = accepted(result.rows, 2)
+        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, arrived.recordKind)
+        assertEquals("in", arrived.facts.directionToken)
+        assertEquals(WechatSourceTokens.STATUS_SETTLED, arrived.facts.statusToken)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, arrived.completeness)
+        assertEquals(emptyList(), arrived.diagnostics)
+        assertNull(arrived.reviewFlags)
 
         // The plan's two negative constraints on this token: not settled, not a refund marker.
         assertTrue(WechatSourceTokens.RETURNED_TRANSFER_STATUS !in WechatSourceTokens.SETTLED_STATUS_TOKENS)
@@ -528,6 +530,118 @@ class WechatBillParserJvmTest {
                 } + row.diagnostics.flatMap { listOf(it.code, it.scope, it.fieldRole ?: "") }
             }
         assertTrue(outputText.none { it.contains("(0000)") || it.contains("(0001)") })
+    }
+
+    /**
+     * A 零钱通 row is an internal own-asset transfer: its two legs are both the user's, so an
+     * external counterparty refund is a contradiction. Every direction and the masked-card
+     * prefix variant reject with the factual-conflict code, and the row is never rewritten
+     * into an ordinary income/expense (plan group 10-12, user ruling 2026-12-03).
+     */
+    @Test
+    fun qianbaoRefundMarkedRowsRejectAsConflictingSourceFactsAcrossEveryDirectionAndCardVariant() {
+        val builder =
+            WorkbookBuilder()
+                .apply {
+                    metadataRows()
+                    header()
+                    // 转入零钱通-来自零钱 = out of 零钱 (a refund marker here is a contradiction).
+                    dataRow(18, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 9, 0)), "转入零钱通-来自零钱", "支出", num(10.0), "已退款(10.00)"))
+                    // 零钱通转出-到零钱 = into 零钱.
+                    dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 10, 0)), "零钱通转出-到零钱", "收入", num(10.0), "已退款(10.00)"))
+                    // 招商银行 masked-card variant: matched by prefix, still an internal transfer.
+                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 11, 0)), "转入零钱通-来自招商银行(0000)", "支出", num(10.0), "已退款(10.00)"))
+                    // A non-零钱通 original transfer with a refund marker keeps the old refund-family
+                    // rejection instead: this pins the conflict to the internal-transfer family.
+                    dataRow(21, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 12, 0)), "转账", "支出", num(10.0), "已全额退款"))
+                }
+        val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("10.0" to "10.00")))
+
+        (0..2).forEach { ordinal ->
+            assertDiagnostic(
+                rejected(result.rows, ordinal).diagnostics.single(),
+                "CONFLICTING_SOURCE_FACTS",
+                "record_error",
+                "record",
+                ordinal,
+            )
+        }
+        assertDiagnostic(rejected(result.rows, 3).diagnostics.single(), "SPINE_WEIXIN_REFUND_UNSUPPORTED", "unsupported", "record", 3)
+    }
+
+    /**
+     * 对方已退还 describes a counterparty returning money. An internal 零钱通 transfer has no
+     * external counterparty, so the same contradiction applies; a non-零钱通 outgoing original
+     * transfer keeps its own record with the review flag (plan group 20).
+     */
+    @Test
+    fun qianbaoReturnedStatusRejectsWhileANonQianbaoReturnedTransferKeepsItsRow() {
+        val builder =
+            WorkbookBuilder()
+                .apply {
+                    metadataRows()
+                    header()
+                    dataRow(18, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 13, 0)), "转入零钱通-来自零钱", "支出", num(10.0), "对方已退还"))
+                    dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 14, 0)), "零钱通转出-到零钱", "收入", num(10.0), "对方已退还"))
+                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 15, 0)), "转入零钱通-来自招商银行(0000)", "支出", num(10.0), "对方已退还"))
+                    // Group 20 boundary: this one is a real outgoing transfer to a counterparty.
+                    dataRow(21, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 16, 0)), "转账", "支出", num(10.0), "对方已退还"))
+                }
+        val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("10.0" to "10.00")))
+
+        (0..2).forEach { ordinal ->
+            assertDiagnostic(
+                rejected(result.rows, ordinal).diagnostics.single(),
+                "CONFLICTING_SOURCE_FACTS",
+                "record_error",
+                "record",
+                ordinal,
+            )
+        }
+        val originalTransfer = accepted(result.rows, 3)
+        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG, originalTransfer.recordKind)
+        assertEquals(WechatSourceTokens.REVIEW_FLAG_REFUND_MARKER, originalTransfer.reviewFlags)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, originalTransfer.completeness)
+    }
+
+    /**
+     * Plan group 21 (user ruling 2026-12-03): a red-packet EXPENSE row carrying `退款` keeps
+     * its own original expense plus the review marker and stays complete; red-packet income
+     * and markerless red-packet expense stay on the registered unsupported paths (S), never
+     * on the ordinary/transfer routes.
+     */
+    @Test
+    fun refundMarkedRedPacketExpenseKeepsTheOriginalExpenseWhileIncomeAndUnmarkedStayUnsupported() {
+        val builder =
+            WorkbookBuilder()
+                .apply {
+                    metadataRows()
+                    header()
+                    // All three registered red-packet type spellings, direction out, marker present.
+                    dataRow(18, rowCells(num(serialOf(LocalDate.of(2026, 8, 25), 9, 0)), "微信红包（单发）", "支出", num(21.0), "已退款(21.00)"))
+                    dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 25), 10, 0)), "微信红包（群红包）", "支出", num(31.0), "已退款(31.00)"))
+                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 25), 11, 0)), "微信红包", "支出", num(11.0), "已退款(11.00)"))
+                    // Red-packet income with a marker stays on the registered refund-family rejection.
+                    dataRow(21, rowCells(num(serialOf(LocalDate.of(2026, 8, 25), 12, 0)), "微信红包", "收入", num(12.0), "已退款(12.00)"))
+                    // A markerless red-packet expense stays on the registered unsupported-type rejection.
+                    dataRow(22, rowCells(num(serialOf(LocalDate.of(2026, 8, 25), 13, 0)), "微信红包（单发）", "支出", num(22.0), "支付成功"))
+                }
+        val result =
+            WechatBillParser.parse(
+                inputRef,
+                builder.bytes(mapOf("21.0" to "21.00", "31.0" to "31.00", "11.0" to "11.00", "12.0" to "12.00", "22.0" to "22.00")),
+            )
+
+        (0..2).forEach { ordinal ->
+            val original = accepted(result.rows, ordinal)
+            assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, original.recordKind)
+            assertEquals("out", original.facts.directionToken)
+            assertEquals(WechatSourceTokens.REVIEW_FLAG_REFUND_MARKER, original.reviewFlags)
+            assertEquals(ImportCompleteness.VALID_COMPLETE, original.completeness)
+            assertEquals(emptyList(), original.diagnostics)
+        }
+        assertDiagnostic(rejected(result.rows, 3).diagnostics.single(), "SPINE_WEIXIN_REFUND_UNSUPPORTED", "unsupported", "record", 3)
+        assertDiagnostic(rejected(result.rows, 4).diagnostics.single(), "SPINE_WEIXIN_UNSUPPORTED_TX_TYPE", "unsupported", "record", 4)
     }
 
     @Test

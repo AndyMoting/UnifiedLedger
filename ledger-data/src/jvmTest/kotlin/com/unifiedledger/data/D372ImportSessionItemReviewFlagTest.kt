@@ -30,6 +30,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * D-372 batch 2b orchestrator wiring: the WeChat row review marker reaches
@@ -89,27 +90,36 @@ class D372ImportSessionItemReviewFlagTest {
                 }
             } + "</row>"
 
-    private fun refundMarkedExpenseWorkbook(): ByteArray {
-        val dataRow =
-            listOf<Pair<Int, CellXml>>(
-                0 to XmlNumber(serialText(LocalDate.of(2026, 8, 21), 9, 0)),
-                1 to XmlText("商户消费"),
-                2 to XmlText("SYN-SECRET-COUNTERPARTY"),
-                3 to XmlText("SYN-SECRET-PRODUCT"),
-                4 to XmlText("支出"),
-                5 to XmlNumber("40.00"),
-                6 to XmlText("SYN-SECRET-METHOD"),
-                7 to XmlText("已退款(40.00)"),
-                8 to XmlText("SYN-SECRET-TXNO"),
-                9 to XmlText("SYN-SECRET-MERCHNO"),
-                10 to XmlText("SYN-SECRET-NOTE"),
-            )
+    private fun dataRow(
+        date: LocalDate,
+        hour: Int,
+        minute: Int,
+        type: String,
+        direction: String,
+        amount: String,
+        status: String,
+    ): List<Pair<Int, CellXml>> =
+        listOf(
+            0 to XmlNumber(serialText(date, hour, minute)),
+            1 to XmlText(type),
+            2 to XmlText("SYN-SECRET-COUNTERPARTY"),
+            3 to XmlText("SYN-SECRET-PRODUCT"),
+            4 to XmlText(direction),
+            5 to XmlNumber(amount),
+            6 to XmlText("SYN-SECRET-METHOD"),
+            7 to XmlText(status),
+            8 to XmlText("SYN-SECRET-TXNO"),
+            9 to XmlText("SYN-SECRET-MERCHNO"),
+            10 to XmlText("SYN-SECRET-NOTE"),
+        )
+
+    private fun workbook(rows: List<List<Pair<Int, CellXml>>>): ByteArray {
         val sheetRows = mutableListOf<String>()
         for (r in 0..16) {
             sheetRows += rowXml(r, listOf(0 to XmlText("SYN-META-PII-EXPORT-$r"), 1 to XmlText("SYN-META-PII-NICK-$r")))
         }
         sheetRows += rowXml(17, WechatSourceTokens.HEADER_TOKENS.mapIndexed { index, token -> index to XmlText(token) })
-        sheetRows += rowXml(18, dataRow)
+        rows.forEachIndexed { index, cells -> sheetRows += rowXml(18 + index, cells) }
         val sheetXml =
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
                 "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
@@ -147,6 +157,13 @@ class D372ImportSessionItemReviewFlagTest {
         }
         return out.toByteArray()
     }
+
+    private fun refundMarkedExpenseWorkbook(): ByteArray =
+        workbook(
+            listOf(
+                dataRow(LocalDate.of(2026, 8, 21), 9, 0, "商户消费", "支出", "40.00", "已退款(40.00)"),
+            ),
+        )
 
     @Test
     fun reviewFlagLandsOnTheSessionItemWhileTheRowStaysPendingConfirmation() {
@@ -275,6 +292,219 @@ class D372ImportSessionItemReviewFlagTest {
             assertEquals("StorageUnavailable", rejected.failure.toString())
         } finally {
             driver.close()
+        }
+    }
+
+    /**
+     * SPEC-03/QUALITY-01: the first dispatch commits the spine rows while its session-item write
+     * fails; the retry returns NoChange for every accepted row and must still complete the
+     * session record from the original receipt (session-stable requestId), with one header
+     * carrying the physical row count and exactly one spine effect per row.
+     */
+    @Test
+    fun aRetryAfterASessionItemFailureCompletesEveryRowFromTheNoChangeReceipt() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val session = ImportIntakeSessionIdentity.forFilePick(generator())
+            val writer = FlakySessionItemWriter(SqlDelightImportSessionItemStore(database))
+            val intake =
+                JvmImportFileIntake(
+                    ledgerId = ledgerId,
+                    executeIntake =
+                        ExecuteImportIntake(
+                            commitPort = SqlDelightImportSpineStore(database, driver),
+                            idSource = UuidV7ImportIntakeIdSource(generator()),
+                            fingerprint = ImportContentFingerprint(),
+                        ),
+                    candidateGeneratedAt = { "2026-09-01T00:00:00Z" },
+                    sessionItems = writer,
+                )
+            val bytes =
+                workbook(
+                    listOf(
+                        dataRow(LocalDate.of(2026, 8, 21), 9, 0, "商户消费", "支出", "40.00", "已退款(40.00)"),
+                        dataRow(LocalDate.of(2026, 8, 21), 10, 0, "SYN-UNKNOWN-TYPE", "支出", "5.00", "支付成功"),
+                        dataRow(LocalDate.of(2026, 8, 21), 11, 0, "商户消费", "支出", "6.00", "支付成功"),
+                    ),
+                )
+            val input =
+                ImportFileIntakeInput(
+                    format = ImportFormatCapabilities.WECHAT_XLSX.identifier,
+                    platform = ImportPlatformKind.DESKTOP,
+                    session = session,
+                    bytes = bytes,
+                )
+
+            val first = assertIs<ImportFileIntakeOutcome.Rejected>(intake.intake(input))
+            assertEquals(ImportIntakeBatchFailure.StorageUnavailable, first.failure)
+            assertEquals(0, writer.remainingFailures)
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session_item WHERE ledger_id = '${ledgerId.value}'"))
+
+            val retry = assertIs<ImportFileIntakeOutcome.Accepted>(intake.intake(input))
+            assertEquals(
+                listOf(
+                    ImportIntakeRecordDisposition.INTAKE_NO_CHANGE,
+                    ImportIntakeRecordDisposition.PARSER_REJECTED,
+                    ImportIntakeRecordDisposition.INTAKE_NO_CHANGE,
+                ),
+                retry.records.map { it.disposition },
+            )
+            assertEquals(
+                listOf("3"),
+                queryColumn(driver, "SELECT expected_record_count FROM import_session WHERE ledger_id = '${ledgerId.value}'"),
+            )
+            val items =
+                queryRow(
+                    driver,
+                    "SELECT record_ordinal, intake_disposition, diagnostic_code, intake_request_id, source_id " +
+                        "FROM import_session_item WHERE ledger_id = '${ledgerId.value}' ORDER BY record_ordinal",
+                    columns = 5,
+                )
+            assertEquals(3, items.size)
+            assertEquals(listOf("0", "intaken", "refund-marker"), items[0].take(3))
+            assertTrue(items[0][3].isNotEmpty())
+            assertTrue(items[0][4].isNotEmpty())
+            assertEquals(listOf("1", "parser_rejected", "SPINE_WEIXIN_UNKNOWN_TOKEN"), items[1].take(3))
+            assertEquals("", items[1][3])
+            assertEquals("", items[1][4])
+            assertEquals(listOf("2", "intaken", ""), items[2].take(3))
+            assertTrue(items[2][3].isNotEmpty())
+            assertTrue(items[2][4].isNotEmpty())
+            // Exactly one spine effect per accepted row: the retry added nothing new.
+            assertEquals(listOf("2", "2", "2", "2"), sessionSpineCounts(driver))
+
+            // A third dispatch replays every accepted row as NoChange and keeps the first rows.
+            assertIs<ImportFileIntakeOutcome.Accepted>(intake.intake(input))
+            assertEquals(
+                items,
+                queryRow(
+                    driver,
+                    "SELECT record_ordinal, intake_disposition, diagnostic_code, intake_request_id, source_id " +
+                        "FROM import_session_item WHERE ledger_id = '${ledgerId.value}' ORDER BY record_ordinal",
+                    columns = 5,
+                ),
+            )
+            assertEquals(listOf("2", "2", "2", "2"), sessionSpineCounts(driver))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** SPEC-01/QUALITY-02: all three registered red-packet expense spellings with a marker. */
+    @Test
+    fun refundMarkedRedPacketExpenseRowsBecomePendingConfirmationOriginals() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val intake =
+                JvmImportFileIntake(
+                    ledgerId = ledgerId,
+                    executeIntake =
+                        ExecuteImportIntake(
+                            commitPort = SqlDelightImportSpineStore(database, driver),
+                            idSource = UuidV7ImportIntakeIdSource(generator()),
+                            fingerprint = ImportContentFingerprint(),
+                        ),
+                    candidateGeneratedAt = { "2026-09-01T00:00:00Z" },
+                    sessionItems = SqlDelightImportSessionItemStore(database),
+                )
+            val bytes =
+                workbook(
+                    listOf(
+                        dataRow(LocalDate.of(2026, 8, 25), 9, 0, "微信红包（单发）", "支出", "21.00", "已退款(21.00)"),
+                        dataRow(LocalDate.of(2026, 8, 25), 10, 0, "微信红包（群红包）", "支出", "31.00", "已退款(31.00)"),
+                        dataRow(LocalDate.of(2026, 8, 25), 11, 0, "微信红包", "支出", "11.00", "已退款(11.00)"),
+                        dataRow(LocalDate.of(2026, 8, 25), 12, 0, "微信红包", "收入", "12.00", "已退款(12.00)"),
+                        dataRow(LocalDate.of(2026, 8, 25), 13, 0, "微信红包（单发）", "支出", "22.00", "支付成功"),
+                    ),
+                )
+
+            val accepted =
+                assertIs<ImportFileIntakeOutcome.Accepted>(
+                    intake.intake(
+                        ImportFileIntakeInput(
+                            format = ImportFormatCapabilities.WECHAT_XLSX.identifier,
+                            platform = ImportPlatformKind.DESKTOP,
+                            session = ImportIntakeSessionIdentity.forFilePick(generator()),
+                            bytes = bytes,
+                        ),
+                    ),
+                )
+            assertEquals(
+                listOf(
+                    ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
+                    ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
+                    ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
+                    ImportIntakeRecordDisposition.PARSER_REJECTED,
+                    ImportIntakeRecordDisposition.PARSER_REJECTED,
+                ),
+                accepted.records.map { it.disposition },
+            )
+            assertEquals(
+                listOf("5"),
+                queryColumn(driver, "SELECT expected_record_count FROM import_session WHERE ledger_id = '${ledgerId.value}'"),
+            )
+            val items =
+                queryRow(
+                    driver,
+                    "SELECT record_ordinal, intake_disposition, diagnostic_code " +
+                        "FROM import_session_item WHERE ledger_id = '${ledgerId.value}' ORDER BY record_ordinal",
+                    columns = 3,
+                )
+            assertEquals(
+                listOf(
+                    listOf("0", "intaken", "refund-marker"),
+                    listOf("1", "intaken", "refund-marker"),
+                    listOf("2", "intaken", "refund-marker"),
+                    listOf("3", "parser_rejected", "SPINE_WEIXIN_REFUND_UNSUPPORTED"),
+                    listOf("4", "parser_rejected", "SPINE_WEIXIN_UNSUPPORTED_TX_TYPE"),
+                ),
+                items,
+            )
+            assertEquals(
+                List(3) { "pending_confirmation" },
+                queryColumn(driver, "SELECT status FROM import_candidate_status_history WHERE ledger_id = '${ledgerId.value}'"),
+            )
+            assertEquals(
+                List(3) { "valid_complete" },
+                queryColumn(driver, "SELECT completeness FROM import_source_record WHERE ledger_id = '${ledgerId.value}'"),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** request, source, evidence and candidate rows of the spine for one ledger. */
+    private fun sessionSpineCounts(driver: JdbcSqliteDriver): List<String> =
+        listOf(
+            "import_request",
+            "import_source_record",
+            "import_evidence",
+            "import_candidate",
+        ).map { table ->
+            queryColumn(driver, "SELECT COUNT(*) FROM $table WHERE ledger_id = '${ledgerId.value}'").single()
+        }
+
+    private class FlakySessionItemWriter(
+        private val delegate: ImportSessionItemPort,
+        var remainingFailures: Int = 1,
+    ) : ImportSessionItemPort {
+        override fun recordSessionItems(
+            ledgerId: LedgerId,
+            inputRef: String,
+            formatId: String,
+            expectedRecordCount: Int,
+            createdAt: String,
+            items: List<ImportSessionItemWrite>,
+        ) {
+            if (remainingFailures > 0) {
+                remainingFailures--
+                throw IllegalStateException("database or disk is full (code 13 SQLITE_FULL)")
+            }
+            delegate.recordSessionItems(ledgerId, inputRef, formatId, expectedRecordCount, createdAt, items)
         }
     }
 

@@ -6,17 +6,18 @@ import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.LedgerId
 
 /**
- * D-372 batch 2b: the `import_session_item` writer for row review markers.
+ * D-372 batch 2b: the `import_session_item` writer for every physical row of a session.
  *
- * The row's marker is stored in `diagnostic_code` because the parser's review flag must not
- * enter the diagnostic stream — a diagnostic demotes a complete row to VALID_INCOMPLETE and
- * would make the row unconfirmable. Every other diagnostic column stays NULL and the
- * disposition is `intaken` (the table's CHECK requires the request and source ids, both of
- * which the caller takes from the spine's own accepted receipt).
+ * Each row carries its own disposition. An intaken row stores its review marker in
+ * `diagnostic_code` because the parser's review flag must not enter the diagnostic stream — a
+ * diagnostic demotes a complete row to VALID_INCOMPLETE and would make the row unconfirmable —
+ * while a rejected or failed row stores its safe-location diagnostic columns. The header is
+ * written even for an empty session so `expected_record_count` always describes the parsed
+ * physical rows.
  *
  * A row is one physical source row, so the write is keyed on `(ledger_id, input_ref,
  * record_ordinal)` and conflicts are ignored: re-dispatching the same session keeps the first
- * row instead of rewriting it.
+ * row and the first header instead of rewriting them.
  */
 class SqlDelightImportSessionItemStore(
     private val database: LedgerDatabase,
@@ -29,7 +30,6 @@ class SqlDelightImportSessionItemStore(
         createdAt: String,
         items: List<ImportSessionItemWrite>,
     ) {
-        if (items.isEmpty()) return
         database.transaction {
             database.ledgerQueries.insertImportSession(
                 ledger_id = ledgerId.value,
@@ -45,7 +45,11 @@ class SqlDelightImportSessionItemStore(
                     record_ordinal = item.recordOrdinal.toLong(),
                     intake_request_id = item.intakeRequestId,
                     source_id = item.sourceId,
-                    diagnostic_code = item.reviewMarker,
+                    intake_disposition = item.disposition.storageValue,
+                    diagnostic_code = item.reviewMarker ?: item.diagnosticCode,
+                    diagnostic_severity = item.diagnosticSeverity,
+                    diagnostic_scope = item.diagnosticScope,
+                    diagnostic_field_role = item.diagnosticFieldRole,
                 )
             }
         }

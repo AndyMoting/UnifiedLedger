@@ -8995,9 +8995,10 @@ insertImportReceipt:
 INSERT INTO import_receipt(ledger_id, request_id, outcome, source_id, evidence_id, candidate_id, confirmation_id, transaction_id)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
--- D-372 batch 2b: the one production writer of the session row's review marker. The marker
--- rides `diagnostic_code` because a real diagnostic would demote a complete row's completeness;
--- every other diagnostic column stays NULL, and the row's disposition is `intaken`.
+-- D-372 batch 2b: the one production writer of a session row. Every physical row lands one
+-- item with its own disposition; an intaken row's review marker rides `diagnostic_code`
+-- because a real diagnostic would demote its completeness, while a rejected or failed row
+-- fills the safe-location diagnostic columns. selected keeps the table's default (1).
 insertImportSession:
 INSERT INTO import_session(ledger_id, input_ref, format_id, session_origin, expected_record_count, created_at)
 VALUES (?, ?, ?, 'live_intake', ?, ?)
@@ -9005,7 +9006,7 @@ ON CONFLICT (ledger_id, input_ref) DO NOTHING;
 
 insertImportSessionItem:
 INSERT INTO import_session_item(ledger_id, input_ref, record_ordinal, intake_request_id, source_id, intake_disposition, selected, diagnostic_code, diagnostic_severity, diagnostic_scope, diagnostic_field_role)
-VALUES (?, ?, ?, ?, ?, 'intaken', 1, ?, NULL, NULL, NULL)
+VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
 ON CONFLICT (ledger_id, input_ref, record_ordinal) DO NOTHING;
 
 selectImportSourceByIdentity:
