@@ -568,7 +568,7 @@ class D372ImportSessionItemReviewFlagTest {
                     bytes = workbook,
                 )
 
-            val outcome = assertIs<ImportFileIntakeOutcome.Accepted>(replay.intake(replayInput))
+            val outcome = assertIs<ImportFileIntakeOutcome.NoChangeAll>(replay.intake(replayInput))
             assertEquals(ImportIntakeRecordDisposition.INTAKE_NO_CHANGE, outcome.records.single().disposition)
             assertEquals(
                 listOf(ownerRequestId, sourceId, "intaken"),
@@ -581,7 +581,7 @@ class D372ImportSessionItemReviewFlagTest {
             )
 
             // Replay again: the first session row is kept and nothing new is written.
-            assertIs<ImportFileIntakeOutcome.Accepted>(replay.intake(replayInput))
+            assertIs<ImportFileIntakeOutcome.NoChangeAll>(replay.intake(replayInput))
             assertEquals(
                 listOf("1"),
                 queryColumn(
