@@ -1,6 +1,7 @@
 package com.unifiedledger.data
 
 import app.cash.sqldelight.db.SqlDriver
+import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
 import com.unifiedledger.application.ImportCandidateCommitPort
 import com.unifiedledger.application.ImportCandidateDecision
 import com.unifiedledger.application.ImportCandidateDecisionResult
@@ -34,7 +35,6 @@ import com.unifiedledger.application.ImportRouteDecisionShape
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
-import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.importRouteDecisionShape

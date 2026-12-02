@@ -65,6 +65,10 @@ class SqlDelightImportRouteStore(
                         SpineDiagnostics.requestIdentityConflict(request.identity.requestId),
                     ),
                 )
+        // `expectedLatestSequence` is a public nullable property declared in another module; Kotlin
+        // cannot smart-cast such a property across the `||`, so bind a stable local first (the same
+        // SMARTCAST_IMPOSSIBLE fix as the batch 2b store).
+        val expectedLatestSequence = request.expectedLatestSequence
         val equivalent =
             existing.candidate_id == request.candidateId.value &&
                 existing.route_kind == request.routeKind.storageValue &&
@@ -77,8 +81,8 @@ class SqlDelightImportRouteStore(
                 // D-372 batch 2c: an observed-sequence expectation is part of the replayed shape.
                 // A request without the expectation keeps the pre-2c replay compatibility.
                 (
-                    request.expectedLatestSequence == null ||
-                        (existing.previous_sequence ?: 0L) == request.expectedLatestSequence.toLong()
+                    expectedLatestSequence == null ||
+                        (existing.previous_sequence ?: 0L) == expectedLatestSequence.toLong()
                 )
         if (!equivalent) {
             throw RouteFailure(

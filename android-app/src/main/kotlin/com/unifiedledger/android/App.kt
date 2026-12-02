@@ -94,6 +94,7 @@ import com.unifiedledger.application.QueryMerchantMonthlyAccumulation
 import com.unifiedledger.application.QuerySearchPage
 import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
+import com.unifiedledger.application.ReplaceImportCandidateRoute
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.ResolveManualIncomeCommitStatus
 import com.unifiedledger.application.ResolveManualLendingCommitStatus
@@ -101,7 +102,6 @@ import com.unifiedledger.application.ResolveManualRefundReceiptCommitStatus
 import com.unifiedledger.application.ResolveManualTransferCommitStatus
 import com.unifiedledger.application.ResolveTransactionCorrectionCommitStatus
 import com.unifiedledger.application.ResolveTransactionVoidCommitStatus
-import com.unifiedledger.application.ReplaceImportCandidateRoute
 import com.unifiedledger.application.ReviewImportDuplicateCandidate
 import com.unifiedledger.application.SaveBudgetConfiguration
 import com.unifiedledger.application.SubmitManualRefundReceipt
