@@ -9046,7 +9046,7 @@ WHERE source.ledger_id = ? AND source.owner_request_id = ?;
 selectImportSourceForCandidate:
 SELECT source.source_id, source.content_hash, source.completeness, source.amount_minor,
   source.currency_code, source.currency_precision, source.occurred_at, source.direction_token,
-  source.status_token
+  source.status_token, source.funding_state
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -9823,7 +9823,25 @@ SELECT
              WHERE link_history.ledger_id = link.ledger_id AND link_history.link_id = link.link_id
                AND link_history.sequence = (SELECT max(h2.sequence) FROM evidence_link_history h2
                      WHERE h2.ledger_id = link.ledger_id AND h2.link_id = link.link_id)
-               AND link_history.state = 'active')) AS used_for_reconciliation
+               AND link_history.state = 'active')) AS used_for_reconciliation,
+  -- D-372 batch 2c: the latest appended route revision (max sequence through the revision
+  -- primary key) and the session row facts, projected on the same five review reads. The route
+  -- join is a primary-key equality so it can never multiply a candidate's row. The session item
+  -- is located through its own primary key — the owning session's input_ref plus the source's
+  -- record ordinal and source id — never by source alone, because a NoChange replay can leave a
+  -- second session referencing the same source. Both joins are 1:1, so the review row keeps its
+  -- cardinality; a source with no session row reads NULL.
+  route.sequence AS route_sequence,
+  route.route_kind AS route_kind,
+  route.category_id AS route_category_id,
+  route.funding_account_id AS route_funding_account_id,
+  route.from_account_id AS route_from_account_id,
+  route.to_account_id AS route_to_account_id,
+  route.review_flags AS route_review_flags,
+  candidate.rule AS candidate_rule,
+  intake_session.format_id AS session_format_id,
+  session_item.selected AS session_default_selected,
+  session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -9842,6 +9860,22 @@ LEFT JOIN import_duplicate_status_history AS duplicate_status
  AND duplicate_status.candidate_id = duplicate.candidate_id
  AND duplicate_status.sequence = (SELECT max(s2.sequence) FROM import_duplicate_status_history AS s2
        WHERE s2.ledger_id = duplicate.ledger_id AND s2.candidate_id = duplicate.candidate_id)
+-- D-372 batch 2c: at most one revision per candidate by primary key; latest sequence wins.
+LEFT JOIN import_candidate_route_revision AS route
+  ON route.ledger_id = candidate.ledger_id
+ AND route.candidate_id = candidate.candidate_id
+ AND route.sequence = (SELECT max(r2.sequence) FROM import_candidate_route_revision AS r2
+       WHERE r2.ledger_id = candidate.ledger_id AND r2.candidate_id = candidate.candidate_id)
+-- The owning session item is the one keyed by the source's own session facts; the session is the
+-- item's session. Both are 1:1 through their primary keys.
+LEFT JOIN import_session_item AS session_item
+  ON session_item.ledger_id = candidate.ledger_id
+ AND session_item.input_ref = source.input_ref
+ AND session_item.record_ordinal = source.record_ordinal
+ AND session_item.source_id = source.source_id
+LEFT JOIN import_session AS intake_session
+  ON intake_session.ledger_id = session_item.ledger_id
+ AND intake_session.input_ref = session_item.input_ref
 WHERE candidate.ledger_id = ?
 ORDER BY candidate.candidate_id, duplicate.candidate_id;
 
@@ -9898,7 +9932,25 @@ SELECT
              WHERE link_history.ledger_id = link.ledger_id AND link_history.link_id = link.link_id
                AND link_history.sequence = (SELECT max(h2.sequence) FROM evidence_link_history h2
                      WHERE h2.ledger_id = link.ledger_id AND h2.link_id = link.link_id)
-               AND link_history.state = 'active')) AS used_for_reconciliation
+               AND link_history.state = 'active')) AS used_for_reconciliation,
+  -- D-372 batch 2c: the latest appended route revision (max sequence through the revision
+  -- primary key) and the session row facts, projected on the same five review reads. The route
+  -- join is a primary-key equality so it can never multiply a candidate's row. The session item
+  -- is located through its own primary key — the owning session's input_ref plus the source's
+  -- record ordinal and source id — never by source alone, because a NoChange replay can leave a
+  -- second session referencing the same source. Both joins are 1:1, so the review row keeps its
+  -- cardinality; a source with no session row reads NULL.
+  route.sequence AS route_sequence,
+  route.route_kind AS route_kind,
+  route.category_id AS route_category_id,
+  route.funding_account_id AS route_funding_account_id,
+  route.from_account_id AS route_from_account_id,
+  route.to_account_id AS route_to_account_id,
+  route.review_flags AS route_review_flags,
+  candidate.rule AS candidate_rule,
+  intake_session.format_id AS session_format_id,
+  session_item.selected AS session_default_selected,
+  session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -9917,6 +9969,22 @@ LEFT JOIN import_duplicate_status_history AS duplicate_status
  AND duplicate_status.candidate_id = duplicate.candidate_id
  AND duplicate_status.sequence = (SELECT max(s2.sequence) FROM import_duplicate_status_history AS s2
        WHERE s2.ledger_id = duplicate.ledger_id AND s2.candidate_id = duplicate.candidate_id)
+-- D-372 batch 2c: at most one revision per candidate by primary key; latest sequence wins.
+LEFT JOIN import_candidate_route_revision AS route
+  ON route.ledger_id = candidate.ledger_id
+ AND route.candidate_id = candidate.candidate_id
+ AND route.sequence = (SELECT max(r2.sequence) FROM import_candidate_route_revision AS r2
+       WHERE r2.ledger_id = candidate.ledger_id AND r2.candidate_id = candidate.candidate_id)
+-- The owning session item is the one keyed by the source's own session facts; the session is the
+-- item's session. Both are 1:1 through their primary keys.
+LEFT JOIN import_session_item AS session_item
+  ON session_item.ledger_id = candidate.ledger_id
+ AND session_item.input_ref = source.input_ref
+ AND session_item.record_ordinal = source.record_ordinal
+ AND session_item.source_id = source.source_id
+LEFT JOIN import_session AS intake_session
+  ON intake_session.ledger_id = session_item.ledger_id
+ AND intake_session.input_ref = session_item.input_ref
 WHERE candidate.ledger_id = :ledger_id
   AND candidate.candidate_id IN (
     SELECT candidate_id FROM import_candidate
@@ -9993,7 +10061,25 @@ SELECT
              WHERE link_history.ledger_id = link.ledger_id AND link_history.link_id = link.link_id
                AND link_history.sequence = (SELECT max(h2.sequence) FROM evidence_link_history h2
                      WHERE h2.ledger_id = link.ledger_id AND h2.link_id = link.link_id)
-               AND link_history.state = 'active')) AS used_for_reconciliation
+               AND link_history.state = 'active')) AS used_for_reconciliation,
+  -- D-372 batch 2c: the latest appended route revision (max sequence through the revision
+  -- primary key) and the session row facts, projected on the same five review reads. The route
+  -- join is a primary-key equality so it can never multiply a candidate's row. The session item
+  -- is located through its own primary key — the owning session's input_ref plus the source's
+  -- record ordinal and source id — never by source alone, because a NoChange replay can leave a
+  -- second session referencing the same source. Both joins are 1:1, so the review row keeps its
+  -- cardinality; a source with no session row reads NULL.
+  route.sequence AS route_sequence,
+  route.route_kind AS route_kind,
+  route.category_id AS route_category_id,
+  route.funding_account_id AS route_funding_account_id,
+  route.from_account_id AS route_from_account_id,
+  route.to_account_id AS route_to_account_id,
+  route.review_flags AS route_review_flags,
+  candidate.rule AS candidate_rule,
+  intake_session.format_id AS session_format_id,
+  session_item.selected AS session_default_selected,
+  session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -10012,6 +10098,22 @@ LEFT JOIN import_duplicate_status_history AS duplicate_status
  AND duplicate_status.candidate_id = duplicate.candidate_id
  AND duplicate_status.sequence = (SELECT max(s2.sequence) FROM import_duplicate_status_history AS s2
        WHERE s2.ledger_id = duplicate.ledger_id AND s2.candidate_id = duplicate.candidate_id)
+-- D-372 batch 2c: at most one revision per candidate by primary key; latest sequence wins.
+LEFT JOIN import_candidate_route_revision AS route
+  ON route.ledger_id = candidate.ledger_id
+ AND route.candidate_id = candidate.candidate_id
+ AND route.sequence = (SELECT max(r2.sequence) FROM import_candidate_route_revision AS r2
+       WHERE r2.ledger_id = candidate.ledger_id AND r2.candidate_id = candidate.candidate_id)
+-- The owning session item is the one keyed by the source's own session facts; the session is the
+-- item's session. Both are 1:1 through their primary keys.
+LEFT JOIN import_session_item AS session_item
+  ON session_item.ledger_id = candidate.ledger_id
+ AND session_item.input_ref = source.input_ref
+ AND session_item.record_ordinal = source.record_ordinal
+ AND session_item.source_id = source.source_id
+LEFT JOIN import_session AS intake_session
+  ON intake_session.ledger_id = session_item.ledger_id
+ AND intake_session.input_ref = session_item.input_ref
 WHERE candidate.ledger_id = :ledger_id
   AND source.input_ref = :session_input_ref
   AND candidate.candidate_id IN (
@@ -10074,7 +10176,25 @@ SELECT
              WHERE link_history.ledger_id = link.ledger_id AND link_history.link_id = link.link_id
                AND link_history.sequence = (SELECT max(h2.sequence) FROM evidence_link_history h2
                      WHERE h2.ledger_id = link.ledger_id AND h2.link_id = link.link_id)
-               AND link_history.state = 'active')) AS used_for_reconciliation
+               AND link_history.state = 'active')) AS used_for_reconciliation,
+  -- D-372 batch 2c: the latest appended route revision (max sequence through the revision
+  -- primary key) and the session row facts, projected on the same five review reads. The route
+  -- join is a primary-key equality so it can never multiply a candidate's row. The session item
+  -- is located through its own primary key — the owning session's input_ref plus the source's
+  -- record ordinal and source id — never by source alone, because a NoChange replay can leave a
+  -- second session referencing the same source. Both joins are 1:1, so the review row keeps its
+  -- cardinality; a source with no session row reads NULL.
+  route.sequence AS route_sequence,
+  route.route_kind AS route_kind,
+  route.category_id AS route_category_id,
+  route.funding_account_id AS route_funding_account_id,
+  route.from_account_id AS route_from_account_id,
+  route.to_account_id AS route_to_account_id,
+  route.review_flags AS route_review_flags,
+  candidate.rule AS candidate_rule,
+  intake_session.format_id AS session_format_id,
+  session_item.selected AS session_default_selected,
+  session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -10093,6 +10213,22 @@ LEFT JOIN import_duplicate_status_history AS duplicate_status
  AND duplicate_status.candidate_id = duplicate.candidate_id
  AND duplicate_status.sequence = (SELECT max(s2.sequence) FROM import_duplicate_status_history AS s2
        WHERE s2.ledger_id = duplicate.ledger_id AND s2.candidate_id = duplicate.candidate_id)
+-- D-372 batch 2c: at most one revision per candidate by primary key; latest sequence wins.
+LEFT JOIN import_candidate_route_revision AS route
+  ON route.ledger_id = candidate.ledger_id
+ AND route.candidate_id = candidate.candidate_id
+ AND route.sequence = (SELECT max(r2.sequence) FROM import_candidate_route_revision AS r2
+       WHERE r2.ledger_id = candidate.ledger_id AND r2.candidate_id = candidate.candidate_id)
+-- The owning session item is the one keyed by the source's own session facts; the session is the
+-- item's session. Both are 1:1 through their primary keys.
+LEFT JOIN import_session_item AS session_item
+  ON session_item.ledger_id = candidate.ledger_id
+ AND session_item.input_ref = source.input_ref
+ AND session_item.record_ordinal = source.record_ordinal
+ AND session_item.source_id = source.source_id
+LEFT JOIN import_session AS intake_session
+  ON intake_session.ledger_id = session_item.ledger_id
+ AND intake_session.input_ref = session_item.input_ref
 WHERE candidate.ledger_id = ? AND candidate.candidate_id = ?
 ORDER BY candidate.candidate_id, duplicate.candidate_id;
 
@@ -10156,7 +10292,25 @@ SELECT
              WHERE link_history.ledger_id = link.ledger_id AND link_history.link_id = link.link_id
                AND link_history.sequence = (SELECT max(h2.sequence) FROM evidence_link_history h2
                      WHERE h2.ledger_id = link.ledger_id AND h2.link_id = link.link_id)
-               AND link_history.state = 'active')) AS used_for_reconciliation
+               AND link_history.state = 'active')) AS used_for_reconciliation,
+  -- D-372 batch 2c: the latest appended route revision (max sequence through the revision
+  -- primary key) and the session row facts, projected on the same five review reads. The route
+  -- join is a primary-key equality so it can never multiply a candidate's row. The session item
+  -- is located through its own primary key — the owning session's input_ref plus the source's
+  -- record ordinal and source id — never by source alone, because a NoChange replay can leave a
+  -- second session referencing the same source. Both joins are 1:1, so the review row keeps its
+  -- cardinality; a source with no session row reads NULL.
+  route.sequence AS route_sequence,
+  route.route_kind AS route_kind,
+  route.category_id AS route_category_id,
+  route.funding_account_id AS route_funding_account_id,
+  route.from_account_id AS route_from_account_id,
+  route.to_account_id AS route_to_account_id,
+  route.review_flags AS route_review_flags,
+  candidate.rule AS candidate_rule,
+  intake_session.format_id AS session_format_id,
+  session_item.selected AS session_default_selected,
+  session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -10175,6 +10329,22 @@ LEFT JOIN import_duplicate_status_history AS duplicate_status
  AND duplicate_status.candidate_id = duplicate.candidate_id
  AND duplicate_status.sequence = (SELECT max(s2.sequence) FROM import_duplicate_status_history AS s2
        WHERE s2.ledger_id = duplicate.ledger_id AND s2.candidate_id = duplicate.candidate_id)
+-- D-372 batch 2c: at most one revision per candidate by primary key; latest sequence wins.
+LEFT JOIN import_candidate_route_revision AS route
+  ON route.ledger_id = candidate.ledger_id
+ AND route.candidate_id = candidate.candidate_id
+ AND route.sequence = (SELECT max(r2.sequence) FROM import_candidate_route_revision AS r2
+       WHERE r2.ledger_id = candidate.ledger_id AND r2.candidate_id = candidate.candidate_id)
+-- The owning session item is the one keyed by the source's own session facts; the session is the
+-- item's session. Both are 1:1 through their primary keys.
+LEFT JOIN import_session_item AS session_item
+  ON session_item.ledger_id = candidate.ledger_id
+ AND session_item.input_ref = source.input_ref
+ AND session_item.record_ordinal = source.record_ordinal
+ AND session_item.source_id = source.source_id
+LEFT JOIN import_session AS intake_session
+  ON intake_session.ledger_id = session_item.ledger_id
+ AND intake_session.input_ref = session_item.input_ref
 WHERE candidate.ledger_id = :ledger_id
   AND candidate.candidate_id IN :candidate_ids
 ORDER BY candidate.candidate_id, duplicate.candidate_id;

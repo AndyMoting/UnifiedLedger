@@ -3209,10 +3209,19 @@ class P503ReducerImpl(
                 is com.unifiedledger.application.ImportReviewRowsResult.Rows -> event.nextAfterCandidateId
                 com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.nextAfterCandidateId
             }
+        // D-372 batch 2c: the landed rows seed the default selection for THIS pick session only —
+        // page by page, with the authoritative duplicate status overriding the session's initial
+        // `selected` fact and every explicit user toggle preserved. A failed page read keeps the
+        // previous rows, cursor and selection untouched.
+        val nextSeedingSessionInputRef =
+            if (rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
+                event.session.inputRef
+            } else {
+                view.seedingSessionInputRef
+            }
         val retainedSelection =
             if (rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
-                val present = nextRows.map { it.candidateId }.toSet()
-                view.selectedCandidateIds.filter { candidateId -> candidateId in present }.toSet()
+                reseedImportReviewSelection(view, nextRows, event.session.inputRef)
             } else {
                 view.selectedCandidateIds
             }
@@ -3266,6 +3275,7 @@ class P503ReducerImpl(
                     rows = nextRows,
                     nextAfterCandidateId = nextAfterCandidateId,
                     selectedCandidateIds = retainedSelection,
+                    seedingSessionInputRef = nextSeedingSessionInputRef,
                     decisionDrafts = view.decisionDrafts + seededDrafts,
                     sessionMatchBases = seededBases,
                     sessionNotes = seededNotes,
@@ -3296,7 +3306,16 @@ class P503ReducerImpl(
             is com.unifiedledger.application.ImportReviewRowsResult.Rows ->
                 state.copy(
                     importReview =
-                        view.copy(rows = result.rows, notice = null, nextAfterCandidateId = event.nextAfterCandidateId),
+                        view.copy(
+                            rows = result.rows,
+                            notice = null,
+                            nextAfterCandidateId = event.nextAfterCandidateId,
+                            // D-372 batch 2c: a successful refresh keeps the user's edits and
+                            // re-applies the authoritative default only to untouched rows of the
+                            // current session; an explicit deselection is never re-selected.
+                            selectedCandidateIds =
+                                reseedImportReviewSelection(view, result.rows, view.seedingSessionInputRef),
+                        ),
                 )
             com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> {
                 // D-329 diagnostic: the ReviewReadFailed banner's landing arm — the
@@ -3325,6 +3344,10 @@ class P503ReducerImpl(
                             rows = view.rows + result.rows,
                             notice = null,
                             nextAfterCandidateId = result.nextAfterCandidateId,
+                            // D-372 batch 2c: candidates that first arrive on an appended page are
+                            // seeded exactly like the first page's, under the same user overrides.
+                            selectedCandidateIds =
+                                reseedImportReviewSelection(view.copy(rows = view.rows + result.rows), view.rows + result.rows, view.seedingSessionInputRef),
                         ),
                 )
             com.unifiedledger.application.ImportReviewRowsPageResult.Unavailable ->
@@ -3351,7 +3374,16 @@ class P503ReducerImpl(
             } else {
                 view.selectedCandidateIds + candidateId
             }
-        return state.copy(importReview = view.copy(selectedCandidateIds = next))
+        return state.copy(
+            importReview =
+                view.copy(
+                    selectedCandidateIds = next,
+                    // D-372 batch 2c: an explicit toggle pins this candidate against later default
+                    // seeding — selecting a suspected duplicate or deselecting a default-selected
+                    // row both survive every subsequent page and refresh.
+                    userTouchedCandidateIds = view.userTouchedCandidateIds + candidateId,
+                ),
+        )
     }
 
     /**
@@ -3714,8 +3746,18 @@ class P503ReducerImpl(
                             confirmedAt = event.confirmedAt,
                             items =
                                 candidateIds.map { candidateId ->
+                                    // D-372 batch 2c: freeze the route revision (or the draft) and
+                                    // the immutable hash at the authorization action. Later row
+                                    // refreshes and edits cannot change what was authorized.
+                                    val row = view.rows.firstOrNull { it.candidateId == candidateId }
                                     ImportBatchSubmittingItem(
-                                        ImportBatchItem(candidateId, event.requestIds.getValue(candidateId)),
+                                        ImportBatchItem(
+                                            candidateId = candidateId,
+                                            requestId = event.requestIds.getValue(candidateId),
+                                            route = row?.let(::importBatchRouteSnapshot),
+                                            draft = view.decisionDrafts[candidateId] ?: ImportDecisionDraft(),
+                                            expectedContentHash = row?.contentHash,
+                                        ),
                                     )
                                 },
                         )

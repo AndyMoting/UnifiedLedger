@@ -1,11 +1,15 @@
 package com.unifiedledger.data
 
+import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
 import com.unifiedledger.application.ImportRouteRevisionCommitPort
 import com.unifiedledger.application.ImportRouteRevisionRequest
 import com.unifiedledger.application.ImportRouteRevisionResult
 import com.unifiedledger.application.SPINE_ROUTE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.importRouteDirectionMismatch
+import com.unifiedledger.application.importRouteFactsValid
+import com.unifiedledger.application.importRouteFundingNotAuthorized
+import com.unifiedledger.application.importRouteStatusProvesSettlement
 import com.unifiedledger.data.db.LedgerDatabase
 
 /**
@@ -104,6 +108,17 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
+        // D-372 batch 2c: the credit and mixed funding shapes cannot be expressed by the four-kind
+        // route vocabulary, so appending a route for them is refused with the same typed code the
+        // confirmation gate uses. Refusing here keeps the route table free of revisions the confirm
+        // gate would have to reject anyway, and blocks a caller that pre-dates the entry gate.
+        if (state.candidate_kind in IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                ),
+            )
+        }
         val source =
             database.ledgerQueries
                 .selectImportSourceForCandidate(
@@ -122,6 +137,18 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
+        // D-372 batch 2c: a no-funds source describes no money movement, so a route may never turn
+        // it into a formal entry. Checked BEFORE the direction comparison so a row whose direction
+        // token never mapped still answers with the funding verdict, not a direction code. It
+        // shares the forbidden-kind verdict rather than the shape error: the funding shape is not
+        // authorized, not merely malformed.
+        if (importRouteFundingNotAuthorized(source.funding_state)) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                ),
+            )
+        }
         // D-372 item 2: the ledger effect follows the row's actual direction, so a route kind that
         // asserts the opposite direction is a contradiction, not a repair. A null token satisfies
         // no asserting kind and therefore fails closed here instead of reaching the formal factory.
@@ -129,6 +156,32 @@ class SqlDelightImportRouteStore(
             throw RouteFailure(
                 ImportRouteRevisionResult.Rejected(
                     SpineDiagnostics.routeDirectionMismatch(request.candidateId),
+                ),
+            )
+        }
+        // A repair route only formalizes a row whose amount is a positive magnitude, whose
+        // currency parses through the domain rules, whose occurrence time parses as an Instant,
+        // and whose direction is an explicit in/out. Null is not the same as valid.
+        if (!importRouteFactsValid(
+                amountMinor = source.amount_minor,
+                currencyCode = source.currency_code,
+                currencyPrecision = source.currency_precision,
+                occurredAt = source.occurred_at,
+                directionToken = source.direction_token,
+            )
+        ) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeShapeInvalid(request.candidateId),
+                ),
+            )
+        }
+        // The funding state relay alone is never settlement evidence; only a positive status
+        // token proves the row settled. A closed or unknown token fails closed.
+        if (!importRouteStatusProvesSettlement(source.status_token)) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(request.candidateId),
                 ),
             )
         }

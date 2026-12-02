@@ -198,6 +198,18 @@ data class ImportDuplicateGroupDispositionPage(
 data class ImportReviewView(
     val rows: List<com.unifiedledger.application.ImportReviewRow> = emptyList(),
     val selectedCandidateIds: Set<ImportCandidateId> = emptySet(),
+    /**
+     * D-372 batch 2c: the candidate ids the user explicitly selected or deselected in this view.
+     * Their choice always wins over the authoritative default seeding, including across a later
+     * page landing or a successful refresh.
+     */
+    val userTouchedCandidateIds: Set<ImportCandidateId> = emptySet(),
+    /**
+     * D-372 batch 2c: the pick session whose rows seed the default selection. Only that session's
+     * rows are (re)seeded; a row of another session, or a pre-session legacy load, keeps its
+     * previous selection. Null before any intake in this process.
+     */
+    val seedingSessionInputRef: String? = null,
     val decisionDrafts: Map<ImportCandidateId, ImportDecisionDraft> = emptyMap(),
     /**
      * P8-04 i3b (D-19): the most recent self-entry session's match basis per candidate — the

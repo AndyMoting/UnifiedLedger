@@ -8,7 +8,10 @@ import com.unifiedledger.application.ImportConfirmDecisionFields
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsResult
+import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ParseManualExpenseAmount
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 
@@ -199,6 +202,81 @@ internal fun importConfirmUseCaseFor(
     }
 
 /**
+ * D-372 batch 2c: the frozen route snapshot of one row, or null when the row carries no revision.
+ * The authorization action stores this value in [ImportBatchItem.route]; nothing later re-reads
+ * the row's route, so a route appended after authorization cannot change what was authorized.
+ */
+internal fun importBatchRouteSnapshot(row: ImportReviewRow): ImportBatchRouteSnapshot? =
+    row.route?.let { route ->
+        ImportBatchRouteSnapshot(
+            sequence = route.sequence,
+            kind = route.kind,
+            categoryId = route.categoryId?.let(::CategoryId),
+            fundingAccountId = route.fundingAccountId?.let(::AccountId),
+            fromAccountId = route.fromAccountId?.let(::AccountId),
+            toAccountId = route.toAccountId?.let(::AccountId),
+            reviewFlags = route.reviewFlags,
+        )
+    }
+
+/**
+ * D-372 batch 2c: the use case a stored route shape dispatches to. Both confirmable route shapes
+ * are two-posting shapes and share the ordinary/transfer factories through their decision-fields
+ * types; a route kind this build cannot confirm returns null and the item is skipped typed.
+ */
+internal fun importConfirmUseCaseForRoute(
+    useCases: ImportConfirmUseCaseSet?,
+    kind: ImportRouteKind,
+): ConfirmImportCandidate? =
+    when (kind) {
+        ImportRouteKind.ORDINARY_EXPENSE,
+        ImportRouteKind.ORDINARY_INCOME,
+        ImportRouteKind.REFUND_FALLBACK_INCOME,
+        -> useCases?.ordinaryFlow
+        ImportRouteKind.ACCOUNT_TRANSFER -> useCases?.transferFlow
+    }
+
+/**
+ * D-372 batch 2c: the decision fields a frozen route snapshot authorizes. Null when the stored
+ * shape is missing a required id, which is insufficient decision data and must skip typed rather
+ * than submit a half-built request.
+ */
+internal fun importBatchRouteDecisionFields(route: ImportBatchRouteSnapshot): ImportConfirmDecisionFields? =
+    when (route.kind) {
+        ImportRouteKind.ORDINARY_EXPENSE,
+        ImportRouteKind.ORDINARY_INCOME,
+        ImportRouteKind.REFUND_FALLBACK_INCOME,
+        -> {
+            val categoryId = route.categoryId
+            val fundingAccountId = route.fundingAccountId
+            if (categoryId == null || fundingAccountId == null) {
+                null
+            } else {
+                ImportConfirmDecisionFields.OrdinaryFlow(categoryId, fundingAccountId)
+            }
+        }
+        ImportRouteKind.ACCOUNT_TRANSFER -> {
+            val fromAccountId = route.fromAccountId
+            val toAccountId = route.toAccountId
+            if (fromAccountId == null || toAccountId == null) {
+                null
+            } else {
+                ImportConfirmDecisionFields.TransferFlow(fromAccountId, toAccountId)
+            }
+        }
+    }
+
+/**
+ * D-372 batch 2c: the snapshot's frozen draft (production authorizations always carry one), or the
+ * live draft map for a pre-2c construction. Never reads a draft edited after authorization when the
+ * snapshot froze one.
+ */
+private fun importBatchFrozenDraft(
+    item: ImportBatchItem,
+    drafts: Map<ImportCandidateId, ImportDecisionDraft>,
+): ImportDecisionDraft = item.draft ?: drafts[item.candidateId] ?: ImportDecisionDraft()
+
+/**
  * The six-variant decision-fields mapping (spec section 4.5.3; `ImportConfirmDecisionFields`
  * shapes, zero new semantics). `null` when a required field is missing or a mixed leg amount is
  * blank/unparsable or the mixed confirmation-time marker is blank — incomplete decision data,
@@ -343,20 +421,44 @@ internal fun admitImportBatchItem(
     val row =
         rows.rows.firstOrNull { it.candidateId == item.candidateId }
             ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
-    if (!classifyImportCandidate(row).selectable) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
-    val useCase = importConfirmUseCaseFor(useCases, row) ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_CONFIRM_UNWIRED)
-    if (importDecisionFormFace(row) == null) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
-    val currency = rowCurrency(row) ?: defaultCurrency
-    val decisionFields =
-        importBatchDecisionFields(row, drafts[item.candidateId] ?: ImportDecisionDraft(), parseAmount, currency)
+    // D-372 batch 2c: the fresh bounded row re-checks eligibility and the immutable source hash
+    // only. The decision (route revision or frozen draft) comes from the authorization snapshot,
+    // never from the row's current route or an edited draft.
+    val expectedHash = item.expectedContentHash
+    if (expectedHash != null && row.contentHash != expectedHash) {
+        return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+    }
+    val route = item.route
+    val useCase: ConfirmImportCandidate
+    val decisionFields: ImportConfirmDecisionFields
+    if (route != null) {
+        // A routed repair path: the stored revision, not the candidate kind, decides the shape.
+        // The candidate must still be undecided (pending or the legacy incomplete it repairs).
+        if (row.candidateStatus != "pending_confirmation" && row.candidateStatus != "incomplete") {
+            return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+        }
+        useCase = importConfirmUseCaseForRoute(useCases, route.kind)
+            ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_CONFIRM_UNWIRED)
+        decisionFields = importBatchRouteDecisionFields(route)
             ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_DECISION_INCOMPLETE)
+    } else {
+        if (!classifyImportCandidate(row).selectable) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+        useCase = importConfirmUseCaseFor(useCases, row)
+            ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_CONFIRM_UNWIRED)
+        if (importDecisionFormFace(row) == null) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+        val currency = rowCurrency(row) ?: defaultCurrency
+        decisionFields =
+            importBatchDecisionFields(row, importBatchFrozenDraft(item, drafts), parseAmount, currency)
+                ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_DECISION_INCOMPLETE)
+    }
     val request =
         ImportCandidateConfirmRequest(
             identity = ImportRequestIdentity(ledgerId, item.requestId),
             candidateId = item.candidateId,
-            expectedContentHash = row.contentHash,
+            expectedContentHash = expectedHash ?: row.contentHash,
             explicitConfirmedAt = confirmedAt,
             decisionFields = decisionFields,
+            routeSequence = route?.sequence,
         )
     return ImportBatchItemAdmission.Submit(useCase, request)
 }
@@ -408,19 +510,35 @@ internal fun importUnknownCheckContext(
 ): ImportBatchCheckContext? {
     if (rows !is ImportReviewRowsResult.Rows) return null
     val row = rows.rows.firstOrNull { it.candidateId == item.candidateId } ?: return null
-    val useCase = importConfirmUseCaseFor(useCases, row) ?: return null
-    val currency = rowCurrency(row) ?: defaultCurrency
-    val decisionFields =
-        importBatchDecisionFields(row, drafts[item.candidateId] ?: ImportDecisionDraft(), parseAmount, currency)
-            ?: return null
+    // D-372 batch 2c: the replay is built from the SAME frozen authorization snapshot (route
+    // revision or draft), never from the row's current route or a draft edited after the run.
+    // The selectability gate is deliberately NOT applied: an item whose submission landed reads
+    // `confirmed` in the rows and must still replay to its original receipt. The immutable hash
+    // is the only fresh-row fact the request may be checked against.
+    val expectedHash = item.expectedContentHash
+    if (expectedHash != null && row.contentHash != expectedHash) return null
+    val route = item.route
+    val useCase: ConfirmImportCandidate
+    val decisionFields: ImportConfirmDecisionFields
+    if (route != null) {
+        useCase = importConfirmUseCaseForRoute(useCases, route.kind) ?: return null
+        decisionFields = importBatchRouteDecisionFields(route) ?: return null
+    } else {
+        useCase = importConfirmUseCaseFor(useCases, row) ?: return null
+        val currency = rowCurrency(row) ?: defaultCurrency
+        decisionFields =
+            importBatchDecisionFields(row, importBatchFrozenDraft(item, drafts), parseAmount, currency)
+                ?: return null
+    }
     return ImportBatchCheckContext(
         useCase,
         ImportCandidateConfirmRequest(
             identity = ImportRequestIdentity(ledgerId, item.requestId),
             candidateId = item.candidateId,
-            expectedContentHash = row.contentHash,
+            expectedContentHash = expectedHash ?: row.contentHash,
             explicitConfirmedAt = confirmedAt,
             decisionFields = decisionFields,
+            routeSequence = route?.sequence,
         ),
     )
 }

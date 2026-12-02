@@ -26,6 +26,77 @@ enum class ImportRouteKind(
 }
 
 /**
+ * D-372 batch 2c: these candidate kinds describe a specialised funding shape (a credit liability
+ * leg, two funding legs, or no funding at all) that the four-kind route vocabulary cannot express.
+ * The route append port and the routed confirm gate both refuse them with
+ * [SpineDiagnostics.routeNotAuthorized], so neither a seeded revision nor a caller can turn such a
+ * candidate into an ordinary asset entry. Candidates without a route keep their existing kind
+ * dispatch unchanged.
+ */
+val IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS: Set<String> =
+    setOf("credit_expense", "credit_repayment", "mixed_payment")
+
+/** True when [fundingState] is the spine's no-funds fact, which no route may formalize. */
+fun importRouteFundingNotAuthorized(fundingState: String?): Boolean = fundingState == "NO_FUNDS"
+
+/**
+ * D-372 batch 2c: the review marker written when a `transfer_flow_missing_leg` candidate is
+ * repaired into ordinary income/expense. The confirmation preview renders its business meaning;
+ * the token itself is the persisted fact (route revision `review_flags`), separate from the
+ * session row's `review:` marker vocabulary.
+ */
+const val IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY: String = "review:missing-leg-as-ordinary"
+
+/**
+ * D-372 batch 2c: the status tokens that prove a source row actually settled, which is the one
+ * funding fact a repair route may rely on. `funding_state = SETTLED` alone is a parser relay, not
+ * settlement evidence, so it is deliberately absent from this predicate. `settled` is the mapped
+ * token the WeChat/Alipay parsers emit for their frozen positive-status whitelists; the remaining
+ * entries are the explicit positive WeChat statuses that survive raw (the 2b accepted
+ * `对方已退还` original transfer and the refund-marked original expenses). An explicitly closed,
+ * unknown or unresolved token is never proven.
+ */
+val IMPORT_ROUTE_SETTLED_STATUS_TOKENS: Set<String> =
+    setOf("settled", "对方已退还", "已全额退款", "已退款")
+
+fun importRouteStatusProvesSettlement(statusToken: String?): Boolean = statusToken != null && statusToken in IMPORT_ROUTE_SETTLED_STATUS_TOKENS
+
+/**
+ * D-372 batch 2c: the one fact-shape predicate a repair route may rely on. The amount is a positive
+ * magnitude, the currency parses through the domain [com.unifiedledger.domain.CurrencyUnit] rules,
+ * the occurrence time parses as an [kotlin.time.Instant], and the direction is an explicit `in` or
+ * `out`. A non-null value that does not satisfy these rules is not a reliable fact.
+ */
+fun importRouteFactsValid(
+    amountMinor: Long?,
+    currencyCode: String?,
+    currencyPrecision: Long?,
+    occurredAt: String?,
+    directionToken: String?,
+): Boolean {
+    if (amountMinor == null || amountMinor <= 0L) return false
+    if (directionToken != "in" && directionToken != "out") return false
+    val code = currencyCode ?: return false
+    val precisionLong = currencyPrecision ?: return false
+    // Check the raw Long BEFORE narrowing: 4294967298 truncates to 2 and would otherwise pass as
+    // a valid precision.
+    if (precisionLong < 0L || precisionLong > 18L) return false
+    val precision = precisionLong.toInt()
+    try {
+        com.unifiedledger.domain.CurrencyUnit(code, precision)
+    } catch (_: IllegalArgumentException) {
+        return false
+    }
+    val occurred = occurredAt ?: return false
+    try {
+        kotlin.time.Instant.parse(occurred)
+    } catch (_: IllegalArgumentException) {
+        return false
+    }
+    return true
+}
+
+/**
  * One appended route decision. The shape carries exactly the fields its [routeKind] needs and no
  * others, mirroring the table's CHECK; [ImportRouteShapeValid] is the single predicate both the
  * application and the store rely on.

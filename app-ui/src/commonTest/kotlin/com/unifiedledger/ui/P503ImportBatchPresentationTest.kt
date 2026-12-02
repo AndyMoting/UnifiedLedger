@@ -55,6 +55,10 @@ class P503ImportBatchPresentationTest {
         duplicateStatus: ImportDuplicateStatus? = null,
         contentHash: String = "sha256:fixed-$candidateId",
         paymentProfileVariant: String? = null,
+        route: com.unifiedledger.application.ImportRouteProjection? = null,
+        sessionDefaultSelected: Boolean? = null,
+        sessionFormatId: String? = null,
+        candidateRule: String? = null,
     ): ImportReviewRow =
         ImportReviewRow(
             candidateId = ImportCandidateId(candidateId),
@@ -76,6 +80,10 @@ class P503ImportBatchPresentationTest {
             paymentProfileVariant = paymentProfileVariant,
             paymentProfileAssetLegKindToken = null,
             paymentProfileCreditLegKindToken = null,
+            route = route,
+            sessionDefaultSelected = sessionDefaultSelected,
+            sessionFormatId = sessionFormatId,
+            candidateRule = candidateRule,
         )
 
     private val stubCatalog: LedgerCatalog =
@@ -647,5 +655,168 @@ class P503ImportBatchPresentationTest {
         assertFalse(lines.any { it.contains("整批成功") || it.contains("全部成功") || it.contains("整批失败") || it.contains("全部失败") })
         // An abandoned batch with nothing submitted says so honestly.
         assertEquals(listOf("最近批量结果：本次批量没有已提交的项。"), importBatchResultLines(ImportBatchResultSummary(confirmedAt, emptyList())))
+    }
+
+    // ---- D-372 batch 2c: route snapshot dispatch, replay equivalence and default selection ----
+
+    private fun routedItem(
+        candidateId: String,
+        sequence: Int = 1,
+        kind: com.unifiedledger.application.ImportRouteKind = com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE,
+        categoryId: CategoryId? = CategoryId("category-food"),
+        fundingAccountId: AccountId? = AccountId("asset-payment"),
+        fromAccountId: AccountId? = null,
+        toAccountId: AccountId? = null,
+        draft: ImportDecisionDraft? = null,
+        contentHash: String = "sha256:fixed-$candidateId",
+    ) = ImportBatchItem(
+        candidateId = ImportCandidateId(candidateId),
+        requestId = ImportRequestId("request-$candidateId"),
+        route =
+            ImportBatchRouteSnapshot(
+                sequence = sequence,
+                kind = kind,
+                categoryId = categoryId,
+                fundingAccountId = fundingAccountId,
+                fromAccountId = fromAccountId,
+                toAccountId = toAccountId,
+                reviewFlags = null,
+            ),
+        draft = draft,
+        expectedContentHash = contentHash,
+    )
+
+    private fun routedRow(
+        candidateId: String,
+        sequence: Int = 1,
+        status: String = "incomplete",
+        kind: String = "transfer_flow_missing_leg",
+        duplicateStatus: ImportDuplicateStatus? = null,
+    ): ImportReviewRow =
+        row(
+            candidateId,
+            candidateKind = kind,
+            candidateStatus = status,
+            duplicateStatus = duplicateStatus,
+            route =
+                com.unifiedledger.application.ImportRouteProjection(
+                    sequence = sequence,
+                    kind = com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE,
+                    categoryId = "category-food",
+                    fundingAccountId = "asset-payment",
+                    fromAccountId = null,
+                    toAccountId = null,
+                    reviewFlags = "review:missing-leg-as-ordinary",
+                ),
+        )
+
+    @Test
+    fun aRoutedIncompleteItemDispatchesThroughTheStoredShapeNotTheCandidateKind() {
+        val rows = ImportReviewRowsResult.Rows(listOf(routedRow("c-legacy")))
+        val admission =
+            assertIs<ImportBatchItemAdmission.Submit>(
+                admitImportBatchItem(
+                    routedItem("c-legacy"),
+                    rows,
+                    emptyMap(),
+                    confirmedAt,
+                    wiredUseCases,
+                    ledgerId,
+                    parseAmount,
+                    cny,
+                ),
+            )
+        assertEquals(
+            ImportConfirmDecisionFields.OrdinaryFlow(CategoryId("category-food"), AccountId("asset-payment")),
+            admission.request.decisionFields,
+        )
+        assertEquals(1, admission.request.routeSequence)
+        assertEquals("sha256:fixed-c-legacy", admission.request.expectedContentHash)
+        // The ordinary use case is the one a routed ordinary shape dispatches to.
+        assertEquals(wiredUseCases.ordinaryFlow, admission.useCase)
+    }
+
+    @Test
+    fun anAuthorizationSnapshotIgnoresALaterRouteRevisionAndAnEditedDraft() {
+        // Route #1 was authorized; the row now carries route #2 and a live draft that was edited
+        // afterwards. The dispatch must still submit the snapshot's route #1 shape.
+        val rows =
+            ImportReviewRowsResult.Rows(
+                listOf(routedRow("c-legacy", sequence = 2)),
+            )
+        val item = routedItem("c-legacy", sequence = 1, draft = completeOrdinaryDraft())
+        val admission =
+            assertIs<ImportBatchItemAdmission.Submit>(
+                admitImportBatchItem(item, rows, emptyMap(), confirmedAt, wiredUseCases, ledgerId, parseAmount, cny),
+            )
+        assertEquals(1, admission.request.routeSequence)
+        // The live map cannot change a frozen snapshot either.
+        val editedDraft = ImportDecisionDraft(categoryId = CategoryId("category-other"), fundingAccountId = AccountId("asset-other"))
+        val replay =
+            admitImportBatchItem(
+                item,
+                rows,
+                mapOf(ImportCandidateId("c-legacy") to editedDraft),
+                confirmedAt,
+                wiredUseCases,
+                ledgerId,
+                parseAmount,
+                cny,
+            )
+        assertEquals(admission.request, assertIs<ImportBatchItemAdmission.Submit>(replay).request)
+    }
+
+    @Test
+    fun anUnknownRoutedItemReplaysTheFrozenRequestExactly() {
+        val rows = ImportReviewRowsResult.Rows(listOf(routedRow("c-legacy")))
+        val item = routedItem("c-legacy")
+        val original =
+            assertIs<ImportBatchItemAdmission.Submit>(
+                admitImportBatchItem(item, rows, emptyMap(), confirmedAt, wiredUseCases, ledgerId, parseAmount, cny),
+            ).request
+        // The row has since become confirmed; the replay context must still rebuild the identical
+        // request from the snapshot (the selectability gate is deliberately not applied).
+        val confirmedRows = ImportReviewRowsResult.Rows(listOf(routedRow("c-legacy", status = "confirmed")))
+        val replay =
+            importUnknownCheckContext(item, confirmedRows, emptyMap(), confirmedAt, wiredUseCases, ledgerId, parseAmount, cny)
+        assertEquals(original, replay?.request)
+    }
+
+    @Test
+    fun theDefaultSelectionSeedsRoutedRowsAndRefusesUnrepairedOrTerminalOnes() {
+        // A resolved route is the repair decision: the missing-leg incomplete row is preselected.
+        assertTrue(importReviewRowSelectedByDefault(routedRow("c-routed")))
+        // Unrepaired incomplete with a persisted selected=1 fact is NOT preselected.
+        assertFalse(importReviewRowSelectedByDefault(row("c-unrepaired", candidateKind = "transfer_flow_missing_leg", candidateStatus = "incomplete", sessionDefaultSelected = true)))
+        // A terminal row is never preselected.
+        assertFalse(importReviewRowSelectedByDefault(row("c-done", candidateStatus = "confirmed", sessionDefaultSelected = true)))
+        // A suspected/confirmed duplicate overrides both the session fact and the route.
+        assertFalse(importReviewRowSelectedByDefault(row("c-dup", sessionDefaultSelected = true, duplicateStatus = ImportDuplicateStatus.DEFERRED)))
+        assertFalse(importReviewRowSelectedByDefault(routedRow("c-dup-route", duplicateStatus = ImportDuplicateStatus.CONFIRMED_DUPLICATE)))
+        // A pending complete row whose session row selected it is preselected.
+        assertTrue(importReviewRowSelectedByDefault(row("c-pending", sessionDefaultSelected = true)))
+    }
+
+    @Test
+    fun selectionSeedingKeepsExplicitTogglesAndUnlandedSelectionsOnAnOrdinaryLoad() {
+        val routed = routedRow("c-routed")
+        val base =
+            ImportReviewView(
+                rows = listOf(routed),
+                selectedCandidateIds = setOf(ImportCandidateId("c-routed"), ImportCandidateId("c-touched"), ImportCandidateId("c-unlanded")),
+                userTouchedCandidateIds = setOf(ImportCandidateId("c-touched")),
+            )
+        // The current session's page seeds untouched rows from the authority, keeps the explicit
+        // deselection of a touched row (absent from the selection) and drops a vanished id.
+        val touchedButDeselected = base.copy(selectedCandidateIds = setOf(ImportCandidateId("c-routed"), ImportCandidateId("c-unlanded")))
+        assertEquals(
+            setOf(ImportCandidateId("c-routed")),
+            reseedImportReviewSelection(touchedButDeselected, listOf(routed), routed.sourceInputRef),
+        )
+        // An ordinary load has no seeding session: unlanded selections survive.
+        assertEquals(
+            setOf(ImportCandidateId("c-routed"), ImportCandidateId("c-touched"), ImportCandidateId("c-unlanded")),
+            reseedImportReviewSelection(base, listOf(routed), null),
+        )
     }
 }

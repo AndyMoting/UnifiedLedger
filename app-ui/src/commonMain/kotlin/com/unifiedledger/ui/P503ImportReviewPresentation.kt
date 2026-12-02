@@ -115,6 +115,54 @@ internal data class ImportCandidateClassGroup(
     val rows: List<ImportReviewRow>,
 )
 
+/**
+ * D-372 batch 2c: the authoritative default selection of one row.
+ *
+ * A resolved route is the user's repair decision, so a routed pending/incomplete row is selected
+ * by default. Without a route only a pending row whose session row started selected qualifies;
+ * an unrepaired `incomplete` row or a terminal row is never preselected just because the persisted
+ * `selected` fact is 1. The authoritative duplicate status overrides both: a `DEFERRED` (suspected)
+ * or `CONFIRMED_DUPLICATE` row is never selected by default.
+ */
+internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
+    if (row.duplicateStatus == com.unifiedledger.application.ImportDuplicateStatus.DEFERRED ||
+        row.duplicateStatus == com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DUPLICATE
+    ) {
+        return false
+    }
+    val undecided = row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
+    if (!undecided) return false
+    return row.route != null || row.sessionDefaultSelected == true
+}
+
+/**
+ * D-372 batch 2c: page-by-page selection seeding for the CURRENT import session. Only rows whose
+ * source belongs to [sessionInputRef] are (re)seeded from their authoritative default; a row the
+ * user explicitly toggled keeps the user's choice; rows of another session keep their previous
+ * selection. When no session is being seeded (the ordinary open/refresh path after a restart), the
+ * selection follows the CURRENT range and selected ids that have not landed stay selected.
+ */
+internal fun reseedImportReviewSelection(
+    view: ImportReviewView,
+    rows: List<ImportReviewRow>,
+    sessionInputRef: String?,
+): Set<ImportCandidateId> {
+    val seeded =
+        rows.mapNotNull { row ->
+            val candidateId = row.candidateId
+            when {
+                candidateId in view.userTouchedCandidateIds -> candidateId.takeIf { it in view.selectedCandidateIds }
+                sessionInputRef != null && row.sourceInputRef == sessionInputRef -> candidateId.takeIf { importReviewRowSelectedByDefault(row) }
+                else -> candidateId.takeIf { it in view.selectedCandidateIds }
+            }
+        }.toSet()
+    // The freshly-intaken session is the authoritative range: a selection whose row vanished is
+    // invalid there. An ordinary list load has no such range, so unlanded selections survive.
+    if (sessionInputRef != null) return seeded
+    val present = rows.map { it.candidateId }.toSet()
+    return seeded + view.selectedCandidateIds.filter { it !in present }
+}
+
 /** Groups the rows by the classification matrix in the frozen display order (empty groups omitted). */
 internal fun importCandidateClassGroups(rows: List<ImportReviewRow>): List<ImportCandidateClassGroup> =
     IMPORT_CANDIDATE_CLASS_DISPLAY_ORDER.mapNotNull { classToken ->
