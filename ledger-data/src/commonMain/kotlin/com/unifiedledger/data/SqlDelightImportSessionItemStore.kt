@@ -8,12 +8,16 @@ import com.unifiedledger.domain.LedgerId
 /**
  * D-372 batch 2b: the `import_session_item` writer for every physical row of a session.
  *
- * Each row carries its own disposition. An intaken row stores its review marker in
- * `diagnostic_code` because the parser's review flag must not enter the diagnostic stream — a
- * diagnostic demotes a complete row to VALID_INCOMPLETE and would make the row unconfirmable —
- * while a rejected or failed row stores its safe-location diagnostic columns. The header is
- * written even for an empty session so `expected_record_count` always describes the parsed
- * physical rows.
+ * Each row carries its own disposition and initial selection. An intaken row stores its review
+ * marker in `diagnostic_code` because the parser's review flag must not enter the diagnostic
+ * stream — a diagnostic demotes a complete row to VALID_INCOMPLETE and would make the row
+ * unconfirmable — while a rejected or failed row stores its safe-location diagnostic columns.
+ * The header is written even for an empty session so `expected_record_count` always describes
+ * the parsed physical rows.
+ *
+ * Before writing, the item count must equal the header's expected count and every ordinal must
+ * be unique: a mismatch is a programming error that would leave the session disagreeing with
+ * its rows, so it fails closed with zero writes rather than storing a partial session.
  *
  * A row is one physical source row, so the write is keyed on `(ledger_id, input_ref,
  * record_ordinal)` and conflicts are ignored: re-dispatching the same session keeps the first
@@ -30,6 +34,12 @@ class SqlDelightImportSessionItemStore(
         createdAt: String,
         items: List<ImportSessionItemWrite>,
     ) {
+        require(items.size == expectedRecordCount) {
+            "session item count must equal expected_record_count"
+        }
+        require(items.map { it.recordOrdinal }.toSet().size == items.size) {
+            "record_ordinal must be unique within one session"
+        }
         database.transaction {
             database.ledgerQueries.insertImportSession(
                 ledger_id = ledgerId.value,
@@ -46,6 +56,7 @@ class SqlDelightImportSessionItemStore(
                     intake_request_id = item.intakeRequestId,
                     source_id = item.sourceId,
                     intake_disposition = item.disposition.storageValue,
+                    selected = if (item.selected) 1L else 0L,
                     diagnostic_code = item.reviewMarker ?: item.diagnosticCode,
                     diagnostic_severity = item.diagnosticSeverity,
                     diagnostic_scope = item.diagnosticScope,
@@ -54,4 +65,12 @@ class SqlDelightImportSessionItemStore(
             }
         }
     }
+
+    override fun ownerRequestId(
+        ledgerId: LedgerId,
+        sourceId: String,
+    ): String? =
+        database.ledgerQueries
+            .selectImportSourceOwnerRequest(ledgerId.value, sourceId = sourceId)
+            .executeAsOneOrNull()
 }

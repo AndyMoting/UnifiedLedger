@@ -9,11 +9,20 @@ import com.unifiedledger.application.ImportFileIntakeInput
 import com.unifiedledger.application.ImportFileIntakeOutcome
 import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportIntakeBatchFailure
+import com.unifiedledger.application.ImportIntakeCommitPort
+import com.unifiedledger.application.ImportIntakeIds
 import com.unifiedledger.application.ImportIntakeRecordDisposition
+import com.unifiedledger.application.ImportIntakeResult
 import com.unifiedledger.application.ImportIntakeSessionIdentity
+import com.unifiedledger.application.ImportIntakeSnapshot
 import com.unifiedledger.application.ImportPlatformKind
+import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportReturnedId
+import com.unifiedledger.application.ImportReturnedIdKind
+import com.unifiedledger.application.ImportSessionItemDisposition
 import com.unifiedledger.application.ImportSessionItemPort
 import com.unifiedledger.application.ImportSessionItemWrite
+import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.UuidV7Generator
 import com.unifiedledger.application.UuidV7ImportIntakeIdSource
 import com.unifiedledger.application.import.JvmImportFileIntake
@@ -28,6 +37,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -211,7 +221,7 @@ class D372ImportSessionItemReviewFlagTest {
             )
 
             assertEquals(
-                listOf("0", "intaken", "refund-marker", "", "", "", "1"),
+                listOf("0", "intaken", "review:refund-marker", "", "", "", "1"),
                 queryRow(
                     driver,
                     "SELECT record_ordinal, intake_disposition, diagnostic_code, diagnostic_severity, " +
@@ -263,6 +273,11 @@ class D372ImportSessionItemReviewFlagTest {
                         createdAt: String,
                         items: List<ImportSessionItemWrite>,
                     ): Unit = throw IllegalStateException("database or disk is full (code 13 SQLITE_FULL)")
+
+                    override fun ownerRequestId(
+                        ledgerId: LedgerId,
+                        sourceId: String,
+                    ): String? = null
                 }
             val intake =
                 JvmImportFileIntake(
@@ -358,18 +373,18 @@ class D372ImportSessionItemReviewFlagTest {
             val items =
                 queryRow(
                     driver,
-                    "SELECT record_ordinal, intake_disposition, diagnostic_code, intake_request_id, source_id " +
+                    "SELECT record_ordinal, intake_disposition, diagnostic_code, intake_request_id, source_id, selected " +
                         "FROM import_session_item WHERE ledger_id = '${ledgerId.value}' ORDER BY record_ordinal",
-                    columns = 5,
+                    columns = 6,
                 )
             assertEquals(3, items.size)
-            assertEquals(listOf("0", "intaken", "refund-marker"), items[0].take(3))
+            assertEquals(listOf("0", "intaken", "review:refund-marker", "1"), items[0].take(3) + items[0][5])
             assertTrue(items[0][3].isNotEmpty())
             assertTrue(items[0][4].isNotEmpty())
-            assertEquals(listOf("1", "parser_rejected", "SPINE_WEIXIN_UNKNOWN_TOKEN"), items[1].take(3))
+            assertEquals(listOf("1", "parser_rejected", "SPINE_WEIXIN_UNKNOWN_TOKEN", "0"), items[1].take(3) + items[1][5])
             assertEquals("", items[1][3])
             assertEquals("", items[1][4])
-            assertEquals(listOf("2", "intaken", ""), items[2].take(3))
+            assertEquals(listOf("2", "intaken", "", "1"), items[2].take(3) + items[2][5])
             assertTrue(items[2][3].isNotEmpty())
             assertTrue(items[2][4].isNotEmpty())
             // Exactly one spine effect per accepted row: the retry added nothing new.
@@ -381,9 +396,9 @@ class D372ImportSessionItemReviewFlagTest {
                 items,
                 queryRow(
                     driver,
-                    "SELECT record_ordinal, intake_disposition, diagnostic_code, intake_request_id, source_id " +
+                    "SELECT record_ordinal, intake_disposition, diagnostic_code, intake_request_id, source_id, selected " +
                         "FROM import_session_item WHERE ledger_id = '${ledgerId.value}' ORDER BY record_ordinal",
-                    columns = 5,
+                    columns = 6,
                 ),
             )
             assertEquals(listOf("2", "2", "2", "2"), sessionSpineCounts(driver))
@@ -450,17 +465,17 @@ class D372ImportSessionItemReviewFlagTest {
             val items =
                 queryRow(
                     driver,
-                    "SELECT record_ordinal, intake_disposition, diagnostic_code " +
+                    "SELECT record_ordinal, intake_disposition, diagnostic_code, selected " +
                         "FROM import_session_item WHERE ledger_id = '${ledgerId.value}' ORDER BY record_ordinal",
-                    columns = 3,
+                    columns = 4,
                 )
             assertEquals(
                 listOf(
-                    listOf("0", "intaken", "refund-marker"),
-                    listOf("1", "intaken", "refund-marker"),
-                    listOf("2", "intaken", "refund-marker"),
-                    listOf("3", "parser_rejected", "SPINE_WEIXIN_REFUND_UNSUPPORTED"),
-                    listOf("4", "parser_rejected", "SPINE_WEIXIN_UNSUPPORTED_TX_TYPE"),
+                    listOf("0", "intaken", "review:refund-marker", "1"),
+                    listOf("1", "intaken", "review:refund-marker", "1"),
+                    listOf("2", "intaken", "review:refund-marker", "1"),
+                    listOf("3", "parser_rejected", "SPINE_WEIXIN_REFUND_UNSUPPORTED", "0"),
+                    listOf("4", "parser_rejected", "SPINE_WEIXIN_UNSUPPORTED_TX_TYPE", "0"),
                 ),
                 items,
             )
@@ -472,6 +487,276 @@ class D372ImportSessionItemReviewFlagTest {
                 List(3) { "valid_complete" },
                 queryColumn(driver, "SELECT completeness FROM import_source_record WHERE ledger_id = '${ledgerId.value}'"),
             )
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * SPEC-R2-01: the raw-identity replay result carries no receipt, so the session item's
+     * request id must come from the source row's own claim instead of an invented ordinal id
+     * that has no `import_request` row. The lookup runs against the real DB and the recovered
+     * owner satisfies the item's foreign key; a second replay keeps the single row.
+     */
+    @Test
+    fun rawIdentityNoChangeRecoversTheOwnerRequestFromTheSourceRow() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val workbook = refundMarkedExpenseWorkbook()
+
+            // Seed the source through the real spine (owner request + source row exist).
+            val seed =
+                JvmImportFileIntake(
+                    ledgerId = ledgerId,
+                    executeIntake =
+                        ExecuteImportIntake(
+                            commitPort = SqlDelightImportSpineStore(database, driver),
+                            idSource = UuidV7ImportIntakeIdSource(generator()),
+                            fingerprint = ImportContentFingerprint(),
+                        ),
+                    candidateGeneratedAt = { "2026-09-01T00:00:00Z" },
+                )
+            assertIs<ImportFileIntakeOutcome.Accepted>(
+                seed.intake(
+                    ImportFileIntakeInput(
+                        format = ImportFormatCapabilities.WECHAT_XLSX.identifier,
+                        platform = ImportPlatformKind.DESKTOP,
+                        session = ImportIntakeSessionIdentity.forFilePick(generator()),
+                        bytes = workbook,
+                    ),
+                ),
+            )
+            val sourceId = queryColumn(driver, "SELECT source_id FROM import_source_record WHERE ledger_id = '${ledgerId.value}'").single()
+            val ownerRequestId = queryColumn(driver, "SELECT owner_request_id FROM import_source_record WHERE ledger_id = '${ledgerId.value}'").single()
+            assertTrue(sourceId.isNotEmpty())
+            assertTrue(ownerRequestId.isNotEmpty())
+
+            // The raw-identity replay: NoChange with a returned SOURCE id and no receipt.
+            val replayPort =
+                object : ImportIntakeCommitPort {
+                    override fun commitIntake(
+                        identity: ImportRequestIdentity,
+                        snapshot: ImportIntakeSnapshot,
+                        allocateIds: (requiredDuplicateIds: Int) -> ImportIntakeIds,
+                    ): ImportIntakeResult =
+                        ImportIntakeResult.NoChange(
+                            returnedIds = listOf(ImportReturnedId(ImportReturnedIdKind.SOURCE, sourceId)),
+                            receipt = null,
+                            reasonCode = SPINE_NO_CHANGE_REASON_CODE,
+                        )
+                }
+            val replay =
+                JvmImportFileIntake(
+                    ledgerId = ledgerId,
+                    executeIntake =
+                        ExecuteImportIntake(
+                            commitPort = replayPort,
+                            idSource = UuidV7ImportIntakeIdSource(generator()),
+                            fingerprint = ImportContentFingerprint(),
+                        ),
+                    candidateGeneratedAt = { "2026-09-01T00:00:00Z" },
+                    sessionItems = SqlDelightImportSessionItemStore(database),
+                )
+            val replaySession = ImportIntakeSessionIdentity.forFilePick(generator())
+            val replayInput =
+                ImportFileIntakeInput(
+                    format = ImportFormatCapabilities.WECHAT_XLSX.identifier,
+                    platform = ImportPlatformKind.DESKTOP,
+                    session = replaySession,
+                    bytes = workbook,
+                )
+
+            val outcome = assertIs<ImportFileIntakeOutcome.Accepted>(replay.intake(replayInput))
+            assertEquals(ImportIntakeRecordDisposition.INTAKE_NO_CHANGE, outcome.records.single().disposition)
+            assertEquals(
+                listOf(ownerRequestId, sourceId, "intaken"),
+                queryRow(
+                    driver,
+                    "SELECT intake_request_id, source_id, intake_disposition FROM import_session_item " +
+                        "WHERE ledger_id = '${ledgerId.value}' AND input_ref = '${replaySession.inputRef}'",
+                    columns = 3,
+                ).single(),
+            )
+
+            // Replay again: the first session row is kept and nothing new is written.
+            assertIs<ImportFileIntakeOutcome.Accepted>(replay.intake(replayInput))
+            assertEquals(
+                listOf("1"),
+                queryColumn(
+                    driver,
+                    "SELECT COUNT(*) FROM import_session_item WHERE ledger_id = '${ledgerId.value}' AND input_ref = '${replaySession.inputRef}'",
+                ),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** The same raw-identity path with an id that no source row owns fails closed, zero writes. */
+    @Test
+    fun rawIdentityNoChangeWithAMissingSourceFailsClosedBeforeWriting() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val replayPort =
+                object : ImportIntakeCommitPort {
+                    override fun commitIntake(
+                        identity: ImportRequestIdentity,
+                        snapshot: ImportIntakeSnapshot,
+                        allocateIds: (requiredDuplicateIds: Int) -> ImportIntakeIds,
+                    ): ImportIntakeResult =
+                        ImportIntakeResult.NoChange(
+                            returnedIds = listOf(ImportReturnedId(ImportReturnedIdKind.SOURCE, "source-does-not-exist")),
+                            receipt = null,
+                            reasonCode = SPINE_NO_CHANGE_REASON_CODE,
+                        )
+                }
+            val replay =
+                JvmImportFileIntake(
+                    ledgerId = ledgerId,
+                    executeIntake =
+                        ExecuteImportIntake(
+                            commitPort = replayPort,
+                            idSource = UuidV7ImportIntakeIdSource(generator()),
+                            fingerprint = ImportContentFingerprint(),
+                        ),
+                    candidateGeneratedAt = { "2026-09-01T00:00:00Z" },
+                    sessionItems = SqlDelightImportSessionItemStore(database),
+                )
+
+            val outcome =
+                assertIs<ImportFileIntakeOutcome.Rejected>(
+                    replay.intake(
+                        ImportFileIntakeInput(
+                            format = ImportFormatCapabilities.WECHAT_XLSX.identifier,
+                            platform = ImportPlatformKind.DESKTOP,
+                            session = ImportIntakeSessionIdentity.forFilePick(generator()),
+                            bytes = refundMarkedExpenseWorkbook(),
+                        ),
+                    ),
+                )
+            assertEquals(ImportIntakeBatchFailure.StorageUnavailable, outcome.failure)
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session_item"))
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * SPEC-R2-06: a real WeChat-bytes original transfer whose counterparty returned the money
+     * keeps its record, carries the review marker on its session item, and lands
+     * pending_confirmation.
+     */
+    @Test
+    fun returnedOriginalTransferLandsPendingConfirmationWithItsReviewMarker() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val intake =
+                JvmImportFileIntake(
+                    ledgerId = ledgerId,
+                    executeIntake =
+                        ExecuteImportIntake(
+                            commitPort = SqlDelightImportSpineStore(database, driver),
+                            idSource = UuidV7ImportIntakeIdSource(generator()),
+                            fingerprint = ImportContentFingerprint(),
+                        ),
+                    candidateGeneratedAt = { "2026-09-01T00:00:00Z" },
+                    sessionItems = SqlDelightImportSessionItemStore(database),
+                )
+            val bytes =
+                workbook(
+                    listOf(
+                        dataRow(LocalDate.of(2026, 8, 26), 9, 0, "转账", "支出", "30.00", "对方已退还"),
+                    ),
+                )
+
+            val accepted =
+                assertIs<ImportFileIntakeOutcome.Accepted>(
+                    intake.intake(
+                        ImportFileIntakeInput(
+                            format = ImportFormatCapabilities.WECHAT_XLSX.identifier,
+                            platform = ImportPlatformKind.DESKTOP,
+                            session = ImportIntakeSessionIdentity.forFilePick(generator()),
+                            bytes = bytes,
+                        ),
+                    ),
+                )
+            assertEquals(ImportIntakeRecordDisposition.INTAKE_ACCEPTED, accepted.records.single().disposition)
+            assertEquals(
+                listOf(listOf("0", "intaken", "review:refund-marker", "1")),
+                queryRow(
+                    driver,
+                    "SELECT record_ordinal, intake_disposition, diagnostic_code, selected FROM import_session_item " +
+                        "WHERE ledger_id = '${ledgerId.value}'",
+                    columns = 4,
+                ),
+            )
+            assertEquals(
+                listOf("pending_confirmation"),
+                queryColumn(driver, "SELECT status FROM import_candidate_status_history WHERE ledger_id = '${ledgerId.value}'"),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** SPEC-R2-08: a header count that disagrees with the item count fails closed, zero writes. */
+    @Test
+    fun theStoreRejectsAnItemCountThatDisagreesWithTheHeader() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val store = SqlDelightImportSessionItemStore(database)
+
+            assertFailsWith<IllegalArgumentException> {
+                store.recordSessionItems(
+                    ledgerId = ledgerId,
+                    inputRef = "session-count-mismatch",
+                    formatId = "wechat-xlsx",
+                    expectedRecordCount = 2,
+                    createdAt = "2026-09-01T00:00:00Z",
+                    items = listOf(ImportSessionItemWrite(0, ImportSessionItemDisposition.PARSER_REJECTED, selected = false)),
+                )
+            }
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session"))
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session_item"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** SPEC-R2-08: duplicate ordinals in one write are a programming error and write nothing. */
+    @Test
+    fun theStoreRejectsDuplicateRecordOrdinals() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val store = SqlDelightImportSessionItemStore(database)
+
+            assertFailsWith<IllegalArgumentException> {
+                store.recordSessionItems(
+                    ledgerId = ledgerId,
+                    inputRef = "session-duplicate-ordinal",
+                    formatId = "wechat-xlsx",
+                    expectedRecordCount = 2,
+                    createdAt = "2026-09-01T00:00:00Z",
+                    items =
+                        listOf(
+                            ImportSessionItemWrite(0, ImportSessionItemDisposition.PARSER_REJECTED, selected = false),
+                            ImportSessionItemWrite(0, ImportSessionItemDisposition.PARSER_REJECTED, selected = false),
+                        ),
+                )
+            }
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session"))
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session_item"))
         } finally {
             driver.close()
         }
@@ -506,6 +791,11 @@ class D372ImportSessionItemReviewFlagTest {
             }
             delegate.recordSessionItems(ledgerId, inputRef, formatId, expectedRecordCount, createdAt, items)
         }
+
+        override fun ownerRequestId(
+            ledgerId: LedgerId,
+            sourceId: String,
+        ): String? = delegate.ownerRequestId(ledgerId, sourceId)
     }
 
     /** One result column as text; a SQL NULL becomes the empty string so the row is comparable. */

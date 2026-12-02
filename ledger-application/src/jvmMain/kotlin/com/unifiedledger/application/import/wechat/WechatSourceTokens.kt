@@ -40,7 +40,8 @@ object WechatSourceTokens {
     /**
      * D-372 batch 2b: the 零钱通 internal-transfer type tokens. The type token itself states the
      * direction (into 零钱通 = out of its source, out of 零钱通 = into 零钱), so the row never
-     * depends on column 6 for its direction.
+     * depends on column 6 for its direction. Both legs belong to the user, so a refund or
+     * counterparty-return marker on such a row is contradictory and rejects.
      */
     val TRANSFER_QIANBAO_TX_TYPES: Set<String> =
         setOf("转入零钱通-来自零钱", "转入零钱通-来自招商银行(####)", "零钱通转出-到零钱")
@@ -48,6 +49,11 @@ object WechatSourceTokens {
     /**
      * The bank-card source variant is matched by prefix so a differently masked card still
      * routes; the masked digits are never read into any output field.
+     *
+     * Only the 招商银行 source form appears in this batch's anonymous baseline evidence. Any
+     * other institution's 零钱通 form stays outside the frozen set and therefore fails closed
+     * as an unknown token; the plan's "institution family" wording opens nothing without its
+     * own evidence.
      */
     const val TRANSFER_QIANBAO_BANK_PREFIX: String = "转入零钱通-来自招商银行"
 
@@ -79,7 +85,11 @@ object WechatSourceTokens {
 
     /**
      * Frozen settled-status subset; every other status token stays raw + unresolved.
-     * D-372 batch 2b adds `资金已到账` (plan group 12's 零钱通-outflow status).
+     *
+     * D-372 batch 2b extends the four-token base (`支付成功`, `已存入零钱`, `已到账`,
+     * `提现已到账`) with exactly seven statuses: `已转账`, `已收钱`, `对方已收钱`, `充值完成`,
+     * `已转入零钱通`, `朋友已收钱` from the group table, and `资金已到账` for the 零钱通-outflow
+     * rows (plan group 12).
      */
     val SETTLED_STATUS_TOKENS: Set<String> =
         setOf(

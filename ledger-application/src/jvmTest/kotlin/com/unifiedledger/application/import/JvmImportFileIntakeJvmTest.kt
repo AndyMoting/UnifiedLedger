@@ -417,6 +417,11 @@ class JvmImportFileIntakeJvmTest {
         ) {
             calls += Call(inputRef, formatId, expectedRecordCount, items)
         }
+
+        override fun ownerRequestId(
+            ledgerId: LedgerId,
+            sourceId: String,
+        ): String? = null
     }
 
     private class ThrowingSessionItemPort(
@@ -430,6 +435,11 @@ class JvmImportFileIntakeJvmTest {
             createdAt: String,
             items: List<ImportSessionItemWrite>,
         ): Unit = throw throwable
+
+        override fun ownerRequestId(
+            ledgerId: LedgerId,
+            sourceId: String,
+        ): String? = null
     }
 
     private class RejectingIntakePort(
@@ -480,6 +490,7 @@ class JvmImportFileIntakeJvmTest {
                 listOf("支出", "2026-03-01 08:00:00", "5.00", "CNY", "餐饮", "", "现金", "", "ok"),
                 listOf("未知类型", "2026-03-02 09:00:00", "6.00", "CNY", "", "", "", "", "bad"),
                 listOf("转账", "2026-03-03 10:00:00", "7.00", "CNY", "", "", "现金", "", "missing-leg"),
+                listOf("支出", "2026-03-04 11:00:00", "8.00", "", "餐饮", "", "现金", "", "no-currency"),
             )
         val outcome =
             orchestrator(RecordingIntakePort(), sessionItems = writer).intake(
@@ -497,22 +508,27 @@ class JvmImportFileIntakeJvmTest {
                 ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
                 ImportIntakeRecordDisposition.PARSER_REJECTED,
                 ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
+                ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
             ),
             accepted.records.map { it.disposition },
         )
         val call = writer.calls.single()
         assertEquals(session.inputRef, call.inputRef)
         assertEquals("self-entry-xlsx", call.formatId)
-        assertEquals(3, call.expectedRecordCount)
-        assertEquals(listOf(0, 1, 2), call.items.map { it.recordOrdinal })
+        assertEquals(4, call.expectedRecordCount)
+        assertEquals(listOf(0, 1, 2, 3), call.items.map { it.recordOrdinal })
         assertEquals(
             listOf(
                 ImportSessionItemDisposition.INTAKEN,
                 ImportSessionItemDisposition.PARSER_REJECTED,
                 ImportSessionItemDisposition.SKIPPED_NO_FUNDS,
+                ImportSessionItemDisposition.INTAKEN,
             ),
             call.items.map { it.disposition },
         )
+        // Initial selection: only the complete intaken row starts selected; the skipped row and
+        // the incomplete intaken row (blank 币种) start unselected.
+        assertEquals(listOf(true, false, false, false), call.items.map { it.selected })
         assertEquals("REQUIRED_FACT_MISSING", call.items[1].diagnosticCode)
         assertEquals("incomplete", call.items[1].diagnosticSeverity)
         assertEquals("field", call.items[1].diagnosticScope)
@@ -523,6 +539,8 @@ class JvmImportFileIntakeJvmTest {
         assertTrue(!call.items[0].intakeRequestId.isNullOrEmpty())
         assertTrue(!call.items[0].sourceId.isNullOrEmpty())
         assertTrue(!call.items[2].sourceId.isNullOrEmpty())
+        assertTrue(!call.items[3].intakeRequestId.isNullOrEmpty())
+        assertTrue(!call.items[3].sourceId.isNullOrEmpty())
     }
 
     /** A spine rejection is the row's `intake_failed` disposition, never a silent omission. */
@@ -546,6 +564,7 @@ class JvmImportFileIntakeJvmTest {
             listOf(ImportSessionItemDisposition.INTAKEN, ImportSessionItemDisposition.INTAKE_FAILED),
             call.items.map { it.disposition },
         )
+        assertEquals(listOf(true, false), call.items.map { it.selected })
         assertEquals("SPINE_CANDIDATE_NOT_PENDING", call.items[1].diagnosticCode)
     }
 

@@ -2,6 +2,7 @@ package com.unifiedledger.application.import
 
 import com.unifiedledger.application.ExecuteImportIntake
 import com.unifiedledger.application.IMPORT_INTAKE_MAX_ACCEPTED_RECORDS
+import com.unifiedledger.application.IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX
 import com.unifiedledger.application.ImportBatchParserDiagnostic
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
@@ -201,6 +202,7 @@ class JvmImportFileIntake(
                             ImportSessionItemWrite(
                                 recordOrdinal = record.ordinal,
                                 disposition = ImportSessionItemDisposition.PARSER_REJECTED,
+                                selected = false,
                                 diagnosticCode = record.diagnostic.code,
                                 diagnosticSeverity = record.diagnostic.severity,
                                 diagnosticScope = record.diagnostic.scope,
@@ -293,7 +295,8 @@ class JvmImportFileIntake(
                                 sessionItemWrites +=
                                     sessionItemFor(
                                         record = record,
-                                        intakeRequestId = session.requestIdFor(record.ordinal).value,
+                                        completeness = completeness,
+                                        intakeRequestId = result.receipt.requestId.value,
                                         sourceId = result.receipt.sourceId?.value,
                                     ) ?: return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
                             }
@@ -305,19 +308,24 @@ class JvmImportFileIntake(
                                     disposition = ImportIntakeRecordDisposition.INTAKE_NO_CHANGE,
                                     matchBasis = matchBasis,
                                 )
-                            // Equivalent replay (D-372 batch 2b): the original receipt — or, on
-                            // the raw-identity path, the returned source id — carries the row's
-                            // spine facts, and the session-stable per-ordinal request id is the
-                            // same identity the first dispatch used. Recovering them here keeps
-                            // the single spine effect without a second write.
+                            // Equivalent replay (D-372 batch 2b): the original receipt carries
+                            // the row's spine facts, and its request id is the identity the first
+                            // dispatch used. The raw-identity branch has no receipt, so its
+                            // request id is read back from the source row's own claim below;
+                            // either way the single spine effect is reused, never rewritten.
                             val sourceId =
                                 result.receipt?.sourceId?.value
                                     ?: result.returnedIds.firstOrNull { it.kind == ImportReturnedIdKind.SOURCE }?.id
                             if (sessionWriter != null) {
+                                val requestId =
+                                    result.receipt?.requestId?.value
+                                        ?: ownerRequestIdFor(sessionWriter, sourceId)
+                                        ?: return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
                                 sessionItemWrites +=
                                     sessionItemFor(
                                         record = record,
-                                        intakeRequestId = session.requestIdFor(record.ordinal).value,
+                                        completeness = completeness,
+                                        intakeRequestId = requestId,
                                         sourceId = sourceId,
                                     ) ?: return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
                             }
@@ -337,6 +345,7 @@ class JvmImportFileIntake(
                                     ImportSessionItemWrite(
                                         recordOrdinal = record.ordinal,
                                         disposition = ImportSessionItemDisposition.INTAKE_FAILED,
+                                        selected = false,
                                         diagnosticCode = result.diagnostic.code,
                                         diagnosticSeverity = result.diagnostic.severity,
                                         diagnosticScope = result.diagnostic.scope,
@@ -381,9 +390,11 @@ class JvmImportFileIntake(
     // spine (it only writes the closed/failed duplicate group), so the session records that
     // disposition from the row's own parsed facts — no new routing semantics. An `intaken` row
     // needs both spine ids (the table's CHECK); losing one is a fail-closed storage failure,
-    // never a silently dropped row.
+    // never a silently dropped row. Selection starts selected only for a complete intaken row;
+    // the later UI still overrides it against the authoritative duplicate state.
     private fun sessionItemFor(
         record: ParsedRecord.Accepted,
+        completeness: ImportCompleteness,
         intakeRequestId: String?,
         sourceId: String?,
     ): ImportSessionItemWrite? {
@@ -401,10 +412,28 @@ class JvmImportFileIntake(
         return ImportSessionItemWrite(
             recordOrdinal = record.ordinal,
             disposition = disposition,
+            selected = disposition == ImportSessionItemDisposition.INTAKEN && completeness == ImportCompleteness.VALID_COMPLETE,
             intakeRequestId = intakeRequestId,
             sourceId = sourceId,
-            reviewMarker = record.reviewFlags,
+            reviewMarker = record.reviewFlags?.let { IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX + it },
         )
+    }
+
+    // D-372 batch 2b closure: the raw-identity NoChange result carries no receipt, so its owner
+    // request is read back from the already-written source row. A missing row or read failure is
+    // fail-closed here — never a foreign-key failure at insert time.
+    private fun ownerRequestIdFor(
+        writer: ImportSessionItemPort,
+        sourceId: String?,
+    ): String? {
+        if (sourceId == null) return null
+        return try {
+            writer.ownerRequestId(ledgerId, sourceId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // ------------------------------------------------------------------ parser adapters

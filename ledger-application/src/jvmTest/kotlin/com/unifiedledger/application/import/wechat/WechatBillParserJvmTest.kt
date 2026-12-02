@@ -551,13 +551,16 @@ class WechatBillParserJvmTest {
                     dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 10, 0)), "零钱通转出-到零钱", "收入", num(10.0), "已退款(10.00)"))
                     // 招商银行 masked-card variant: matched by prefix, still an internal transfer.
                     dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 11, 0)), "转入零钱通-来自招商银行(0000)", "支出", num(10.0), "已退款(10.00)"))
+                    // A 零钱通 type token that itself carries 「退款」 is the same contradiction,
+                    // even though the status column is an ordinary settled token.
+                    dataRow(21, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 12, 0)), "转入零钱通-来自招商银行(0000)-退款", "支出", num(10.0), "支付成功"))
                     // A non-零钱通 original transfer with a refund marker keeps the old refund-family
                     // rejection instead: this pins the conflict to the internal-transfer family.
-                    dataRow(21, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 12, 0)), "转账", "支出", num(10.0), "已全额退款"))
+                    dataRow(22, rowCells(num(serialOf(LocalDate.of(2026, 8, 24), 13, 0)), "转账", "支出", num(10.0), "已全额退款"))
                 }
         val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("10.0" to "10.00")))
 
-        (0..2).forEach { ordinal ->
+        (0..3).forEach { ordinal ->
             assertDiagnostic(
                 rejected(result.rows, ordinal).diagnostics.single(),
                 "CONFLICTING_SOURCE_FACTS",
@@ -566,7 +569,7 @@ class WechatBillParserJvmTest {
                 ordinal,
             )
         }
-        assertDiagnostic(rejected(result.rows, 3).diagnostics.single(), "SPINE_WEIXIN_REFUND_UNSUPPORTED", "unsupported", "record", 3)
+        assertDiagnostic(rejected(result.rows, 4).diagnostics.single(), "SPINE_WEIXIN_REFUND_UNSUPPORTED", "unsupported", "record", 4)
     }
 
     /**
@@ -602,6 +605,37 @@ class WechatBillParserJvmTest {
         assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG, originalTransfer.recordKind)
         assertEquals(WechatSourceTokens.REVIEW_FLAG_REFUND_MARKER, originalTransfer.reviewFlags)
         assertEquals(ImportCompleteness.VALID_COMPLETE, originalTransfer.completeness)
+    }
+
+    /**
+     * `对方已退还` keeps the original outgoing transfer only as the exact frozen token. A
+     * suffixed or otherwise unknown form is not a new token: it stays raw + unresolved, the
+     * row keeps no checkable status fact (`valid_incomplete`), and no review flag is invented.
+     */
+    @Test
+    fun onlyTheExactReturnedStatusTokenKeepsTheOriginalTransfer() {
+        val builder =
+            WorkbookBuilder()
+                .apply {
+                    metadataRows()
+                    header()
+                    dataRow(18, rowCells(num(serialOf(LocalDate.of(2026, 8, 26), 9, 0)), "转账", "支出", num(30.0), "对方已退还"))
+                    dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 26), 10, 0)), "转账", "支出", num(30.0), "对方已退还(30.00)"))
+                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 26), 11, 0)), "转账", "支出", num(30.0), "对方已退还部分"))
+                }
+        val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("30.0" to "30.00")))
+
+        val exact = accepted(result.rows, 0)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, exact.completeness)
+        assertEquals(WechatSourceTokens.REVIEW_FLAG_REFUND_MARKER, exact.reviewFlags)
+        assertEquals(emptyList(), exact.diagnostics)
+
+        (1..2).forEach { ordinal ->
+            val unknownStatus = accepted(result.rows, ordinal)
+            assertEquals(ImportCompleteness.VALID_INCOMPLETE, unknownStatus.completeness)
+            assertNull(unknownStatus.reviewFlags)
+            assertDiagnostic(unknownStatus.diagnostics.single(), "REQUIRED_FACT_UNRESOLVED", "incomplete", "field", ordinal, "status")
+        }
     }
 
     /**

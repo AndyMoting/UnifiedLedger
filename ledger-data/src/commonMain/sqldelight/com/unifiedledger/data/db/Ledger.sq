@@ -9006,8 +9006,15 @@ ON CONFLICT (ledger_id, input_ref) DO NOTHING;
 
 insertImportSessionItem:
 INSERT INTO import_session_item(ledger_id, input_ref, record_ordinal, intake_request_id, source_id, intake_disposition, selected, diagnostic_code, diagnostic_severity, diagnostic_scope, diagnostic_field_role)
-VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (ledger_id, input_ref, record_ordinal) DO NOTHING;
+
+-- D-372 batch 2b closure: the raw-identity replay result carries no receipt, so the session
+-- item's owner request is read back from the source row's own claim. Read-only; the writing
+-- port turns a missing row into its typed storage failure instead of an accidental foreign-key
+-- error at insert time.
+selectImportSourceOwnerRequest:
+SELECT owner_request_id FROM import_source_record WHERE ledger_id = ? AND source_id = ?;
 
 selectImportSourceByIdentity:
 SELECT source.source_id, source.owner_request_id, source.input_ref, source.record_ordinal, source.record_kind, source.content_hash,
