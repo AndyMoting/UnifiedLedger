@@ -1723,4 +1723,23 @@ class P503HostCoordinatorTest {
             detailPage = com.unifiedledger.application.P806TransactionPage(rows = emptyList(), nextCursor = null),
             detailCount = transactionCount,
         )
+
+    @Test
+    fun theRouteAppendSingleFlightRejectsASecondIntentUntilReleased() {
+        val coordinator =
+            P503HostCoordinator(
+                onRefresh = { error("unused") },
+                onSubmit = { _, _ -> error("unused") },
+                onCheck = { _, _ -> error("unused") },
+            )
+        // A owns the slot; B's intent must be refused so B never emits a start event.
+        assertTrue(coordinator.tryAcquireImportRoute())
+        assertTrue(coordinator.importRouteBusy())
+        assertFalse(coordinator.tryAcquireImportRoute())
+        coordinator.importRouteAppendCompleted()
+        assertFalse(coordinator.importRouteBusy())
+        // After release a new intent (the corrected retry) can acquire the slot.
+        assertTrue(coordinator.tryAcquireImportRoute())
+        coordinator.importRouteAppendCompleted()
+    }
 }

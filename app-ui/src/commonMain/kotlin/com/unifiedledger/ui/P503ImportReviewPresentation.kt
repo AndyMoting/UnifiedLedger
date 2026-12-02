@@ -186,6 +186,9 @@ internal fun reseedImportRouteRowSelection(
     row: ImportReviewRow?,
 ): Set<ImportCandidateId> {
     if (row == null) return view.selectedCandidateIds
+    // A late refresh for a row outside the loaded range (another page/session) must not add a
+    // selection with no corresponding row on screen.
+    if (view.rows.none { it.candidateId == row.candidateId }) return view.selectedCandidateIds
     if (row.candidateId in view.userTouchedCandidateIds) return view.selectedCandidateIds
     return if (importReviewRowSelectedByDefault(row)) {
         view.selectedCandidateIds + row.candidateId

@@ -78,7 +78,7 @@ class SqlDelightImportRouteStore(
                 // A request without the expectation keeps the pre-2c replay compatibility.
                 (
                     request.expectedLatestSequence == null ||
-                        (existing.previous_sequence ?: 0L).toInt() == request.expectedLatestSequence
+                        (existing.previous_sequence ?: 0L) == request.expectedLatestSequence.toLong()
                 )
         if (!equivalent) {
             throw RouteFailure(

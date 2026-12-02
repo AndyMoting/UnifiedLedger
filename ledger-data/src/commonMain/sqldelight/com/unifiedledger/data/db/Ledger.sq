@@ -8983,7 +8983,7 @@ ORDER BY sequence DESC
 LIMIT 1;
 
 selectImportRouteRevisionByRequest:
-SELECT candidate_id, sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, review_flags
+SELECT candidate_id, sequence, previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, review_flags
 FROM import_candidate_route_revision
 WHERE ledger_id = ? AND request_id = ?;
 

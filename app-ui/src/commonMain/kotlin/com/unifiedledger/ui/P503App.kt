@@ -3327,8 +3327,14 @@ private fun P503AppContent(
         // cancelled launch owns nothing), the heavy write/read runs in withContext(Default), and
         // the single `finally` releases the slot on every exit path.
         scope.launch {
-            if (!coordinator.submitImportRouteOnce {}) return@launch
+            // A late-scheduled coroutine must bind to the detail object the user tapped and the
+            // graph generation it was captured under; otherwise it could mark detail B as saving.
+            if (latestState.value !== detailState) return@launch
+            if (!ledger.isCurrentGeneration(intentGeneration)) return@launch
+            if (!coordinator.tryAcquireImportRoute()) return@launch
             try {
+                // Re-check after acquiring the slot (defensive, same main thread).
+                if (latestState.value !== detailState) return@launch
                 // Inside the try so even a synchronous dispatch failure reaches the finally and
                 // releases the slot.
                 dispatch(P503UiEvent.SubmitImportRoute(kind))
@@ -3412,16 +3418,16 @@ private fun P503AppContent(
                         probedDetail
                     }
                 if (work.leaseUnavailable) {
-                    val open = latestState.value as? P503AppState.ImportCandidateDetail
-                    if (open?.candidateId == row.candidateId) {
-                        dispatch(
-                            P503UiEvent.ImportRouteResult(
-                                candidateId = row.candidateId,
-                                detail = finalDetail,
-                                writeOutcomeUnknownCode = IMPORT_ROUTE_WRITE_OUTCOME_UNKNOWN,
-                            ),
-                        )
-                    }
+                    // Delivered even when another detail is open: the reducer merges this row into
+                    // the list and shows the list notice; the CAS gate has already made a second
+                    // append impossible, so no same-detail host restriction is needed.
+                    dispatch(
+                        P503UiEvent.ImportRouteResult(
+                            candidateId = row.candidateId,
+                            detail = finalDetail,
+                            writeOutcomeUnknownCode = IMPORT_ROUTE_WRITE_OUTCOME_UNKNOWN,
+                        ),
+                    )
                 } else {
                     dispatch(
                         P503UiEvent.ImportRouteResult(
@@ -3455,47 +3461,42 @@ private fun P503AppContent(
         val candidateId = detailState.candidateId
         val intentGeneration = ledger.activeGenerationForLanding() ?: return
         // Marks the re-read in flight before any read; every exit below clears it through the
-        // reducer's landing event.
+        // reducer's landing event. Capture the state AFTER the start event: the reducer returns a
+        // copied instance (routeReloadPending=true), so guarding against the pre-dispatch object
+        // would drop every legitimate result.
         dispatch(P503UiEvent.ReloadImportRouteDetail)
-        scope.launch(Dispatchers.Default) {
+        val reloadState = latestState.value
+        scope.launch {
             try {
-                val outcome =
-                    try {
-                        ledger.leased { facade, _ ->
-                            // Targeted only: this candidate's detail and duplicate comparison.
-                            val detail = facade.queryImportCandidateDetail?.query(ledger.ledgerId, candidateId)
-                            val duplicates = facade.queryImportDuplicateReviews?.query(ledger.ledgerId, candidateId)
-                            detail to duplicates
-                        }
-                    } catch (failure: kotlinx.coroutines.CancellationException) {
-                        throw failure
-                    } catch (_: Exception) {
-                        LeaseOutcome.NotReady
-                    }
-                scope.launch {
-                    when (outcome) {
-                        is LeaseOutcome.Completed ->
-                            if (ledger.isCurrentGeneration(intentGeneration) && ledger.isCurrentGeneration(outcome.generation)) {
-                                dispatch(
-                                    P503UiEvent.ImportRouteDetailReloaded(
-                                        candidateId = candidateId,
-                                        detail = outcome.value.first,
-                                        duplicates = outcome.value.second,
-                                    ),
-                                )
+                val lease: LeaseOutcome<Pair<com.unifiedledger.application.ImportCandidateDetailResult?, com.unifiedledger.application.ImportDuplicateReviewsResult?>>? =
+                    withContext(Dispatchers.Default) {
+                        try {
+                            ledger.leased { facade, _ ->
+                                // Targeted only: this candidate's detail and duplicate comparison.
+                                val detail = facade.queryImportCandidateDetail?.query(ledger.ledgerId, candidateId)
+                                val duplicates = facade.queryImportDuplicateReviews?.query(ledger.ledgerId, candidateId)
+                                detail to duplicates
                             }
-                        LeaseOutcome.NotReady ->
-                            dispatch(
-                                P503UiEvent.ImportRouteDetailReloaded(
-                                    candidateId = candidateId,
-                                    detail = null,
-                                    uiFailureCode = IMPORT_ROUTE_RELOAD_UNAVAILABLE,
-                                ),
-                            )
+                        } catch (failure: kotlinx.coroutines.CancellationException) {
+                            throw failure
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
-                }
-            } catch (failure: Throwable) {
-                scope.launch(kotlinx.coroutines.NonCancellable) {
+                // Every result — success or failure — binds to the original generation and the
+                // same detail object, so a late A→B→A round cannot clear or land on B's state.
+                if (latestState.value !== reloadState) return@launch
+                if (!ledger.isCurrentGeneration(intentGeneration)) return@launch
+                val completed = lease as? LeaseOutcome.Completed
+                if (completed != null && ledger.isCurrentGeneration(completed.generation)) {
+                    dispatch(
+                        P503UiEvent.ImportRouteDetailReloaded(
+                            candidateId = candidateId,
+                            detail = completed.value.first,
+                            duplicates = completed.value.second,
+                        ),
+                    )
+                } else {
                     dispatch(
                         P503UiEvent.ImportRouteDetailReloaded(
                             candidateId = candidateId,
@@ -3503,6 +3504,18 @@ private fun P503AppContent(
                             uiFailureCode = IMPORT_ROUTE_RELOAD_UNAVAILABLE,
                         ),
                     )
+                }
+            } catch (failure: Throwable) {
+                scope.launch(kotlinx.coroutines.NonCancellable) {
+                    if (latestState.value === reloadState) {
+                        dispatch(
+                            P503UiEvent.ImportRouteDetailReloaded(
+                                candidateId = candidateId,
+                                detail = null,
+                                uiFailureCode = IMPORT_ROUTE_RELOAD_UNAVAILABLE,
+                            ),
+                        )
+                    }
                 }
                 throw failure
             }

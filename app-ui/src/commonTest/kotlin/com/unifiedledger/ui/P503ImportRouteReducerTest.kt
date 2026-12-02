@@ -23,6 +23,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -241,6 +242,126 @@ class P503ImportRouteReducerTest {
         assertEquals(1, next.overview.importReview?.rows?.single()?.route?.sequence)
         assertEquals(ImportRouteWriteState.NONE, next.routeWriteState)
         assertIs<ImportReviewNotice.ReviewRejected>(next.notice)
+    }
+
+    @Test
+    fun aReloadStartedOnTheOpenDetailLandsItsSuccessfulRead() {
+        val rowA = row("candidate-a")
+        val started =
+            assertIs<P503AppState.ImportCandidateDetail>(
+                reducer.reduce(
+                    detail("candidate-a", rowA).copy(
+                        routeWriteState = ImportRouteWriteState.APPENDED_UNCONFIRMED,
+                        routeWriteSequence = 1,
+                    ),
+                    P503UiEvent.ReloadImportRouteDetail,
+                ),
+            )
+        assertTrue(started.routeReloadPending)
+        val landed =
+            assertIs<P503AppState.ImportCandidateDetail>(
+                reducer.reduce(
+                    started,
+                    P503UiEvent.ImportRouteDetailReloaded(
+                        ImportCandidateId("candidate-a"),
+                        found(row("candidate-a", routeSequence = 1)),
+                    ),
+                ),
+            )
+        assertFalse(landed.routeReloadPending)
+        assertEquals(ImportRouteWriteState.NONE, landed.routeWriteState)
+        assertNull(landed.notice)
+    }
+
+    @Test
+    fun lateReloadEventsOnTheOverviewAreAbsorbedInsteadOfThrowing() {
+        val state = overview(row("candidate-a"))
+        // The central route-family guard absorbs both late reload events on the overview; without
+        // it the reduce dispatch would reach `unhandled`/ISE.
+        assertSame(
+            state,
+            reducer.reduce(state, P503UiEvent.ReloadImportRouteDetail),
+        )
+        assertSame(
+            state,
+            reducer.reduce(
+                state,
+                P503UiEvent.ImportRouteDetailReloaded(
+                    ImportCandidateId("candidate-a"),
+                    found(row("candidate-a", routeSequence = 1)),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun aSuccessfulRepairSelectsTheRowUnlessTheUserCancelledIt() {
+        val untouched = detail("candidate-a", row("candidate-a"), overview(row("candidate-a")))
+        val selected =
+            assertIs<P503AppState.ImportCandidateDetail>(
+                reducer.reduce(
+                    untouched,
+                    P503UiEvent.ImportRouteResult(
+                        candidateId = ImportCandidateId("candidate-a"),
+                        result = ImportRouteRevisionResult.Accepted(1),
+                        detail = found(row("candidate-a", routeSequence = 1)),
+                    ),
+                ),
+            )
+        assertTrue(ImportCandidateId("candidate-a") in selected.overview.importReview!!.selectedCandidateIds)
+
+        val cancelledOverview =
+            overview(row("candidate-a")).copy(
+                importReview =
+                    overview(row("candidate-a")).importReview!!.copy(
+                        userTouchedCandidateIds = setOf(ImportCandidateId("candidate-a")),
+                        selectedCandidateIds = emptySet(),
+                    ),
+            )
+        val cancelled = detail("candidate-a", row("candidate-a"), cancelledOverview)
+        val afterCancel =
+            assertIs<P503AppState.ImportCandidateDetail>(
+                reducer.reduce(
+                    cancelled,
+                    P503UiEvent.ImportRouteResult(
+                        candidateId = ImportCandidateId("candidate-a"),
+                        result = ImportRouteRevisionResult.Accepted(1),
+                        detail = found(row("candidate-a", routeSequence = 1)),
+                    ),
+                ),
+            )
+        assertFalse(ImportCandidateId("candidate-a") in afterCancel.overview.importReview!!.selectedCandidateIds)
+    }
+
+    @Test
+    fun aLateReloadForAnotherCandidateCannotClearBsPendingOrLand() {
+        val rowB = row("candidate-b", routeSequence = 1)
+        val state =
+            detail("candidate-b", rowB).copy(
+                routeReloadPending = true,
+                routeWriteState = ImportRouteWriteState.OUTCOME_UNKNOWN,
+            )
+        val next = reducer.reduce(state, P503UiEvent.ImportRouteDetailReloaded(ImportCandidateId("candidate-a"), found(row("candidate-a"))))
+        assertEquals(state, next)
+    }
+
+    @Test
+    fun theOverviewAppliesAnAcceptedButUnreadRouteAsAReadFailureOnTheList() {
+        val rowA = row("candidate-a")
+        val next =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    overview(rowA),
+                    P503UiEvent.ImportRouteResult(
+                        candidateId = ImportCandidateId("candidate-a"),
+                        result = ImportRouteRevisionResult.Accepted(1),
+                        detail = ImportCandidateDetailResult.Unavailable,
+                        readFailureCode = IMPORT_ROUTE_READ_AFTER_WRITE_FAILED,
+                    ),
+                ),
+            )
+        assertEquals(ImportReviewNotice.ReviewReadFailed, next.importReview?.notice)
+        assertEquals(1, next.importReview?.rows?.size)
     }
 
     @Test

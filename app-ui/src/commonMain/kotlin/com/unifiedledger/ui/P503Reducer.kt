@@ -116,6 +116,7 @@ class P503ReducerImpl(
         if (reconciliationEventAbsorbed(effective, event)) return effective
         if (refundEntryEventAbsorbed(effective, event)) return effective
         if (listScrollRestoredEventAbsorbed(effective, event)) return effective
+        if (importRouteEventAbsorbed(effective, event)) return effective
         // D-369 B (spec section 7.1): the ACCOUNTS 账户与分类管理 route family — the same central
         // guard shape as the families above. Its only designed effect is the two OverviewEmpty
         // transitions below; every other state absorbs both intents, so no dispatch can become an ISE.
@@ -877,6 +878,26 @@ class P503ReducerImpl(
     ): Boolean =
         (event is P503UiEvent.OpenCatalogManagement || event is P503UiEvent.CloseCatalogManagement) &&
             state !is P503AppState.OverviewEmpty
+
+    /**
+     * D-372 batch 2c: the route-append event family's central guard. A late result may arrive on
+     * any page after the user navigated away; only the overview (list merge) and the candidate
+     * detail (same-candidate or A-while-B merge) have a designed effect. Every other surface
+     * absorbs the event instead of reaching `unhandled` (the catalog-management family's shape).
+     */
+    private fun importRouteEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            is P503UiEvent.ImportRouteResult ->
+                state !is P503AppState.OverviewEmpty && state !is P503AppState.ImportCandidateDetail
+            is P503UiEvent.SubmitImportRoute,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
+            -> state !is P503AppState.ImportCandidateDetail
+            else -> false
+        }
 
     /**
      * P7-09 09.0 (spec sections 2/3; D-225 Q19): the inbound-navigation family's ONE transition
@@ -3454,19 +3475,36 @@ class P503ReducerImpl(
         event: P503UiEvent.ImportRouteResult,
     ): P503AppState.OverviewEmpty {
         val view = state.importReview ?: return state
-        if (event.uiFailureCode != null) {
-            return state.copy(importReview = view.copy(notice = ImportReviewNotice.ReviewSubmitFailed(event.uiFailureCode)))
-        }
-        val result = event.result ?: return state
+        return state.copy(importReview = applyImportRouteResultToView(view, event))
+    }
+
+    /**
+     * D-372 batch 2c: THE single landing of a route result onto the list projection, shared by the
+     * overview, the same-detail and the A-while-B mismatch paths. It merges the refreshed row into
+     * the loaded range (no re-read, no cursor move) and derives the list notice: Rejected is a
+     * typed rejection; Accepted without a route (or an Unavailable/Absent detail) is a READ
+     * failure; a thrown append is a write-check prompt unless the read already shows the route.
+     */
+    private fun applyImportRouteResultToView(
+        view: ImportReviewView,
+        event: P503UiEvent.ImportRouteResult,
+    ): ImportReviewView {
+        val found = event.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found
+        val landedRoute = found?.detail?.row?.route != null
         val notice =
             when {
-                result is com.unifiedledger.application.ImportRouteRevisionResult.Rejected ->
-                    ImportReviewNotice.ReviewRejected(result.diagnostic.code)
-                result is com.unifiedledger.application.ImportRouteRevisionResult.Accepted &&
-                    event.detail == null -> ImportReviewNotice.ReviewReadFailed
+                event.result is com.unifiedledger.application.ImportRouteRevisionResult.Rejected ->
+                    ImportReviewNotice.ReviewRejected(event.result.diagnostic.code)
+                event.result != null && !landedRoute -> ImportReviewNotice.ReviewReadFailed
+                event.writeOutcomeUnknownCode != null && !landedRoute ->
+                    ImportReviewNotice.ReviewSubmitFailed(event.writeOutcomeUnknownCode)
                 else -> null
             }
-        return state.copy(importReview = view.copy(rows = mergeImportRouteRows(view.rows, event.detail), notice = notice))
+        return view.copy(
+            rows = mergeImportRouteRows(view.rows, event.detail),
+            selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
+            notice = notice,
+        )
     }
 
     /**
@@ -3482,14 +3520,6 @@ class P503ReducerImpl(
             (detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)?.detail?.row
                 ?: return rows
         return rows.map { row -> if (row.candidateId == refreshed.candidateId) refreshed else row }
-    }
-
-    private fun mergeImportRouteRow(
-        overview: P503AppState.OverviewEmpty,
-        detail: com.unifiedledger.application.ImportCandidateDetailResult?,
-    ): P503AppState.OverviewEmpty {
-        val view = overview.importReview ?: return overview
-        return overview.copy(importReview = view.copy(rows = mergeImportRouteRows(view.rows, detail)))
     }
 
     /**
@@ -3646,34 +3676,14 @@ class P503ReducerImpl(
                 // into the carried list and uses the LIST notice; B's detail, form, progress and
                 // route markers stay untouched.
                 if (event.candidateId != state.candidateId) {
-                    val listNotice =
-                        when {
-                            result is com.unifiedledger.application.ImportRouteRevisionResult.Rejected ->
-                                ImportReviewNotice.ReviewRejected(result.diagnostic.code)
-                            result != null && !landedRoute -> ImportReviewNotice.ReviewReadFailed
-                            event.writeOutcomeUnknownCode != null && !landedRoute ->
-                                ImportReviewNotice.ReviewSubmitFailed(event.writeOutcomeUnknownCode)
-                            else -> null
-                        }
-                    val mergedView = state.overview.importReview?.let { view ->
-                        view.copy(
-                            rows = mergeImportRouteRows(view.rows, event.detail),
-                            selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
-                            notice = listNotice ?: view.notice,
-                        )
-                    }
+                    val mergedView = state.overview.importReview?.let { applyImportRouteResultToView(it, event) }
                     return mergedView?.let { state.copy(overview = state.overview.copy(importReview = it)) } ?: state
                 }
                 if (result is com.unifiedledger.application.ImportRouteRevisionResult.Rejected) {
                     // A stale rejection can still arrive WITH a targeted read that found a route
                     // another attempt landed: merge that fresh row into the list too, so the
                     // detail and the list never disagree about the repaired state.
-                    val mergedView = state.overview.importReview?.let { view ->
-                        view.copy(
-                            rows = mergeImportRouteRows(view.rows, event.detail),
-                            selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
-                        )
-                    }
+                    val mergedView = state.overview.importReview?.let { applyImportRouteResultToView(it, event) }
                     return state.copy(
                         overview = mergedView?.let { state.overview.copy(importReview = it) } ?: state.overview,
                         detail = found?.let { event.detail } ?: state.detail,

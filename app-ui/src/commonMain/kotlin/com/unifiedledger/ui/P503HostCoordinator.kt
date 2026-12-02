@@ -882,9 +882,18 @@ internal class P503HostCoordinator(
      * [importRouteAppendCompleted] clears the marker. Returns whether this evaluation started it.
      */
     internal fun submitImportRouteOnce(action: () -> Unit): Boolean {
+        if (!tryAcquireImportRoute()) return false
+        action()
+        return true
+    }
+
+    /**
+     * D-372 batch 2c: explicit acquire for a coroutine that must re-check its detail intent before
+     * emitting the start event. Returns false while another route append owns the slot.
+     */
+    internal fun tryAcquireImportRoute(): Boolean {
         if (importRouteInFlight) return false
         importRouteInFlight = true
-        action()
         return true
     }
 
