@@ -543,6 +543,43 @@ class JvmImportFileIntakeJvmTest {
         assertTrue(!call.items[3].sourceId.isNullOrEmpty())
     }
 
+    /**
+     * QUAL-R2-03: the session default follows the spine predicate — VALID_COMPLETE alone is not
+     * enough, and a complete row with UNRESOLVED funding stays unselected (the future provider
+     * path must not inherit a selectable default).
+     */
+    @Test
+    fun aCompleteUnresolvedFundingRowStartsUnselected() {
+        assertTrue(
+            sessionItemSelectedByDefault(
+                ImportSessionItemDisposition.INTAKEN,
+                ImportCompleteness.VALID_COMPLETE,
+                ImportFundingState.SETTLED,
+            ),
+        )
+        assertFalse(
+            sessionItemSelectedByDefault(
+                ImportSessionItemDisposition.INTAKEN,
+                ImportCompleteness.VALID_COMPLETE,
+                ImportFundingState.UNRESOLVED,
+            ),
+        )
+        assertFalse(
+            sessionItemSelectedByDefault(
+                ImportSessionItemDisposition.INTAKEN,
+                ImportCompleteness.VALID_INCOMPLETE,
+                ImportFundingState.SETTLED,
+            ),
+        )
+        assertFalse(
+            sessionItemSelectedByDefault(
+                ImportSessionItemDisposition.SKIPPED_NO_FUNDS,
+                ImportCompleteness.VALID_COMPLETE,
+                ImportFundingState.NO_FUNDS,
+            ),
+        )
+    }
+
     /** A spine rejection is the row's `intake_failed` disposition, never a silent omission. */
     @Test
     fun aRejectedRowReachesTheSessionWriterAsIntakeFailed() {

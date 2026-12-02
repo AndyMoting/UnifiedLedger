@@ -38,13 +38,15 @@ object WechatSourceTokens {
     val TRANSFER_MISSING_LEG_TX_TYPES: Set<String> = setOf("转账", "群收款")
 
     /**
-     * D-372 batch 2b: the 零钱通 internal-transfer type tokens. The type token itself states the
-     * direction (into 零钱通 = out of its source, out of 零钱通 = into 零钱), so the row never
-     * depends on column 6 for its direction. Both legs belong to the user, so a refund or
-     * counterparty-return marker on such a row is contradictory and rejects.
+     * D-372 batch 2b: the two exact 零钱通 internal-transfer type tokens. The type token itself
+     * states the direction (into 零钱通 = out of its source, out of 零钱通 = into 零钱), so the
+     * row never depends on column 6 for its direction. The masked 招商银行 source form is not a
+     * set literal: it is recognized only by [TRANSFER_QIANBAO_BANK_PREFIX]. Both legs belong to
+     * the user, so a refund or counterparty-return marker on such a row is contradictory and
+     * rejects.
      */
     val TRANSFER_QIANBAO_TX_TYPES: Set<String> =
-        setOf("转入零钱通-来自零钱", "转入零钱通-来自招商银行(####)", "零钱通转出-到零钱")
+        setOf("转入零钱通-来自零钱", "零钱通转出-到零钱")
 
     /**
      * The bank-card source variant is matched by prefix so a differently masked card still

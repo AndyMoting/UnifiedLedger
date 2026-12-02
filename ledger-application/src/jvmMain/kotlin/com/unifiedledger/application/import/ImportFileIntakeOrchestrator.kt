@@ -386,12 +386,14 @@ class JvmImportFileIntake(
         return aggregateImportIntakeRecords(summaries, newCandidateIds)
     }
 
-    // D-372 batch 2b: one session record per physical row. A NO_FUNDS source is skipped by the
-    // spine (it only writes the closed/failed duplicate group), so the session records that
-    // disposition from the row's own parsed facts — no new routing semantics. An `intaken` row
-    // needs both spine ids (the table's CHECK); losing one is a fail-closed storage failure,
-    // never a silently dropped row. Selection starts selected only for a complete intaken row;
-    // the later UI still overrides it against the authoritative duplicate state.
+    // D-372 batch 2b: one session record per physical row. A NO_FUNDS source is still committed
+    // by the spine (source, evidence, candidate, the closed/failed duplicate group, status and
+    // receipt) but it forms no formal posting, so the session records `skipped_no_funds` and does
+    // not select it by default — no new routing semantics are added here. An `intaken` row needs
+    // both spine ids (the table's CHECK); losing one is a fail-closed storage failure, never a
+    // silently dropped row. Selection uses the spine's own confirmability predicate (complete
+    // and settled) and defaults to selected only then; the later UI still overrides it against
+    // the authoritative duplicate state.
     private fun sessionItemFor(
         record: ParsedRecord.Accepted,
         completeness: ImportCompleteness,
@@ -412,7 +414,7 @@ class JvmImportFileIntake(
         return ImportSessionItemWrite(
             recordOrdinal = record.ordinal,
             disposition = disposition,
-            selected = disposition == ImportSessionItemDisposition.INTAKEN && completeness == ImportCompleteness.VALID_COMPLETE,
+            selected = sessionItemSelectedByDefault(disposition, completeness, record.facts.fundingState),
             intakeRequestId = intakeRequestId,
             sourceId = sourceId,
             reviewMarker = record.reviewFlags?.let { IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX + it },
@@ -579,6 +581,21 @@ class JvmImportFileIntake(
         ): ParsedBatch = batch.diagnostic?.toDigest()?.let { ParsedBatch.WholeBatchRejection(it) } ?: ParsedBatch.Records(batch.rows.map(row))
     }
 }
+
+/**
+ * D-372 batch 2b: the row's initial session selection mirrors the spine's own confirmability
+ * predicate. Only an intaken row that is both VALID_COMPLETE and SETTLED starts selected; a
+ * complete row whose funding state is UNRESOLVED (a future provider path) stays unselected
+ * until the user or the authoritative duplicate state decides.
+ */
+internal fun sessionItemSelectedByDefault(
+    disposition: ImportSessionItemDisposition,
+    completeness: ImportCompleteness,
+    fundingState: ImportFundingState,
+): Boolean =
+    disposition == ImportSessionItemDisposition.INTAKEN &&
+        completeness == ImportCompleteness.VALID_COMPLETE &&
+        fundingState == ImportFundingState.SETTLED
 
 /** Parser diagnostics project onto the D-097 safe-location digest (D06: no raw content). */
 internal fun WechatDiagnostic.toDigest(): ImportBatchParserDiagnostic = ImportBatchParserDiagnostic(code, severity, scope, inputRef, recordOrdinal, fieldRole)

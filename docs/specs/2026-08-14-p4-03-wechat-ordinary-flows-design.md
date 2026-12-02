@@ -82,7 +82,7 @@ W1'（intake 级合成 facts fixture）：input_ref 同 W1（`batch-p403-a`）�
 - P-11 W11 → FIELD_AMOUNT_INVALID（record_error/field, field_role=amount），零 record（金额格为文本；不降格 incomplete，D-097:1447）。
 - P-12 W12 → 拒行 SPINE_WEIXIN_UNKNOWN_TOKEN（unsupported/record），零 record（类型 token 未知）。
 - P-13 W13 → FIELD_TIME_INVALID（record_error/field, field_role=occurred_at），零 record（时间格为文本；不降格 incomplete）。
-- P-14 整批 workbook A → outcome = `partial`；8 条 record（W1-W5 valid_complete + W6/W10/W14 valid_incomplete）；诊断 multiset 钉死 9 条 = {W6（direction）、W10（direction）、W14（status）: REQUIRED_FACT_UNRESOLVED；W7: UNSUPPORTED_TX_TYPE；W8、W9: REFUND_UNSUPPORTED；W11: FIELD_AMOUNT_INVALID；W12: UNKNOWN_TOKEN；W13: FIELD_TIME_INVALID}；拒行与 record_error 行零 record。〔D-372 修订后计数：10 accepted / 4 rejected / 7 诊断，见 §10〕
+- 〔已被 §10 取代；修订后计数 10 accepted / 4 rejected / 7 诊断〕P-14 整批 workbook A → outcome = `partial`；8 条 record（W1-W5 valid_complete + W6/W10/W14 valid_incomplete）；诊断 multiset 钉死 9 条 = {W6（direction）、W10（direction）、W14（status）: REQUIRED_FACT_UNRESOLVED；W7: UNSUPPORTED_TX_TYPE；W8、W9: REFUND_UNSUPPORTED；W11: FIELD_AMOUNT_INVALID；W12: UNKNOWN_TOKEN；W13: FIELD_TIME_INVALID}；拒行与 record_error 行零 record。
 - P-15 元数据区（M-01）：rows 0-16 被整体跳过——解析输出、诊断、日志与任何持久化痕迹中不出现元数据区任何 cell 值（含合成昵称）；断言 = 元数据 cell 值集合与解析输出全部字符串集合不相交。
 - P-16 表头不匹配（H-01）：row 17 任一列名 token、顺序或列数与冻结 11 列清单不符——缺列/多列/错位/差一字四类变体各用独立 input ref（`batch-p403-b1`…`batch-p403-b4`）→ 批次 `rejected`、零 record，诊断 {STRUCTURE_MISMATCH (fatal/structure, {input_ref})}；不触发任何行号扫描或漂移容差。行结构变体（H-04，`batch-p403-f`）：数据行列数 12（> 11）或列 0-7 中任一必需列缺失（10 列变体）→ 该行 STRUCTURE_MISMATCH（fatal，record 级，{input_ref, record_ordinal}）、零 record，其余记录保留；列 8/9/10 尾随空 cell 缺失不触发（§2.2）。
 - P-17 宏容器（H-02，`batch-p403-c`）：.xlsm 内容 → 批次 `rejected`、零 record，诊断 {INPUT_UNSAFE_OR_OVER_LIMIT (fatal/container, {input_ref})}；即便内含合法形状行也不解析。
@@ -257,9 +257,9 @@ jvmTest（ledger-application；合成 xlsx 由测试构建器生成，不携带�
 8. excel datetime serial 转换的精确实现（无浮点漂移、确定性）与钉死向量留轮 B；本规格只冻结语义（+08:00、minute 粒度、确定性）。
 9. 本文件放置（docs/specs/）与命名沿用 P4-02 §11 第 4 项先例；批准后状态标记由 proposal 改为 approved。
 
-## 10. D-372 修订（2026-12-03，批 2b 落地）
+## 10. D-372 批 2b 修订（2026-12-03）
 
-D-372（`docs/DECISIONS.md`）批准导入方向修订后，批 2b 在已批准范围内落地微信组的放宽。本节只追加登记被取代的冻结点与当前 oracle 计数；§1-§9 中未列出的契约继续有效，历史裁决保持原文不动。
+D-372（`docs/DECISIONS.md`）批准导入方向修订后，批 2b 在已批准范围内按该方向修订微信组路由。本节只追加登记被取代的冻结点与当前 oracle 计数；§1-§9 中未列出的契约继续有效，历史裁决保持原文不动。
 
 - **W9 / P-09 原支出保留**：§1.2 的 W9（`商户消费`/支出/`已退款(10.00)`）与 §1.3 P-09 不再拒行。方向为 `out`、类型在普通接受集合或已登记红包集合内的原支出行，保留自身 record，携带 `refund-marker` 复核标记，落 `pending_confirmation`（本金与退款关联仍等 C1，批 3）。
 - **P-14 当前计数**：workbook A = 10 条 accepted（W1-W5、W6、W7、W9、W10、W14；W7 已是 P4-04 冻结的 transfer record）、4 条 rejected（W8、W11、W12、W13）、7 条诊断（W6/W10/W14 的 `REQUIRED_FACT_UNRESOLVED` ×3 + W8 `REFUND_UNSUPPORTED` + W11 `FIELD_AMOUNT_INVALID` + W12 `UNKNOWN_TOKEN` + W13 `FIELD_TIME_INVALID`）。§1.3 P-14 与 §7 T-14 的 8/9 计数由本项取代，E-12 的 10 accepted/4 rejected 形状同步。
