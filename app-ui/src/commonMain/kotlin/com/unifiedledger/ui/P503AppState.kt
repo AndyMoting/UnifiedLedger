@@ -886,6 +886,8 @@ sealed interface P503AppState {
         val form: ImportDecisionDraft,
         /** True while the host's duplicate-review use case call is in flight (duplicate submits absorbed). */
         val reviewPending: Boolean = false,
+        /** D-372 batch 2c: true while the route append is in flight (repeated submits absorbed). */
+        val routeSubmitting: Boolean = false,
         val notice: ImportReviewNotice? = null,
     ) : P503AppState
 

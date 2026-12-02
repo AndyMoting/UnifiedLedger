@@ -855,6 +855,8 @@ private fun ImportCandidateRow(
                 .padding(vertical = 4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // A routed repair row classifies through the decision matrix, so the same gate also
+            // renders its checkbox (and lets the seeded default be unchecked).
             if (rowClass.selectable) {
                 Checkbox(
                     checked = selected,
@@ -873,6 +875,9 @@ private fun ImportCandidateRow(
                     importCandidateMetaText(row, presentationProfile),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                importSessionReviewMarkerText(row.sessionReviewMarker)?.let { markerText ->
+                    Text(markerText, style = MaterialTheme.typography.bodySmall)
+                }
                 if (rowClass == ImportCandidateClass.INCOMPLETE_SOURCE_FACTS) {
                     // R-Q10-3: 说明缺什么来源事实，不以通用错误掩盖；无编辑入口。
                     Text(
@@ -940,6 +945,9 @@ internal fun P503ImportCandidateDetailScreen(
     onUpdateDecisionField: (ImportDecisionFieldUpdate) -> Unit,
     onToggleSelection: (ImportCandidateId) -> Unit,
     onSubmitDuplicateReview: (ImportDuplicateReviewUiDecision) -> Unit,
+    /** D-372 batch 2c: true when the composition root wired the route append surface. */
+    routeRepairWired: Boolean,
+    onSubmitImportRoute: (com.unifiedledger.application.ImportRouteKind) -> Unit,
     onRequestBatchConfirm: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -975,6 +983,9 @@ internal fun P503ImportCandidateDetailScreen(
                 Spacer(Modifier.height(4.dp))
                 Text(importCandidateAmountText(row), style = MaterialTheme.typography.bodyMedium)
                 Text(importCandidateMetaText(row, presentationProfile), style = MaterialTheme.typography.bodySmall)
+                importSessionReviewMarkerText(row.sessionReviewMarker)?.let { markerText ->
+                    Text(markerText, style = MaterialTheme.typography.bodySmall)
+                }
                 if (rowClass == ImportCandidateClass.INCOMPLETE_SOURCE_FACTS) {
                     Text(
                         importIncompleteSourceFactsExplanation(row),
@@ -1048,6 +1059,52 @@ internal fun P503ImportCandidateDetailScreen(
                         )
                     } else {
                         Text("决策已补全。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                // D-372 batch 2c: the explicit repair-route action. It reuses the SAME catalog
+                // selectors the decision form uses (real asset accounts, direction-matched
+                // categories) and writes an append-only revision; the confirmation page then
+                // presents the stored route instead of the candidate's original kind.
+                val repairKind = importRouteRepairKind(row)
+                if (routeRepairWired && repairKind != null && importRouteEntryAvailable(row)) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("修正入账路线", style = MaterialTheme.typography.titleMedium)
+                    val kindLabel =
+                        if (repairKind == com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME) "普通收入" else "普通支出"
+                    Text(
+                        "将按实际方向记为$kindLabel（追加一条只读决定，不改写来源事实）。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (row.candidateKind == "transfer_flow_missing_leg") {
+                        Text(
+                            "确认预览会显示复核标记：由缺腿转账修正为普通收支。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Text("分类", style = MaterialTheme.typography.titleSmall)
+                    importDecisionCategoryOptions("ordinary_flow", row.directionToken, incomeCategories, expenseCategories).forEach { option ->
+                        TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.Category(option.categoryId)) }) {
+                            Text(if (option.categoryId == state.form.categoryId) "● ${option.label}" else "○ ${option.label}")
+                        }
+                    }
+                    Text("资金账户", style = MaterialTheme.typography.titleSmall)
+                    catalogAccounts
+                        .filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
+                        .forEach { option ->
+                            TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.FundingAccount(option.accountId)) }) {
+                                Text(if (option.accountId == state.form.fundingAccountId) "● ${option.name}" else "○ ${option.name}")
+                            }
+                        }
+                    if (state.routeSubmitting) {
+                        Text("路线保存中……", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Button(
+                            onClick = { onSubmitImportRoute(repairKind) },
+                            enabled = state.form.categoryId != null && state.form.fundingAccountId != null,
+                            modifier = Modifier.semantics { contentDescription = "保存修正路线" },
+                        ) {
+                            Text("保存修正路线")
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))

@@ -266,6 +266,8 @@ internal class P503HostCoordinator(
      */
     @Volatile
     private var importDuplicateReviewInFlight = false
+    /** D-372 batch 2c: the route-append single flight (one append intent at a time). */
+    private var importRouteInFlight = false
 
     /**
      * P7-04.C (P704C-SPEC-01/QUAL-02): the group-disposition enumeration (the per-candidate
@@ -872,6 +874,23 @@ internal class P503HostCoordinator(
     /** Clears the review single-flight marker once the review result has been dispatched. */
     internal fun importDuplicateReviewCompleted() {
         importDuplicateReviewInFlight = false
+    }
+
+    /**
+     * D-372 batch 2c: the route-append single flight — one claim-first revision append may be in
+     * flight from the detail; repeated evaluations are dropped until
+     * [importRouteAppendCompleted] clears the marker. Returns whether this evaluation started it.
+     */
+    internal fun submitImportRouteOnce(action: () -> Unit): Boolean {
+        if (importRouteInFlight) return false
+        importRouteInFlight = true
+        action()
+        return true
+    }
+
+    /** Clears the route-append single-flight marker once its result has been dispatched. */
+    internal fun importRouteAppendCompleted() {
+        importRouteInFlight = false
     }
 
     /**

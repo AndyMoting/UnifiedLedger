@@ -653,6 +653,9 @@ class LedgerLeaseScope(
 
     fun importDuplicateReviewIds(): ImportDuplicateReviewIds? = owner.facade?.importDuplicateReviewIds?.invoke()
 
+    /** D-372 batch 2c: one fresh route-append request id, or null when the surface is unwired. */
+    fun importRouteRequestId(): String? = owner.facade?.importRouteRequestIdSource?.invoke()
+
     fun importIntakeSessionFactory(): ImportIntakeSessionIdentity? = owner.facade?.importIntakeSessionFactory?.invoke()
 
     /**
@@ -841,6 +844,9 @@ class LedgerLeaseScope(
                 voidTransaction = facade.voidTransaction != null,
                 restore = facade.restoreTransaction != null,
                 importDuplicateReview = facade.importDuplicateReview != null,
+                // D-372 batch 2c: the candidate-repair route write is wired (the claim-first
+                // append use case plus its request-id mint); a pure null check.
+                importRouteRepair = facade.replaceImportCandidateRoute != null && facade.importRouteRequestIdSource != null,
                 // P7-06 06.1 fix: the REAL batch-confirm wiring probe — a lease-free null check
                 // of the use-case FACTORY itself (a pure field read, never an invocation). The
                 // factory's invocation reads the catalog, so it must never run here (outside a
@@ -1078,6 +1084,8 @@ data class LedgerSurfaces(
     val voidTransaction: Boolean = false,
     val restore: Boolean = false,
     val importDuplicateReview: Boolean = false,
+    /** D-372 batch 2c: the candidate-repair route append surface is wired. */
+    val importRouteRepair: Boolean = false,
     val importBatchConfirm: Boolean = false,
     val importReviewRows: Boolean = false,
     val incomeCommitStatus: Boolean = false,

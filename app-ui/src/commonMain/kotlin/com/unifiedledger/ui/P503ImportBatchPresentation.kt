@@ -63,6 +63,8 @@ internal data class ImportBatchConfirmItem(
     val candidateId: ImportCandidateId,
     val row: ImportReviewRow?,
     val draft: ImportDecisionDraft,
+    /** D-372 batch 2c: the stored route the authorization will use, or null for the draft path. */
+    val route: ImportBatchRouteSnapshot? = null,
 )
 
 /**
@@ -77,7 +79,14 @@ internal fun importBatchConfirmItems(view: ImportReviewView?): List<ImportBatchC
     if (selected.isEmpty()) return emptyList()
     val present = view.rows.filter { it.candidateId in selected }
     val absentIds = selected - present.map { it.candidateId }.toSet()
-    return present.map { ImportBatchConfirmItem(it.candidateId, it, view.decisionDrafts[it.candidateId] ?: ImportDecisionDraft()) } +
+    return present.map {
+        ImportBatchConfirmItem(
+            it.candidateId,
+            it,
+            view.decisionDrafts[it.candidateId] ?: ImportDecisionDraft(),
+            route = importBatchRouteSnapshot(it),
+        )
+    } +
         absentIds.sortedBy { it.value }.map { ImportBatchConfirmItem(it, null, view.decisionDrafts[it] ?: ImportDecisionDraft()) }
 }
 
@@ -111,6 +120,39 @@ internal fun importBatchConfirmItemSummary(
     defaultCurrency: CurrencyUnit,
 ): String {
     val row = entry.row ?: return "该项已不在当前清单，派发时将以类型化结果跳过，不会提交。"
+    val route = entry.route
+    if (route != null) {
+        // D-372 batch 2c: the confirmation preview presents the STORED route (its kind, category,
+        // account or both legs and review marker), never the candidate kind's original form.
+        val kindLabel =
+            when (route.kind) {
+                ImportRouteKind.ORDINARY_EXPENSE -> "普通支出"
+                ImportRouteKind.ORDINARY_INCOME -> "普通收入"
+                ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
+                ImportRouteKind.ACCOUNT_TRANSFER -> "账户转账"
+            }
+        val legs =
+            when (route.kind) {
+                ImportRouteKind.ACCOUNT_TRANSFER ->
+                    "转出账户 ${route.fromAccountId?.value ?: "未解"}；转入账户 ${route.toAccountId?.value ?: "未解"}"
+                else -> "分类 ${route.categoryId?.value ?: "未解"}；资金账户 ${route.fundingAccountId?.value ?: "未解"}"
+            }
+        val complete =
+            when (route.kind) {
+                ImportRouteKind.ACCOUNT_TRANSFER -> route.fromAccountId != null && route.toAccountId != null
+                else -> route.categoryId != null && route.fundingAccountId != null
+            }
+        val review =
+            route.reviewFlags?.let { flags ->
+                if (flags.contains("missing-leg-as-ordinary")) {
+                    "；复核标记：由缺腿转账修正为普通收支"
+                } else {
+                    "；复核标记：$flags"
+                }
+            }.orEmpty()
+        return "已存路线 #${route.sequence}：$kindLabel；$legs$review；" +
+            if (complete) "路线已完整。" else "路线字段未补全，派发时将以类型化结果跳过。"
+    }
     val face =
         importDecisionFormFace(row)
             ?: return "该候选无决策表单（来源事实不完整或不可确认），派发时将以类型化结果跳过。"
@@ -418,6 +460,9 @@ internal fun admitImportBatchItem(
     defaultCurrency: CurrencyUnit,
 ): ImportBatchItemAdmission {
     if (rows !is ImportReviewRowsResult.Rows) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_REVALIDATION_UNAVAILABLE)
+    // A candidate that had no row when the user authorized the batch was presented as skipped;
+    // a later re-read that finds it must not turn it into a submit behind that verdict.
+    if (!item.rowPresentAtAuthorization) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
     val row =
         rows.rows.firstOrNull { it.candidateId == item.candidateId }
             ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
@@ -428,6 +473,11 @@ internal fun admitImportBatchItem(
     if (expectedHash != null && row.contentHash != expectedHash) {
         return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
     }
+    // D-372 batch 2c: the SAME classification gate applies to a routed row — a suspected
+    // duplicate stays review-first and a confirmed duplicate stays blocked, exactly like an
+    // unrouted pending candidate. A routed incomplete row classifies through the decision matrix
+    // now that the route is the user's decision.
+    if (!classifyImportCandidate(row).selectable) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
     val route = item.route
     val useCase: ConfirmImportCandidate
     val decisionFields: ImportConfirmDecisionFields
@@ -442,7 +492,6 @@ internal fun admitImportBatchItem(
         decisionFields = importBatchRouteDecisionFields(route)
             ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_DECISION_INCOMPLETE)
     } else {
-        if (!classifyImportCandidate(row).selectable) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
         useCase = importConfirmUseCaseFor(useCases, row)
             ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_CONFIRM_UNWIRED)
         if (importDecisionFormFace(row) == null) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
@@ -509,6 +558,9 @@ internal fun importUnknownCheckContext(
     defaultCurrency: CurrencyUnit,
 ): ImportBatchCheckContext? {
     if (rows !is ImportReviewRowsResult.Rows) return null
+    // Same rule as the dispatch admission: an item the user was told would be skipped because its
+    // row was absent at authorization is never replayed into a submission.
+    if (!item.rowPresentAtAuthorization) return null
     val row = rows.rows.firstOrNull { it.candidateId == item.candidateId } ?: return null
     // D-372 batch 2c: the replay is built from the SAME frozen authorization snapshot (route
     // revision or draft), never from the row's current route or a draft edited after the run.

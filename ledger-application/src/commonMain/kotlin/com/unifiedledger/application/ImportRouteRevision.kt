@@ -56,8 +56,29 @@ const val IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY: String = "review:mis
  * `对方已退还` original transfer and the refund-marked original expenses). An explicitly closed,
  * unknown or unresolved token is never proven.
  */
+/**
+ * D-372 batch 2c: the WeChat positive statuses a PRE-2b candidate still carries raw (2b mapped
+ * them to `settled` for new intakes). A legacy missing-leg or incomplete row whose status is one
+ * of these has explicit positive provider evidence, so a repair route may rely on it. The set is
+ * exactly the approved WeChat status whitelist; it never claims a provider for `settled` alone.
+ */
+val IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS: Set<String> =
+    setOf(
+        "支付成功",
+        "已存入零钱",
+        "已到账",
+        "提现已到账",
+        "已转账",
+        "已收钱",
+        "对方已收钱",
+        "充值完成",
+        "已转入零钱通",
+        "朋友已收钱",
+        "资金已到账",
+    )
+
 val IMPORT_ROUTE_SETTLED_STATUS_TOKENS: Set<String> =
-    setOf("settled", "对方已退还", "已全额退款", "已退款")
+    setOf("settled", "对方已退还", "已全额退款", "已退款") + IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS
 
 fun importRouteStatusProvesSettlement(statusToken: String?): Boolean = statusToken != null && statusToken in IMPORT_ROUTE_SETTLED_STATUS_TOKENS
 

@@ -358,4 +358,109 @@ class DesktopImportBatchConfirmationCompositionRootTest {
             Files.deleteIfExists(path)
         }
     }
+
+    @Test
+    fun theWiredRouteRepairFormalizesAMissingLegCandidateThroughTheRealGraph() {
+        withGraph { graph, driver ->
+            val ledgerId = graph.ledgerId.value
+            val hash = "sha256:synthetic-missing-leg-route"
+            // A pre-session legacy missing-leg candidate, seeded with the exact facts the repair
+            // path requires (settled evidence, positive amount, actual out direction).
+            driver.execute(null, "INSERT INTO import_request VALUES ('$ledgerId','req-intake-route','intake')", 0)
+            driver.execute(
+                null,
+                "INSERT INTO import_source_record(ledger_id, source_id, owner_request_id, input_ref, record_ordinal, " +
+                    "record_kind, content_hash, contract_version, completeness, amount_minor, currency_code, " +
+                    "currency_precision, occurred_at, direction_token, status_token, funding_state, funding_rule_id, " +
+                    "funding_rule_version, candidate_generated_at) VALUES ('$ledgerId','source-route-1','req-intake-route'," +
+                    "'pick-route-graph',0,'transfer_flow_source_missing_leg','$hash',2,'valid_incomplete',1234,'CNY',2," +
+                    "'2026-11-02T09:00:00+08:00','out','settled','SETTLED','legacy-settled-v1',1,'2026-11-30T10:00:00+08:00')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_evidence(ledger_id, evidence_id, source_id, evidence_kind) " +
+                    "VALUES ('$ledgerId','evidence-route-1','source-route-1','source_observation')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate(ledger_id, candidate_id, source_id, candidate_kind, confidence, rule, " +
+                    "rule_version) VALUES ('$ledgerId','candidate-route-1','source-route-1'," +
+                    "'transfer_flow_missing_leg','0.50','transfer_flow_source_missing_leg',1)",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate_status_history(ledger_id, candidate_id, sequence, status_id, status, " +
+                    "request_id, operation_class) VALUES ('$ledgerId','candidate-route-1',1,'status-route-intake'," +
+                    "'incomplete','req-intake-route','creation')",
+                0,
+            )
+
+            val candidateId = com.unifiedledger.application.ImportCandidateId("candidate-route-1")
+            // The desktop root wires both the append use case and its request-id mint.
+            assertTrue(graph.facade.replaceImportCandidateRoute != null && graph.facade.importRouteRequestIdSource != null)
+            val before =
+                assertIs<com.unifiedledger.application.ImportCandidateDetailResult.Found>(
+                    graph.facade.queryImportCandidateDetail!!.query(graph.ledgerId, candidateId),
+                )
+            assertTrue(before.detail.row.route == null)
+
+            val appended =
+                assertIs<com.unifiedledger.application.ImportRouteRevisionResult.Accepted>(
+                    graph.facade.replaceImportCandidateRoute!!.execute(
+                        com.unifiedledger.application.ImportRouteRevisionRequest(
+                            identity =
+                                ImportRequestIdentity(
+                                    graph.ledgerId,
+                                    ImportRequestId(graph.facade.importRouteRequestIdSource!!()),
+                                ),
+                            candidateId = candidateId,
+                            expectedContentHash = hash,
+                            routeKind = com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE,
+                            categoryId = graph.categoryId,
+                            fundingAccountId = graph.paymentAccountId,
+                            reviewFlags = com.unifiedledger.application.IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY,
+                            createdAt = graph.facade.ledgerClock.now().toString(),
+                        ),
+                    ),
+                )
+            assertEquals(1, appended.sequence)
+            val routed =
+                assertIs<com.unifiedledger.application.ImportCandidateDetailResult.Found>(
+                    graph.facade.queryImportCandidateDetail!!.query(graph.ledgerId, candidateId),
+                )
+            assertEquals(1, routed.detail.row.route?.sequence)
+
+            // The REAL wired confirm use case formalizes the repaired route into an expense.
+            val confirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    graph.facade.importConfirmUseCases
+                        ?.invoke()!!
+                        .ordinaryFlow!!
+                        .execute(
+                            ImportCandidateConfirmRequest(
+                                identity =
+                                    ImportRequestIdentity(
+                                        graph.ledgerId,
+                                        ImportRequestId("request-route-confirm-1"),
+                                    ),
+                                candidateId = candidateId,
+                                expectedContentHash = hash,
+                                explicitConfirmedAt = graph.facade.ledgerClock.now().toString(),
+                                decisionFields =
+                                    ImportConfirmDecisionFields.OrdinaryFlow(
+                                        categoryId = graph.categoryId,
+                                        fundingAccountId = graph.paymentAccountId,
+                                    ),
+                                routeSequence = 1,
+                            ),
+                        ),
+                )
+            assertIs<TransactionDetailResult.Success>(
+                graph.facade.queryTransactionDetail!!.query(confirmed.receipt.transactionId!!),
+            )
+        }
+    }
 }

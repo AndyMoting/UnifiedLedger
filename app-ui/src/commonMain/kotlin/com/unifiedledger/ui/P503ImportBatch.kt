@@ -85,6 +85,14 @@ data class ImportBatchItem(
      * mismatch means the row is a different source and the item is skipped/left unknown.
      */
     val expectedContentHash: String? = null,
+    /**
+     * D-372 batch 2c: false when the authorization snapshot's candidate id had NO row at
+     * authorization time. Such an item is never dispatchable, even if a later re-read happens to
+     * find the row and a stored draft could be completed — the confirmation preview already told
+     * the user this item would be skipped. Default true keeps every existing test construction
+     * (which authorizes ids it also carries as rows) behaviourally identical.
+     */
+    val rowPresentAtAuthorization: Boolean = true,
 )
 
 /** The immutable route revision frozen into one authorization-snapshot item (D-372 batch 2c). */

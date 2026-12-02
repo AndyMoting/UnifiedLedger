@@ -74,25 +74,36 @@ internal val ImportCandidateClass.selectable: Boolean
  */
 internal fun classifyImportCandidate(row: ImportReviewRow): ImportCandidateClass =
     when (row.candidateStatus) {
-        // Red line: incomplete is checked before any duplicate branch (R-Q10-3).
-        "incomplete" -> ImportCandidateClass.INCOMPLETE_SOURCE_FACTS
-        "confirmed", "rejected" -> ImportCandidateClass.RESOLVED
-        "pending_confirmation" ->
-            when (row.duplicateStatus) {
-                ImportDuplicateStatus.CONFIRMED_DUPLICATE -> ImportCandidateClass.DUPLICATE_CONFIRMED_BLOCKED
-                ImportDuplicateStatus.DEFERRED -> ImportCandidateClass.SUSPECTED_DUPLICATE_PENDING_REVIEW
-                ImportDuplicateStatus.CONFIRMED_DISTINCT,
-                ImportDuplicateStatus.DISMISSED_LOOKALIKE,
-                -> ImportCandidateClass.RETAINABLE_SIMILAR
-                // No duplicate candidate, or a folded terminal review verdict the UI never issues
-                // (REJECTED 保留 core 值域、UI 不可达): nothing unreviewed remains, and the core
-                // blocks confirmation on CONFIRMED_DUPLICATE only, so the candidate stays the
-                // ordinary user-decision class.
-                null,
-                ImportDuplicateStatus.REJECTED,
-                -> ImportCandidateClass.PENDING_USER_DECISION
+        // D-372 batch 2c: a candidate carrying a resolved route is no longer "source facts
+        // incomplete" — the route is the user's decision, so it goes through the SAME duplicate
+        // priority/decision matrix as a pending row (suspected duplicates stay review-first, a
+        // confirmed duplicate stays blocked). An unrouted incomplete row keeps the red line.
+        "incomplete" ->
+            if (row.route != null && row.fundingState != com.unifiedledger.application.ImportFundingState.NO_FUNDS) {
+                importCandidateDecisionClass(row.duplicateStatus)
+            } else {
+                ImportCandidateClass.INCOMPLETE_SOURCE_FACTS
             }
+        "confirmed", "rejected" -> ImportCandidateClass.RESOLVED
+        "pending_confirmation" -> importCandidateDecisionClass(row.duplicateStatus)
         else -> throw IllegalStateException("unknown import candidate status token: ${row.candidateStatus}")
+    }
+
+/** The duplicate-status branch shared by a pending row and a routed (repaired) candidate. */
+private fun importCandidateDecisionClass(duplicateStatus: ImportDuplicateStatus?): ImportCandidateClass =
+    when (duplicateStatus) {
+        ImportDuplicateStatus.CONFIRMED_DUPLICATE -> ImportCandidateClass.DUPLICATE_CONFIRMED_BLOCKED
+        ImportDuplicateStatus.DEFERRED -> ImportCandidateClass.SUSPECTED_DUPLICATE_PENDING_REVIEW
+        ImportDuplicateStatus.CONFIRMED_DISTINCT,
+        ImportDuplicateStatus.DISMISSED_LOOKALIKE,
+        -> ImportCandidateClass.RETAINABLE_SIMILAR
+        // No duplicate candidate, or a folded terminal review verdict the UI never issues
+        // (REJECTED 保留 core 值域、UI 不可达): nothing unreviewed remains, and the core blocks
+        // confirmation on CONFIRMED_DUPLICATE only, so the candidate stays the ordinary
+        // user-decision class.
+        null,
+        ImportDuplicateStatus.REJECTED,
+        -> ImportCandidateClass.PENDING_USER_DECISION
     }
 
 /**
@@ -116,6 +127,18 @@ internal data class ImportCandidateClassGroup(
 )
 
 /**
+ * D-372 batch 2c: the user-facing text of one session-row review marker. Only the `review:`-prefixed
+ * fact ever reaches this function (the adapter drops real diagnostics), so a diagnostic can never
+ * render as a review explanation. Unknown review tokens show their token behind the same label.
+ */
+internal fun importSessionReviewMarkerText(marker: String?): String? =
+    when {
+        marker == null -> null
+        marker == "review:refund-marker" -> "复核标记：原支出后发生退款/退还，请核对后确认"
+        else -> "复核标记：${marker.removePrefix("review:")}"
+    }
+
+/**
  * D-372 batch 2c: the authoritative default selection of one row.
  *
  * A resolved route is the user's repair decision, so a routed pending/incomplete row is selected
@@ -130,9 +153,15 @@ internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
     ) {
         return false
     }
-    val undecided = row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
-    if (!undecided) return false
-    return row.route != null || row.sessionDefaultSelected == true
+    // A candidate already bound to an existing entry must never be preselected for a new one.
+    if (row.usedForReconciliation) return false
+    // A resolved route can repair either an undecided pending row or the legacy incomplete one.
+    if (row.route != null) {
+        return row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
+    }
+    // Without a route only a still-pending row the session started selected qualifies: an
+    // unrepaired incomplete row must never be preselected from the persisted selected fact.
+    return row.candidateStatus == "pending_confirmation" && row.sessionDefaultSelected == true
 }
 
 /**

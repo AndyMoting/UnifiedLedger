@@ -59,6 +59,11 @@ class P503ImportBatchPresentationTest {
         sessionDefaultSelected: Boolean? = null,
         sessionFormatId: String? = null,
         candidateRule: String? = null,
+        statusToken: String = "trade_success",
+        directionToken: String = "expense",
+        completeness: com.unifiedledger.application.ImportCompleteness = com.unifiedledger.application.ImportCompleteness.VALID_COMPLETE,
+        fundingState: com.unifiedledger.application.ImportFundingState = com.unifiedledger.application.ImportFundingState.SETTLED,
+        usedForReconciliation: Boolean = false,
     ): ImportReviewRow =
         ImportReviewRow(
             candidateId = ImportCandidateId(candidateId),
@@ -68,10 +73,10 @@ class P503ImportBatchPresentationTest {
             currencyCode = "CNY",
             currencyPrecision = 2,
             occurredAt = "2026-03-15T02:00:00Z",
-            directionToken = "expense",
-            statusToken = "trade_success",
-            fundingState = com.unifiedledger.application.ImportFundingState.SETTLED,
-            completeness = com.unifiedledger.application.ImportCompleteness.VALID_COMPLETE,
+            directionToken = directionToken,
+            statusToken = statusToken,
+            fundingState = fundingState,
+            completeness = completeness,
             contentHash = contentHash,
             candidateStatus = candidateStatus,
             requiresConfirmation = true,
@@ -84,6 +89,7 @@ class P503ImportBatchPresentationTest {
             sessionDefaultSelected = sessionDefaultSelected,
             sessionFormatId = sessionFormatId,
             candidateRule = candidateRule,
+            usedForReconciliation = usedForReconciliation,
         )
 
     private val stubCatalog: LedgerCatalog =
@@ -818,5 +824,145 @@ class P503ImportBatchPresentationTest {
             setOf(ImportCandidateId("c-routed"), ImportCandidateId("c-touched"), ImportCandidateId("c-unlanded")),
             reseedImportReviewSelection(base, listOf(routed), null),
         )
+    }
+
+    @Test
+    fun theRepairEntryAcceptsOnlyProvableWechatAlipayLegacyRows() {
+        // A pre-2b legacy missing-leg row keeps its positive WeChat status raw.
+        val legacyPositive =
+            row(
+                "c-legacy-raw",
+                candidateKind = "transfer_flow_missing_leg",
+                candidateStatus = "incomplete",
+                directionToken = "out",
+                statusToken = "已转账",
+                completeness = com.unifiedledger.application.ImportCompleteness.VALID_INCOMPLETE,
+            )
+        assertTrue(importRouteEntryAvailable(legacyPositive))
+        // The plain mapped token proves settlement but not the provider for a provider-neutral
+        // legacy ordinary row, so no route entry is offered.
+        val legacySettledOnly =
+            row(
+                "c-legacy-settled",
+                candidateKind = "ordinary_flow",
+                candidateStatus = "incomplete",
+                directionToken = "out",
+                statusToken = "settled",
+                completeness = com.unifiedledger.application.ImportCompleteness.VALID_INCOMPLETE,
+            )
+        assertFalse(importRouteEntryAvailable(legacySettledOnly))
+        // A known bank or self-entry format never repairs through a route.
+        val bankRow =
+            row(
+                "c-bank",
+                candidateKind = "transfer_flow_missing_leg",
+                candidateStatus = "incomplete",
+                directionToken = "out",
+                statusToken = "settled",
+                completeness = com.unifiedledger.application.ImportCompleteness.VALID_INCOMPLETE,
+                sessionFormatId = "cmb-csv",
+            )
+        assertFalse(importRouteEntryAvailable(bankRow))
+        val selfEntryBankRow = bankRow.copy(candidateId = ImportCandidateId("c-bank-self"), sessionFormatId = "self-entry-xlsx")
+        assertFalse(importRouteEntryAvailable(selfEntryBankRow))
+        // A legacy missing-leg row explicitly marked self_entry_v1 is excluded.
+        assertFalse(importRouteEntryAvailable(legacyPositive.copy(candidateId = ImportCandidateId("c-legacy-self"), candidateRule = "self_entry_v1")))
+        // NO_FUNDS, an unresolved status, a confirmed duplicate and a reconciled candidate are out.
+        assertFalse(importRouteEntryAvailable(legacyPositive.copy(candidateId = ImportCandidateId("c-nofunds"), fundingState = com.unifiedledger.application.ImportFundingState.NO_FUNDS)))
+        assertFalse(importRouteEntryAvailable(legacyPositive.copy(candidateId = ImportCandidateId("c-unknown-status"), statusToken = "交易关闭")))
+        assertFalse(importRouteEntryAvailable(legacyPositive.copy(candidateId = ImportCandidateId("c-dup"), duplicateStatus = ImportDuplicateStatus.CONFIRMED_DUPLICATE)))
+        assertFalse(importRouteEntryAvailable(legacyPositive.copy(candidateId = ImportCandidateId("c-reconciled"), usedForReconciliation = true)))
+        // A known WeChat session format gets the entry for a fact-reliable incomplete row.
+        assertTrue(importRouteEntryAvailable(legacySettledOnly.copy(candidateId = ImportCandidateId("c-wechat"), sessionFormatId = "wechat-xlsx")))
+    }
+
+    @Test
+    fun aCandidateAbsentAtAuthorizationNeverBecomesDispatchable() {
+        // Production freezes rowPresentAtAuthorization=false when the selected id had no row. Even
+        // if a later re-read finds the row and a stored draft completes it, the item must stay
+        // typed-skipped, exactly as the confirmation preview told the user.
+        val rows = ImportReviewRowsResult.Rows(listOf(row("c-appeared")))
+        val absentItem =
+            ImportBatchItem(
+                candidateId = ImportCandidateId("c-appeared"),
+                requestId = ImportRequestId("request-c-appeared"),
+                draft = completeOrdinaryDraft(),
+                expectedContentHash = null,
+                rowPresentAtAuthorization = false,
+            )
+        assertEquals(
+            ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE),
+            admitImportBatchItem(absentItem, rows, emptyMap(), confirmedAt, wiredUseCases, ledgerId, parseAmount, cny),
+        )
+        assertNull(importUnknownCheckContext(absentItem, rows, emptyMap(), confirmedAt, wiredUseCases, ledgerId, parseAmount, cny))
+    }
+
+    @Test
+    fun aRoutedIncompleteRowIsSelectableButADuplicateBlockStillWins() {
+        // A resolved route moves the incomplete row into the normal decision matrix.
+        assertTrue(classifyImportCandidate(routedRow("c-route-ready")).selectable)
+        // A routed row with an unreviewed suspected duplicate stays review-first.
+        assertFalse(classifyImportCandidate(routedRow("c-route-deferred", duplicateStatus = ImportDuplicateStatus.DEFERRED)).selectable)
+        // A confirmed duplicate stays blocked even with a stored route.
+        assertFalse(classifyImportCandidate(routedRow("c-route-confirmed", duplicateStatus = ImportDuplicateStatus.CONFIRMED_DUPLICATE)).selectable)
+        // And the dispatch admission agrees with the classification for both duplicate states.
+        listOf(ImportDuplicateStatus.DEFERRED, ImportDuplicateStatus.CONFIRMED_DUPLICATE).forEach { duplicate ->
+            val rows = ImportReviewRowsResult.Rows(listOf(routedRow("c-route-dup", duplicateStatus = duplicate)))
+            assertEquals(
+                ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE),
+                admitImportBatchItem(
+                    routedItem("c-route-dup"),
+                    rows,
+                    emptyMap(),
+                    confirmedAt,
+                    wiredUseCases,
+                    ledgerId,
+                    parseAmount,
+                    cny,
+                ),
+            )
+        }
+        // An unrouted incomplete row keeps the red line and is not selectable.
+        assertFalse(
+            classifyImportCandidate(
+                row(
+                    "c-unrouted-incomplete",
+                    candidateKind = "transfer_flow_missing_leg",
+                    candidateStatus = "incomplete",
+                    completeness = com.unifiedledger.application.ImportCompleteness.VALID_INCOMPLETE,
+                ),
+            ).selectable,
+        )
+    }
+
+    @Test
+    fun theConfirmationPreviewShowsTheStoredRouteInsteadOfTheCandidateKind() {
+        val route =
+            ImportBatchRouteSnapshot(
+                sequence = 2,
+                kind = com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE,
+                categoryId = CategoryId("category-food"),
+                fundingAccountId = AccountId("asset-payment"),
+                fromAccountId = null,
+                toAccountId = null,
+                reviewFlags = com.unifiedledger.application.IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY,
+            )
+        val summary =
+            importBatchConfirmItemSummary(
+                ImportBatchConfirmItem(
+                    candidateId = ImportCandidateId("c-legacy"),
+                    row = routedRow("c-legacy"),
+                    draft = ImportDecisionDraft(),
+                    route = route,
+                ),
+                parseAmount,
+                cny,
+            )
+        assertTrue(summary.contains("已存路线 #2"))
+        assertTrue(summary.contains("普通支出"))
+        assertTrue(summary.contains("category-food"))
+        assertTrue(summary.contains("asset-payment"))
+        assertTrue(summary.contains("由缺腿转账修正为普通收支"))
+        assertFalse(summary.contains("无决策表单"))
     }
 }

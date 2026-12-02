@@ -3268,6 +3268,121 @@ private fun P503AppContent(
     }
 
     /**
+     * D-372 batch 2c: appends one repair route from the candidate detail. The action is explicit
+     * (its own button), uses the detail form's already-selected category/account values, samples
+     * the LedgerClock once, mints one fresh request id, and runs the claim-first append inside the
+     * same lease as the post-write detail/list re-read. The graph generation is checked before the
+     * result lands; a lost lease or a thrown append becomes the typed UI failure and the single
+     * flight always releases.
+     */
+    fun submitImportRoute(kind: com.unifiedledger.application.ImportRouteKind) {
+        val detailState = latestState.value as? P503AppState.ImportCandidateDetail ?: return
+        val row =
+            (detailState.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
+                ?.detail
+                ?.row
+                ?: return
+        if (!ledger.surfaces.importRouteRepair) return
+        if (!importRouteEntryAvailable(row)) return
+        // The append only creates the direction-derived ordinary shape; never a second-ended
+        // transfer. A caller asking for another kind is refused before any lease.
+        if (importRouteRepairKind(row) != kind) return
+        val categoryId = detailState.form.categoryId ?: return
+        val fundingAccountId = detailState.form.fundingAccountId ?: return
+        val requestId = ledger.importRouteRequestId() ?: return
+        val request =
+            com.unifiedledger.application.ImportRouteRevisionRequest(
+                identity = com.unifiedledger.application.ImportRequestIdentity(ledger.ledgerId, com.unifiedledger.application.ImportRequestId(requestId)),
+                candidateId = row.candidateId,
+                expectedContentHash = row.contentHash,
+                routeKind = kind,
+                categoryId = categoryId,
+                fundingAccountId = fundingAccountId,
+                reviewFlags = importRouteRepairReviewFlags(row),
+                createdAt = ledger.ledgerClock.now().toString(),
+            )
+        coordinator.submitImportRouteOnce {
+            scope.launch(Dispatchers.Default) {
+                try {
+                    // The append and the same-candidate detail re-read share one lease. Cancellation
+                    // propagates (never swallowed as a verdict); a refresh failure uses the
+                    // Exception arm only, so a committed write keeps its accepted result and is
+                    // never re-labelled as a write failure.
+                    val outcome =
+                        try {
+                            ledger.leased { facade, _ ->
+                                val result = facade.replaceImportCandidateRoute!!.execute(request)
+                                val detail =
+                                    try {
+                                        facade.queryImportCandidateDetail?.query(ledger.ledgerId, row.candidateId)
+                                    } catch (failure: kotlinx.coroutines.CancellationException) {
+                                        throw failure
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                val duplicates =
+                                    try {
+                                        facade.queryImportDuplicateReviews?.query(ledger.ledgerId, row.candidateId)
+                                    } catch (failure: kotlinx.coroutines.CancellationException) {
+                                        throw failure
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                Triple(result, detail, duplicates)
+                            }
+                        } catch (failure: kotlinx.coroutines.CancellationException) {
+                            throw failure
+                        } catch (_: Exception) {
+                            LeaseOutcome.NotReady
+                        }
+                    // The landing runs on the composition's main scope; its own finally releases
+                    // the single flight even when the landing itself is cancelled.
+                    scope.launch {
+                        try {
+                            when (outcome) {
+                                is LeaseOutcome.Completed ->
+                                    if (ledger.isCurrentGeneration(outcome.generation)) {
+                                        val (result, detail, duplicates) = outcome.value
+                                        dispatch(
+                                            P503UiEvent.ImportRouteResult(
+                                                candidateId = row.candidateId,
+                                                result = result,
+                                                detail = detail,
+                                                duplicates = duplicates,
+                                            ),
+                                        )
+                                    }
+                                LeaseOutcome.NotReady -> {
+                                    // No generation exists on the failure arm; only surface it
+                                    // while the SAME candidate's detail is still open, so a late
+                                    // failure cannot land on another detail.
+                                    val open = latestState.value as? P503AppState.ImportCandidateDetail
+                                    if (open?.candidateId == row.candidateId) {
+                                        dispatch(
+                                            P503UiEvent.ImportRouteResult(
+                                                candidateId = row.candidateId,
+                                                result = null,
+                                                uiFailureCode = IMPORT_REVIEW_SUBMIT_UNAVAILABLE,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        } finally {
+                            coordinator.importRouteAppendCompleted()
+                        }
+                    }
+                } catch (failure: Throwable) {
+                    // A cancellation or Error escaped BEFORE the landing was scheduled: release
+                    // the single flight on a non-cancellable main hop, then keep propagating.
+                    scope.launch(kotlinx.coroutines.NonCancellable) { coordinator.importRouteAppendCompleted() }
+                    throw failure
+                }
+            }
+        }
+    }
+
+    /**
      * P7-04.C (P704SPEC-12): opens the 整组确认页 by enumerating the current pick session's
      * suspected-duplicate group. The enumeration decision itself is the pure, JVM-tested
      * [enumerateImportDuplicateGroupItems] (P704C-SPEC-05): per candidate every
@@ -6008,6 +6123,18 @@ private fun P503AppContent(
                             onUpdateDecisionField = { update -> dispatch(P503UiEvent.UpdateImportDecisionField(update)) },
                             onToggleSelection = { candidateId ->
                                 dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
+                            },
+                            // D-372 batch 2c: the route repair action (explicit button inside the
+                            // detail; the host guards the wiring and re-checks the row).
+                            routeRepairWired = ledger.surfaces.importRouteRepair,
+                            onSubmitImportRoute = { kind ->
+                                // The reducer marks the in-flight button state; the host then runs
+                                // the claim-first append. The wiring guard keeps the marker from
+                                // being set on an unwired surface (no dead 保存中 state).
+                                if (ledger.surfaces.importRouteRepair) {
+                                    dispatch(P503UiEvent.SubmitImportRoute(kind))
+                                    submitImportRoute(kind)
+                                }
                             },
                             onSubmitDuplicateReview = { decision ->
                                 // P704C-QUAL-04 call-site guard: the wiring/target precondition runs
