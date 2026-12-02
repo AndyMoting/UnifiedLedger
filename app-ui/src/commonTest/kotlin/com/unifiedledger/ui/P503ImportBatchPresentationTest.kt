@@ -964,5 +964,19 @@ class P503ImportBatchPresentationTest {
         assertTrue(summary.contains("asset-payment"))
         assertTrue(summary.contains("由缺腿转账修正为普通收支"))
         assertFalse(summary.contains("无决策表单"))
+
+        // The per-item session review marker is shown too, never hidden by the route summary.
+        val markerSummary =
+            importBatchConfirmItemSummary(
+                ImportBatchConfirmItem(
+                    candidateId = ImportCandidateId("c-legacy"),
+                    row = routedRow("c-legacy").copy(sessionReviewMarker = "review:refund-marker"),
+                    draft = ImportDecisionDraft(),
+                    route = route,
+                ),
+                parseAmount,
+                cny,
+            )
+        assertTrue(markerSummary.contains("复核标记：原支出后发生退款/退还"))
     }
 }

@@ -10,6 +10,43 @@ import com.unifiedledger.application.importRouteFactsValid
 import com.unifiedledger.application.importRouteStatusProvesSettlement
 
 /**
+ * D-372 batch 2c: the post-append state of one detail.
+ *
+ * - [NONE]: no append awaiting confirmation; an append is allowed.
+ * - [APPENDED_UNCONFIRMED]: the append returned Accepted, but the detail re-read did not show the
+ *   stored route. A second append is forbidden until a targeted re-read finds it.
+ * - [OUTCOME_UNKNOWN]: the append call threw and no authoritative read has yet proven whether it
+ *   landed. A targeted re-read either finds the route (clear) or proves none exists (clear), so
+ *   only a failed read keeps this state.
+ */
+enum class ImportRouteWriteState {
+    NONE,
+    APPENDED_UNCONFIRMED,
+    OUTCOME_UNKNOWN,
+}
+
+/**
+ * UI-owned codes for the route append surface (never a `SPINE_` namespace borrow). A write whose
+ * call threw may have landed; a failed re-read is a read verdict, not a write retry prompt.
+ */
+internal const val IMPORT_ROUTE_WRITE_OUTCOME_UNKNOWN = "IMPORT_ROUTE_WRITE_OUTCOME_UNKNOWN"
+internal const val IMPORT_ROUTE_RELOAD_UNAVAILABLE = "IMPORT_ROUTE_RELOAD_UNAVAILABLE"
+internal const val IMPORT_ROUTE_READ_AFTER_WRITE_FAILED = "IMPORT_ROUTE_READ_AFTER_WRITE_FAILED"
+
+/**
+ * The single gate the detail button, the reducer intent and the host check: no append while one is
+ * in flight, while a maybe-landed append awaits confirmation, or when the row no longer qualifies.
+ */
+internal fun importRouteAppendAllowed(
+    state: P503AppState.ImportCandidateDetail,
+    row: ImportReviewRow?,
+): Boolean =
+    !state.routeSubmitting &&
+        state.routeWriteState == ImportRouteWriteState.NONE &&
+        row != null &&
+        importRouteEntryAvailable(row)
+
+/**
  * D-372 batch 2c: the candidate-detail repair-route entry.
  *
  * Only a fact-reliable candidate of a routable ordinary/transfer kind gets the entry. A known
@@ -83,3 +120,25 @@ private val IMPORT_ROUTE_REPAIR_FORMATS: Set<String> = setOf("wechat-xlsx", "ali
 /** The candidate kinds this batch may route (credit/mixed/no-funds shapes are never offered). */
 private val IMPORT_ROUTE_REPAIRABLE_KINDS: Set<String> =
     setOf("ordinary_flow", "transfer_flow", "transfer_flow_missing_leg")
+
+/**
+ * The UI-side view of the persistent route gate: a stored route is only meaningful for the
+ * ordinary/transfer shapes. A seeded credit/mixed route (or a NO_FUNDS row) must classify as
+ * non-selectable and never seed a default selection, or the confirmation would submit a row the
+ * data gate necessarily rejects.
+ */
+internal fun importRouteKindRoutable(candidateKind: String): Boolean = candidateKind in IMPORT_ROUTE_REPAIRABLE_KINDS
+
+/**
+ * The detail renders the candidate-kind decision form only when no stored route exists: a routed
+ * candidate's confirmation reads the revision, so showing an editable draft beside it would
+ * misrepresent what will be submitted.
+ */
+internal fun importRouteDetailShowsDraftForm(row: ImportReviewRow): Boolean =
+    row.route == null && importDecisionFormFace(row) != null && classifyImportCandidate(row).selectable
+
+/** True when a stored route projection can be confirmed at all under the data gate. */
+internal fun importRouteProjectionDataGateAllows(row: ImportReviewRow): Boolean =
+    row.route != null &&
+        importRouteKindRoutable(row.candidateKind) &&
+        row.fundingState != ImportFundingState.NO_FUNDS

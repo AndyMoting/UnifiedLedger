@@ -1140,8 +1140,25 @@ sealed interface P503UiEvent {
      */
     data class ImportRouteResult(
         val candidateId: com.unifiedledger.application.ImportCandidateId,
-        val result: com.unifiedledger.application.ImportRouteRevisionResult?,
+        val result: com.unifiedledger.application.ImportRouteRevisionResult? = null,
         val detail: com.unifiedledger.application.ImportCandidateDetailResult? = null,
+        val duplicates: com.unifiedledger.application.ImportDuplicateReviewsResult? = null,
+        /** The append returned a verdict but the same-lease detail re-read failed. */
+        val readFailureCode: String? = null,
+        /** The append call itself threw: its outcome is unknown and may have landed. */
+        val writeOutcomeUnknownCode: String? = null,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 2c: re-reads ONLY the open candidate's detail (plus its duplicate comparison) to
+     * confirm whether an appended route landed. No list page read, no whole-ledger read.
+     */
+    data object ReloadImportRouteDetail : P503UiEvent
+
+    /** The targeted re-read result; only the same candidate's open detail may consume it. */
+    data class ImportRouteDetailReloaded(
+        val candidateId: com.unifiedledger.application.ImportCandidateId,
+        val detail: com.unifiedledger.application.ImportCandidateDetailResult?,
         val duplicates: com.unifiedledger.application.ImportDuplicateReviewsResult? = null,
         val uiFailureCode: String? = null,
     ) : P503UiEvent

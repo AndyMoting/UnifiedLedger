@@ -1322,6 +1322,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -1439,6 +1441,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -2187,6 +2191,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -3628,41 +3634,148 @@ class P503ReducerImpl(
                     (state.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
                         ?.detail
                         ?.row
-                when {
-                    state.routeSubmitting -> state
-                    // D-372 batch 2c: only a fact-reliable, routable, still-unrouted candidate may
-                    // open an append intent; the host re-checks the wiring and the row itself.
-                    row != null && importRouteEntryAvailable(row) -> state.copy(routeSubmitting = true)
-                    else -> state
-                }
+                // D-372 batch 2c: one gate for the button, the reducer intent and the host — no
+                // append while one is in flight or while a maybe-landed append awaits confirmation.
+                if (importRouteAppendAllowed(state, row)) state.copy(routeSubmitting = true) else state
             }
             is P503UiEvent.ImportRouteResult -> {
-                // A late result for another candidate (detail B opened while A's append landed)
-                // must not replace B's payload.
-                if (event.candidateId != state.candidateId) return state
-                if (event.uiFailureCode != null) {
+                val result = event.result
+                val found = event.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found
+                val landedRoute = found?.detail?.row?.route != null
+                // QC-2C-03: a result for candidate A while detail B is open still merges A's row
+                // into the carried list and uses the LIST notice; B's detail, form, progress and
+                // route markers stay untouched.
+                if (event.candidateId != state.candidateId) {
+                    val listNotice =
+                        when {
+                            result is com.unifiedledger.application.ImportRouteRevisionResult.Rejected ->
+                                ImportReviewNotice.ReviewRejected(result.diagnostic.code)
+                            result != null && !landedRoute -> ImportReviewNotice.ReviewReadFailed
+                            event.writeOutcomeUnknownCode != null && !landedRoute ->
+                                ImportReviewNotice.ReviewSubmitFailed(event.writeOutcomeUnknownCode)
+                            else -> null
+                        }
+                    val mergedView = state.overview.importReview?.let { view ->
+                        view.copy(
+                            rows = mergeImportRouteRows(view.rows, event.detail),
+                            selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
+                            notice = listNotice ?: view.notice,
+                        )
+                    }
+                    return mergedView?.let { state.copy(overview = state.overview.copy(importReview = it)) } ?: state
+                }
+                if (result is com.unifiedledger.application.ImportRouteRevisionResult.Rejected) {
+                    // A stale rejection can still arrive WITH a targeted read that found a route
+                    // another attempt landed: merge that fresh row into the list too, so the
+                    // detail and the list never disagree about the repaired state.
+                    val mergedView = state.overview.importReview?.let { view ->
+                        view.copy(
+                            rows = mergeImportRouteRows(view.rows, event.detail),
+                            selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
+                        )
+                    }
                     return state.copy(
+                        overview = mergedView?.let { state.overview.copy(importReview = it) } ?: state.overview,
+                        detail = found?.let { event.detail } ?: state.detail,
+                        duplicates = event.duplicates ?: state.duplicates,
                         routeSubmitting = false,
-                        notice = ImportReviewNotice.ReviewSubmitFailed(event.uiFailureCode),
+                        // A typed rejection proves nothing was appended: no stale window, the
+                        // user may correct the values and append again.
+                        routeWriteState = ImportRouteWriteState.NONE,
+                        routeWriteSequence = null,
+                        notice = ImportReviewNotice.ReviewRejected(result.diagnostic.code),
                     )
                 }
-                val result = event.result ?: return state
+                val accepted = result is com.unifiedledger.application.ImportRouteRevisionResult.Accepted
+                val writeUnknown = event.writeOutcomeUnknownCode != null
+                // Distinct prompts: accepted-but-unread is a READ failure; a call that threw is
+                // "outcome unknown" unless the targeted read authoritatively resolved it.
                 val notice =
                     when {
-                        result is com.unifiedledger.application.ImportRouteRevisionResult.Rejected ->
-                            ImportReviewNotice.ReviewRejected(result.diagnostic.code)
-                        // The append succeeded but the same-lease re-read failed: keep the previous
-                        // payloads and say the read failed — never re-label the append as a write
-                        // that could be retried under a fresh request.
-                        result is com.unifiedledger.application.ImportRouteRevisionResult.Accepted &&
-                            event.detail == null -> ImportReviewNotice.ReviewReadFailed
+                        accepted && landedRoute -> null
+                        accepted -> ImportReviewNotice.ReviewReadFailed
+                        writeUnknown && event.detail is com.unifiedledger.application.ImportCandidateDetailResult.Found ->
+                            if (landedRoute) null else ImportReviewNotice.ReviewSubmitFailed(event.writeOutcomeUnknownCode!!)
+                        writeUnknown -> ImportReviewNotice.ReviewSubmitFailed(event.writeOutcomeUnknownCode!!)
+                        event.readFailureCode != null -> ImportReviewNotice.ReviewReadFailed
                         else -> null
                     }
+                val nextWriteState =
+                    when {
+                        accepted && landedRoute -> ImportRouteWriteState.NONE
+                        accepted -> ImportRouteWriteState.APPENDED_UNCONFIRMED
+                        // The targeted read returned a Found row either way: it proved the route
+                        // exists (confirmed) or proved none exists (nothing landed). Both clear the
+                        // waiting state; only a failed/absent read leaves OUTCOME_UNKNOWN.
+                        writeUnknown && event.detail is com.unifiedledger.application.ImportCandidateDetailResult.Found ->
+                            ImportRouteWriteState.NONE
+                        writeUnknown -> ImportRouteWriteState.OUTCOME_UNKNOWN
+                        else -> state.routeWriteState
+                    }
+                val nextSequence =
+                    when {
+                        accepted && landedRoute -> null
+                        accepted ->
+                            (result as com.unifiedledger.application.ImportRouteRevisionResult.Accepted).sequence
+                        else -> state.routeWriteSequence
+                    }
+                val mergedRows = mergeImportRouteRows(state.overview.importReview?.rows.orEmpty(), event.detail)
+                val mergedView = state.overview.importReview?.let { view ->
+                    view.copy(
+                        rows = mergedRows,
+                        selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
+                    )
+                }
                 state.copy(
-                    overview = mergeImportRouteRow(state.overview, event.detail),
-                    detail = event.detail ?: state.detail,
+                    overview = mergedView?.let { state.overview.copy(importReview = it) } ?: state.overview,
+                    detail = if (event.detail != null) event.detail else state.detail,
                     duplicates = event.duplicates ?: state.duplicates,
                     routeSubmitting = false,
+                    routeWriteState = nextWriteState,
+                    routeWriteSequence = nextSequence,
+                    notice = notice,
+                )
+            }
+            P503UiEvent.ReloadImportRouteDetail ->
+                if (state.routeReloadPending) state else state.copy(routeReloadPending = true)
+            is P503UiEvent.ImportRouteDetailReloaded -> {
+                if (event.candidateId != state.candidateId) return state
+                val found = event.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found
+                val landedRoute = found?.detail?.row?.route != null
+                val nextWriteState =
+                    when {
+                        event.uiFailureCode != null -> state.routeWriteState
+                        found == null -> state.routeWriteState
+                        landedRoute -> ImportRouteWriteState.NONE
+                        // An authoritative read with no route proves an unknown-outcome append did
+                        // NOT land, so the stale window clears; an Accepted-but-unconfirmed append
+                        // still needs the route and stays blocked.
+                        state.routeWriteState == ImportRouteWriteState.OUTCOME_UNKNOWN ->
+                            ImportRouteWriteState.NONE
+                        else -> ImportRouteWriteState.APPENDED_UNCONFIRMED
+                    }
+                val notice =
+                    when {
+                        event.uiFailureCode != null -> ImportReviewNotice.ReviewSubmitFailed(event.uiFailureCode)
+                        found == null -> ImportReviewNotice.ReviewReadFailed
+                        landedRoute -> null
+                        state.routeWriteState == ImportRouteWriteState.OUTCOME_UNKNOWN -> null
+                        else -> ImportReviewNotice.ReviewReadFailed
+                    }
+                val mergedView = state.overview.importReview?.let { view ->
+                    val mergedRows = mergeImportRouteRows(view.rows, event.detail)
+                    view.copy(
+                        rows = mergedRows,
+                        selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
+                    )
+                }
+                state.copy(
+                    overview = mergedView?.let { state.overview.copy(importReview = it) } ?: state.overview,
+                    detail = found?.let { event.detail } ?: state.detail,
+                    duplicates = event.duplicates ?: state.duplicates,
+                    routeReloadPending = false,
+                    routeWriteState = nextWriteState,
+                    routeWriteSequence = if (nextWriteState == ImportRouteWriteState.NONE) null else state.routeWriteSequence,
                     notice = notice,
                 )
             }
@@ -3895,6 +4008,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -4056,6 +4171,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -4881,6 +4998,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -5077,6 +5196,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -5253,6 +5374,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -5379,6 +5502,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -5754,6 +5879,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -5900,6 +6027,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -6053,6 +6182,8 @@ class P503ReducerImpl(
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
             is P503UiEvent.ImportRouteResult,
+            P503UiEvent.ReloadImportRouteDetail,
+            is P503UiEvent.ImportRouteDetailReloaded,
             is P503UiEvent.StartImportDuplicateGroupDisposition,
             is P503UiEvent.ImportDuplicateGroupDispositionResult,
             P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -6171,8 +6302,10 @@ class P503ReducerImpl(
                     is P503UiEvent.ToggleImportCandidateSelection,
                     is P503UiEvent.SubmitImportDuplicateReview,
                     is P503UiEvent.ImportDuplicateReviewResult,
-            is P503UiEvent.SubmitImportRoute,
-            is P503UiEvent.ImportRouteResult,
+                    is P503UiEvent.SubmitImportRoute,
+                    is P503UiEvent.ImportRouteResult,
+                    P503UiEvent.ReloadImportRouteDetail,
+                    is P503UiEvent.ImportRouteDetailReloaded,
                     is P503UiEvent.StartImportDuplicateGroupDisposition,
                     is P503UiEvent.ImportDuplicateGroupDispositionResult,
                     P503UiEvent.CloseImportDuplicateGroupDisposition,
@@ -6293,8 +6426,10 @@ class P503ReducerImpl(
                     is P503UiEvent.ToggleImportCandidateSelection,
                     is P503UiEvent.SubmitImportDuplicateReview,
                     is P503UiEvent.ImportDuplicateReviewResult,
-            is P503UiEvent.SubmitImportRoute,
-            is P503UiEvent.ImportRouteResult,
+                    is P503UiEvent.SubmitImportRoute,
+                    is P503UiEvent.ImportRouteResult,
+                    P503UiEvent.ReloadImportRouteDetail,
+                    is P503UiEvent.ImportRouteDetailReloaded,
                     is P503UiEvent.StartImportDuplicateGroupDisposition,
                     is P503UiEvent.ImportDuplicateGroupDispositionResult,
                     P503UiEvent.CloseImportDuplicateGroupDisposition,

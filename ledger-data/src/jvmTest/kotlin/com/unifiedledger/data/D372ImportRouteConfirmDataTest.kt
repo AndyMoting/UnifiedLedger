@@ -99,13 +99,14 @@ class D372ImportRouteConfirmDataTest {
     private fun facts(
         amountMinor: Long,
         direction: String,
+        statusToken: String = "settled",
     ) = ImportSourceFacts(
         amountMinor = amountMinor,
         currencyCode = "CNY",
         currencyPrecision = 2,
         occurredAt = "2026-11-02T09:00:00+08:00",
         directionToken = direction,
-        statusToken = "settled",
+        statusToken = statusToken,
         fundingState = ImportFundingState.SETTLED,
         fundingRuleId = "d372-test-rule",
         fundingRuleVersion = 1,
@@ -136,8 +137,9 @@ class D372ImportRouteConfirmDataTest {
         recordKind: ImportRecordKind,
         completeness: ImportCompleteness,
         direction: String = "out",
+        statusToken: String = "settled",
     ): Pair<com.unifiedledger.application.ImportCandidateId, String> {
-        val sourceFacts = facts(amountMinor, direction)
+        val sourceFacts = facts(amountMinor, direction, statusToken)
         val intake =
             ExecuteImportIntake(
                 store,
@@ -168,6 +170,61 @@ class D372ImportRouteConfirmDataTest {
         val accepted = assertIs<ImportIntakeResult.Accepted>(intake)
         return accepted.receipt.candidateId to
             fingerprint.digest(recordKind, sourceFacts, null)
+    }
+
+    /**
+     * QC-2C-01: seeds one legacy incomplete candidate with a CLEAN INSERT (the append-only guards
+     * abort every UPDATE on the import tables, and production triggers must not be changed). The
+     * candidate kind / record kind / contract version are fixture parameters, so credit and mixed
+     * shapes are constructed without mutating an intaken row.
+     */
+    private fun seedIncompleteCandidate(
+        driver: JdbcSqliteDriver,
+        ordinal: Int,
+        candidateKind: String,
+        recordKind: String,
+        contractVersion: Int,
+        amountMinor: Long = 4_400L,
+        currencyPrecision: Long = 2L,
+        statusToken: String = "settled",
+    ): Pair<com.unifiedledger.application.ImportCandidateId, String> {
+        val requestId = "req-seed-$ordinal"
+        val sourceId = "source-seed-$ordinal"
+        val candidateId = com.unifiedledger.application.ImportCandidateId("candidate-seed-$ordinal")
+        val hash = "sha256:seed-$ordinal"
+        driver.execute(null, "INSERT INTO import_request VALUES ('${ledgerId.value}','$requestId','intake')", 0)
+        driver.execute(
+            null,
+            "INSERT INTO import_source_record(ledger_id, source_id, owner_request_id, input_ref, record_ordinal, " +
+                "record_kind, content_hash, contract_version, completeness, amount_minor, currency_code, " +
+                "currency_precision, occurred_at, direction_token, status_token, funding_state, funding_rule_id, " +
+                "funding_rule_version, candidate_generated_at) VALUES ('${ledgerId.value}','$sourceId','$requestId'," +
+                "'pick-d372-seed-$ordinal',$ordinal,'$recordKind','$hash',$contractVersion,'valid_incomplete'," +
+                "$amountMinor,'CNY',$currencyPrecision,'2026-11-02T09:00:00+08:00','out','$statusToken','SETTLED'," +
+                "'d372-seed-rule',1,'2026-11-30T10:00:00+08:00')",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO import_evidence(ledger_id, evidence_id, source_id, evidence_kind) " +
+                "VALUES ('${ledgerId.value}','evidence-seed-$ordinal','$sourceId','source_observation')",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO import_candidate(ledger_id, candidate_id, source_id, candidate_kind, confidence, rule, " +
+                "rule_version) VALUES ('${ledgerId.value}','${candidateId.value}','$sourceId','$candidateKind'," +
+                "'0.50','$recordKind',1)",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO import_candidate_status_history(ledger_id, candidate_id, sequence, status_id, status, " +
+                "request_id, operation_class) VALUES ('${ledgerId.value}','${candidateId.value}',1," +
+                "'status-seed-$ordinal','incomplete','$requestId','creation')",
+            0,
+        )
+        return candidateId to hash
     }
 
     private fun confirm(
@@ -234,6 +291,7 @@ class D372ImportRouteConfirmDataTest {
         fromAccount: AccountId? = null,
         toAccount: AccountId? = null,
         reviewFlags: String? = null,
+        expectedLatestSequence: Int? = null,
     ): ImportRouteRevisionResult =
         ReplaceImportCandidateRoute(store).execute(
             ImportRouteRevisionRequest(
@@ -246,6 +304,7 @@ class D372ImportRouteConfirmDataTest {
                 fromAccountId = fromAccount,
                 toAccountId = toAccount,
                 reviewFlags = reviewFlags,
+                expectedLatestSequence = expectedLatestSequence,
                 createdAt = createdAt,
             ),
         )
@@ -745,14 +804,17 @@ class D372ImportRouteConfirmDataTest {
             val spine = SqlDelightImportSpineStore(database, driver)
             val routes = SqlDelightImportRouteStore(database)
 
-            val (candidateId, contentHash) = intakeMissingLeg(spine, "req-intake-q", 13, 3_300L)
-            // A credit candidate is one of the shapes the four-kind route vocabulary cannot express.
-            driver.execute(
-                null,
-                "UPDATE import_candidate SET candidate_kind='credit_expense' WHERE ledger_id='${ledgerId.value}' " +
-                    "AND candidate_id='${candidateId.value}'",
-                0,
-            )
+            // A credit candidate is one of the shapes the four-kind route vocabulary cannot
+            // express; seeded cleanly because the import tables are append-only.
+            val (candidateId, contentHash) =
+                seedIncompleteCandidate(
+                    driver,
+                    ordinal = 13,
+                    candidateKind = "credit_expense",
+                    recordKind = "credit_expense_source",
+                    contractVersion = 3,
+                    amountMinor = 3_300L,
+                )
             val rejected =
                 assertIs<ImportRouteRevisionResult.Rejected>(
                     route(routes, candidateId, contentHash, "req-route-q"),
@@ -848,13 +910,14 @@ class D372ImportRouteConfirmDataTest {
             val database = LedgerDatabase(driver)
             val spine = SqlDelightImportSpineStore(database, driver)
 
-            val (candidateId, contentHash) = intakeMissingLeg(spine, "req-intake-s", 15, 4_400L)
-            driver.execute(
-                null,
-                "UPDATE import_candidate SET candidate_kind='mixed_payment' WHERE ledger_id='${ledgerId.value}' " +
-                    "AND candidate_id='${candidateId.value}'",
-                0,
-            )
+            val (candidateId, contentHash) =
+                seedIncompleteCandidate(
+                    driver,
+                    ordinal = 15,
+                    candidateKind = "mixed_payment",
+                    recordKind = "mixed_payment_source",
+                    contractVersion = 3,
+                )
             driver.execute(
                 null,
                 "INSERT INTO import_request VALUES ('${ledgerId.value}','req-route-s','confirm_candidate')",
@@ -864,7 +927,7 @@ class D372ImportRouteConfirmDataTest {
                 null,
                 "INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, " +
                     "previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, " +
-                    "created_at) VALUES ('${ledgerId.value}','candidate-15',1,'req-route-s',NULL,'ordinary_expense'," +
+                    "created_at) VALUES ('${ledgerId.value}','${candidateId.value}',1,'req-route-s',NULL,'ordinary_expense'," +
                     "'$contentHash','${expenseCategory.value}','${assetAccount.value}','2026-11-30T10:01:00+08:00')",
                 0,
             )
@@ -895,20 +958,17 @@ class D372ImportRouteConfirmDataTest {
             val routes = SqlDelightImportRouteStore(database)
 
             // A closed row with otherwise complete facts: the funding relay alone is not proof.
-            val (candidateId, contentHash) = intake(
-                spine,
-                "req-intake-t",
-                16,
-                5_500L,
-                ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG,
-                ImportCompleteness.VALID_INCOMPLETE,
-            )
-            driver.execute(
-                null,
-                "UPDATE import_source_record SET status_token='交易关闭' WHERE ledger_id='${ledgerId.value}' " +
-                    "AND source_id='source-16'",
-                0,
-            )
+            // The status is a clean intake fixture fact, never an UPDATE over the append-only row.
+            val (candidateId, contentHash) =
+                intake(
+                    spine,
+                    "req-intake-t",
+                    16,
+                    5_500L,
+                    ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG,
+                    ImportCompleteness.VALID_INCOMPLETE,
+                    statusToken = "交易关闭",
+                )
             val appendRejected =
                 assertIs<ImportRouteRevisionResult.Rejected>(
                     route(routes, candidateId, contentHash, "req-route-t"),
@@ -926,13 +986,114 @@ class D372ImportRouteConfirmDataTest {
                 null,
                 "INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, " +
                     "previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, " +
-                    "created_at) VALUES ('${ledgerId.value}','candidate-16',1,'req-route-t2',NULL,'ordinary_expense'," +
+                    "created_at) VALUES ('${ledgerId.value}','${candidateId.value}',1,'req-route-t2',NULL,'ordinary_expense'," +
                     "'$contentHash','${expenseCategory.value}','${assetAccount.value}','2026-11-30T10:01:00+08:00')",
                 0,
             )
             val confirmRejected = confirm(spine, catalog(), candidateId, contentHash, "req-confirm-t", 1)
             assertIs<ImportCandidateDecisionResult.Rejected>(confirmRejected)
             assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", confirmRejected.diagnostic.code)
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction"))
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_confirmation"))
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_candidate_decision_snapshot"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun anObservedSequenceGateStopsAStaleSecondAppendFromCreatingRouteTwo() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val routes = SqlDelightImportRouteStore(database)
+
+            val (candidateId, contentHash) = intakeMissingLeg(spine, "req-intake-cas", 19, 1_900L)
+            // The detail observed "no route" (0) and appends once.
+            assertIs<ImportRouteRevisionResult.Accepted>(
+                route(routes, candidateId, contentHash, "req-route-cas-1", expectedLatestSequence = 0),
+            )
+            // The same request with the same observed sequence replays to its original revision.
+            val replay =
+                assertIs<ImportRouteRevisionResult.NoChange>(
+                    route(routes, candidateId, contentHash, "req-route-cas-1", expectedLatestSequence = 0),
+                )
+            assertEquals(1, replay.sequence)
+            // The same request under a DIFFERENT observed sequence is a typed identity conflict.
+            val conflict =
+                assertIs<ImportRouteRevisionResult.Rejected>(
+                    route(routes, candidateId, contentHash, "req-route-cas-1", expectedLatestSequence = 1),
+                )
+            assertEquals("SPINE_REQUEST_IDENTITY_CONFLICT", conflict.diagnostic.code)
+            // A stale second intent that also observed 0 must fail typed and write nothing: this is
+            // the persistent guard that stops a possibly-landed append being retried as route #2.
+            val stale =
+                assertIs<ImportRouteRevisionResult.Rejected>(
+                    route(routes, candidateId, contentHash, "req-route-cas-2", expectedLatestSequence = 0),
+                )
+            assertEquals("SPINE_ROUTE_SEQUENCE_STALE", stale.diagnostic.code)
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM import_candidate_route_revision"))
+            assertEquals(
+                0L,
+                queryCount(driver, "SELECT count(*) FROM import_request WHERE request_id='req-route-cas-2'"),
+                "the stale claim rolls back with zero residue",
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aSeededRouteWithMalformedFactsIsRefusedBeforeAnyIdIsAllocated() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+
+            // Raw Long precision that would truncate to 2 under `toInt()`: the confirm gate must
+            // reuse the append gate's raw-Long fact rules instead of accepting it.
+            val (widePrecisionCandidate, widePrecisionHash) =
+                seedIncompleteCandidate(
+                    driver,
+                    ordinal = 17,
+                    candidateKind = "ordinary_flow",
+                    recordKind = "ordinary_flow_source",
+                    contractVersion = 1,
+                    currencyPrecision = 4_294_967_298L,
+                )
+            // A zero amount is not a positive money fact either.
+            val (zeroCandidate, zeroHash) =
+                seedIncompleteCandidate(
+                    driver,
+                    ordinal = 18,
+                    candidateKind = "ordinary_flow",
+                    recordKind = "ordinary_flow_source",
+                    contractVersion = 1,
+                    amountMinor = 0L,
+                )
+            listOf(widePrecisionCandidate to widePrecisionHash, zeroCandidate to zeroHash).forEachIndexed { index, (candidateId, hash) ->
+                val requestId = "req-route-malformed-$index"
+                driver.execute(
+                    null,
+                    "INSERT INTO import_request VALUES ('${ledgerId.value}','$requestId','confirm_candidate')",
+                    0,
+                )
+                driver.execute(
+                    null,
+                    "INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, " +
+                        "previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, " +
+                        "created_at) VALUES ('${ledgerId.value}','${candidateId.value}',1,'$requestId',NULL," +
+                        "'ordinary_expense','$hash','${expenseCategory.value}','${assetAccount.value}'," +
+                        "'2026-11-30T10:01:00+08:00')",
+                    0,
+                )
+                val rejected = confirm(spine, catalog(), candidateId, hash, "req-confirm-malformed-$index", 1)
+                assertIs<ImportCandidateDecisionResult.Rejected>(rejected)
+                assertEquals("SPINE_ROUTE_SHAPE_INVALID", rejected.diagnostic.code)
+            }
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction"))
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_confirmation"))
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_candidate_decision_snapshot"))

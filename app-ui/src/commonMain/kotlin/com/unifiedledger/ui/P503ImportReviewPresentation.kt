@@ -79,13 +79,20 @@ internal fun classifyImportCandidate(row: ImportReviewRow): ImportCandidateClass
         // priority/decision matrix as a pending row (suspected duplicates stay review-first, a
         // confirmed duplicate stays blocked). An unrouted incomplete row keeps the red line.
         "incomplete" ->
-            if (row.route != null && row.fundingState != com.unifiedledger.application.ImportFundingState.NO_FUNDS) {
+            if (row.route != null && importRouteProjectionDataGateAllows(row)) {
                 importCandidateDecisionClass(row.duplicateStatus)
             } else {
                 ImportCandidateClass.INCOMPLETE_SOURCE_FACTS
             }
         "confirmed", "rejected" -> ImportCandidateClass.RESOLVED
-        "pending_confirmation" -> importCandidateDecisionClass(row.duplicateStatus)
+        "pending_confirmation" ->
+            if (row.route != null && !importRouteProjectionDataGateAllows(row)) {
+                // A seeded route on a credit/mixed/no-funds shape would be rejected by the data
+                // gate; present it as non-selectable instead of selectable-then-rejected.
+                ImportCandidateClass.INCOMPLETE_SOURCE_FACTS
+            } else {
+                importCandidateDecisionClass(row.duplicateStatus)
+            }
         else -> throw IllegalStateException("unknown import candidate status token: ${row.candidateStatus}")
     }
 
@@ -155,13 +162,36 @@ internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
     }
     // A candidate already bound to an existing entry must never be preselected for a new one.
     if (row.usedForReconciliation) return false
-    // A resolved route can repair either an undecided pending row or the legacy incomplete one.
+    // A resolved route can repair either an undecided pending row or the legacy incomplete one,
+    // but only when the data gate can confirm that shape: a seeded credit/mixed route or a
+    // NO_FUNDS row must never be preselected.
     if (row.route != null) {
+        if (!importRouteProjectionDataGateAllows(row)) return false
         return row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
     }
+    if (row.fundingState == com.unifiedledger.application.ImportFundingState.NO_FUNDS) return false
     // Without a route only a still-pending row the session started selected qualifies: an
     // unrepaired incomplete row must never be preselected from the persisted selected fact.
     return row.candidateStatus == "pending_confirmation" && row.sessionDefaultSelected == true
+}
+
+/**
+ * D-372 batch 2c: after a successful repair, re-seeds ONLY the repaired row. An explicit user
+ * toggle (including a deselection) always wins; otherwise the row follows the authoritative
+ * default (a resolved route is selected unless a duplicate blocks it). No cursor or other row is
+ * touched.
+ */
+internal fun reseedImportRouteRowSelection(
+    view: ImportReviewView,
+    row: ImportReviewRow?,
+): Set<ImportCandidateId> {
+    if (row == null) return view.selectedCandidateIds
+    if (row.candidateId in view.userTouchedCandidateIds) return view.selectedCandidateIds
+    return if (importReviewRowSelectedByDefault(row)) {
+        view.selectedCandidateIds + row.candidateId
+    } else {
+        view.selectedCandidateIds - row.candidateId
+    }
 }
 
 /**

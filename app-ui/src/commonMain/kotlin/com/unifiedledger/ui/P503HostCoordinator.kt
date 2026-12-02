@@ -888,6 +888,13 @@ internal class P503HostCoordinator(
         return true
     }
 
+    /**
+     * D-372 batch 2c: a lock-free probe of the route-append single flight. The host checks it
+     * BEFORE emitting the in-flight start event, so a second detail's button is never marked
+     * "saving" when another candidate's append owns the slot.
+     */
+    internal fun importRouteBusy(): Boolean = importRouteInFlight
+
     /** Clears the route-append single-flight marker once its result has been dispatched. */
     internal fun importRouteAppendCompleted() {
         importRouteInFlight = false

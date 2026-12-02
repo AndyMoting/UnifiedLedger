@@ -150,7 +150,9 @@ internal fun importBatchConfirmItemSummary(
                     "；复核标记：$flags"
                 }
             }.orEmpty()
-        return "已存路线 #${route.sequence}：$kindLabel；$legs$review；" +
+        val sessionReview =
+            importSessionReviewMarkerText(row.sessionReviewMarker)?.let { "；$it" }.orEmpty()
+        return "已存路线 #${route.sequence}：$kindLabel；$legs$review$sessionReview；" +
             if (complete) "路线已完整。" else "路线字段未补全，派发时将以类型化结果跳过。"
     }
     val face =
@@ -168,10 +170,12 @@ internal fun importBatchConfirmItemSummary(
             "两腿金额".takeIf { face.legAmountsEditable },
             "确认时间".takeIf { face.requiresConfirmedAt },
         )
+    val sessionReview =
+        importSessionReviewMarkerText(row.sessionReviewMarker)?.let { "；$it" }.orEmpty()
     return if (isImportBatchDecisionComplete(row, entry.draft, parseAmount, rowCurrency(row) ?: defaultCurrency)) {
-        "需补决策：${required.joinToString("、")}；当前已补全。"
+        "需补决策：${required.joinToString("、")}；当前已补全$sessionReview。"
     } else {
-        "需补决策：${required.joinToString("、")}；当前未补全，派发时将以类型化结果跳过。"
+        "需补决策：${required.joinToString("、")}；当前未补全，派发时将以类型化结果跳过$sessionReview。"
     }
 }
 

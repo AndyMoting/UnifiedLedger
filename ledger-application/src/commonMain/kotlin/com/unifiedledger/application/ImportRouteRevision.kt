@@ -133,6 +133,16 @@ data class ImportRouteRevisionRequest(
     val toAccountId: AccountId? = null,
     /** Free-form review markers (for example an externalized-transfer flag); never identity. */
     val reviewFlags: String? = null,
+    /**
+     * D-372 batch 2c: the latest route sequence the caller observed (0 = none) when it decided to
+     * append. The store compares it inside the claim transaction before inserting, so a stale
+     * detail that already lost the race cannot append a duplicate revision under a fresh request
+     * id — it gets the typed stale rejection and zero writes. Null keeps every pre-2c request
+     * byte-identical (no CAS claim). Replay equivalence includes this field when non-null: the
+     * stored revision's `previous_sequence ?: 0` must equal it, so the same request shape replays
+     * to its original sequence while a different observed sequence is a typed conflict.
+     */
+    val expectedLatestSequence: Int? = null,
     val createdAt: String,
 )
 

@@ -73,7 +73,13 @@ class SqlDelightImportRouteStore(
                 existing.funding_account_id == request.fundingAccountId?.value &&
                 existing.from_account_id == request.fromAccountId?.value &&
                 existing.to_account_id == request.toAccountId?.value &&
-                existing.review_flags == request.reviewFlags
+                existing.review_flags == request.reviewFlags &&
+                // D-372 batch 2c: an observed-sequence expectation is part of the replayed shape.
+                // A request without the expectation keeps the pre-2c replay compatibility.
+                (
+                    request.expectedLatestSequence == null ||
+                        (existing.previous_sequence ?: 0L).toInt() == request.expectedLatestSequence
+                )
         if (!equivalent) {
             throw RouteFailure(
                 ImportRouteRevisionResult.Rejected(
@@ -191,6 +197,20 @@ class SqlDelightImportRouteStore(
                     request.identity.ledgerId.value,
                     request.candidateId.value,
                 ).executeAsOneOrNull()
+        // D-372 batch 2c: an atomic observed-sequence gate. A caller whose detail still showed no
+        // route (expected 0) cannot append a second revision after another attempt already landed
+        // one; the typed stale rejection rolls the claim back with zero writes.
+        request.expectedLatestSequence?.let { expected ->
+            // Compare in the stored Long domain: never narrow the sequence to make the check pass.
+            val current = latest?.sequence ?: 0L
+            if (current != expected.toLong()) {
+                throw RouteFailure(
+                    ImportRouteRevisionResult.Rejected(
+                        SpineDiagnostics.routeSequenceStale(request.candidateId),
+                    ),
+                )
+            }
+        }
         val sequence = (latest?.sequence ?: 0L) + 1L
         database.ledgerQueries.insertImportRouteRevision(
             request.identity.ledgerId.value,
