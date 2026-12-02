@@ -762,6 +762,40 @@ class D372ImportSessionItemReviewFlagTest {
         }
     }
 
+    /** SPEC-R2-12: a bare review marker (no `review:` prefix) is rejected before any write. */
+    @Test
+    fun theStoreRejectsAReviewMarkerWithoutThePrefix() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val store = SqlDelightImportSessionItemStore(database)
+
+            assertFailsWith<IllegalArgumentException> {
+                store.recordSessionItems(
+                    ledgerId = ledgerId,
+                    inputRef = "session-bare-marker",
+                    formatId = "wechat-xlsx",
+                    expectedRecordCount = 1,
+                    createdAt = "2026-09-01T00:00:00Z",
+                    items =
+                        listOf(
+                            ImportSessionItemWrite(
+                                recordOrdinal = 0,
+                                disposition = ImportSessionItemDisposition.PARSER_REJECTED,
+                                selected = false,
+                                reviewMarker = "refund-marker",
+                            ),
+                        ),
+                )
+            }
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session"))
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session_item"))
+        } finally {
+            driver.close()
+        }
+    }
+
     /** request, source, evidence and candidate rows of the spine for one ledger. */
     private fun sessionSpineCounts(driver: JdbcSqliteDriver): List<String> =
         listOf(

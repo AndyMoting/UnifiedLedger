@@ -48,7 +48,7 @@
 | W6 | 商户消费 | / | "0.00" | 支付成功 | 2026-08-10 08:00 | 两者合成 | direction raw "/" 保留、unresolved → valid_incomplete（REQUIRED_FACT_UNRESOLVED, direction） |
 | W7 | 零钱提现 | 支出 | "100.00" | 提现已到账 | 2026-08-10 09:30 | 两者合成 | 拒行：SPINE_WEIXIN_UNSUPPORTED_TX_TYPE，零 record |
 | W8 | 商户消费-退款 | 收入 | "128.50" | 已退款¥128.50 | 2026-08-11 11:00 | 两者合成 | 拒行：SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record |
-| W9 | 商户消费 | 支出 | "10.00" | 已退款(10.00) | 2026-08-11 12:00 | 两者合成 | 拒行：SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record〔D-372 修订：原支出保留 + refund-marker，见 §10〕 |
+| W9 | 商户消费 | 支出 | "10.00" | 已退款(10.00) | 2026-08-11 12:00 | 两者合成 | 〔D-372 §10 取代本行结论：原支出保留 + refund-marker〕拒行：SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record |
 | W10 | 商户消费 | 出账 | "20.00" | 支付成功 | 2026-08-11 13:00 | 两者合成 | direction raw "出账" 保留、unresolved → valid_incomplete（REQUIRED_FACT_UNRESOLVED, direction） |
 | W11 | 商户消费 | 支出 | "abc"（文本格） | 支付成功 | 2026-08-12 07:30 | 两者合成 | FIELD_AMOUNT_INVALID（record_error/field），零 record |
 | W12 | 神秘交易类型 | 支出 | "9.90" | 支付成功 | 2026-08-12 08:45 | 两者合成 | 拒行：SPINE_WEIXIN_UNKNOWN_TOKEN，零 record |
@@ -77,7 +77,7 @@ W1'（intake 级合成 facts fixture）：input_ref 同 W1（`batch-p403-a`）�
 - P-06 W6 → valid_incomplete；direction_token = raw "/" 保留（不猜测、不静默映射）；amount (0, CNY, 2)/occurred_at/settled 事实仍可靠；诊断 {REQUIRED_FACT_UNRESOLVED (incomplete/field, field_role=direction)}。
 - P-07 W7 → 拒行 SPINE_WEIXIN_UNSUPPORTED_TX_TYPE（unsupported/record），零 record。
 - P-08 W8 → 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED（unsupported/record），零 record（类型含「退款」变体 `商户消费-退款` 优先判定，§3）。
-- P-09 W9 → 拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record（状态含「退款」变体 `已退款(10.00)`）。〔D-372 修订：改为保留原支出 + 复核标记，见 §10〕
+- P-09 W9 → 〔D-372 §10 取代本行结论：改为保留原支出 + 复核标记〕拒行 SPINE_WEIXIN_REFUND_UNSUPPORTED，零 record（状态含「退款」变体 `已退款(10.00)`）。
 - P-10 W10 → valid_incomplete；direction_token = raw "出账" 保留、unresolved；其余事实可靠。
 - P-11 W11 → FIELD_AMOUNT_INVALID（record_error/field, field_role=amount），零 record（金额格为文本；不降格 incomplete，D-097:1447）。
 - P-12 W12 → 拒行 SPINE_WEIXIN_UNKNOWN_TOKEN（unsupported/record），零 record（类型 token 未知）。

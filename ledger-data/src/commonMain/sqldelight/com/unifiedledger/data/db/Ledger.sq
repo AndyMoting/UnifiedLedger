@@ -8996,9 +8996,10 @@ INSERT INTO import_receipt(ledger_id, request_id, outcome, source_id, evidence_i
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 -- D-372 batch 2b: the one production writer of a session row. Every physical row lands one
--- item with its own disposition; an intaken row's review marker rides `diagnostic_code`
--- because a real diagnostic would demote its completeness, while a rejected or failed row
--- fills the safe-location diagnostic columns. selected keeps the table's default (1).
+-- item with its own disposition and initial selection: only a complete intaken row starts
+-- selected (1), every other row starts 0. An intaken row's review marker rides `diagnostic_code`
+-- behind the `review:` prefix because a real diagnostic would demote its completeness, while a
+-- rejected or failed row fills the safe-location diagnostic columns.
 insertImportSession:
 INSERT INTO import_session(ledger_id, input_ref, format_id, session_origin, expected_record_count, created_at)
 VALUES (?, ?, ?, 'live_intake', ?, ?)

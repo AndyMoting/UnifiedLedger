@@ -1,5 +1,6 @@
 package com.unifiedledger.data
 
+import com.unifiedledger.application.IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX
 import com.unifiedledger.application.ImportSessionItemPort
 import com.unifiedledger.application.ImportSessionItemWrite
 import com.unifiedledger.data.db.LedgerDatabase
@@ -15,9 +16,10 @@ import com.unifiedledger.domain.LedgerId
  * The header is written even for an empty session so `expected_record_count` always describes
  * the parsed physical rows.
  *
- * Before writing, the item count must equal the header's expected count and every ordinal must
- * be unique: a mismatch is a programming error that would leave the session disagreeing with
- * its rows, so it fails closed with zero writes rather than storing a partial session.
+ * Before writing, the item count must equal the header's expected count, every ordinal must be
+ * unique, and a non-null review marker must carry the `review:` prefix: any mismatch is a
+ * programming error that would make the session disagree with its rows or fake a diagnostic,
+ * so it fails closed with zero writes rather than storing a partial session.
  *
  * A row is one physical source row, so the write is keyed on `(ledger_id, input_ref,
  * record_ordinal)` and conflicts are ignored: re-dispatching the same session keeps the first
@@ -39,6 +41,11 @@ class SqlDelightImportSessionItemStore(
         }
         require(items.map { it.recordOrdinal }.toSet().size == items.size) {
             "record_ordinal must be unique within one session"
+        }
+        items.forEach { item ->
+            require(item.reviewMarker == null || item.reviewMarker.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX)) {
+                "review marker must carry the review: prefix"
+            }
         }
         database.transaction {
             database.ledgerQueries.insertImportSession(
@@ -71,6 +78,6 @@ class SqlDelightImportSessionItemStore(
         sourceId: String,
     ): String? =
         database.ledgerQueries
-            .selectImportSourceOwnerRequest(ledgerId.value, sourceId = sourceId)
+            .selectImportSourceOwnerRequest(ledgerId.value, sourceId)
             .executeAsOneOrNull()
 }
