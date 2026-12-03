@@ -558,18 +558,29 @@ class P503ImportRouteReducerTest {
         val blockedVerdict = ImportRefundRouting.Blocked(ImportRefundBlockedReason.CAPACITY_EXCEEDED)
         val stale = detail("c-stored", storedRow, routeSubmitting = false, routing = blockedVerdict)
 
-        assertTrue(importRefundStoredRouteNeedsReview(storedRow, blockedVerdict))
         assertTrue(
             importRefundStoredRouteNeedsReview(
                 storedRow,
-                ImportRefundRouting.Unlinked(ImportRefundUnlinkedReason.NO_TRUSTED_ORIGINAL),
+                importRefundRouteOffer(storedRow, blockedVerdict),
+            ),
+        )
+        assertTrue(
+            importRefundStoredRouteNeedsReview(
+                storedRow,
+                importRefundRouteOffer(
+                    storedRow,
+                    ImportRefundRouting.Unlinked(ImportRefundUnlinkedReason.NO_TRUSTED_ORIGINAL),
+                ),
             ),
         )
         // A still-proven link with the same derived facts needs no review.
         assertFalse(
             importRefundStoredRouteNeedsReview(
                 storedRow,
-                ImportRefundRouting.Linked("tx-orig-1", "category-food"),
+                importRefundRouteOffer(
+                    storedRow,
+                    ImportRefundRouting.Linked("tx-orig-1", "category-food"),
+                ),
             ),
         )
         // The stale revision is never silently replaced: no second append, and no fallback switch.

@@ -430,7 +430,8 @@ class AlipayCsvParserYuebaoTransferJvmTest {
                 yuebaoRow("余额宝-转出到余额", "不计收支", "55.55", "交易关闭", "2026-08-11 09:00:00", "余额"),
             )
         val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
-        assertEquals(AlipayBatchOutcome.PARTIAL, result.outcome)
+        // COMPLETE is structural (no diagnostics); it does not mean the row is postable.
+        assertEquals(AlipayBatchOutcome.COMPLETE, result.outcome)
         val row = accepted(result.rows, 0)
         assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, row.recordKind)
         assertEquals(ImportFundingState.UNRESOLVED, row.facts.fundingState)
