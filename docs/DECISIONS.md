@@ -8422,4 +8422,6 @@ Q3 三档的候选身份：每档 `host.json` 的 `talkback.version=16.0.0.73866
 
 **批 2c 重启残余（交接批 5）：**重开恢复归批 5，口径已收敛：保存勾选、映射与待提交决定；重开时从逐项 receipt 与候选状态恢复已落结果，剩余项须用户显式重新授权（D-146 Q09.3/Q10.2）——不承诺跨进程继续原授权。进程内 Unknown 仍按本切片的原请求与冻结快照重放。
 
+**批 3 第一段实施登记（2026-12-03，D-372）：** 本段把退款来源与路由门接通，C1 关联退款确认留待下一段。来源侧：微信入向退款只接受已验证的 `-退款` 类型后缀（非空前缀，含精确 `转账-退款`/`微信红包-退款`）+ 收入 + `已全额退款`/`已退款`，落 `ORDINARY_FLOW_SOURCE`、方向 `in`、状态 `refund_settled`、固定 funding rule `wechat-refund-income-v1`，转账/红包原角色加 `refund-original-role-pending` 复核标记；支付宝保留信用退款门，资产腿退款成功落普通来源、`refund_settled`、`alipay-asset-refund-income-v1` 与 `refund-inbound`；信用腿/混合/空腿/矛盾方向仍按原冻结规则拒绝。两类退款来源的 completeness 固定 `VALID_INCOMPLETE`，因此没有已授权退款路由时确认门拒绝。路由侧：`ImportRouteKind` 增 `refund_receipt`（route 行只存到账账户与原交易，分类在确认时从原支出继承），`refund_receipt`/`refund_fallback_income` 与来源的绑定由同一 `importSourceIsGenericRefundIncome`（candidate kind + `refund_settled` + 固定 funding rule）双向判定；普通来源不得使用退款路由，退款来源不得使用普通/转账路由，append 与 confirm 两处都执行。旧行即使状态原文为 `refund_settled`（legacy rule）也不解锁退款路由。UI 复核标记改为固定 token 的中文映射（含逗号组合），退款来源提供明示「退款返款收入」入口并在预览写明未关联原因。C1 的 `refund_receipt` 确认仍 fail-closed（`SPINE_ROUTE_NOT_AUTHORIZED`），关系派生、统一容量与作废守卫、snapshot 继承分类、批 4/5 依赖读模型随下一段交付。
+
 **关联决定：** `D-043`、`D-098`、`D-099`、`D-100`、`D-104`、`D-105`、`D-107`、`D-108`、`D-112`、`D-113`、`D-143`、`D-146`、`D-148`、`D-312`、`D-348`。

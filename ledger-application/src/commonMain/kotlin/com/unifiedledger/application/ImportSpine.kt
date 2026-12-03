@@ -130,6 +130,14 @@ enum class ImportDuplicateStatus { DEFERRED, CONFIRMED_DUPLICATE, CONFIRMED_DIST
 // relay value for sources without an approved funding-state provider contract.
 const val IMPORT_FUNDING_RULE_LEGACY_SETTLED = "legacy-settled-v1"
 
+/**
+ * D-372 batch 3 refund source marker: an inbound refund row (WeChat `-退款` type or an
+ * asset-only Alipay refund) persists this status token instead of a provider success status.
+ * It is settlement proof ONLY through an authorized refund route (`refund_receipt` or
+ * `refund_fallback_income`); the ordinary route vocabulary may never formalize it.
+ */
+const val IMPORT_REFUND_SETTLED_STATUS_TOKEN = "refund_settled"
+
 data class ImportSourceFacts(
     val amountMinor: Long,
     val currencyCode: String,

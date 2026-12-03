@@ -82,6 +82,28 @@ object WechatSourceTokens {
      */
     const val REVIEW_FLAG_REFUND_MARKER: String = "refund-marker"
 
+    // ---- D-372 batch 3: inbound refund income source ----
+
+    /**
+     * Inbound refund rows use a `-退款` type suffix (a non-empty prefix, e.g. synthesized
+     * `商户消费-退款` or the exact `转账-退款` / `微信红包-退款` tokens) plus an income direction
+     * and one of these verified success statuses. Only the generic suffix and the frozen fixed
+     * tokens are read; the merchant prefix is never persisted.
+     */
+    const val REFUND_TYPE_SUFFIX: String = "-退款"
+    val REFUND_SUCCESS_STATUSES: Set<String> = setOf("已全额退款", "已退款")
+
+    /** D-372 batch 3 safe review markers for the inbound refund source. */
+    const val REVIEW_FLAG_REFUND_INBOUND: String = "refund-inbound"
+    const val REVIEW_FLAG_REFUND_ORIGINAL_ROLE_PENDING: String = "refund-original-role-pending"
+
+    /** Fixed funding-rule provenance of a parser-produced WeChat refund income source. */
+    const val FUNDING_RULE_REFUND_INCOME: String = "wechat-refund-income-v1"
+
+    /** The type prefixes whose original role (transfer / red packet) stays under review. */
+    val REFUND_ORIGINAL_ROLE_PREFIXES: Set<String> =
+        setOf("转账", "微信红包", "微信红包（单发）", "微信红包（群红包）")
+
     /** Frozen direction mapping; any other token keeps its raw value and stays unresolved. */
     val DIRECTION_TOKEN_MAP: Map<String, String> = mapOf("收入" to "in", "支出" to "out")
 

@@ -919,6 +919,55 @@ class AlipayCsvParserJvmTest {
         assertFalse(importRouteStatusProvesSettlement(pseudoInternal.facts.statusToken))
     }
 
+    @Test // D-372 batch 3 quality gate: blank direction stays held with the safe direction token
+    fun blankDirectionIsHeldWithUnresolvedDirectionToken() {
+        val result =
+            AlipayCsvParser.parse(
+                inputRef,
+                csvBytes(listOf(recordRow("其他", "", "10.00", "交易成功", "2026-08-03 10:00:00"))),
+            )
+        val row = accepted(result.rows, 0)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, row.recordKind)
+        assertEquals(AlipaySourceTokens.DIRECTION_UNRESOLVED, row.facts.directionToken)
+        assertEquals("settled", row.facts.statusToken)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
+        assertDiagnostic(row.diagnostics.single(), "REQUIRED_FACT_UNRESOLVED", "incomplete", "field", 0, "direction")
+    }
+
+    @Test // D-372 batch 3 quality gate: ambiguity keeps the pending status diagnostic
+    fun multiLegAmbiguityKeepsTheUnresolvedStatusVerdict() {
+        val result =
+            AlipayCsvParser.parse(
+                inputRef,
+                csvBytes(listOf(creditRow("网上支付", "支出", "10.00", "已到账", "2026-08-03 11:00:00", "余额宝&红包"))),
+            )
+        val row = accepted(result.rows, 0)
+        assertEquals(ImportFundingState.UNRESOLVED, row.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, row.facts.statusToken)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
+        assertEquals("status", row.diagnostics.single().fieldRole)
+        assertTrue(row.reviewFlags!!.contains(AlipaySourceTokens.REVIEW_FLAG_MULTIPLE_FUNDING_LEGS))
+        assertTrue(row.reviewFlags!!.contains(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD))
+    }
+
+    @Test // D-372 batch 3 quality gate: a known credit leg with no direction never becomes ordinary
+    fun knownCreditLegWithNeutralDirectionStaysHeld() {
+        val result =
+            AlipayCsvParser.parse(
+                inputRef,
+                csvBytes(listOf(creditRow("网上支付", "不计收支", "80.00", "交易成功", "2026-08-03 12:00:00", "花呗"))),
+            )
+        val row = accepted(result.rows, 0)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, row.recordKind)
+        assertNull(row.paymentProfile)
+        assertEquals(ImportFundingState.UNRESOLVED, row.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, row.facts.statusToken)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_CREDIT_LEG_UNPROVEN, row.reviewFlags)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
+        assertEquals("direction", row.diagnostics.single().fieldRole)
+        assertFalse(importRouteStatusProvesSettlement(row.facts.statusToken))
+    }
+
     @Test // T-26
     fun orderIdTabInvariantsHoldAndNonPersistedColumnsNeverLeak() {
         // Tab invariant, both directions: two tabs (both order columns present) and one

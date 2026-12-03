@@ -104,6 +104,12 @@ data class ImportReviewRow(
      * so a diagnostic can never render as a review explanation.
      */
     val sessionReviewMarker: String? = null,
+    /**
+     * D-372 batch 3: the subject source's fixed funding-rule provenance. The refund fallback
+     * entry and every refund read reuse [importSourceIsGenericRefundIncome] on this fact, never
+     * the session marker alone (the marker can be missing while the source and receipt exist).
+     */
+    val fundingRuleId: String? = null,
 )
 
 /** Single-candidate detail (spec section 4.5.4): every list-row field plus the history count. */

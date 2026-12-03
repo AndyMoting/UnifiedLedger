@@ -3,6 +3,10 @@ package com.unifiedledger.data
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.unifiedledger.application.ConfirmImportCandidate
 import com.unifiedledger.application.ExecuteImportIntake
+import com.unifiedledger.application.IMPORT_FUNDING_RULE_LEGACY_SETTLED
+import com.unifiedledger.application.IMPORT_FUNDING_RULE_REFUND_ALIPAY
+import com.unifiedledger.application.IMPORT_REFUND_SETTLED_STATUS_TOKEN
+import com.unifiedledger.application.IMPORT_ROUTE_REVIEW_FLAG_REFUND_FALLBACK_UNLINKED
 import com.unifiedledger.application.ImportCandidateConfirmRequest
 import com.unifiedledger.application.ImportCandidateDecisionResult
 import com.unifiedledger.application.ImportCandidateRejectRequest
@@ -100,6 +104,7 @@ class D372ImportRouteConfirmDataTest {
         amountMinor: Long,
         direction: String,
         statusToken: String = "settled",
+        fundingRuleId: String = "d372-test-rule",
     ) = ImportSourceFacts(
         amountMinor = amountMinor,
         currencyCode = "CNY",
@@ -108,7 +113,7 @@ class D372ImportRouteConfirmDataTest {
         directionToken = direction,
         statusToken = statusToken,
         fundingState = ImportFundingState.SETTLED,
-        fundingRuleId = "d372-test-rule",
+        fundingRuleId = fundingRuleId,
         fundingRuleVersion = 1,
     )
 
@@ -138,8 +143,9 @@ class D372ImportRouteConfirmDataTest {
         completeness: ImportCompleteness,
         direction: String = "out",
         statusToken: String = "settled",
+        fundingRuleId: String = "d372-test-rule",
     ): Pair<com.unifiedledger.application.ImportCandidateId, String> {
-        val sourceFacts = facts(amountMinor, direction, statusToken)
+        val sourceFacts = facts(amountMinor, direction, statusToken, fundingRuleId)
         val intake =
             ExecuteImportIntake(
                 store,
@@ -290,6 +296,7 @@ class D372ImportRouteConfirmDataTest {
         fundingAccount: AccountId? = assetAccount,
         fromAccount: AccountId? = null,
         toAccount: AccountId? = null,
+        originalTransaction: TransactionId? = null,
         reviewFlags: String? = null,
         expectedLatestSequence: Int? = null,
     ): ImportRouteRevisionResult =
@@ -303,6 +310,7 @@ class D372ImportRouteConfirmDataTest {
                 fundingAccountId = fundingAccount,
                 fromAccountId = fromAccount,
                 toAccountId = toAccount,
+                originalTransactionId = originalTransaction,
                 reviewFlags = reviewFlags,
                 expectedLatestSequence = expectedLatestSequence,
                 createdAt = createdAt,
@@ -1192,6 +1200,125 @@ class D372ImportRouteConfirmDataTest {
                         "WHERE request_id='req-confirm-n2' AND route_sequence=0",
                 ),
             )
+        } finally {
+            driver.close()
+        }
+    }
+    @Test
+    fun aGenericRefundSourceNeedsAnAuthorizedRefundRouteAndTheFallbackConfirms() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val routes = SqlDelightImportRouteStore(database)
+            val catalog = catalog()
+
+            val (candidateId, contentHash) =
+                intake(
+                    spine,
+                    "req-refund-intake",
+                    20,
+                    1_535L,
+                    ImportRecordKind.ORDINARY_FLOW_SOURCE,
+                    ImportCompleteness.VALID_INCOMPLETE,
+                    direction = "in",
+                    statusToken = IMPORT_REFUND_SETTLED_STATUS_TOKEN,
+                    fundingRuleId = IMPORT_FUNDING_RULE_REFUND_ALIPAY,
+                )
+            assertEquals(
+                "incomplete",
+                database.ledgerQueries
+                    .selectImportCandidateCurrentStatus(ledgerId.value, candidateId.value)
+                    .executeAsOne()
+                    .status,
+            )
+
+            // No route: the generic refund source is never confirmable as a plain income.
+            val noRoute = confirm(spine, catalog, candidateId, contentHash, "req-refund-no-route", null)
+            assertIs<ImportCandidateDecisionResult.Rejected>(noRoute)
+            assertEquals("SPINE_CANDIDATE_INCOMPLETE", noRoute.diagnostic.code)
+
+            // An ordinary route may never formalize a generic refund source.
+            val ordinary =
+                route(
+                    routes,
+                    candidateId,
+                    contentHash,
+                    "req-refund-ordinary",
+                    kind = ImportRouteKind.ORDINARY_INCOME,
+                    category = incomeCategory,
+                    fundingAccount = assetAccount,
+                )
+            assertIs<ImportRouteRevisionResult.Rejected>(ordinary)
+            assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", ordinary.diagnostic.code)
+
+            // The explicit fallback route is the authorized path; it carries the visible marker.
+            val fallback =
+                route(
+                    routes,
+                    candidateId,
+                    contentHash,
+                    "req-refund-fallback",
+                    kind = ImportRouteKind.REFUND_FALLBACK_INCOME,
+                    category = incomeCategory,
+                    fundingAccount = assetAccount,
+                    reviewFlags = IMPORT_ROUTE_REVIEW_FLAG_REFUND_FALLBACK_UNLINKED,
+                )
+            val accepted = assertIs<ImportRouteRevisionResult.Accepted>(fallback)
+            val confirmed =
+                confirm(spine, catalog, candidateId, contentHash, "req-refund-confirm", accepted.sequence, category = incomeCategory)
+            assertIs<ImportCandidateDecisionResult.Accepted>(confirmed)
+            assertEquals(
+                1L,
+                queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE transaction_id='tx-req-refund-confirm' AND kind='INCOME'"),
+            )
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM import_candidate_decision_snapshot WHERE request_id='req-refund-confirm' " +
+                        "AND route_sequence=1 AND category_id='category-salary' AND funding_account_id='account-asset-a'",
+                ),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aLegacyRawRefundSettledRowNeverUnlocksTheRefundRoute() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val routes = SqlDelightImportRouteStore(database)
+
+            val (candidateId, contentHash) =
+                intake(
+                    spine,
+                    "req-legacy-intake",
+                    21,
+                    900L,
+                    ImportRecordKind.ORDINARY_FLOW_SOURCE,
+                    ImportCompleteness.VALID_INCOMPLETE,
+                    direction = "in",
+                    statusToken = IMPORT_REFUND_SETTLED_STATUS_TOKEN,
+                    fundingRuleId = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
+                )
+            val fallback =
+                route(
+                    routes,
+                    candidateId,
+                    contentHash,
+                    "req-legacy-fallback",
+                    kind = ImportRouteKind.REFUND_FALLBACK_INCOME,
+                    category = incomeCategory,
+                    fundingAccount = assetAccount,
+                )
+            assertIs<ImportRouteRevisionResult.Rejected>(fallback)
+            assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", fallback.diagnostic.code)
         } finally {
             driver.close()
         }

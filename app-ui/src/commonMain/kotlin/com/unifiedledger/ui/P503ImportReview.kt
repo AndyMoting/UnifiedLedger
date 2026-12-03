@@ -1095,13 +1095,16 @@ internal fun P503ImportCandidateDetailScreen(
                             com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE -> "普通支出"
                             com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME -> "普通收入"
                             com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
+                            com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT -> "关联退款（暂不可确认）"
                             com.unifiedledger.application.ImportRouteKind.ACCOUNT_TRANSFER -> "账户转账"
                         }
                     val storedLegs =
-                        if (storedRoute.kind == com.unifiedledger.application.ImportRouteKind.ACCOUNT_TRANSFER) {
-                            "转出账户 ${storedRoute.fromAccountId ?: "未解"}；转入账户 ${storedRoute.toAccountId ?: "未解"}"
-                        } else {
-                            "分类 ${storedRoute.categoryId ?: "未解"}；资金账户 ${storedRoute.fundingAccountId ?: "未解"}"
+                        when (storedRoute.kind) {
+                            com.unifiedledger.application.ImportRouteKind.ACCOUNT_TRANSFER ->
+                                "转出账户 ${storedRoute.fromAccountId ?: "未解"}；转入账户 ${storedRoute.toAccountId ?: "未解"}"
+                            com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT ->
+                                "分类随原支出继承；到账账户 ${storedRoute.fundingAccountId ?: "未解"}"
+                            else -> "分类 ${storedRoute.categoryId ?: "未解"}；资金账户 ${storedRoute.fundingAccountId ?: "未解"}"
                         }
                     Text("$storedKind；$storedLegs", style = MaterialTheme.typography.bodySmall)
                     importRouteReviewFlagText(storedRoute.reviewFlags)?.let { flagText ->
@@ -1118,9 +1121,17 @@ internal fun P503ImportCandidateDetailScreen(
                     Spacer(Modifier.height(8.dp))
                     Text("修正入账路线", style = MaterialTheme.typography.titleMedium)
                     val kindLabel =
-                        if (repairKind == com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME) "普通收入" else "普通支出"
+                        when (repairKind) {
+                            com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME -> "普通收入"
+                            com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
+                            else -> "普通支出"
+                        }
                     Text(
-                        "将按实际方向记为$kindLabel（追加一条只读决定，不改写来源事实）。",
+                        if (repairKind == com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME) {
+                            "未唯一关联原支出：将按普通收入「退款返款」入账，原交易不改写，并保留复核标记。"
+                        } else {
+                            "将按实际方向记为$kindLabel（追加一条只读决定，不改写来源事实）。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (row.candidateKind == "transfer_flow_missing_leg") {

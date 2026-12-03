@@ -134,15 +134,33 @@ internal data class ImportCandidateClassGroup(
 )
 
 /**
- * D-372 batch 2c: the user-facing text of one session-row review marker. Only the `review:`-prefixed
- * fact ever reaches this function (the adapter drops real diagnostics), so a diagnostic can never
- * render as a review explanation. Unknown review tokens show their token behind the same label.
+ * D-372 batch 3: the user-facing text of one or more comma-joined session-row review markers.
+ * Only the `review:`-prefixed fact ever reaches this function (the adapter drops real
+ * diagnostics), so a diagnostic can never render as a review explanation. Each fixed token has
+ * its own business meaning; an unknown token shows its token behind the same label.
  */
-internal fun importSessionReviewMarkerText(marker: String?): String? =
-    when {
-        marker == null -> null
-        marker == "review:refund-marker" -> "复核标记：原支出后发生退款/退还，请核对后确认"
-        else -> "复核标记：${marker.removePrefix("review:")}"
+internal fun importSessionReviewMarkerText(marker: String?): String? {
+    if (marker == null) return null
+    val tokens = marker.removePrefix("review:").split(",").filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return null
+    return "复核标记：" + tokens.joinToString("；") { importSessionReviewTokenText(it) }
+}
+
+private fun importSessionReviewTokenText(token: String): String =
+    when (token) {
+        "refund-marker" -> "原支出后发生退款/退还，请核对后确认"
+        "refund-inbound" -> "退款到账来源，须经关联退款或明示返款入账"
+        "refund-original-role-pending" -> "原转账/红包角色待复核"
+        "third-party-payment" -> "他人代付，未证明本人资金承担，暂不入账"
+        "account-access-unverified" -> "账户存取方向未证明，补证据后再决定"
+        "closed-with-payment" -> "交易关闭但有支付方式，先核实是否发生资金变动"
+        "unknown-payment-method" -> "未知支付方式，仅建议账户，不改变入账结果"
+        "multiple-funding-legs" -> "存在多个疑似资金腿，需人工确认付款组成"
+        "credit-leg-direction-unproven" -> "信用支付腿的收支方向未证明"
+        "unknown-investment-subtype" -> "未识别的投资理财子类型，暂不按转账入账"
+        "income-distribution-not-transfer" -> "收益发放不是转账，请按收入类决定"
+        "missing-leg-as-ordinary" -> "由缺腿转账修正为普通收支"
+        else -> token
     }
 
 /**

@@ -1,6 +1,7 @@
 package com.unifiedledger.application.import.wechat
 
 import com.unifiedledger.application.IMPORT_FUNDING_RULE_LEGACY_SETTLED
+import com.unifiedledger.application.IMPORT_REFUND_SETTLED_STATUS_TOKEN
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportRecordKind
@@ -163,6 +164,56 @@ object WechatBillParser {
                 listOf(WechatDiagnostics.conflictingSourceFacts(inputRef, ordinal)),
             )
         }
+        // Judgment order 1a (D-372 batch 3): an INBOUND refund row whose type token carries the
+        // verified `-退款` suffix, whose direction is 收入, and whose status is one of the two
+        // verified refund-success tokens. The merchant prefix is read only for the fixed
+        // transfer/red-packet role marker; it is never persisted. The row gets the refund marker
+        // token as its status so only an authorized refund route can formalize it.
+        val refundTypePrefix =
+            if (typeToken.length > WechatSourceTokens.REFUND_TYPE_SUFFIX.length &&
+                typeToken.endsWith(WechatSourceTokens.REFUND_TYPE_SUFFIX)
+            ) {
+                typeToken.dropLast(WechatSourceTokens.REFUND_TYPE_SUFFIX.length)
+            } else {
+                null
+            }
+        if (refundTypePrefix != null &&
+            directionMapped == "in" &&
+            statusTokenRaw in WechatSourceTokens.REFUND_SUCCESS_STATUSES
+        ) {
+            val occurredAt =
+                parseTime(row.getCell(0))
+                    ?: return WechatRowResult.Rejected(ordinal, listOf(WechatDiagnostics.fieldTimeInvalid(inputRef, ordinal)))
+            val amount =
+                parseAmount(row.getCell(5))
+                    ?: return WechatRowResult.Rejected(ordinal, listOf(WechatDiagnostics.fieldAmountInvalid(inputRef, ordinal)))
+            val reviewFlags =
+                buildList {
+                    add(WechatSourceTokens.REVIEW_FLAG_REFUND_INBOUND)
+                    if (refundTypePrefix in WechatSourceTokens.REFUND_ORIGINAL_ROLE_PREFIXES) {
+                        add(WechatSourceTokens.REVIEW_FLAG_REFUND_ORIGINAL_ROLE_PENDING)
+                    }
+                }.joinToString(",")
+            return WechatRowResult.Accepted(
+                ordinal,
+                ImportRecordKind.ORDINARY_FLOW_SOURCE,
+                ImportSourceFacts(
+                    amountMinor = amount.minor,
+                    currencyCode = WechatSourceTokens.CURRENCY_CNY,
+                    currencyPrecision = amount.precision,
+                    occurredAt = occurredAt,
+                    directionToken = "in",
+                    statusToken = IMPORT_REFUND_SETTLED_STATUS_TOKEN,
+                    fundingState = ImportFundingState.SETTLED,
+                    fundingRuleId = WechatSourceTokens.FUNDING_RULE_REFUND_INCOME,
+                    fundingRuleVersion = 1,
+                ),
+                // A generic refund source is never confirmable without an authorized refund route.\r
+                ImportCompleteness.VALID_INCOMPLETE,\r
+                emptyList(),\r
+                reviewFlags = reviewFlags,\r
+            )\r
+        }\r
         // Judgment order 1 (D-372 batch 2b): an ORIGINAL expense row that merely reports a later
         // refund keeps its own row and lands as an ordinary expense with a review flag. The
         // original-expense family covers the accepted ordinary types and the registered

@@ -8968,22 +8968,21 @@ insertImportDecisionSnapshot:
 INSERT INTO import_candidate_decision_snapshot(ledger_id, request_id, decision, candidate_id, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, route_sequence)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
--- D-372 route revision owners. The revision is append-only; `original_transaction_id` stays NULL
--- here because a refund_receipt route is not confirmable in this build (D-372 boundary), and the
--- table's CHECK keeps that shape honest for later slices.
+-- D-372 route revision owners. The revision is append-only; `original_transaction_id` is written
+-- only by a `refund_receipt` route and the confirmation derives the authoritative relation again.
 insertImportRouteRevision:
 INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id, review_flags, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 selectImportLatestRouteRevision:
-SELECT sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id
+SELECT sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id
 FROM import_candidate_route_revision
 WHERE ledger_id = ? AND candidate_id = ?
 ORDER BY sequence DESC
 LIMIT 1;
 
 selectImportRouteRevisionByRequest:
-SELECT candidate_id, sequence, previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, review_flags
+SELECT candidate_id, sequence, previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id, review_flags
 FROM import_candidate_route_revision
 WHERE ledger_id = ? AND request_id = ?;
 
@@ -9046,7 +9045,7 @@ WHERE source.ledger_id = ? AND source.owner_request_id = ?;
 selectImportSourceForCandidate:
 SELECT source.source_id, source.content_hash, source.completeness, source.amount_minor,
   source.currency_code, source.currency_precision, source.occurred_at, source.direction_token,
-  source.status_token, source.funding_state
+  source.status_token, source.funding_state, source.funding_rule_id
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -9841,6 +9840,7 @@ SELECT
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -9950,6 +9950,7 @@ SELECT
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10079,6 +10080,7 @@ SELECT
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10194,6 +10196,7 @@ SELECT
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10310,6 +10313,7 @@ SELECT
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source

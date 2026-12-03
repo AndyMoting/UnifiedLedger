@@ -41,7 +41,8 @@ import com.unifiedledger.application.importRouteDecisionShape
 import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.application.importRouteFactsValid
 import com.unifiedledger.application.importRouteFundingNotAuthorized
-import com.unifiedledger.application.importRouteStatusProvesSettlement
+import com.unifiedledger.application.importRefundRouteGateViolated
+import com.unifiedledger.application.importRouteSettlementProven
 import com.unifiedledger.application.validateImportFormalBindingAgainstCatalog
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.DomainResult
@@ -645,6 +646,24 @@ class SqlDelightImportSpineStore private constructor(
                         ),
                     )
                 }
+                // D-372 batch 3 bidirectional refund gate, repeated on the confirm path (a seeded
+                // revision never passed the append gate). Only a parser-proven generic refund
+                // income source may use a refund route, and only via its own fixed funding-rule
+                // provenance; the credit-refund variant and a legacy raw `refund_settled` row are
+                // never unlocked by the token alone.
+                if (importRefundRouteGateViolated(
+                        route?.route_kind?.let { ImportRouteKind.fromStorage(it) },
+                        candidateKind,
+                        source.status_token,
+                        source.funding_rule_id,
+                    )
+                ) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                        ),
+                    )
+                }
                 // D-372 item 2: the ledger effect follows the row's actual direction. The store's
                 // append gate already refuses a contradicting kind, but a route row can also be
                 // seeded without passing through it, so the confirm gate repeats the comparison;
@@ -772,12 +791,19 @@ class SqlDelightImportSpineStore private constructor(
                         ),
                     )
                 }
-                // D-372 batch 2c: a routed confirmation needs settlement evidence, not just the
-                // parser's funding relay. Kept AFTER the legacy missing-facts diagnostic so a
-                // hand-seeded route on a NULL-fact source keeps its existing
-                // SPINE_CANDIDATE_INCOMPLETE answer, while a row with facts but a closed/unknown
-                // status still fails closed before any ID is allocated.
-                if (route != null && !importRouteStatusProvesSettlement(source.status_token)) {
+                // D-372 batch 3: a routed confirmation needs settlement evidence. A generic
+                // refund source proves it through its refund route; every other row through a
+                // positive provider status token. Kept AFTER the legacy missing-facts diagnostic
+                // so a hand-seeded route on a NULL-fact source keeps its existing
+                // SPINE_CANDIDATE_INCOMPLETE answer.
+                if (route != null &&
+                    !importRouteSettlementProven(
+                        route.route_kind?.let { ImportRouteKind.fromStorage(it) },
+                        candidateKind,
+                        source.status_token,
+                        source.funding_rule_id,
+                    )
+                ) {
                     abortImportSpine(
                         ImportCandidateDecisionResult.Rejected(
                             SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),

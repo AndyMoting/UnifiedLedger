@@ -8,8 +8,9 @@ import com.unifiedledger.application.SPINE_ROUTE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.application.importRouteFactsValid
+import com.unifiedledger.application.importRefundRouteGateViolated
 import com.unifiedledger.application.importRouteFundingNotAuthorized
-import com.unifiedledger.application.importRouteStatusProvesSettlement
+import com.unifiedledger.application.importRouteSettlementProven
 import com.unifiedledger.data.db.LedgerDatabase
 
 /**
@@ -77,6 +78,7 @@ class SqlDelightImportRouteStore(
                 existing.funding_account_id == request.fundingAccountId?.value &&
                 existing.from_account_id == request.fromAccountId?.value &&
                 existing.to_account_id == request.toAccountId?.value &&
+                existing.original_transaction_id == request.originalTransactionId?.value &&
                 existing.review_flags == request.reviewFlags &&
                 // D-372 batch 2c: an observed-sequence expectation is part of the replayed shape.
                 // A request without the expectation keeps the pre-2c replay compatibility.
@@ -169,6 +171,23 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
+        // D-372 batch 3 bidirectional refund gate: only a parser-proven generic refund income
+        // source may use a refund route, and only through its own fixed funding-rule provenance;
+        // every other source (including the credit-refund variant and a legacy row whose raw
+        // status happens to be `refund_settled`) may never use one.
+        if (importRefundRouteGateViolated(
+                request.routeKind,
+                state.candidate_kind,
+                source.status_token,
+                source.funding_rule_id,
+            )
+        ) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                ),
+            )
+        }
         // A repair route only formalizes a row whose amount is a positive magnitude, whose
         // currency parses through the domain rules, whose occurrence time parses as an Instant,
         // and whose direction is an explicit in/out. Null is not the same as valid.
@@ -186,9 +205,16 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
-        // The funding state relay alone is never settlement evidence; only a positive status
-        // token proves the row settled. A closed or unknown token fails closed.
-        if (!importRouteStatusProvesSettlement(source.status_token)) {
+        // The funding state relay alone is never settlement evidence; a generic refund source
+        // proves settlement through its authorized refund route, every other row through a
+        // positive provider status token. A closed or unknown token fails closed.
+        if (!importRouteSettlementProven(
+                request.routeKind,
+                state.candidate_kind,
+                source.status_token,
+                source.funding_rule_id,
+            )
+        ) {
             throw RouteFailure(
                 ImportRouteRevisionResult.Rejected(
                     SpineDiagnostics.routeNotAuthorized(request.candidateId),
@@ -228,6 +254,7 @@ class SqlDelightImportRouteStore(
             request.fundingAccountId?.value,
             request.fromAccountId?.value,
             request.toAccountId?.value,
+            request.originalTransactionId?.value,
             request.reviewFlags,
             request.createdAt,
         )

@@ -79,9 +79,8 @@ object AlipaySourceTokens {
     /** The frozen neutral direction token (P4-05 section 3.1; the refund and credit-family gates read it). */
     const val NEUTRAL_DIRECTION_TOKEN: String = "不计收支"
 
-    /** Frozen settled-status mapping subset (spec section 2.4); every other status token stays raw + unresolved. */
+    /** Frozen settled-status value (D-372 batch 3: the status gate maps source tokens directly). */
     const val STATUS_SETTLED: String = "settled"
-    val STATUS_TOKEN_MAP: Map<String, String> = mapOf("交易成功" to STATUS_SETTLED)
 
     // ---- D-372 batch 3 status/funding-state gate (支付宝状态后置门) ----
     //
@@ -128,6 +127,15 @@ object AlipaySourceTokens {
     const val REVIEW_FLAG_MULTIPLE_FUNDING_LEGS: String = "multiple-funding-legs"
     const val REVIEW_FLAG_UNKNOWN_INVESTMENT_SUBTYPE: String = "unknown-investment-subtype"
     const val REVIEW_FLAG_INCOME_DISTRIBUTION: String = "income-distribution-not-transfer"
+
+    /** A known credit leg whose 收/支 is missing or neutral: held credit composition. */
+    const val REVIEW_FLAG_CREDIT_LEG_UNPROVEN: String = "credit-leg-direction-unproven"
+
+    /** D-372 batch 3: an asset-only inbound refund source (refund route required). */
+    const val REVIEW_FLAG_REFUND_INBOUND: String = "refund-inbound"
+
+    /** Fixed funding-rule provenance of a parser-produced Alipay asset-refund income source. */
+    const val FUNDING_RULE_REFUND_INCOME: String = "alipay-asset-refund-income-v1"
 
     /**
      * D-372 batch 3: a well-formed but non-whitelisted payment-leg token whose text names a
@@ -215,19 +223,26 @@ object AlipaySourceTokens {
      * D-107 section 2.2 frozen bracket stripping: exactly one tail annotation of the
      * three frozen forms is removed (a 4-digit numeric mask, the (个人余额) qualifier, or
      * the 花呗分期(N期) installment form which folds onto the 花呗 credit-leg token); an
-     * unbracketed token stays as-is. The stripped result must literally equal a
-     * whitelist member (any other bracket shape, any inner bracket, or any other token
-     * text fails). Returns the normalized whitelist token, or null for a non-whitelist
-     * leg. Never returns or leaks the raw leg text.
+     * unbracketed token stays as-is. Returns the stripped text (which may be a non-whitelist
+     * bank name, e.g. a valid mask on an unknown institution), or null for a malformed shape.
+     */
+    fun strippedPaymentLegToken(rawLeg: String): String? =
+        when {
+            LEG_TAIL_INSTALLMENT_FORM.matches(rawLeg) -> "花呗"
+            LEG_TAIL_4_DIGIT_MASK.containsMatchIn(rawLeg) -> rawLeg.dropLast(6).takeIf { it.isNotEmpty() }
+            rawLeg.endsWith(LEG_TAIL_PERSONAL_QUALIFIER) -> rawLeg.dropLast(LEG_TAIL_PERSONAL_QUALIFIER.length).takeIf { it.isNotEmpty() }
+            rawLeg.contains('(') || rawLeg.contains(')') -> null
+            else -> rawLeg
+        }
+
+    /**
+     * D-107 section 2.2 frozen bracket stripping, satisfying only a whitelist member. An
+     * unknown-bank mask is NOT a structure failure: [strippedPaymentLegToken] returns its bank
+     * text and the composition gate counts it as an unknown leg (review), never a rejection.
+     * Never returns or leaks the raw leg text.
      */
     fun normalizePaymentLegToken(rawLeg: String): String? {
-        val stripped =
-            when {
-                LEG_TAIL_INSTALLMENT_FORM.matches(rawLeg) -> "花呗"
-                LEG_TAIL_4_DIGIT_MASK.containsMatchIn(rawLeg) -> rawLeg.dropLast(6)
-                rawLeg.endsWith(LEG_TAIL_PERSONAL_QUALIFIER) -> rawLeg.dropLast(LEG_TAIL_PERSONAL_QUALIFIER.length)
-                else -> rawLeg
-            }
+        val stripped = strippedPaymentLegToken(rawLeg) ?: return null
         return if (stripped in CREDIT_LEG_TOKENS || stripped in ASSET_LEG_TOKENS) stripped else null
     }
 

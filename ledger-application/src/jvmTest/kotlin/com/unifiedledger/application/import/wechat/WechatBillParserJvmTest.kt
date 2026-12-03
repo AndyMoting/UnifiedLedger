@@ -1,6 +1,7 @@
 package com.unifiedledger.application.import.wechat
 
 import com.unifiedledger.application.IMPORT_FUNDING_RULE_LEGACY_SETTLED
+import com.unifiedledger.application.IMPORT_REFUND_SETTLED_STATUS_TOKEN
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportRecordKind
@@ -457,7 +458,7 @@ class WechatBillParserJvmTest {
     }
 
     @Test
-    fun refundMarkerOnAnOriginalExpenseKeepsTheRowWhileIncomeRefundStillRejects() {
+    fun refundMarkerOnAnOriginalExpenseKeepsTheRowWhileIncomeRefundBecomesGenericSource() {
         val builder =
             WorkbookBuilder()
                 .apply {
@@ -465,10 +466,12 @@ class WechatBillParserJvmTest {
                     header()
                     // Original 商户消费 expense whose status reports the later refund.
                     dataRow(18, rowCells(num(serialOf(LocalDate.of(2026, 8, 21), 9, 0)), "商户消费", "支出", num(40.0), "已退款(40.00)"))
-                    // The refund-income family (转账-退款, direction in) still rejects.
+                    // D-372 batch 3: an inbound `-退款` row with a verified success status is the
+                    // generic refund income source, not a rejection.
                     dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 21), 10, 0)), "转账-退款", "收入", num(40.0), "已全额退款"))
+                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 21), 11, 0)), "微信红包-退款", "收入", num(12.0), "已退款"))
                 }
-        val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("40.0" to "40.00")))
+        val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("40.0" to "40.00", "12.0" to "12.00")))
 
         val original = accepted(result.rows, 0)
         assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, original.recordKind)
@@ -476,7 +479,23 @@ class WechatBillParserJvmTest {
         assertEquals(ImportCompleteness.VALID_COMPLETE, original.completeness)
         assertEquals(emptyList(), original.diagnostics)
 
-        assertDiagnostic(rejected(result.rows, 1).diagnostics.single(), "SPINE_WEIXIN_REFUND_UNSUPPORTED", "unsupported", "record", 1)
+        val refund = accepted(result.rows, 1)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, refund.recordKind)
+        assertEquals("in", refund.facts.directionToken)
+        assertEquals(IMPORT_REFUND_SETTLED_STATUS_TOKEN, refund.facts.statusToken)
+        assertEquals(ImportFundingState.SETTLED, refund.facts.fundingState)
+        assertEquals(WechatSourceTokens.FUNDING_RULE_REFUND_INCOME, refund.facts.fundingRuleId)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, refund.completeness)
+        assertTrue(refund.reviewFlags!!.contains(WechatSourceTokens.REVIEW_FLAG_REFUND_INBOUND))
+        assertTrue(refund.reviewFlags!!.contains(WechatSourceTokens.REVIEW_FLAG_REFUND_ORIGINAL_ROLE_PENDING))
+
+        // The exact red-packet refund token follows the same generic source path and keeps its
+        // original red-packet role under review.
+        val redPacketRefund = accepted(result.rows, 2)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, redPacketRefund.recordKind)
+        assertEquals(IMPORT_REFUND_SETTLED_STATUS_TOKEN, redPacketRefund.facts.statusToken)
+        assertEquals(WechatSourceTokens.FUNDING_RULE_REFUND_INCOME, redPacketRefund.facts.fundingRuleId)
+        assertTrue(redPacketRefund.reviewFlags!!.contains(WechatSourceTokens.REVIEW_FLAG_REFUND_ORIGINAL_ROLE_PENDING))
     }
 
     @Test

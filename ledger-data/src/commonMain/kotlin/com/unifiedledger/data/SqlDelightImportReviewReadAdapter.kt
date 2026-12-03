@@ -1008,6 +1008,9 @@ private fun ImportReviewRowColumns.toImportReviewRow(
         // Only a `review:` marker is a review fact; any other stored diagnostic_code is a real
         // diagnostic and must never render as a review explanation.
         sessionReviewMarker = session_diagnostic_code?.takeIf { it.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX) },
+        // D-372 batch 3: the refund discriminator is the source fact, not the session marker
+        // (a restored session or an older v40 row may have no item row).
+        fundingRuleId = source_funding_rule_id,
     )
 }
 

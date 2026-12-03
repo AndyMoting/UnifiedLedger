@@ -2,10 +2,12 @@ package com.unifiedledger.ui
 
 import com.unifiedledger.application.IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS
 import com.unifiedledger.application.IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY
+import com.unifiedledger.application.IMPORT_ROUTE_REVIEW_FLAG_REFUND_FALLBACK_UNLINKED
 import com.unifiedledger.application.ImportDuplicateStatus
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportRouteKind
+import com.unifiedledger.application.importSourceIsGenericRefundIncome
 import com.unifiedledger.application.importRouteFactsValid
 import com.unifiedledger.application.importRouteStatusProvesSettlement
 
@@ -62,20 +64,35 @@ internal fun importRouteAppendAllowed(
  * is confirmed through its stored shape (D-100 observed-leg gate) rather than created here.
  */
 internal fun importRouteRepairKind(row: ImportReviewRow): ImportRouteKind? =
-    when (row.directionToken) {
-        "out" -> ImportRouteKind.ORDINARY_EXPENSE
-        "in" -> ImportRouteKind.ORDINARY_INCOME
+    when {
+        // D-372 batch 3: a parser-proven generic refund income source has exactly one explicit
+        // route here — the unlinked fallback income. The linked refund receipt route waits for C1.
+        importRowIsRefundFallbackCandidate(row) -> ImportRouteKind.REFUND_FALLBACK_INCOME
+        row.directionToken == "out" -> ImportRouteKind.ORDINARY_EXPENSE
+        row.directionToken == "in" -> ImportRouteKind.ORDINARY_INCOME
         else -> null
     }
+
+/**
+ * The generic refund income source this UI may formalize through the explicit fallback route.
+ * The discriminator is the same source-fact predicate the data gates use (candidate kind +
+ * token + fixed funding-rule provenance); the session marker is wording-only and never the
+ * sole fact, because a restored session or an older v40 row may have no item row.
+ */
+internal fun importRowIsRefundFallbackCandidate(row: ImportReviewRow): Boolean =
+    importSourceIsGenericRefundIncome(row.candidateKind, row.statusToken, row.fundingRuleId) &&
+        row.paymentProfileVariant == null
 
 /** True when the detail may offer the append-route action for [row]. */
 internal fun importRouteEntryAvailable(row: ImportReviewRow): Boolean {
     // A stored route is already the decision; the confirmation uses it, never a second entry.
     if (row.route != null) return false
     if (row.candidateKind !in IMPORT_ROUTE_REPAIRABLE_KINDS) return false
+    val refundFallback = importRowIsRefundFallbackCandidate(row)
     val repairable =
         row.candidateStatus == "incomplete" ||
-            (row.candidateStatus == "pending_confirmation" && row.candidateKind == "transfer_flow_missing_leg")
+            (row.candidateStatus == "pending_confirmation" && row.candidateKind == "transfer_flow_missing_leg") ||
+            (refundFallback && row.candidateStatus == "pending_confirmation")
     if (!repairable) return false
     // A no-funds row, a confirmed duplicate, or a candidate already bound to an existing entry
     // must never become a new formal entry through a route.
@@ -88,10 +105,11 @@ internal fun importRouteEntryAvailable(row: ImportReviewRow): Boolean {
         return false
     }
     if (importRouteRepairKind(row) == null) return false
-    if (!importRouteStatusProvesSettlement(row.statusToken)) return false
+    if (!refundFallback && !importRouteStatusProvesSettlement(row.statusToken)) return false
     val format = row.sessionFormatId
     if (format != null) return format in IMPORT_ROUTE_REPAIR_FORMATS
-    // Pre-session legacy: only the provable provider signals above.
+    // Pre-session legacy: only the provable provider signals above. A refund fallback needs the
+    // parser marker (above), so it always has a session format.
     if (row.candidateRule == "self_entry_v1") return false
     return row.candidateKind == "transfer_flow_missing_leg" ||
         row.statusToken == "对方已退还" ||
@@ -100,16 +118,17 @@ internal fun importRouteEntryAvailable(row: ImportReviewRow): Boolean {
 
 /** The review marker an append request carries for [row] (null when the route needs none). */
 internal fun importRouteRepairReviewFlags(row: ImportReviewRow): String? =
-    if (row.candidateKind == "transfer_flow_missing_leg") {
-        IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY
-    } else {
-        null
+    when {
+        importRowIsRefundFallbackCandidate(row) -> IMPORT_ROUTE_REVIEW_FLAG_REFUND_FALLBACK_UNLINKED
+        row.candidateKind == "transfer_flow_missing_leg" -> IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY
+        else -> null
     }
 
 /** User-facing business meaning of one route review flag (the raw token is never shown alone). */
 internal fun importRouteReviewFlagText(flags: String?): String? =
     when {
         flags == null -> null
+        flags.contains("refund-fallback-unlinked") -> "未唯一关联原支出，按普通收入「退款返款」入账，原交易未改写"
         flags.contains("missing-leg-as-ordinary") -> "由缺腿转账修正为普通收支"
         else -> flags
     }
@@ -139,5 +158,7 @@ internal fun importRouteDetailShowsDraftForm(row: ImportReviewRow): Boolean = ro
 /** True when a stored route projection can be confirmed at all under the data gate. */
 internal fun importRouteProjectionDataGateAllows(row: ImportReviewRow): Boolean =
     row.route != null &&
+        // D-372 batch 3: the linked refund confirmation is not reachable in this slice.
+        row.route.kind != ImportRouteKind.REFUND_RECEIPT &&
         importRouteKindRoutable(row.candidateKind) &&
         row.fundingState != ImportFundingState.NO_FUNDS

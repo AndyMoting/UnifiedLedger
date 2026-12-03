@@ -2,6 +2,7 @@ package com.unifiedledger.application
 
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.TransactionId
 
 /**
  * D-372 route revision: the user's appended decision about where an imported record belongs.
@@ -17,6 +18,7 @@ enum class ImportRouteKind(
     ORDINARY_EXPENSE("ordinary_expense"),
     ORDINARY_INCOME("ordinary_income"),
     ACCOUNT_TRANSFER("account_transfer"),
+    REFUND_RECEIPT("refund_receipt"),
     REFUND_FALLBACK_INCOME("refund_fallback_income"),
     ;
 
@@ -24,6 +26,61 @@ enum class ImportRouteKind(
         fun fromStorage(value: String?): ImportRouteKind? = entries.firstOrNull { it.storageValue == value }
     }
 }
+
+/** True for the two route kinds a `refund_settled` source is allowed to confirm through. */
+fun importRouteKindIsRefund(kind: ImportRouteKind?): Boolean =
+    kind == ImportRouteKind.REFUND_RECEIPT || kind == ImportRouteKind.REFUND_FALLBACK_INCOME
+
+/**
+ * D-372 batch 3: the fixed funding-rule provenance of a parser-produced generic refund income
+ * source. The status token alone is NOT a discriminator (a legacy unrecognized WeChat status can
+ * land as `refund_settled` verbatim, and a credit refund variant also stores it), so the kind,
+ * token and rule must all agree before the refund route vocabulary unlocks.
+ */
+const val IMPORT_FUNDING_RULE_REFUND_ALIPAY = "alipay-asset-refund-income-v1"
+const val IMPORT_FUNDING_RULE_REFUND_WECHAT = "wechat-refund-income-v1"
+val IMPORT_REFUND_INCOME_FUNDING_RULES: Set<String> =
+    setOf(IMPORT_FUNDING_RULE_REFUND_ALIPAY, IMPORT_FUNDING_RULE_REFUND_WECHAT)
+
+/** True only for a parser-produced generic asset-refund income candidate. */
+fun importSourceIsGenericRefundIncome(
+    candidateKind: String?,
+    statusToken: String?,
+    fundingRuleId: String?,
+): Boolean =
+    candidateKind == "ordinary_flow" &&
+        statusToken == IMPORT_REFUND_SETTLED_STATUS_TOKEN &&
+        fundingRuleId in IMPORT_REFUND_INCOME_FUNDING_RULES
+
+/**
+ * D-372 batch 3 bidirectional refund gate: a generic refund source may ONLY use a refund route,
+ * and every other source may NEVER use one. The same predicate runs at append and at confirmation.
+ */
+fun importRefundRouteGateViolated(
+    kind: ImportRouteKind?,
+    candidateKind: String?,
+    statusToken: String?,
+    fundingRuleId: String?,
+): Boolean =
+    importRouteKindIsRefund(kind) !=
+        importSourceIsGenericRefundIncome(candidateKind, statusToken, fundingRuleId)
+
+/**
+ * Settlement proof for a routed confirmation. A generic refund source proves settlement through
+ * its refund route; every other row keeps the frozen positive-status proof (a `refund_settled`
+ * token is never accepted there, and the bidirectional gate has already refused a refund route).
+ */
+fun importRouteSettlementProven(
+    kind: ImportRouteKind?,
+    candidateKind: String?,
+    statusToken: String?,
+    fundingRuleId: String?,
+): Boolean =
+    if (importSourceIsGenericRefundIncome(candidateKind, statusToken, fundingRuleId)) {
+        importRouteKindIsRefund(kind)
+    } else {
+        !importRouteKindIsRefund(kind) && importRouteStatusProvesSettlement(statusToken)
+    }
 
 /**
  * D-372 batch 2c: these candidate kinds describe a specialised funding shape (a credit liability
@@ -46,6 +103,13 @@ fun importRouteFundingNotAuthorized(fundingState: String?): Boolean = fundingSta
  * session row's `review:` marker vocabulary.
  */
 const val IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY: String = "review:missing-leg-as-ordinary"
+
+/**
+ * D-372 batch 3: the review marker stored by an explicit refund-fallback route. The preview and
+ * the review list render it as "未唯一关联原支出，按普通收入「退款返款」入账" — the fallback is
+ * never silent and never rewrites the original transaction.
+ */
+const val IMPORT_ROUTE_REVIEW_FLAG_REFUND_FALLBACK_UNLINKED: String = "review:refund-fallback-unlinked"
 
 /**
  * D-372 batch 2c: the WeChat positive statuses a PRE-2b candidate still carries raw (2b mapped
@@ -123,6 +187,12 @@ data class ImportRouteRevisionRequest(
     val fundingAccountId: AccountId? = null,
     val fromAccountId: AccountId? = null,
     val toAccountId: AccountId? = null,
+    /**
+     * D-372 batch 3: the original expense a `refund_receipt` route links. The append gate only
+     * verifies the shape; the confirmation derives the authoritative relation inside its own
+     * transaction and never treats this caller-supplied id as proof.
+     */
+    val originalTransactionId: TransactionId? = null,
     /** Free-form review markers (for example an externalized-transfer flag); never identity. */
     val reviewFlags: String? = null,
     /**
@@ -145,6 +215,7 @@ fun importRouteShapeValid(
     fundingAccountId: AccountId?,
     fromAccountId: AccountId?,
     toAccountId: AccountId?,
+    originalTransactionId: TransactionId? = null,
 ): Boolean =
     when (kind) {
         // A refund fallback is an ordinary income at the ledger level: it carries the income
@@ -152,10 +223,16 @@ fun importRouteShapeValid(
         ImportRouteKind.ORDINARY_EXPENSE,
         ImportRouteKind.ORDINARY_INCOME,
         ImportRouteKind.REFUND_FALLBACK_INCOME,
-        -> categoryId != null && fundingAccountId != null && fromAccountId == null && toAccountId == null
+        -> categoryId != null && fundingAccountId != null && fromAccountId == null && toAccountId == null && originalTransactionId == null
+
+        // A linked refund inherits the category at confirmation; the route stores only the
+        // destination asset account and the original transaction the relation was proven on.
+        ImportRouteKind.REFUND_RECEIPT ->
+            categoryId == null && fundingAccountId != null &&
+                fromAccountId == null && toAccountId == null && originalTransactionId != null
 
         ImportRouteKind.ACCOUNT_TRANSFER ->
-            categoryId == null && fundingAccountId == null && fromAccountId != null && toAccountId != null
+            categoryId == null && fundingAccountId == null && fromAccountId != null && toAccountId != null && originalTransactionId == null
     }
 
 /**
@@ -170,6 +247,7 @@ fun importRouteRequiredDirection(kind: ImportRouteKind): String? =
         ImportRouteKind.ORDINARY_EXPENSE -> "out"
         ImportRouteKind.ORDINARY_INCOME,
         ImportRouteKind.REFUND_FALLBACK_INCOME,
+        ImportRouteKind.REFUND_RECEIPT,
         -> "in"
         ImportRouteKind.ACCOUNT_TRANSFER -> null
     }
@@ -229,6 +307,11 @@ fun importRouteDecisionShape(
             } else {
                 null
             }
+
+        // D-372 batch 3: the linked asset-refund confirmation is not reachable in this slice yet;
+        // its route is appendable (so the authorization is recorded) but confirmation refuses it
+        // fail-closed instead of guessing a decision shape.
+        ImportRouteKind.REFUND_RECEIPT -> null
     }
 
 sealed interface ImportRouteRevisionResult {
@@ -264,7 +347,7 @@ class ReplaceImportCandidateRoute(
     private val commitPort: ImportRouteRevisionCommitPort,
 ) {
     fun execute(request: ImportRouteRevisionRequest): ImportRouteRevisionResult {
-        if (!importRouteShapeValid(request.routeKind, request.categoryId, request.fundingAccountId, request.fromAccountId, request.toAccountId)) {
+        if (!importRouteShapeValid(request.routeKind, request.categoryId, request.fundingAccountId, request.fromAccountId, request.toAccountId, request.originalTransactionId)) {
             return ImportRouteRevisionResult.Rejected(SpineDiagnostics.routeShapeInvalid(request.candidateId))
         }
         return commitPort.commitRouteOnce(request)

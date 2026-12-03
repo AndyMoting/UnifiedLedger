@@ -359,6 +359,9 @@ class AlipayCsvParserYuebaoTransferJvmTest {
                 "账户余额",
                 "余额",
                 "SYN-MASK-METHOD",
+                "不计收支",
+                "支出",
+                "收入",
             )
         columnValueSecrets.forEach { secret ->
             assertTrue(
@@ -366,10 +369,9 @@ class AlipayCsvParserYuebaoTransferJvmTest {
                 "non-routed column value leaked: $secret",
             )
         }
-        // The 收/支 neutral token is a frozen source fact and may persist on a pending-review
-        // ordinary row (D-372 batch 3), exactly as it already does on an ordinary Alipay row.
-        // The method/subtype columns above and the empty method shape carry no token of their
-        // own, so the absence assertions above are the full privacy contract for those columns.
+        // The 收/支 column never persists its raw value on an investment row: a mapped token
+        // becomes in/out and a neutral cell becomes the safe unresolved token, so the legal
+        // direction column is verified separately from the content-bearing column values above.
     }
 
     // ---- T-18 / P-18 + R-01: judgment-order defense and ordinary-route invariance ----

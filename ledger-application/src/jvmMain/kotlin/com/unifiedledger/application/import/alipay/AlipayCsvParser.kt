@@ -203,11 +203,63 @@ object AlipayCsvParser {
                     }
                     return parseCreditExpenseRow(inputRef, ordinal, fields, statusRaw, composition)
                 }
-                // Unmapped direction (不计收支 or any other token): the ordinary path is
-                // preserved; the row never enters a v3 source and no leg token persists.
+                // Unmapped direction (不计收支 or any other token): a pure credit composition
+                // cannot fall back to an ordinary flow with no payment profile (that would
+                // fabricate an asset funding leg). It stays held with a safe token and an
+                // explicit unproven-credit marker; every other composition keeps the ordinary
+                // path.
+                else -> return parseUnprovenCreditCompositionRow(inputRef, ordinal, fields, statusRaw)
             }
         }
         return parseOrdinaryRow(inputRef, ordinal, fields, statusRaw, composition)
+    }
+
+    // D-372 batch 3 quality gate: a known credit leg whose direction is missing or neutral is not
+    // an ordinary asset flow. It is a held (H) ordinary-kind candidate with the safe non-settlement
+    // token and review marker; confirmation needs a repair route, and no route can claim the
+    // missing credit shape because the marker and funding state keep it unproven.
+    private fun parseUnprovenCreditCompositionRow(
+        inputRef: String,
+        ordinal: Int,
+        fields: List<String>,
+        statusRaw: String,
+    ): AlipayRowResult {
+        val occurredAt =
+            parseTime(fields[0])
+                ?: return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.fieldTimeInvalid(inputRef, ordinal)))
+        val amountMinor =
+            parseAmount(fields[6])
+                ?: return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.fieldAmountInvalid(inputRef, ordinal)))
+        val directionRaw = fields[5]
+        val directionMapped = AlipaySourceTokens.DIRECTION_TOKEN_MAP[directionRaw]
+        val base = fundingDecision(statusRaw, fields[7], amountMinor, directionMapped)
+        // A genuinely unfunded row (closed without a payment method, zero amount, failed
+        // repayment) keeps its no-funds verdict; every other unproven credit composition is held.
+        val decision =
+            if (base.fundingState == ImportFundingState.NO_FUNDS) {
+                base
+            } else {
+                FundingDecision(
+                    statusToken = AlipaySourceTokens.STATUS_PENDING_REVIEW,
+                    fundingState = ImportFundingState.UNRESOLVED,
+                    fundingRuleId = AlipaySourceTokens.FUNDING_RULE_PENDING_REVIEW,
+                    resolved = base.resolved,
+                )
+            }
+        val diagnostics =
+            if (directionMapped == null) {
+                listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_DIRECTION))
+            } else {
+                emptyList()
+            }
+        return AlipayRowResult.Accepted(
+            ordinal,
+            ImportRecordKind.ORDINARY_FLOW_SOURCE,
+            factsFor(amountMinor, occurredAt, persistedDirectionToken(directionMapped, directionRaw), decision),
+            if (diagnostics.isEmpty()) ImportCompleteness.VALID_COMPLETE else ImportCompleteness.VALID_INCOMPLETE,
+            diagnostics,
+            reviewFlags = AlipaySourceTokens.REVIEW_FLAG_CREDIT_LEG_UNPROVEN.takeIf { decision.fundingState != ImportFundingState.NO_FUNDS },
+        )
     }
 
     // D-372 batch 3: the ordinary flow's status/funding gate. The returned decision is the
@@ -254,11 +306,47 @@ object AlipayCsvParser {
 
     /** The only direction token a parser branch may persist for a non-internal direction. */
     private fun persistedDirectionToken(directionMapped: String?, directionRaw: String): String =
-        directionMapped ?: if (directionRaw == "in" || directionRaw == "out" || directionRaw == "settled") {
-            AlipaySourceTokens.DIRECTION_UNRESOLVED
-        } else {
-            directionRaw
+        when {
+            directionMapped != null -> directionMapped
+            directionRaw.isBlank() ||
+                directionRaw == "in" ||
+                directionRaw == "out" ||
+                directionRaw == "settled" ->
+                AlipaySourceTokens.DIRECTION_UNRESOLVED
+            else -> directionRaw
         }
+
+    /**
+     * D-372 batch 3 (B3-02): the funding verdict of a v3 credit/mixed/credit-refund branch. The
+     * family's own success token keeps the family's settled status value; a zero amount is no-funds
+     * in every family (the variant/source kind is preserved by the caller); a closed row without a
+     * payment leg is no-funds, and every other closed/unknown token stays held with the safe token.
+     */
+    private fun v3FundingDecision(
+        statusRaw: String,
+        paymentMethodRaw: String,
+        amountMinor: Long,
+        successToken: Set<String>,
+        settledStatusToken: String,
+        settledFundingRuleId: String = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
+    ): FundingDecision {
+        if (amountMinor == 0L) {
+            return FundingDecision(AlipaySourceTokens.STATUS_NO_FUNDS, ImportFundingState.NO_FUNDS, AlipaySourceTokens.FUNDING_RULE_ZERO_AMOUNT, true)
+        }
+        if (statusRaw in successToken) {
+            return FundingDecision(settledStatusToken, ImportFundingState.SETTLED, settledFundingRuleId, true)
+        }
+        if (statusRaw == AlipaySourceTokens.STATUS_CLOSED && paymentMethodRaw.isEmpty()) {
+            return FundingDecision(AlipaySourceTokens.STATUS_NO_FUNDS, ImportFundingState.NO_FUNDS, AlipaySourceTokens.FUNDING_RULE_CLOSED_NO_FUNDS, true)
+        }
+        if (statusRaw == AlipaySourceTokens.STATUS_REPAYMENT_FAILED) {
+            return FundingDecision(AlipaySourceTokens.STATUS_NO_FUNDS, ImportFundingState.NO_FUNDS, AlipaySourceTokens.FUNDING_RULE_REPAYMENT_FAILED, true)
+        }
+        // A closed-but-funded or unknown status is held with the safe non-settlement token; an
+        // unknown status keeps its unresolved diagnostic.
+        val known = statusRaw == AlipaySourceTokens.STATUS_CLOSED
+        return FundingDecision(AlipaySourceTokens.STATUS_PENDING_REVIEW, ImportFundingState.UNRESOLVED, AlipaySourceTokens.FUNDING_RULE_PENDING_REVIEW, known)
+    }
 
     /** The one fact assembly shared by the batch-3 status-gated ordinary and held rows. */
     private fun factsFor(
@@ -326,7 +414,9 @@ object AlipayCsvParser {
                     statusToken = AlipaySourceTokens.STATUS_PENDING_REVIEW,
                     fundingState = ImportFundingState.UNRESOLVED,
                     fundingRuleId = AlipaySourceTokens.FUNDING_RULE_PENDING_REVIEW,
-                    resolved = true,
+                    // Keep the status resolution verdict: an unknown status must still carry its
+                    // pending diagnostic and never be relabelled complete by the composition gate.
+                    resolved = decision.resolved,
                 )
             reviewFlags += AlipaySourceTokens.REVIEW_FLAG_MULTIPLE_FUNDING_LEGS
         }
@@ -474,13 +564,13 @@ object AlipayCsvParser {
         var suspectedCredit = false
         for (rawLeg in field7.split("&")) {
             if (rawLeg.isBlank()) return null
+            val stripped = AlipaySourceTokens.strippedPaymentLegToken(rawLeg) ?: return null
             val normalized = AlipaySourceTokens.normalizePaymentLegToken(rawLeg)
             if (normalized == null) {
-                // A bracket-bearing leg that failed every frozen stripping form is a malformed
-                // token, not an anonymous payment method: keep it a structure failure rather
-                // than letting it become a review-only unknown.
-                if (rawLeg.contains('(') || rawLeg.contains(')')) return null
-                if (AlipaySourceTokens.SUSPECTED_CREDIT_LEG_MARKERS.any { rawLeg.contains(it) }) {
+                // A structurally valid leg whose stripped text is not whitelisted (for example a
+                // valid 4-digit mask on an unknown bank) is an UNKNOWN leg, never a rejected row.
+                // Suspected credit text still fails closed: no frozen credit shape exists for it.
+                if (AlipaySourceTokens.SUSPECTED_CREDIT_LEG_MARKERS.any { stripped.contains(it) }) {
                     suspectedCredit = true
                 } else {
                     unknown += 1
@@ -494,11 +584,11 @@ object AlipayCsvParser {
         return PaymentComposition(credit, asset, unknown, suspectedCredit)
     }
 
-    // Judgment order 1 (P4-06 section 2.3 1a-1d): leg gate, then the 不计收支 gate, then
-    // the credit-refund variant routing. A credit-only leg composition with any refund
-    // marker becomes the CREDIT_EXPENSE_SOURCE refund variant (contract_version 3,
-    // status_token refund_settled on 退款成功); every other refund shape keeps the P4-05
-    // typed rejection. Direction derives from the frozen refund rule ("in"), never from
+    // Judgment order 1 (D-372 batch 3): leg gate, then the 不计收支 gate, then the refund-shape
+    // split. A credit-only composition keeps the frozen CREDIT_EXPENSE_SOURCE refund variant; an
+    // asset-only composition becomes an ordinary-kind generic refund income source with the fixed
+    // funding-rule provenance and the safe review marker. Every other refund shape keeps the
+    // P4-05 typed rejection. Direction derives from the frozen refund rule ("in"), never from
     // column 5.
     private fun parseRefundRow(
         inputRef: String,
@@ -512,7 +602,9 @@ object AlipayCsvParser {
         if (fields[5] != AlipaySourceTokens.NEUTRAL_DIRECTION_TOKEN) {
             return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.refundUnsupported(inputRef, ordinal)))
         }
-        if (legs.creditTokens.isEmpty() || legs.assetTokens.isNotEmpty()) {
+        val creditOnly = legs.creditTokens.size == 1 && legs.assetTokens.isEmpty()
+        val assetOnly = legs.creditTokens.isEmpty() && legs.assetTokens.size == 1
+        if (!creditOnly && !assetOnly) {
             return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.refundUnsupported(inputRef, ordinal)))
         }
         val occurredAt =
@@ -521,29 +613,64 @@ object AlipayCsvParser {
         val amountMinor =
             parseAmount(fields[6])
                 ?: return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.fieldAmountInvalid(inputRef, ordinal)))
+        if (assetOnly) {
+            // A proven inbound asset refund: only the frozen success status is accepted; any
+            // other status keeps the frozen typed rejection.
+            if (statusRaw != AlipaySourceTokens.CREDIT_REFUND_STATUS_SUCCESS) {
+                return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.refundUnsupported(inputRef, ordinal)))
+            }
+            val decision =
+                v3FundingDecision(
+                    statusRaw,
+                    fields[7],
+                    amountMinor,
+                    setOf(AlipaySourceTokens.CREDIT_REFUND_STATUS_SUCCESS),
+                    AlipaySourceTokens.STATUS_REFUND_SETTLED_VALUE,
+                    AlipaySourceTokens.FUNDING_RULE_REFUND_INCOME,
+                )
+            return AlipayRowResult.Accepted(
+                ordinal,
+                ImportRecordKind.ORDINARY_FLOW_SOURCE,
+                factsFor(amountMinor, occurredAt, "in", decision),
+                // A generic refund source is never confirmable without an authorized refund route:
+                // the candidate stays incomplete even though its facts are resolved.
+                ImportCompleteness.VALID_INCOMPLETE,
+                emptyList(),
+                reviewFlags = AlipaySourceTokens.REVIEW_FLAG_REFUND_INBOUND.takeIf { decision.fundingState != ImportFundingState.NO_FUNDS },
+            )
+        }
         val profile =
             ImportPaymentProfile(
                 variant = ImportPaymentVariant.CREDIT_EXPENSE_REFUND,
                 assetLegKindToken = null,
                 creditLegKindToken = legs.creditTokens.single(),
             )
-        if (statusRaw == AlipaySourceTokens.CREDIT_REFUND_STATUS_SUCCESS) {
-            return AlipayRowResult.Accepted(
-                ordinal,
-                ImportRecordKind.CREDIT_EXPENSE_SOURCE,
-                v3Facts(amountMinor, occurredAt, "in", AlipaySourceTokens.STATUS_REFUND_SETTLED_VALUE),
-                ImportCompleteness.VALID_COMPLETE,
-                emptyList(),
-                profile,
+        val decision =
+            v3FundingDecision(
+                statusRaw,
+                fields[7],
+                amountMinor,
+                setOf(AlipaySourceTokens.CREDIT_REFUND_STATUS_SUCCESS),
+                AlipaySourceTokens.STATUS_REFUND_SETTLED_VALUE,
             )
-        }
+        val diagnostics =
+            if (decision.resolved) {
+                emptyList()
+            } else {
+                listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS))
+            }
+        val flag =
+            AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT.takeIf {
+                statusRaw == AlipaySourceTokens.STATUS_CLOSED && fields[7].isNotEmpty()
+            }
         return AlipayRowResult.Accepted(
             ordinal,
             ImportRecordKind.CREDIT_EXPENSE_SOURCE,
-            v3Facts(amountMinor, occurredAt, "in", statusRaw.ifEmpty { null }),
-            ImportCompleteness.VALID_INCOMPLETE,
-            listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS)),
+            factsFor(amountMinor, occurredAt, "in", decision),
+            if (diagnostics.isEmpty()) ImportCompleteness.VALID_COMPLETE else ImportCompleteness.VALID_INCOMPLETE,
+            diagnostics,
             profile,
+            reviewFlags = flag,
         )
     }
 
@@ -583,48 +710,38 @@ object AlipayCsvParser {
                 assetLegKindToken = legs.assetTokens.singleOrNull(),
                 creditLegKindToken = null,
             )
-        // D-372 batch 3: 还款成功 is accepted alongside the frozen 还款 token; a failed
-        // repayment moved no money, so it becomes the no-funds (Z) facts with its own rule id
-        // instead of a confirmable repayment candidate.
-        if (statusRaw == AlipaySourceTokens.CREDIT_REPAYMENT_STATUS_SUCCESS ||
-            statusRaw == AlipaySourceTokens.STATUS_REPAYMENT_SUCCESS
-        ) {
-            return AlipayRowResult.Accepted(
-                ordinal,
-                ImportRecordKind.CREDIT_REPAYMENT_SOURCE,
-                v3Facts(amountMinor, occurredAt, "out", AlipaySourceTokens.STATUS_SETTLED_VALUE),
-                ImportCompleteness.VALID_COMPLETE,
-                emptyList(),
-                profile,
-            )
-        }
-        if (statusRaw == AlipaySourceTokens.STATUS_REPAYMENT_FAILED) {
-            return AlipayRowResult.Accepted(
-                ordinal,
-                ImportRecordKind.CREDIT_REPAYMENT_SOURCE,
-                ImportSourceFacts(
-                    amountMinor = amountMinor,
-                    currencyCode = AlipaySourceTokens.CURRENCY_CNY,
-                    currencyPrecision = AlipaySourceTokens.AMOUNT_PRECISION,
-                    occurredAt = occurredAt,
-                    directionToken = "out",
-                    statusToken = AlipaySourceTokens.STATUS_NO_FUNDS,
-                    fundingState = ImportFundingState.NO_FUNDS,
-                    fundingRuleId = AlipaySourceTokens.FUNDING_RULE_REPAYMENT_FAILED,
-                    fundingRuleVersion = 1,
+        // D-372 batch 3: 还款成功 is accepted alongside the frozen 还款 token; zero amount,
+        // failed repayment and a closed-without-payment row are no-funds (Z), and every other
+        // status stays held (H) with the safe non-settlement token.
+        val decision =
+            v3FundingDecision(
+                statusRaw,
+                fields[7],
+                amountMinor,
+                setOf(
+                    AlipaySourceTokens.CREDIT_REPAYMENT_STATUS_SUCCESS,
+                    AlipaySourceTokens.STATUS_REPAYMENT_SUCCESS,
                 ),
-                ImportCompleteness.VALID_COMPLETE,
-                emptyList(),
-                profile,
+                AlipaySourceTokens.STATUS_SETTLED_VALUE,
             )
-        }
+        val diagnostics =
+            if (decision.resolved) {
+                emptyList()
+            } else {
+                listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS))
+            }
+        val flag =
+            AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT.takeIf {
+                statusRaw == AlipaySourceTokens.STATUS_CLOSED && fields[7].isNotEmpty()
+            }
         return AlipayRowResult.Accepted(
             ordinal,
             ImportRecordKind.CREDIT_REPAYMENT_SOURCE,
-            v3Facts(amountMinor, occurredAt, "out", statusRaw.ifEmpty { null }),
-            ImportCompleteness.VALID_INCOMPLETE,
-            listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS)),
+            factsFor(amountMinor, occurredAt, "out", decision),
+            if (diagnostics.isEmpty()) ImportCompleteness.VALID_COMPLETE else ImportCompleteness.VALID_INCOMPLETE,
+            diagnostics,
             profile,
+            reviewFlags = flag,
         )
     }
 
@@ -651,23 +768,32 @@ object AlipayCsvParser {
                 assetLegKindToken = null,
                 creditLegKindToken = legs.creditTokens.single(),
             )
-        if (statusRaw == AlipaySourceTokens.CREDIT_EXPENSE_STATUS_SUCCESS) {
-            return AlipayRowResult.Accepted(
-                ordinal,
-                ImportRecordKind.CREDIT_EXPENSE_SOURCE,
-                v3Facts(amountMinor, occurredAt, "out", AlipaySourceTokens.STATUS_SETTLED_VALUE),
-                ImportCompleteness.VALID_COMPLETE,
-                emptyList(),
-                profile,
+        val decision =
+            v3FundingDecision(
+                statusRaw,
+                fields[7],
+                amountMinor,
+                setOf(AlipaySourceTokens.CREDIT_EXPENSE_STATUS_SUCCESS),
+                AlipaySourceTokens.STATUS_SETTLED_VALUE,
             )
-        }
+        val diagnostics =
+            if (decision.resolved) {
+                emptyList()
+            } else {
+                listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS))
+            }
+        val flag =
+            AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT.takeIf {
+                statusRaw == AlipaySourceTokens.STATUS_CLOSED && fields[7].isNotEmpty()
+            }
         return AlipayRowResult.Accepted(
             ordinal,
             ImportRecordKind.CREDIT_EXPENSE_SOURCE,
-            v3Facts(amountMinor, occurredAt, "out", statusRaw.ifEmpty { null }),
-            ImportCompleteness.VALID_INCOMPLETE,
-            listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS)),
+            factsFor(amountMinor, occurredAt, "out", decision),
+            if (diagnostics.isEmpty()) ImportCompleteness.VALID_COMPLETE else ImportCompleteness.VALID_INCOMPLETE,
+            diagnostics,
             profile,
+            reviewFlags = flag,
         )
     }
 
@@ -694,45 +820,34 @@ object AlipayCsvParser {
                 assetLegKindToken = legs.assetTokens.single(),
                 creditLegKindToken = legs.creditTokens.single(),
             )
-        if (statusRaw == AlipaySourceTokens.CREDIT_EXPENSE_STATUS_SUCCESS) {
-            return AlipayRowResult.Accepted(
-                ordinal,
-                ImportRecordKind.MIXED_PAYMENT_SOURCE,
-                v3Facts(amountMinor, occurredAt, "out", AlipaySourceTokens.STATUS_SETTLED_VALUE),
-                ImportCompleteness.VALID_COMPLETE,
-                emptyList(),
-                profile,
+        val decision =
+            v3FundingDecision(
+                statusRaw,
+                fields[7],
+                amountMinor,
+                setOf(AlipaySourceTokens.CREDIT_EXPENSE_STATUS_SUCCESS),
+                AlipaySourceTokens.STATUS_SETTLED_VALUE,
             )
-        }
+        val diagnostics =
+            if (decision.resolved) {
+                emptyList()
+            } else {
+                listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS))
+            }
+        val flag =
+            AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT.takeIf {
+                statusRaw == AlipaySourceTokens.STATUS_CLOSED && fields[7].isNotEmpty()
+            }
         return AlipayRowResult.Accepted(
             ordinal,
             ImportRecordKind.MIXED_PAYMENT_SOURCE,
-            v3Facts(amountMinor, occurredAt, "out", statusRaw.ifEmpty { null }),
-            ImportCompleteness.VALID_INCOMPLETE,
-            listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS)),
+            factsFor(amountMinor, occurredAt, "out", decision),
+            if (diagnostics.isEmpty()) ImportCompleteness.VALID_COMPLETE else ImportCompleteness.VALID_INCOMPLETE,
+            diagnostics,
             profile,
+            reviewFlags = flag,
         )
     }
-
-    // Shared frozen fact assembly for every v3 branch (P4-06 section 2.3 closing rule):
-    // same CNY constant, same precision-2 constant, same funding relay as all other rows.
-    private fun v3Facts(
-        amountMinor: Long,
-        occurredAt: String,
-        directionToken: String,
-        statusToken: String?,
-    ): ImportSourceFacts =
-        ImportSourceFacts(
-            amountMinor = amountMinor,
-            currencyCode = AlipaySourceTokens.CURRENCY_CNY,
-            currencyPrecision = AlipaySourceTokens.AMOUNT_PRECISION,
-            occurredAt = occurredAt,
-            directionToken = directionToken,
-            statusToken = statusToken,
-            fundingState = ImportFundingState.SETTLED,
-            fundingRuleId = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
-            fundingRuleVersion = 1,
-        )
 
     // Judgment order 2 (RL-04 branch, amended by D-372 batch 3): 商品说明 (field 4) is read
     // exactly here and only for 投资理财 rows (abstract subtype token, exact match; never
@@ -770,36 +885,19 @@ object AlipayCsvParser {
             return AlipayRowResult.Accepted(
                 ordinal,
                 ImportRecordKind.TRANSFER_FLOW_SOURCE,
-                ImportSourceFacts(
-                    amountMinor = amountMinor,
-                    currencyCode = AlipaySourceTokens.CURRENCY_CNY,
-                    currencyPrecision = AlipaySourceTokens.AMOUNT_PRECISION,
-                    occurredAt = occurredAt,
-                    directionToken = directionMapped,
-                    statusToken = decision.statusToken,
-                    fundingState = ImportFundingState.NO_FUNDS,
-                    fundingRuleId = decision.fundingRuleId,
-                    fundingRuleVersion = 1,
-                ),
+                factsFor(amountMinor, occurredAt, directionMapped, decision),
                 ImportCompleteness.VALID_COMPLETE,
                 emptyList(),
             )
         }
         if (decision.fundingState == ImportFundingState.UNRESOLVED) {
-            val facts =
-                ImportSourceFacts(
-                    amountMinor = amountMinor,
-                    currencyCode = AlipaySourceTokens.CURRENCY_CNY,
-                    currencyPrecision = AlipaySourceTokens.AMOUNT_PRECISION,
-                    occurredAt = occurredAt,
-                    directionToken = directionMapped,
+            val held =
+                decision.copy(
                     statusToken = AlipaySourceTokens.STATUS_PENDING_REVIEW,
-                    fundingState = ImportFundingState.UNRESOLVED,
-                    fundingRuleId = decision.fundingRuleId,
-                    fundingRuleVersion = 1,
+                    fundingRuleId = AlipaySourceTokens.FUNDING_RULE_PENDING_REVIEW,
                 )
             val diagnostics =
-                if (decision.resolved) {
+                if (held.resolved) {
                     emptyList()
                 } else {
                     listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS))
@@ -813,28 +911,16 @@ object AlipayCsvParser {
             return AlipayRowResult.Accepted(
                 ordinal,
                 ImportRecordKind.TRANSFER_FLOW_SOURCE,
-                facts,
+                factsFor(amountMinor, occurredAt, directionMapped, held),
                 if (diagnostics.isEmpty()) ImportCompleteness.VALID_COMPLETE else ImportCompleteness.VALID_INCOMPLETE,
                 diagnostics,
                 reviewFlags = flag,
             )
         }
-        val facts =
-            ImportSourceFacts(
-                amountMinor = amountMinor,
-                currencyCode = AlipaySourceTokens.CURRENCY_CNY,
-                currencyPrecision = AlipaySourceTokens.AMOUNT_PRECISION,
-                occurredAt = occurredAt,
-                directionToken = directionMapped,
-                statusToken = decision.statusToken,
-                fundingState = ImportFundingState.SETTLED,
-                fundingRuleId = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
-                fundingRuleVersion = 1,
-            )
         return AlipayRowResult.Accepted(
             ordinal,
             ImportRecordKind.TRANSFER_FLOW_SOURCE,
-            facts,
+            factsFor(amountMinor, occurredAt, directionMapped, decision),
             ImportCompleteness.VALID_COMPLETE,
             emptyList(),
         )
@@ -855,7 +941,9 @@ object AlipayCsvParser {
     ): AlipayRowResult {
         val directionMapped = AlipaySourceTokens.DIRECTION_TOKEN_MAP[fields[5]]
         val decision = fundingDecision(statusRaw, fields[7], amountMinor, null)
-        val directionToken = persistedDirectionToken(directionMapped, fields[5])
+        // The investment branch never persists a raw 收/支 column value: a neutral cell becomes
+        // the safe unresolved token (privacy invariant), a mapped cell stays in/out.
+        val directionToken = directionMapped ?: AlipaySourceTokens.DIRECTION_UNRESOLVED
         if (decision.fundingState == ImportFundingState.NO_FUNDS) {
             return AlipayRowResult.Accepted(
                 ordinal,
