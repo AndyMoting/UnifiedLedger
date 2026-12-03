@@ -129,20 +129,26 @@ internal fun importBatchConfirmItemSummary(
                 ImportRouteKind.ORDINARY_EXPENSE -> "普通支出"
                 ImportRouteKind.ORDINARY_INCOME -> "普通收入"
                 ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
-                // D-372 batch 3 C1: the linked refund route is visible to the user before the
-                // dispatch wiring lands; the use-case/decision-field branches below stay null.
-                ImportRouteKind.REFUND_RECEIPT -> "关联退款（暂不可确认）"
+                ImportRouteKind.REFUND_RECEIPT -> "关联退款（继承原支出分类）"
                 ImportRouteKind.ACCOUNT_TRANSFER -> "账户转账"
             }
         val legs =
             when (route.kind) {
                 ImportRouteKind.ACCOUNT_TRANSFER ->
                     "转出账户 ${route.fromAccountId?.value ?: "未解"}；转入账户 ${route.toAccountId?.value ?: "未解"}"
+                // D-372 batch 3 C1: the linked refund names the frozen original, its inherited
+                // category and the chosen destination account — the three facts the confirmation
+                // re-checks inside its own transaction.
+                ImportRouteKind.REFUND_RECEIPT ->
+                    "原交易 ${route.originalTransactionId ?: "未解"}；继承分类 ${route.inheritedCategoryId ?: "未解"}；" +
+                        "到账账户 ${route.fundingAccountId?.value ?: "未解"}"
                 else -> "分类 ${route.categoryId?.value ?: "未解"}；资金账户 ${route.fundingAccountId?.value ?: "未解"}"
             }
         val complete =
             when (route.kind) {
                 ImportRouteKind.ACCOUNT_TRANSFER -> route.fromAccountId != null && route.toAccountId != null
+                ImportRouteKind.REFUND_RECEIPT ->
+                    route.originalTransactionId != null && route.inheritedCategoryId != null && route.fundingAccountId != null
                 else -> route.categoryId != null && route.fundingAccountId != null
             }
         val review =
@@ -151,7 +157,15 @@ internal fun importBatchConfirmItemSummary(
                 .orEmpty()
         val sessionReview =
             importSessionReviewMarkerText(row.sessionReviewMarker)?.let { "；$it" }.orEmpty()
-        return "已存路线 #${route.sequence}：$kindLabel；$legs$review$sessionReview；" +
+        // D-372 batch 3 C1: a linked refund is an ordinary-income fallback's counterpart: the
+        // preview states which one the authorization produces, never a vague "route".
+        val shapeNote =
+            if (route.kind == ImportRouteKind.REFUND_RECEIPT) {
+                "；确认按关联退款入账，分类继承原支出、不记普通收入。"
+            } else {
+                ""
+            }
+        return "已存路线 #${route.sequence}：$kindLabel；$legs$review$sessionReview$shapeNote" +
             if (complete) "路线已完整。" else "路线字段未补全，派发时将以类型化结果跳过。"
     }
     val face =
@@ -177,6 +191,13 @@ internal fun importBatchConfirmItemSummary(
         "需补决策：${required.joinToString("、")}；当前未补全，派发时将以类型化结果跳过$sessionReview。"
     }
 }
+
+/**
+ * D-372 / PRODUCT_REQUIREMENTS L103 (确认页逐项可见、可单独排除): the per-item exclusion action
+ * on the authorization page. It removes that ONE item from the authorization set before the
+ * authorization action; an already authorized (in-flight) batch never offers it.
+ */
+internal fun importBatchExcludeItemText(): String = "本次不入账"
 
 /** The progress copy of one submitting item. */
 internal fun importBatchItemProgressText(itemState: ImportBatchSubmittingItem): String =
@@ -261,13 +282,16 @@ internal fun importBatchRouteSnapshot(row: ImportReviewRow): ImportBatchRouteSna
             fromAccountId = route.fromAccountId?.let(::AccountId),
             toAccountId = route.toAccountId?.let(::AccountId),
             reviewFlags = route.reviewFlags,
+            originalTransactionId = route.originalTransactionId,
+            inheritedCategoryId = route.inheritedCategoryId,
         )
     }
 
 /**
- * D-372 batch 2c: the use case a stored route shape dispatches to. Both confirmable route shapes
- * are two-posting shapes and share the ordinary/transfer factories through their decision-fields
- * types; a route kind this build cannot confirm returns null and the item is skipped typed.
+ * D-372 batch 2c: the use case a stored route shape dispatches to. The ordinary, transfer and
+ * linked-refund shapes are all two-posting shapes; the linked refund has its own factory because
+ * it re-derives the original and inherits the category, so it needs its own slot. A route kind
+ * this build cannot confirm (an unwired refund slot) returns null and the item is skipped typed.
  */
 internal fun importConfirmUseCaseForRoute(
     useCases: ImportConfirmUseCaseSet?,
@@ -278,7 +302,7 @@ internal fun importConfirmUseCaseForRoute(
         ImportRouteKind.ORDINARY_INCOME,
         ImportRouteKind.REFUND_FALLBACK_INCOME,
         -> useCases?.ordinaryFlow
-        ImportRouteKind.REFUND_RECEIPT -> null
+        ImportRouteKind.REFUND_RECEIPT -> useCases?.refundReceipt
         ImportRouteKind.ACCOUNT_TRANSFER -> useCases?.transferFlow
     }
 
@@ -301,9 +325,19 @@ internal fun importBatchRouteDecisionFields(route: ImportBatchRouteSnapshot): Im
                 ImportConfirmDecisionFields.OrdinaryFlow(categoryId, fundingAccountId)
             }
         }
-        // D-372 batch 3 C1: the linked refund's decision fields are wired in the next slice; until
-        // then the frozen route cannot build a request, so dispatch skips it typed (fail closed).
-        ImportRouteKind.REFUND_RECEIPT -> null
+        // D-372 batch 3 C1: the linked refund's decision fields are the ordinary shape with the
+        // INHERITED category (frozen at authorization) and the chosen destination account. The
+        // original transaction stays on the route revision: the store derives the authoritative
+        // one inside its transaction and compares the request's route sequence against it.
+        ImportRouteKind.REFUND_RECEIPT -> {
+            val inheritedCategoryId = route.inheritedCategoryId
+            val fundingAccountId = route.fundingAccountId
+            if (inheritedCategoryId == null || fundingAccountId == null) {
+                null
+            } else {
+                ImportConfirmDecisionFields.OrdinaryFlow(CategoryId(inheritedCategoryId), fundingAccountId)
+            }
+        }
         ImportRouteKind.ACCOUNT_TRANSFER -> {
             val fromAccountId = route.fromAccountId
             val toAccountId = route.toAccountId
@@ -485,6 +519,12 @@ internal fun admitImportBatchItem(
     // unrouted pending candidate. A routed incomplete row classifies through the decision matrix
     // now that the route is the user's decision.
     if (!classifyImportCandidate(row).selectable) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+    // D-372 batch 3 C1: a generic refund source has no no-route confirmation — the data gate
+    // refuses a plain ordinary confirm for it — so an item without a refund route is typed as
+    // skipped instead of being submitted to a guaranteed rejection.
+    if (item.route == null && importRowIsRefundFallbackCandidate(row)) {
+        return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+    }
     val route = item.route
     val useCase: ConfirmImportCandidate
     val decisionFields: ImportConfirmDecisionFields

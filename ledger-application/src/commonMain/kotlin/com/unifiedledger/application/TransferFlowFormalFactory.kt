@@ -271,6 +271,25 @@ fun validateImportFormalBinding(
         return posting.accountId == accountId && posting.amount.currency == currency && posting.amount.minorUnits == amount
     }
 
+    // D-372 batch 3 C1: an authorised linked refund reuses the OrdinaryFlow decision fields but its
+    // formal graph MUST be the D-078 REFUND_RECEIPT (destination real asset positive, inherited
+    // exact expense category negative). Rejecting every other graph here is what stops the generic
+    // ordinary factory from formalizing a refund relation as plain INCOME.
+    if (input.authorizedOriginalTransactionId != null) {
+        val refundFields = input.decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow
+            ?: return invalid()
+        if (input.resolved.directionToken != "in" ||
+            tx.transaction.kind != TransactionKind.REFUND_RECEIPT ||
+            version.note != null ||
+            !matches(0, refundFields.fundingAccountId, normalized) ||
+            postings[1].accountId == refundFields.fundingAccountId ||
+            postings[1].amount.minorUnits != -normalized
+        ) {
+            return invalid()
+        }
+        return DomainResult.Success(Unit)
+    }
+
     when (val fields = input.decisionFields) {
         is ImportConfirmDecisionFields.OrdinaryFlow ->
             when (input.resolved.directionToken) {

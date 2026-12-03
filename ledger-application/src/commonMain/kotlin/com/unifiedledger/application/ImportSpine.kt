@@ -131,6 +131,15 @@ enum class ImportDuplicateStatus { DEFERRED, CONFIRMED_DUPLICATE, CONFIRMED_DIST
 const val IMPORT_FUNDING_RULE_LEGACY_SETTLED = "legacy-settled-v1"
 
 /**
+ * D-372 batch 3: the fixed funding rule of a newly parsed, already-settled WeChat missing-leg
+ * transfer that becomes an ordinary-flow candidate. The SOURCE record kind deliberately stays
+ * `transfer_flow_source_missing_leg` (so the exact-duplicate tuple still matches pre-batch rows
+ * and the source facts/精度 are unchanged); only the CANDIDATE projection becomes `ordinary_flow`,
+ * and only for this rule with complete, settled `settled` facts in an explicit in/out direction.
+ */
+const val IMPORT_FUNDING_RULE_WECHAT_SETTLED_MISSING_LEG_ORDINARY = "wechat-settled-missing-leg-ordinary-v1"
+
+/**
  * D-372 batch 3 refund source marker: an inbound refund row (WeChat `-退款` type or an
  * asset-only Alipay refund) persists this status token instead of a provider success status.
  * It is settlement proof ONLY through an authorized refund route (`refund_receipt` or
@@ -626,6 +635,12 @@ data class ImportCandidateFormalizationInput(
     val ledgerId: LedgerId,
     val resolved: ImportResolvedSourceFacts,
     val decisionFields: ImportConfirmDecisionFields,
+    /**
+     * D-372 batch 3 C1: the original expense the confirmation transaction derived from the
+     * refund source's trusted reference evidence. Null for every non-refund route and for the
+     * credit-refund variant (which carries the id inside its own decision fields).
+     */
+    val authorizedOriginalTransactionId: TransactionId? = null,
 )
 
 fun interface ImportCandidateFormalFactory {

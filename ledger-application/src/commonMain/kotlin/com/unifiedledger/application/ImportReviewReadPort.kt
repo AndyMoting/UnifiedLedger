@@ -15,7 +15,65 @@ data class ImportRouteProjection(
     val fromAccountId: String?,
     val toAccountId: String?,
     val reviewFlags: String?,
+    /**
+     * D-372 batch 3 C1: the original transaction a stored `refund_receipt` route links. Persisted on
+     * the append-only revision and read back on all five review projections so the confirmation
+     * preview need not re-derive it. Null for every other route kind.
+     */
+    val originalTransactionId: String? = null,
+    /**
+     * D-372 batch 3 C1: the inherited exact expense category of a stored `refund_receipt` route.
+     * The persisted `route.category_id` stays NULL (a refund inherits its category at
+     * confirmation); this derived value is projected from the authorised original under the same
+     * unique-category conditions `selectManualRefundableOriginal` uses. Null for every other kind
+     * and for an ambiguous derivation, so a reader never guesses.
+     */
+    val inheritedCategoryId: String? = null,
 )
+
+/**
+ * D-372 batch 3 C1: the derived business preview of one generic refund source's relation. This is
+ * READ-ONLY: the route append gate and the confirmation re-derive the same facts inside their own
+ * transactions, so a preview is never proof. The next UI slice renders it and offers exactly the
+ * action it names; the route itself stays an append-only revision.
+ *
+ * - [Linked]: exactly one trusted original is structurally refundable and has enough remaining
+ *   capacity. The only authorized action is a `refund_receipt` route naming that original.
+ * - [Unlinked]: zero or multiple trusted originals. The only authorized action is the explicit
+ *   `refund_fallback_income` route, whose preview copy states the fallback reason.
+ * - [Blocked]: exactly one trusted original that cannot currently be linked (shape, currency,
+ *   exact precision, capacity, or a failed relation read). No route is authorized: the row stays
+ *   pending review instead of silently degrading to the fallback income.
+ */
+sealed interface ImportRefundRouting {
+    data class Linked(
+        val originalTransactionId: String,
+        val categoryId: String,
+    ) : ImportRefundRouting
+
+    data class Unlinked(
+        val reason: ImportRefundUnlinkedReason,
+    ) : ImportRefundRouting
+
+    data class Blocked(
+        val reason: ImportRefundBlockedReason,
+    ) : ImportRefundRouting
+}
+
+/** Why no unique trusted original could be linked (the fallback preview's reason). */
+enum class ImportRefundUnlinkedReason {
+    NO_TRUSTED_ORIGINAL,
+    MULTIPLE_TRUSTED_ORIGINALS,
+}
+
+/** Why the unique trusted original cannot be linked now; no downgrade to fallback is allowed. */
+enum class ImportRefundBlockedReason {
+    ORIGINAL_NOT_STRUCTURALLY_REFUNDABLE,
+    CURRENCY_MISMATCH,
+    PRECISION_NOT_EXACT,
+    CAPACITY_EXCEEDED,
+    CAPACITY_UNAVAILABLE,
+}
 
 /**
  * One ledger-scoped import-review list row (spec section 4.5.2; all fields are read-only).
@@ -116,6 +174,12 @@ data class ImportReviewRow(
 data class ImportCandidateDetailRow(
     val row: ImportReviewRow,
     val statusHistoryCount: Long,
+    /**
+     * D-372 batch 3 C1: the current business preview of a generic refund source, computed only for
+     * a detail read (never on the wide list, where it would run the relation/capacity read per
+     * row). Null for every non-refund candidate and for a non-refund detail.
+     */
+    val refundRouting: ImportRefundRouting? = null,
 )
 
 /**

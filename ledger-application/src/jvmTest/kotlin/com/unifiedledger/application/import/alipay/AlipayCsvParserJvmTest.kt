@@ -66,6 +66,7 @@ class AlipayCsvParserJvmTest {
         status: String,
         time: String,
         merchOrderNo: String? = "SYN-SECRET-MERCHNO",
+        product: String = "SYN-SECRET-PRODUCT",
     ): String =
         rawRow(
             listOf(
@@ -73,7 +74,7 @@ class AlipayCsvParserJvmTest {
                 category,
                 "SYN-SECRET-COUNTERPARTY",
                 "SYN-SECRET-ACCOUNT",
-                "SYN-SECRET-PRODUCT",
+                product,
                 direction,
                 amount,
                 "",
@@ -323,6 +324,18 @@ class AlipayCsvParserJvmTest {
         assertNotEquals("out", a07.facts.directionToken)
     }
 
+    @Test
+    fun accountAccessDoesNotGuessFromAnUnverifiedProductDescription() {
+        val row = recordRow("账户存取", "不计收支", "10.00", "交易成功", "2026-08-10 10:00:00", product = "说明含充值或提现字样")
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(listOf(row)))
+        val held = accepted(result.rows, 0)
+        assertEquals(ImportFundingState.UNRESOLVED, held.facts.fundingState)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_ACCOUNT_ACCESS_UNVERIFIED, held.reviewFlags)
+        assertFalse(importRouteStatusProvesSettlement(held.facts.statusToken))
+        assertNotEquals("in", held.facts.directionToken)
+        assertNotEquals("out", held.facts.directionToken)
+    }
+
     @Test // T-08 / P-08 (D-372 batch 3: 转账红包 is an ordinary flow)
     fun a08TransferRedPacketIncomeIsOrdinary() {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(batchARows()))
@@ -386,7 +399,8 @@ class AlipayCsvParserJvmTest {
         assertEquals("settled", a12.facts.statusToken)
         assertEquals(ImportCompleteness.VALID_COMPLETE, a12.completeness)
         assertEquals(emptyList(), a12.diagnostics)
-        assertNull(a12.reviewFlags)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_UNRECOGNIZED_TYPE, a12.reviewFlags)
+        assertNull(accepted(result.rows, 0).reviewFlags)
     }
 
     @Test // T-13 / P-13

@@ -1,6 +1,7 @@
 package com.unifiedledger.application.import.wechat
 
 import com.unifiedledger.application.IMPORT_FUNDING_RULE_LEGACY_SETTLED
+import com.unifiedledger.application.IMPORT_FUNDING_RULE_WECHAT_SETTLED_MISSING_LEG_ORDINARY
 import com.unifiedledger.application.IMPORT_REFUND_SETTLED_STATUS_TOKEN
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
@@ -295,14 +296,13 @@ class WechatBillParserJvmTest {
     }
 
     @Test
-    fun neutralAndUnknownDirectionRowsAreValidIncompleteWithUnresolvedDirection() {
+    fun zeroAmountNeedsNoEntryAndUnknownDirectionRemainsIncomplete() {
         val result = WechatBillParser.parse(inputRef, workbookA())
 
         val w6 = accepted(result.rows, 5)
-        assertEquals(ImportSourceFacts(0, "CNY", 2, "2026-08-10T08:00:00+08:00", "/", "settled", ImportFundingState.SETTLED, IMPORT_FUNDING_RULE_LEGACY_SETTLED, 1), w6.facts)
-        assertEquals(ImportCompleteness.VALID_INCOMPLETE, w6.completeness)
-        assertEquals(1, w6.diagnostics.size)
-        assertDiagnostic(w6.diagnostics[0], "REQUIRED_FACT_UNRESOLVED", "incomplete", "field", 5, "direction")
+        assertEquals(ImportSourceFacts(0, "CNY", 2, "2026-08-10T08:00:00+08:00", "/", "no_funds", ImportFundingState.NO_FUNDS, WechatSourceTokens.FUNDING_RULE_ZERO_AMOUNT, 1), w6.facts)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, w6.completeness)
+        assertTrue(w6.diagnostics.isEmpty())
 
         val w10 = accepted(result.rows, 9)
         assertEquals(ImportSourceFacts(2000, "CNY", 2, "2026-08-11T13:00:00+08:00", "出账", "settled", ImportFundingState.SETTLED, IMPORT_FUNDING_RULE_LEGACY_SETTLED, 1), w10.facts)
@@ -316,18 +316,44 @@ class WechatBillParserJvmTest {
         val result = WechatBillParser.parse(inputRef, workbookA())
 
         val w14 = accepted(result.rows, 13)
-        assertEquals(ImportSourceFacts(700, "CNY", 2, "2026-08-12T09:00:00+08:00", "out", "交易关闭", ImportFundingState.SETTLED, IMPORT_FUNDING_RULE_LEGACY_SETTLED, 1), w14.facts)
+        assertEquals(ImportSourceFacts(700, "CNY", 2, "2026-08-12T09:00:00+08:00", "out", "交易关闭", ImportFundingState.UNRESOLVED, WechatSourceTokens.FUNDING_RULE_UNRESOLVED_STATUS, 1), w14.facts)
         assertEquals(ImportCompleteness.VALID_INCOMPLETE, w14.completeness)
         assertEquals(1, w14.diagnostics.size)
         assertDiagnostic(w14.diagnostics[0], "REQUIRED_FACT_UNRESOLVED", "incomplete", "field", 13, "status")
     }
 
     @Test
-    fun rejectedRowsCarryFrozenDiagnostics() {
+    fun closedRowWithoutAPaymentMethodIsSkippedButAPaymentMethodKeepsItUnresolved() {
+        val time = num(serialOf(LocalDate.of(2026, 8, 23), 12, 0))
+        val result =
+            WechatBillParser.parse(
+                inputRef,
+                WorkbookBuilder()
+                    .apply {
+                        metadataRows()
+                        header()
+                        dataRow(18, rowCells(time, "商户消费", "支出", num(2.0), "交易关闭", method = ""))
+                        dataRow(19, rowCells(time, "商户消费", "支出", num(2.0), "交易关闭"))
+                        dataRow(20, rowCells(time, "商户消费", "支出", num(0.01), "支付成功"))
+                    }.bytes(),
+            )
+        val skipped = accepted(result.rows, 0)
+        assertEquals(ImportFundingState.NO_FUNDS, skipped.facts.fundingState)
+        assertEquals(WechatSourceTokens.FUNDING_RULE_CLOSED_NO_FUNDS, skipped.facts.fundingRuleId)
+        assertTrue(skipped.diagnostics.isEmpty())
+        assertEquals(ImportFundingState.UNRESOLVED, accepted(result.rows, 1).facts.fundingState)
+        assertEquals(ImportFundingState.SETTLED, accepted(result.rows, 2).facts.fundingState)
+    }
+
+    @Test
+    fun ordinaryRepairsAndHardRejectionsKeepTheirSeparateFacts() {
         val result = WechatBillParser.parse(inputRef, workbookA())
 
-        val w8 = rejected(result.rows, 7)
-        assertDiagnostic(w8.diagnostics.single(), "SPINE_WEIXIN_REFUND_UNSUPPORTED", "unsupported", "record", 7)
+        val w8 = accepted(result.rows, 7)
+        assertEquals(IMPORT_REFUND_SETTLED_STATUS_TOKEN, w8.facts.statusToken)
+        assertEquals(12_850L, w8.facts.amountMinor)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, w8.completeness)
+        assertEquals(WechatSourceTokens.REVIEW_FLAG_REFUND_INBOUND, w8.reviewFlags)
 
         // D-372 batch 2b: W9 is an ORIGINAL expense (direction out, accepted type) whose status
         // reports a later refund, so it keeps its own row; the marker rides the review flag and
@@ -341,21 +367,24 @@ class WechatBillParserJvmTest {
         val w11 = rejected(result.rows, 10)
         assertDiagnostic(w11.diagnostics.single(), "FIELD_AMOUNT_INVALID", "record_error", "field", 10, "amount")
 
-        val w12 = rejected(result.rows, 11)
-        assertDiagnostic(w12.diagnostics.single(), "SPINE_WEIXIN_UNKNOWN_TOKEN", "unsupported", "record", 11)
+        val w12 = accepted(result.rows, 11)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, w12.recordKind)
+        assertEquals("out", w12.facts.directionToken)
+        assertEquals(WechatSourceTokens.REVIEW_FLAG_UNRECOGNIZED_TYPE, w12.reviewFlags)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, w12.completeness)
 
         val w13 = rejected(result.rows, 12)
         assertDiagnostic(w13.diagnostics.single(), "FIELD_TIME_INVALID", "record_error", "field", 12, "occurred_at")
     }
 
     @Test
-    fun wholeBatchOutcomeIsPartialWithTenAcceptedRowsAndSevenDiagnostics() {
+    fun wholeBatchSeparatesUnresolvedFactsAndHardRejectionsFromAcceptedRows() {
         val result = WechatBillParser.parse(inputRef, workbookA())
         assertEquals(WechatBatchOutcome.PARTIAL, result.outcome)
         assertNull(result.diagnostic)
         assertEquals(14, result.rows.size)
-        assertEquals(10, result.rows.count { it is WechatRowResult.Accepted })
-        assertEquals(4, result.rows.count { it is WechatRowResult.Rejected })
+        assertEquals(12, result.rows.count { it is WechatRowResult.Accepted })
+        assertEquals(2, result.rows.count { it is WechatRowResult.Rejected })
         val byCode =
             result.rows
                 .flatMap { it.diagnostics }
@@ -363,11 +392,9 @@ class WechatBillParserJvmTest {
                 .eachCount()
         assertEquals(
             mapOf(
-                "SPINE_WEIXIN_REFUND_UNSUPPORTED" to 1,
-                "SPINE_WEIXIN_UNKNOWN_TOKEN" to 1,
                 "FIELD_AMOUNT_INVALID" to 1,
                 "FIELD_TIME_INVALID" to 1,
-                "REQUIRED_FACT_UNRESOLVED" to 3,
+                "REQUIRED_FACT_UNRESOLVED" to 2,
             ),
             byCode,
         )
@@ -496,6 +523,60 @@ class WechatBillParserJvmTest {
         assertEquals(IMPORT_REFUND_SETTLED_STATUS_TOKEN, redPacketRefund.facts.statusToken)
         assertEquals(WechatSourceTokens.FUNDING_RULE_REFUND_INCOME, redPacketRefund.facts.fundingRuleId)
         assertTrue(redPacketRefund.reviewFlags!!.contains(WechatSourceTokens.REVIEW_FLAG_REFUND_ORIGINAL_ROLE_PENDING))
+    }
+
+    @Test
+    fun partialRefundStatusUsesTheAmountCellAndDoesNotAcceptAnUnpaidOrContradictoryRow() {
+        val time = num(serialOf(LocalDate.of(2026, 8, 23), 12, 0))
+        val result =
+            WechatBillParser.parse(
+                inputRef,
+                WorkbookBuilder()
+                    .apply {
+                        metadataRows()
+                        header()
+                        dataRow(18, rowCells(time, "商户消费-退款", "收入", num(13.57), "已退款(12.00)"))
+                        dataRow(19, rowCells(time, "微信红包-退款", "收入", num(13.57), "已退款￥12.00"))
+                        dataRow(20, rowCells(time, "商户消费-退款", "收入", num(13.57), "已退款关闭"))
+                        dataRow(21, rowCells(time, "转入零钱通-来自零钱-退款", "收入", num(13.57), "已全额退款"))
+                        dataRow(22, rowCells(time, "商户消费", "收入", num(13.57), "已退款(12.00)"))
+                    }.bytes(),
+            )
+        for (ordinal in 0..1) {
+            val row = accepted(result.rows, ordinal)
+            assertEquals(1_357L, row.facts.amountMinor)
+            assertEquals(IMPORT_REFUND_SETTLED_STATUS_TOKEN, row.facts.statusToken)
+            assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
+        }
+        assertEquals("SPINE_WEIXIN_REFUND_UNSUPPORTED", rejected(result.rows, 2).diagnostics.single().code)
+        assertEquals("CONFLICTING_SOURCE_FACTS", rejected(result.rows, 3).diagnostics.single().code)
+        assertEquals("SPINE_WEIXIN_REFUND_UNSUPPORTED", rejected(result.rows, 4).diagnostics.single().code)
+    }
+
+    @Test
+    fun settledExternalTransfersKeepTheirSourceKindAndProposeAnOrdinaryRoute() {
+        val time = num(serialOf(LocalDate.of(2026, 8, 23), 12, 0))
+        val result =
+            WechatBillParser.parse(
+                inputRef,
+                WorkbookBuilder()
+                    .apply {
+                        metadataRows()
+                        header()
+                        dataRow(18, rowCells(time, "转账", "支出", num(1.25), "对方已收钱"))
+                        dataRow(19, rowCells(time, "群收款", "收入", num(1.25), "已存入零钱"))
+                        dataRow(20, rowCells(time, "新类型", "支出", num(1.25), "未证明"))
+                    }.bytes(),
+            )
+        assertEquals(listOf("out", "in"), (0..1).map { accepted(result.rows, it).facts.directionToken })
+        for (ordinal in 0..1) {
+            val row = accepted(result.rows, ordinal)
+            assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG, row.recordKind)
+            assertEquals(IMPORT_FUNDING_RULE_WECHAT_SETTLED_MISSING_LEG_ORDINARY, row.facts.fundingRuleId)
+            assertEquals(ImportCompleteness.VALID_COMPLETE, row.completeness)
+            assertEquals(WechatSourceTokens.REVIEW_FLAG_MISSING_LEG, row.reviewFlags)
+        }
+        assertEquals("SPINE_WEIXIN_UNKNOWN_TOKEN", rejected(result.rows, 2).diagnostics.single().code)
     }
 
     @Test

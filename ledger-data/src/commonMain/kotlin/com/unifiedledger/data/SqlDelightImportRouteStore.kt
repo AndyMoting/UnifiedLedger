@@ -1,14 +1,16 @@
 package com.unifiedledger.data
 
 import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
+import com.unifiedledger.application.ImportRefundRouting
+import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteRevisionCommitPort
 import com.unifiedledger.application.ImportRouteRevisionRequest
 import com.unifiedledger.application.ImportRouteRevisionResult
 import com.unifiedledger.application.SPINE_ROUTE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
+import com.unifiedledger.application.importRefundRouteGateViolated
 import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.application.importRouteFactsValid
-import com.unifiedledger.application.importRefundRouteGateViolated
 import com.unifiedledger.application.importRouteFundingNotAuthorized
 import com.unifiedledger.application.importRouteSettlementProven
 import com.unifiedledger.data.db.LedgerDatabase
@@ -29,6 +31,7 @@ import com.unifiedledger.data.db.LedgerDatabase
 class SqlDelightImportRouteStore(
     private val database: LedgerDatabase,
 ) : ImportRouteRevisionCommitPort {
+    private val refundRouting = SqlDelightImportRefundRouting(database)
     override fun commitRouteOnce(request: ImportRouteRevisionRequest): ImportRouteRevisionResult =
         try {
             database.transactionWithResult {
@@ -220,6 +223,44 @@ class SqlDelightImportRouteStore(
                     SpineDiagnostics.routeNotAuthorized(request.candidateId),
                 ),
             )
+        }
+        // D-372 batch 3 C1: a refund route is bound to the SAME transaction-derived relation the
+        // confirmation will re-derive. The revision table is append-only, so a wrong original must
+        // never be persisted as a route the user would then have to "repair" with a second
+        // revision. The same preview also stops the explicit fallback route from bypassing a
+        // unique valid original (fallback is authorized only for zero/multiple trusted originals;
+        // a unique-but-invalid original stays blocked for review instead of degrading).
+        if (request.routeKind == ImportRouteKind.REFUND_RECEIPT ||
+            request.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME
+        ) {
+            when (val preview = refundRouting.readForCandidate(request.identity.ledgerId, request.candidateId)) {
+                is ImportRefundRouting.Linked ->
+                    if (request.routeKind != ImportRouteKind.REFUND_RECEIPT ||
+                        request.originalTransactionId?.value != preview.originalTransactionId
+                    ) {
+                        throw RouteFailure(
+                            ImportRouteRevisionResult.Rejected(
+                                SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                            ),
+                        )
+                    }
+                is ImportRefundRouting.Unlinked ->
+                    if (request.routeKind != ImportRouteKind.REFUND_FALLBACK_INCOME) {
+                        throw RouteFailure(
+                            ImportRouteRevisionResult.Rejected(
+                                SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                            ),
+                        )
+                    }
+                is ImportRefundRouting.Blocked,
+                null,
+                ->
+                    throw RouteFailure(
+                        ImportRouteRevisionResult.Rejected(
+                            SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                        ),
+                    )
+            }
         }
         val latest =
             database.ledgerQueries

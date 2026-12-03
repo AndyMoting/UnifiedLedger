@@ -67,6 +67,11 @@ object AlipaySourceTokens {
     /** D-372 batch 3: the 账户存取 family token (kept distinct only for its review marker). */
     const val ACCOUNT_ACCESS_TX_TYPE: String = "账户存取"
 
+    // Categories with an established ordinary route; all others can still use the settled
+    // direction fallback. This set controls the review marker, not admission.
+    val ORDINARY_CATEGORY_WITH_KNOWN_ROUTE: Set<String> = setOf("网上支付", "扫码支付", "其他", "转账红包")
+    const val REVIEW_FLAG_UNRECOGNIZED_TYPE: String = "unrecognized-settled-type"
+
     /** P4-06 slice 1 (D-107 section 2.3): the 信用借还 family category token. */
     const val CREDIT_TX_TYPE: String = "信用借还"
 

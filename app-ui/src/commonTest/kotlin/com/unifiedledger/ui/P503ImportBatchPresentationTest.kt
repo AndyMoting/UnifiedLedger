@@ -30,6 +30,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -64,6 +65,7 @@ class P503ImportBatchPresentationTest {
         completeness: com.unifiedledger.application.ImportCompleteness = com.unifiedledger.application.ImportCompleteness.VALID_COMPLETE,
         fundingState: com.unifiedledger.application.ImportFundingState = com.unifiedledger.application.ImportFundingState.SETTLED,
         usedForReconciliation: Boolean = false,
+        fundingRuleId: String? = null,
     ): ImportReviewRow =
         ImportReviewRow(
             candidateId = ImportCandidateId(candidateId),
@@ -90,6 +92,7 @@ class P503ImportBatchPresentationTest {
             sessionFormatId = sessionFormatId,
             candidateRule = candidateRule,
             usedForReconciliation = usedForReconciliation,
+            fundingRuleId = fundingRuleId,
         )
 
     private val stubCatalog: LedgerCatalog =
@@ -978,5 +981,291 @@ class P503ImportBatchPresentationTest {
                 cny,
             )
         assertTrue(markerSummary.contains("复核标记：原支出后发生退款/退还"))
+    }
+
+    // ---- D-372 batch 3 C1: the linked refund / explicit fallback confirmation ----
+
+    /** A parser-proven generic refund income row (the refund-settled token + fixed funding rule). */
+    private fun refundRow(
+        candidateId: String,
+        route: com.unifiedledger.application.ImportRouteProjection? = null,
+        status: String = "incomplete",
+    ): ImportReviewRow =
+        row(
+            candidateId,
+            candidateStatus = status,
+            directionToken = "in",
+            statusToken = "refund_settled",
+            completeness = com.unifiedledger.application.ImportCompleteness.VALID_INCOMPLETE,
+            sessionFormatId = "alipay-csv",
+            fundingRuleId = com.unifiedledger.application.IMPORT_FUNDING_RULE_REFUND_ALIPAY,
+            route = route,
+        )
+
+    private fun linkedRefundRoute(
+        sequence: Int = 1,
+        originalTransactionId: String? = "tx-original-1",
+        inheritedCategoryId: String? = "category-food",
+        fundingAccountId: String? = "asset-receipt",
+    ) = com.unifiedledger.application.ImportRouteProjection(
+        sequence = sequence,
+        kind = com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT,
+        categoryId = null,
+        fundingAccountId = fundingAccountId,
+        fromAccountId = null,
+        toAccountId = null,
+        reviewFlags = null,
+        originalTransactionId = originalTransactionId,
+        inheritedCategoryId = inheritedCategoryId,
+    )
+
+    private fun fallbackRoute(
+        sequence: Int = 1,
+        categoryId: String? = "category-income-refund",
+        fundingAccountId: String? = "asset-receipt",
+    ) = com.unifiedledger.application.ImportRouteProjection(
+        sequence = sequence,
+        kind = com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME,
+        categoryId = categoryId,
+        fundingAccountId = fundingAccountId,
+        fromAccountId = null,
+        toAccountId = null,
+        reviewFlags = com.unifiedledger.application.IMPORT_ROUTE_REVIEW_FLAG_REFUND_FALLBACK_UNLINKED,
+    )
+
+    private fun refundWiredUseCases(): Pair<ImportConfirmUseCaseSet, ConfirmImportCandidate> {
+        val refundUseCase = stubUseCase()
+        return ImportConfirmUseCaseSet(
+            ordinaryFlow = stubUseCase(),
+            transferFlow = stubUseCase(),
+            creditExpense = stubUseCase(),
+            creditRepayment = stubUseCase(),
+            mixedPayment = stubUseCase(),
+            refundReceipt = refundUseCase,
+        ) to refundUseCase
+    }
+
+    @Test
+    fun aLinkedRefundRouteFrozesTheOriginalAndInheritedCategoryAndDispatchesTheRefundUseCase() {
+        val refundRoute = linkedRefundRoute()
+        val refundRow = refundRow("c-refund", route = refundRoute)
+        val snapshot = importBatchRouteSnapshot(refundRow)!!
+        // The authorization freeze carries all three facts the confirmation re-checks; the
+        // persisted route itself stores NO category (a refund inherits it at confirmation).
+        assertEquals("tx-original-1", snapshot.originalTransactionId)
+        assertEquals("category-food", snapshot.inheritedCategoryId)
+        assertEquals("asset-receipt", snapshot.fundingAccountId?.value)
+        assertNull(snapshot.categoryId)
+
+        val (useCases, refundUseCase) = refundWiredUseCases()
+        val rows = ImportReviewRowsResult.Rows(listOf(refundRow))
+        val item =
+            ImportBatchItem(
+                candidateId = ImportCandidateId("c-refund"),
+                requestId = ImportRequestId("request-c-refund"),
+                route = snapshot,
+                expectedContentHash = refundRow.contentHash,
+            )
+        val admission =
+            assertIs<ImportBatchItemAdmission.Submit>(
+                admitImportBatchItem(item, rows, emptyMap(), confirmedAt, useCases, ledgerId, parseAmount, cny),
+            )
+        assertSame(refundUseCase, admission.useCase)
+        assertEquals(
+            ImportConfirmDecisionFields.OrdinaryFlow(CategoryId("category-food"), AccountId("asset-receipt")),
+            admission.request.decisionFields,
+        )
+        assertEquals(1, admission.request.routeSequence)
+        // Q10.2: the Unknown replay rebuilds the identical request from the SAME frozen snapshot.
+        assertEquals(
+            admission.request,
+            importUnknownCheckContext(item, rows, emptyMap(), confirmedAt, useCases, ledgerId, parseAmount, cny)?.request,
+        )
+        assertSame(
+            refundUseCase,
+            importUnknownCheckContext(item, rows, emptyMap(), confirmedAt, useCases, ledgerId, parseAmount, cny)?.useCase,
+        )
+    }
+
+    @Test
+    fun anUnwiredRefundSlotOrAnUnDerivedLinkSkipsTheItemTyped() {
+        val refundRow = refundRow("c-refund", route = linkedRefundRoute())
+        val rows = ImportReviewRowsResult.Rows(listOf(refundRow))
+        val item =
+            ImportBatchItem(
+                candidateId = ImportCandidateId("c-refund"),
+                requestId = ImportRequestId("request-c-refund"),
+                route = importBatchRouteSnapshot(refundRow),
+                expectedContentHash = refundRow.contentHash,
+            )
+        // The pre-C1 five-slot set cannot confirm a linked refund: typed skip, zero submit.
+        assertEquals(
+            ImportBatchItemAdmission.Skip(IMPORT_BATCH_CONFIRM_UNWIRED),
+            admitImportBatchItem(item, rows, emptyMap(), confirmedAt, wiredUseCases, ledgerId, parseAmount, cny),
+        )
+        assertNull(importUnknownCheckContext(item, rows, emptyMap(), confirmedAt, wiredUseCases, ledgerId, parseAmount, cny))
+
+        // A link the read can no longer derive (no original, or no inherited category) is not
+        // confirmable and is never preselected — no silent downgrade to the fallback income.
+        val unDerived = refundRow("c-refund-lost", route = linkedRefundRoute(originalTransactionId = null))
+        assertFalse(importRouteProjectionDataGateAllows(unDerived))
+        assertFalse(classifyImportCandidate(unDerived).selectable)
+        assertFalse(importReviewRowSelectedByDefault(unDerived))
+        assertEquals(
+            ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE),
+            admitImportBatchItem(
+                item.copy(candidateId = ImportCandidateId("c-refund-lost"), expectedContentHash = unDerived.contentHash),
+                ImportReviewRowsResult.Rows(listOf(unDerived)),
+                emptyMap(),
+                confirmedAt,
+                refundWiredUseCases().first,
+                ledgerId,
+                parseAmount,
+                cny,
+            ),
+        )
+    }
+
+    @Test
+    fun anExplicitRefundFallbackRouteStaysAnOrdinaryIncomeWithTheUnlinkedMarker() {
+        val fallbackRow = refundRow("c-fallback", route = fallbackRoute())
+        val snapshot = importBatchRouteSnapshot(fallbackRow)!!
+        assertNull(snapshot.originalTransactionId)
+        assertNull(snapshot.inheritedCategoryId)
+        val rows = ImportReviewRowsResult.Rows(listOf(fallbackRow))
+        val item =
+            ImportBatchItem(
+                candidateId = ImportCandidateId("c-fallback"),
+                requestId = ImportRequestId("request-c-fallback"),
+                route = snapshot,
+                expectedContentHash = fallbackRow.contentHash,
+            )
+        val admission =
+            assertIs<ImportBatchItemAdmission.Submit>(
+                admitImportBatchItem(item, rows, emptyMap(), confirmedAt, wiredUseCases, ledgerId, parseAmount, cny),
+            )
+        // The fallback is an ordinary income at the ledger level, never a refund receipt.
+        assertSame(wiredUseCases.ordinaryFlow, admission.useCase)
+        assertEquals(
+            ImportConfirmDecisionFields.OrdinaryFlow(CategoryId("category-income-refund"), AccountId("asset-receipt")),
+            admission.request.decisionFields,
+        )
+        assertEquals(1, admission.request.routeSequence)
+        val summary =
+            importBatchConfirmItemSummary(
+                ImportBatchConfirmItem(
+                    candidateId = ImportCandidateId("c-fallback"),
+                    row = fallbackRow,
+                    draft = ImportDecisionDraft(),
+                    route = snapshot,
+                ),
+                parseAmount,
+                cny,
+            )
+        assertTrue(summary.contains("退款返款收入"))
+        assertTrue(summary.contains("未唯一关联原支出"))
+        assertFalse(summary.contains("关联退款（继承原支出分类）"))
+    }
+
+    @Test
+    fun anUnroutedRefundSourceIsNeverPreselectedOrDispatched() {
+        // A refund source has no no-route confirmation: the data gate refuses a plain ordinary
+        // confirm, so the UI neither preselects nor dispatches it without a refund route.
+        val pendingRefund = refundRow("c-refund-pending", status = "pending_confirmation")
+        assertFalse(importReviewRowSelectedByDefault(pendingRefund.copy(sessionDefaultSelected = true)))
+        assertEquals(
+            ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE),
+            admitImportBatchItem(
+                ImportBatchItem(
+                    candidateId = ImportCandidateId("c-refund-pending"),
+                    requestId = ImportRequestId("request-c-refund-pending"),
+                    draft = completeOrdinaryDraft(),
+                    expectedContentHash = pendingRefund.contentHash,
+                ),
+                ImportReviewRowsResult.Rows(listOf(pendingRefund)),
+                emptyMap(),
+                confirmedAt,
+                wiredUseCases,
+                ledgerId,
+                parseAmount,
+                cny,
+            ),
+        )
+        // With a stored fallback route the same row becomes confirmable (the explicit decision).
+        val routedRefund = refundRow("c-refund-routed", route = fallbackRoute(), status = "pending_confirmation")
+        assertTrue(importReviewRowSelectedByDefault(routedRefund))
+    }
+
+    @Test
+    fun aReSavedRefundRevisionPreviewsAndDispatchesLikeAPrimaryOne() {
+        // D-372 plan L130: once the user explicitly re-saves, the NEW revision is the authorization
+        // input exactly like a first one — its sequence, inherited category and destination are
+        // frozen into the snapshot and the linked-refund use case confirms it.
+        val reSavedRow = refundRow("c-refund-resaved", route = linkedRefundRoute(sequence = 2))
+        val snapshot = importBatchRouteSnapshot(reSavedRow)!!
+        assertEquals(2, snapshot.sequence)
+        val (useCases, refundUseCase) = refundWiredUseCases()
+        val rows = ImportReviewRowsResult.Rows(listOf(reSavedRow))
+        val item =
+            ImportBatchItem(
+                candidateId = ImportCandidateId("c-refund-resaved"),
+                requestId = ImportRequestId("request-c-refund-resaved"),
+                route = snapshot,
+                expectedContentHash = reSavedRow.contentHash,
+            )
+        val admission =
+            assertIs<ImportBatchItemAdmission.Submit>(
+                admitImportBatchItem(item, rows, emptyMap(), confirmedAt, useCases, ledgerId, parseAmount, cny),
+            )
+        assertSame(refundUseCase, admission.useCase)
+        assertEquals(2, admission.request.routeSequence)
+        assertEquals(
+            admission.request,
+            importUnknownCheckContext(item, rows, emptyMap(), confirmedAt, useCases, ledgerId, parseAmount, cny)?.request,
+        )
+        assertTrue(
+            importBatchConfirmItemSummary(
+                ImportBatchConfirmItem(ImportCandidateId("c-refund-resaved"), reSavedRow, ImportDecisionDraft(), snapshot),
+                parseAmount,
+                cny,
+            ).contains("已存路线 #2"),
+        )
+    }
+
+    @Test
+    fun theLinkedRefundPreviewNamesTheOriginalItsInheritedCategoryAndTheDestination() {
+        val refundRoute = linkedRefundRoute(sequence = 3)
+        val summary =
+            importBatchConfirmItemSummary(
+                ImportBatchConfirmItem(
+                    candidateId = ImportCandidateId("c-refund"),
+                    row = refundRow("c-refund", route = refundRoute),
+                    draft = ImportDecisionDraft(),
+                    route = importBatchRouteSnapshot(refundRow("c-refund", route = refundRoute)),
+                ),
+                parseAmount,
+                cny,
+            )
+        assertTrue(summary.contains("已存路线 #3"))
+        assertTrue(summary.contains("关联退款（继承原支出分类）"))
+        assertTrue(summary.contains("原交易 tx-original-1"))
+        assertTrue(summary.contains("继承分类 category-food"))
+        assertTrue(summary.contains("到账账户 asset-receipt"))
+        assertTrue(summary.contains("路线已完整"))
+        assertTrue(summary.contains("不记普通收入"))
+        // A missing derived category is visible in the preview as an incomplete route, and the
+        // dispatch admission refuses it instead of submitting half-built decision fields.
+        val incomplete =
+            importBatchConfirmItemSummary(
+                ImportBatchConfirmItem(
+                    candidateId = ImportCandidateId("c-refund-lost"),
+                    row = refundRow("c-refund-lost", route = linkedRefundRoute(inheritedCategoryId = null)),
+                    draft = ImportDecisionDraft(),
+                    route = importBatchRouteSnapshot(refundRow("c-refund-lost", route = linkedRefundRoute(inheritedCategoryId = null))),
+                ),
+                parseAmount,
+                cny,
+            )
+        assertTrue(incomplete.contains("路线字段未补全"))
     }
 }

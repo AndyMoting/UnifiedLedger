@@ -4,6 +4,8 @@
 
 **Scope:** 冻结 RL-04 余额宝转账路由批（支付宝 `投资理财` 交易分类 + `余额宝-*` 商品说明（列 4）子类型判别 → P4-04 转账语义路由）的匿名 fixtures/解析契约变更/类型范围矩阵/诊断码（零新增）/模块与依赖/测试计划与边界断言。本文件只冻结规格，不含实现。本批证明共享 spine 非首个来源特化（PHASE4_DESIGN_PACKAGE.local.md:84-87）+ RL-04 一对一转账/formalization 子切片（WORK_PLAN.local.md:123）。全部可复用原语——`ImportRecordKind.TRANSFER_FLOW_SOURCE`、`ImportConfirmDecisionFields.TransferFlow`、`TransferFlowFormalFactory`、ACCOUNT_TRANSFER 方向门——已在 main 实现（P4-04 轮 B，D-100），本批零新增域原语、零 schema/spine 改动（§5、§7）。
 
+**D-372 批 3 supersession（2026-12-03）：** P4-05b 的「未冻结/未知子类型一律 `SPINE_ALIPAY_UNKNOWN_TOKEN` 拒绝」由 D-372 批 3 取代：已知子类型分流不变，未知子类型（含 `余额宝-收益发放`）留待复核 H 且绝不进入转账；`收益发放` 固定复核标记。
+
 ## Authority And Boundary
 
 本规格全部条款对齐以下权威（行号为当前本地 main 的 tracked 文件行号）：

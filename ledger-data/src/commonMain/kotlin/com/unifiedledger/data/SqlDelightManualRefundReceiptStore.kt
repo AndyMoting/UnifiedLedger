@@ -52,6 +52,8 @@ class SqlDelightManualRefundReceiptStore(
     private val catalogStore: SqlDelightCatalogStore =
         SqlDelightCatalogStore.forPlatformConfiguredDatabase(database)
 
+    private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
+
     override fun commitOnce(
         request: ManualRefundReceiptRequest,
         requestFingerprint: String,
@@ -193,12 +195,21 @@ class SqlDelightManualRefundReceiptStore(
             return reject(ManualRefundRejectionCode.REFUND_EXCEEDS_STRUCTURAL_CAP)
         }
         val refunded =
-            database.ledgerQueries
-                .selectManualRefundRefundedTotal(
-                    ledger,
-                    request.originalTransactionId.value,
-                    request.amount.currency.code,
-                ).executeAsOne()
+            when (
+                val total =
+                    effectiveRefunds.refundedTotal(
+                        request.ledgerId,
+                        request.originalTransactionId,
+                        request.amount.currency,
+                    )
+            ) {
+                is EffectiveRefundTotalResult.Rejected ->
+                    // An effective but malformed link (or a failed relation read) must never be
+                    // read as zero refunds: the frozen closed set keeps this a typed refusal and
+                    // the transaction writes nothing.
+                    return reject(ManualRefundRejectionCode.REFUND_STORE_UNAVAILABLE)
+                is EffectiveRefundTotalResult.Total -> total.refundedMinorUnits
+            }
         if (request.amount.minorUnits > original.structuralCapMinor - refunded) {
             return reject(ManualRefundRejectionCode.REFUND_EXCEEDS_REMAINING)
         }

@@ -6,6 +6,7 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.unifiedledger.application.LedgerEntryRow
+import com.unifiedledger.application.ManualRefundCandidatesResult
 import com.unifiedledger.application.ManualRefundReceiptCommitPort
 import com.unifiedledger.application.ManualRefundReceiptCommitResult
 import com.unifiedledger.application.ManualRefundReceiptIdSource
@@ -654,11 +655,12 @@ class P803ManualRefundReceiptVectorsTest {
             // Once the refund itself is voided, the effective-linked-refund probe releases the
             // original again (DP-13 asks for an *effective* linked refund).
             insertVoidFact(harness.driver, created.receipt.refundTransactionId.value, "request-void-refund", "void", sequence = 1L)
+            val released =
+                SqlDelightEffectiveRefunds(harness.database)
+                    .linkedRefunds(LedgerId(LEDGER), TransactionId(ORIGINAL))
             assertEquals(
-                0L,
-                harness.database.ledgerQueries
-                    .productLinkedRefundCountForTransaction(LEDGER, ORIGINAL, LEDGER, ORIGINAL)
-                    .executeAsOne(),
+                emptyList(),
+                assertIs<EffectiveRefundLinksResult.Links>(released).links,
             )
         }
     }
@@ -856,24 +858,36 @@ private fun request(
 private fun rejectionOf(result: ManualRefundReceiptSubmissionResult): ManualRefundRejectionCode = assertIs<ManualRefundReceiptSubmissionResult.Rejected>(result).code
 
 private fun refundedOf(harness: P803DatabaseHarness): Long =
-    harness.database.ledgerQueries
-        .selectManualRefundRefundedTotal(LEDGER, ORIGINAL, "CNY")
-        .executeAsOne()
+    when (
+        val total =
+            SqlDelightEffectiveRefunds(harness.database)
+                .refundedTotal(LedgerId(LEDGER), TransactionId(ORIGINAL), CurrencyUnit("CNY", 2))
+    ) {
+        is EffectiveRefundTotalResult.Total -> total.refundedMinorUnits
+        is EffectiveRefundTotalResult.Rejected -> error("refunded total must be provable: ${total.code}")
+    }
 
 private fun candidatesOf(harness: P803DatabaseHarness): List<Candidate> =
-    harness.database.ledgerQueries
-        .selectManualRefundExpenseCandidates(ledger_id = LEDGER, page_size = 20L, page_offset = 0L) {
-            transactionId,
-            occurredAt,
-            categoryId,
-            structuralCapMinor,
-            currencyCode,
-            currencyPrecision,
-            remainingMinor,
-            categoryName,
-            ->
-            Candidate(transactionId, occurredAt, categoryId, structuralCapMinor, currencyCode, currencyPrecision, remainingMinor, categoryName)
-        }.executeAsList()
+    when (
+        val page =
+            SqlDelightManualRefundCandidatesReadAdapter(harness.database)
+                .readPage(LedgerId(LEDGER), pageSize = 20, pageOffset = 0)
+    ) {
+        is ManualRefundCandidatesResult.Loaded ->
+            page.candidates.map {
+                Candidate(
+                    transactionId = it.transactionId.value,
+                    occurredAt = it.occurredAt.toString(),
+                    categoryId = it.categoryId.value,
+                    structuralCapMinor = it.structuralCap.minorUnits,
+                    currencyCode = it.structuralCap.currency.code,
+                    currencyPrecision = it.structuralCap.currency.precision.toLong(),
+                    remainingMinor = it.remaining.minorUnits,
+                    categoryName = it.categoryName,
+                )
+            }
+        is ManualRefundCandidatesResult.Unavailable -> error("manual refund candidate page must load")
+    }
 
 /** V-8's shipped read surface: the bounded contribution port, then the frozen month projection. */
 private fun monthRead(

@@ -18,6 +18,7 @@ import com.unifiedledger.application.ImportReviewRowsPage
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteProjection
 import com.unifiedledger.application.ImportSourceId
+import com.unifiedledger.application.importSourceIsGenericRefundIncome
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.LedgerId
 
@@ -86,6 +87,10 @@ class SqlDelightImportReviewReadAdapter(
     // `pageSize` above).
     internal val groupPageSize: Long = IMPORT_DUPLICATE_GROUP_PAGE_SIZE,
 ) : ImportReviewReadPort {
+    // D-372 batch 3 C1: the detail-only refund preview. Constructed from the same database so the
+    // relation/capacity read is the one product implementation; the wide list never calls it.
+    private val refundRouting = SqlDelightImportRefundRouting(database)
+
     override fun loadImportReviewRows(ledgerId: LedgerId): List<ImportReviewRow> {
         // pageSize <= 0 is rejected up front. 0 would make `batch.size < pageSize` false on an
         // empty batch and send `batch.maxOf {}` into NoSuchElementException; a negative value
@@ -359,9 +364,18 @@ class SqlDelightImportReviewReadAdapter(
             database.ledgerQueries
                 .selectImportCandidateLatestSequence(ledgerId.value, candidateId.value)
                 .executeAsOne()
+        val row = rows.first().toImportReviewRow(rows)
         return ImportCandidateDetailRow(
-            row = rows.first().toImportReviewRow(rows),
+            row = row,
             statusHistoryCount = statusHistoryCount,
+            // D-372 batch 3 C1: the preview is offered only for a parser-proven generic refund
+            // income source, and it fails closed (Blocked) instead of degrading on a read error.
+            refundRouting =
+                if (importSourceIsGenericRefundIncome(row.candidateKind, row.statusToken, row.fundingRuleId)) {
+                    refundRouting.readForCandidate(ledgerId, candidateId)
+                } else {
+                    null
+                },
         )
     }
 
@@ -751,6 +765,10 @@ private data class ImportReviewRowColumns(
     val route_from_account_id: String?,
     val route_to_account_id: String?,
     val route_review_flags: String?,
+    // D-372 batch 3 C1: the refund route's original (shared by all five reads) and the inherited
+    // exact expense category derived from it (the persisted route.category_id stays NULL).
+    val route_original_transaction_id: String?,
+    val route_inherited_category_id: String?,
     val candidate_rule: String,
     val session_format_id: String?,
     val session_default_selected: Long?,
@@ -791,6 +809,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedger.toColumns(): Imp
         route_from_account_id,
         route_to_account_id,
         route_review_flags,
+        route_original_transaction_id,
+        route_inherited_category_id,
         candidate_rule,
         session_format_id,
         session_default_selected,
@@ -829,6 +849,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowForCandidate.toColumns(): I
         route_from_account_id,
         route_to_account_id,
         route_review_flags,
+        route_original_transaction_id,
+        route_inherited_category_id,
         candidate_rule,
         session_format_id,
         session_default_selected,
@@ -873,6 +895,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedgerPage.toColumns():
         route_from_account_id,
         route_to_account_id,
         route_review_flags,
+        route_original_transaction_id,
+        route_inherited_category_id,
         candidate_rule,
         session_format_id,
         session_default_selected,
@@ -917,6 +941,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForSessionPage.toColumns()
         route_from_account_id,
         route_to_account_id,
         route_review_flags,
+        route_original_transaction_id,
+        route_inherited_category_id,
         candidate_rule,
         session_format_id,
         session_default_selected,
@@ -962,6 +988,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForCandidates.toColumns():
         route_from_account_id,
         route_to_account_id,
         route_review_flags,
+        route_original_transaction_id,
+        route_inherited_category_id,
         candidate_rule,
         session_format_id,
         session_default_selected,
@@ -1033,6 +1061,8 @@ private fun ImportReviewRowColumns.toRouteProjection(): ImportRouteProjection? {
         fromAccountId = route_from_account_id,
         toAccountId = route_to_account_id,
         reviewFlags = route_review_flags,
+        originalTransactionId = route_original_transaction_id,
+        inheritedCategoryId = route_inherited_category_id,
     )
 }
 

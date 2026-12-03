@@ -3660,13 +3660,20 @@ class P503ReducerImpl(
                 )
             }
             is P503UiEvent.SubmitImportRoute -> {
-                val row =
+                val detailRow =
                     (state.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
                         ?.detail
-                        ?.row
+                val row = detailRow?.row
                 // D-372 batch 2c: one gate for the button, the reducer intent and the host — no
                 // append while one is in flight or while a maybe-landed append awaits confirmation.
-                if (importRouteAppendAllowed(state, row)) state.copy(routeSubmitting = true) else state
+                // D-372 batch 3 C1 + plan L130: the intent must be the one route the detail read
+                // authorizes now (a first revision, or the explicit re-save of a stale refund
+                // revision), so a refund row can never be marked "saving" for a shape the
+                // relation verdict did not name.
+                val authorized =
+                    row != null &&
+                        importRouteAuthorizedKind(row, detailRow?.refundRouting) == event.kind
+                if (authorized && importRouteAppendAllowed(state, row)) state.copy(routeSubmitting = true) else state
             }
             is P503UiEvent.ImportRouteResult -> {
                 val result = event.result
@@ -3954,6 +3961,31 @@ class P503ReducerImpl(
     // ---- P7-04.D batch confirmation transitions (D-146; spec sections 3.2.3/3.3.2/6.2 table 6.2a) ----
 
     /**
+     * D-372 / PRODUCT_REQUIREMENTS L103: the confirm page's 「本次不入账」. It only REMOVES an id
+     * from the authorization set, so it can never add an id the page did not show. The id is
+     * pinned as user-touched so the ordinary reseed rules keep it out of the selection; nothing
+     * else on the page changes and the authorization snapshot is only built afterwards, from what
+     * remains.
+     */
+    private fun reduceImportBatchConfirmExclusion(
+        state: P503AppState.ImportBatchConfirm,
+        candidateId: com.unifiedledger.application.ImportCandidateId,
+    ): P503AppState.ImportBatchConfirm {
+        val view = state.overview.importReview ?: return state
+        if (candidateId !in view.selectedCandidateIds) return state
+        return state.copy(
+            overview =
+                state.overview.copy(
+                    importReview =
+                        view.copy(
+                            selectedCandidateIds = view.selectedCandidateIds - candidateId,
+                            userTouchedCandidateIds = view.userTouchedCandidateIds + candidateId,
+                        ),
+                ),
+        )
+    }
+
+    /**
      * P7-04.D: the 授权快照确认页. Cancel/Back return to the exact preserved overview (保留勾选集
      * 与清单)； the authorize action builds the authorization snapshot — the deterministic selection
      * ordering (rows order, then selected-but-absent ids by value) paired with the host-minted
@@ -4021,7 +4053,12 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
-            is P503UiEvent.ToggleImportCandidateSelection,
+            // D-372 / PRODUCT_REQUIREMENTS L103 (确认页逐项可见、可单独排除): the confirm page's
+            // per-item 「本次不入账」 removes that item from the authorization set BEFORE it is
+            // authorized. Remove-only (never adds an id the page did not show) and pinned as
+            // user-touched so a later reseed cannot bring it back. An already authorized
+            // ImportBatchSubmitting snapshot absorbs the same event untouched.
+            is P503UiEvent.ToggleImportCandidateSelection -> reduceImportBatchConfirmExclusion(state, event.candidateId),
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,

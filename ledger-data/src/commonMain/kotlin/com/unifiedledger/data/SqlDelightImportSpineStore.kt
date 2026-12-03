@@ -1,6 +1,9 @@
 package com.unifiedledger.data
 
 import app.cash.sqldelight.db.SqlDriver
+import com.unifiedledger.application.IMPORT_FUNDING_RULE_WECHAT_SETTLED_MISSING_LEG_ORDINARY
+import com.unifiedledger.application.IMPORT_REFUND_INCOME_FUNDING_RULES
+import com.unifiedledger.application.IMPORT_REFUND_SETTLED_STATUS_TOKEN
 import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
 import com.unifiedledger.application.ImportCandidateCommitPort
 import com.unifiedledger.application.ImportCandidateDecision
@@ -26,6 +29,7 @@ import com.unifiedledger.application.ImportIntakeResult
 import com.unifiedledger.application.ImportIntakeSnapshot
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRecordKind
+import com.unifiedledger.application.ImportRefundRouting
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportResolvedSourceFacts
@@ -37,11 +41,11 @@ import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
+import com.unifiedledger.application.importRefundRouteGateViolated
 import com.unifiedledger.application.importRouteDecisionShape
 import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.application.importRouteFactsValid
 import com.unifiedledger.application.importRouteFundingNotAuthorized
-import com.unifiedledger.application.importRefundRouteGateViolated
 import com.unifiedledger.application.importRouteSettlementProven
 import com.unifiedledger.application.validateImportFormalBindingAgainstCatalog
 import com.unifiedledger.data.db.LedgerDatabase
@@ -71,6 +75,51 @@ internal fun interface ImportSpineFailureInjector {
 private val NO_IMPORT_SPINE_FAILURE = ImportSpineFailureInjector { }
 
 /**
+ * D-372 batch 3: the candidate projection of one intake row. A newly parsed, already-settled
+ * WeChat missing-leg transfer under the fixed rule becomes `ordinary_flow`, so the record no
+ * longer needs the repair route. Every other row keeps the frozen record-kind mapping; the
+ * SOURCE record kind and the exact-duplicate tuple are untouched.
+ */
+private fun candidateKindFor(snapshot: ImportIntakeSnapshot): String =
+    if (snapshot.recordKind == ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG &&
+        snapshot.completeness == ImportCompleteness.VALID_COMPLETE &&
+        snapshot.facts.fundingState == com.unifiedledger.application.ImportFundingState.SETTLED &&
+        snapshot.facts.statusToken == "settled" &&
+        (snapshot.facts.directionToken == "in" || snapshot.facts.directionToken == "out") &&
+        snapshot.facts.fundingRuleId == IMPORT_FUNDING_RULE_WECHAT_SETTLED_MISSING_LEG_ORDINARY
+    ) {
+        "ordinary_flow"
+    } else {
+        when (snapshot.recordKind) {
+            ImportRecordKind.ORDINARY_FLOW_SOURCE -> "ordinary_flow"
+            ImportRecordKind.TRANSFER_FLOW_SOURCE -> "transfer_flow"
+            ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG -> "transfer_flow_missing_leg"
+            ImportRecordKind.CREDIT_EXPENSE_SOURCE -> "credit_expense"
+            ImportRecordKind.CREDIT_REPAYMENT_SOURCE -> "credit_repayment"
+            ImportRecordKind.MIXED_PAYMENT_SOURCE -> "mixed_payment"
+        }
+    }
+
+/**
+ * D-372 batch 3: the exact-tuple duplicate family. A VALID_COMPLETE+SETTLED row keeps the frozen
+ * predicate; a parser-proven generic refund income is VALID_INCOMPLETE by design but carries
+ * complete source facts, so it joins the family only through the fixed refund funding rules (and
+ * its refund-settled token). Legacy, bank and every other incomplete row stay excluded. Both the
+ * demand count and the stored duplicate rows call this one predicate.
+ */
+private fun isExactDuplicateFamily(snapshot: ImportIntakeSnapshot): Boolean =
+    (
+        snapshot.completeness == ImportCompleteness.VALID_COMPLETE &&
+            snapshot.facts.fundingState == com.unifiedledger.application.ImportFundingState.SETTLED
+    ) ||
+        (
+            snapshot.completeness == ImportCompleteness.VALID_INCOMPLETE &&
+                snapshot.facts.fundingState == com.unifiedledger.application.ImportFundingState.SETTLED &&
+                snapshot.facts.statusToken == IMPORT_REFUND_SETTLED_STATUS_TOKEN &&
+                snapshot.facts.fundingRuleId in IMPORT_REFUND_INCOME_FUNDING_RULES
+        )
+
+/**
  * P4-02 shared import spine persistence (spec section 8).
  *
  * - commitIntake: claim-first; same-request replay resolves against the request-bound
@@ -87,6 +136,10 @@ class SqlDelightImportSpineStore private constructor(
     private val database: LedgerDatabase,
     private val failure: ImportSpineFailureInjector,
     private val fingerprint: ImportContentFingerprint,
+    // D-372 batch 3 C1: the ONE effective-refund implementation. No injected port and no second
+    // capacity result type: credit and linked-refund confirmations consume this same read, so the
+    // three-source total can never disagree between callers.
+    private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database),
 ) : ImportIntakeCommitPort,
     ImportCandidateCommitPort,
     ImportDuplicateReviewCommitPort {
@@ -94,6 +147,10 @@ class SqlDelightImportSpineStore private constructor(
         this(database, NO_IMPORT_SPINE_FAILURE, ImportContentFingerprint()) {
         configureSqliteConnection(driver)
     }
+
+    // D-372 batch 3 C1: the one refund-relation business preview, shared with the route append
+    // gate so the two writers can never disagree on Linked/Unlinked/Blocked.
+    private val refundRouting = SqlDelightImportRefundRouting(database, effectiveRefunds)
 
     /**
      * Six-kind success-path projection materialization owner (D-112 UQ-3): every
@@ -171,11 +228,11 @@ class SqlDelightImportSpineStore private constructor(
                     // VALID_COMPLETE + SETTLED counts the existing sources the same predicate
                     // as selectDuplicateMatches matches (duplicateMatchCountForIntake has no
                     // source_id self-exclusion parameter: it runs before the new row exists);
-                    // NO_FUNDS always writes exactly one group; every other branch writes none.
+                    // D-372 adds the parser-proven generic refund family (VALID_INCOMPLETE but
+                    // complete facts under its fixed rule); NO_FUNDS always writes exactly one
+                    // group; every other branch writes none.
                     val requiredDuplicateIds =
-                        if (snapshot.completeness == ImportCompleteness.VALID_COMPLETE &&
-                            snapshot.facts.fundingState == com.unifiedledger.application.ImportFundingState.SETTLED
-                        ) {
+                        if (isExactDuplicateFamily(snapshot)) {
                             database.ledgerQueries
                                 .duplicateMatchCountForIntake(
                                     snapshot.identity.ledgerId.value,
@@ -228,15 +285,7 @@ class SqlDelightImportSpineStore private constructor(
                         ledger_id = snapshot.identity.ledgerId.value,
                         candidate_id = ids.candidateId.value,
                         source_id = ids.sourceId.value,
-                        candidate_kind =
-                            when (snapshot.recordKind) {
-                                ImportRecordKind.ORDINARY_FLOW_SOURCE -> "ordinary_flow"
-                                ImportRecordKind.TRANSFER_FLOW_SOURCE -> "transfer_flow"
-                                ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG -> "transfer_flow_missing_leg"
-                                ImportRecordKind.CREDIT_EXPENSE_SOURCE -> "credit_expense"
-                                ImportRecordKind.CREDIT_REPAYMENT_SOURCE -> "credit_repayment"
-                                ImportRecordKind.MIXED_PAYMENT_SOURCE -> "mixed_payment"
-                            },
+                        candidate_kind = candidateKindFor(snapshot),
                         confidence = confidenceFor(snapshot.completeness),
                         // P8-04 D-18: a self-entry candidate rides the request's rule override
                         // (the distinct `self_entry_v1` string); every frozen format keeps the
@@ -263,7 +312,10 @@ class SqlDelightImportSpineStore private constructor(
                         requirement_index = 0L,
                         requirement = "formal_transaction_creation",
                     )
-                    if (snapshot.completeness == ImportCompleteness.VALID_COMPLETE && snapshot.facts.fundingState == com.unifiedledger.application.ImportFundingState.SETTLED) {
+                    // D-372 batch 3: the same exact-tuple family as the demand count above (see
+                    // isExactDuplicateFamily) — the fixed refund rule joins it while staying
+                    // VALID_INCOMPLETE, so a re-imported refund row gets its DEFERRED duplicate.
+                    if (isExactDuplicateFamily(snapshot)) {
                         val existing =
                             database.ledgerQueries
                                 .selectDuplicateMatches(
@@ -523,14 +575,16 @@ class SqlDelightImportSpineStore private constructor(
                 // With a route the candidate kind no longer decides the shape: the route does, and
                 // the request must carry exactly that shape.
                 if (route != null) {
+                    val routeKind = ImportRouteKind.fromStorage(route.route_kind)
                     val shape =
-                        ImportRouteKind.fromStorage(route.route_kind)?.let {
+                        routeKind?.let {
                             importRouteDecisionShape(
                                 it,
                                 route.category_id,
                                 route.funding_account_id,
                                 route.from_account_id,
                                 route.to_account_id,
+                                route.original_transaction_id,
                             )
                         } ?: abortImportSpine(
                             ImportCandidateDecisionResult.Rejected(
@@ -547,6 +601,11 @@ class SqlDelightImportSpineStore private constructor(
                                 decisionFields is ImportConfirmDecisionFields.TransferFlow &&
                                     decisionFields.fromAccountId.value == shape.fromAccountId.value &&
                                     decisionFields.toAccountId.value == shape.toAccountId.value
+                            // D-372 batch 3 C1: the caller carries the destination account; the
+                            // inherited category is verified against the derived original later.
+                            is ImportRouteDecisionShape.Refund ->
+                                decisionFields is ImportConfirmDecisionFields.OrdinaryFlow &&
+                                    decisionFields.fundingAccountId.value == shape.destinationAccountId.value
                         }
                     if (!matchesRoute) {
                         abortImportSpine(
@@ -810,6 +869,167 @@ class SqlDelightImportSpineStore private constructor(
                         ),
                     )
                 }
+                // D-372 batch 3 C1: BOTH refund routes are re-validated at confirmation through
+                // the SAME transaction-bound business preview the append gate used. A linked route
+                // must still be Linked on the same original/category (the capacity total, the
+                // original's shape and the exact precision are re-derived here); a fallback route
+                // must still be Unlinked — if a unique relation appeared or the relation read
+                // failed after the append, the fallback is refused instead of formalizing an
+                // unproven income. Everything runs before any ID allocation, so a rejection has
+                // zero formal effect and the claim rolls back.
+                val routeKind = route?.route_kind?.let { ImportRouteKind.fromStorage(it) }
+                var authorizedOriginal: com.unifiedledger.domain.TransactionId? = null
+                if (routeKind == ImportRouteKind.REFUND_RECEIPT || routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME) {
+                    val preview = refundRouting.readForCandidate(identity.ledgerId, snapshot.candidateId)
+                    when (routeKind) {
+                        ImportRouteKind.REFUND_RECEIPT -> {
+                            val linked = preview as? ImportRefundRouting.Linked
+                            val ordinaryFields = decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow
+                            if (linked == null ||
+                                route?.original_transaction_id != linked.originalTransactionId ||
+                                ordinaryFields == null ||
+                                ordinaryFields.categoryId.value != linked.categoryId
+                            ) {
+                                abortImportSpine(
+                                    ImportCandidateDecisionResult.Rejected(
+                                        SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                                    ),
+                                )
+                            }
+                            authorizedOriginal = com.unifiedledger.domain.TransactionId(linked.originalTransactionId)
+                        }
+                        ImportRouteKind.REFUND_FALLBACK_INCOME ->
+                            if (preview !is ImportRefundRouting.Unlinked) {
+                                abortImportSpine(
+                                    ImportCandidateDecisionResult.Rejected(
+                                        SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                                    ),
+                                )
+                            }
+                        else -> Unit
+                    }
+                }
+                // D-372 batch 3 C1: the legacy credit-refund confirmation consumes the SAME
+                // effective total as the linked route. The original must be effective and carry
+                // exactly one positive expense-account leg on its current version; that leg's
+                // amount/currency/precision are the structural cap, and the source amount is
+                // normalized exactly to that precision (an exact scale difference is
+                // representable). Every failure is typed and leaves zero formal effect.
+                val creditRefundFields = decisionFields as? ImportConfirmDecisionFields.CreditExpenseRefundFlow
+                if (route == null && creditRefundFields != null) {
+                    val originalTransactionId = creditRefundFields.originalTransactionId.value
+                    val effective =
+                        database.ledgerQueries
+                            .transactionEffectiveState(identity.ledgerId.value, originalTransactionId)
+                            .executeAsOneOrNull()
+                    if (effective != 1L) {
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                            ),
+                        )
+                    }
+                    val originalPostings =
+                        database.ledgerQueries
+                            .currentVersionPostingsForTransaction(identity.ledgerId.value, originalTransactionId)
+                            .executeAsList()
+                    val expenseLegs =
+                        originalPostings.filter { posting ->
+                            val amount = posting.amount_minor
+                            amount != null &&
+                                amount > 0L &&
+                                catalog.accounts.any { account ->
+                                    account.ledgerId == identity.ledgerId &&
+                                        account.id.value == posting.account_id &&
+                                        account.kind == com.unifiedledger.domain.AccountKind.EXPENSE
+                                }
+                        }
+                    val expenseLeg =
+                        expenseLegs.singleOrNull()
+                            ?: abortImportSpine(
+                                ImportCandidateDecisionResult.Rejected(
+                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                                ),
+                            )
+                    val capCurrency =
+                        expenseLeg.currency_code
+                            ?: abortImportSpine(
+                                ImportCandidateDecisionResult.Rejected(
+                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                                ),
+                            )
+                    val capPrecision =
+                        expenseLeg.currency_precision
+                            ?: abortImportSpine(
+                                ImportCandidateDecisionResult.Rejected(
+                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                                ),
+                            )
+                    val capMinor =
+                        expenseLeg.amount_minor
+                            ?: abortImportSpine(
+                                ImportCandidateDecisionResult.Rejected(
+                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                                ),
+                            )
+                    if (capCurrency != currencyCode) {
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                            ),
+                        )
+                    }
+                    val capUnit =
+                        try {
+                            com.unifiedledger.domain.CurrencyUnit(capCurrency, capPrecision.toInt())
+                        } catch (_: IllegalArgumentException) {
+                            abortImportSpine(
+                                ImportCandidateDecisionResult.Rejected(
+                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                                ),
+                            )
+                        }
+                    val normalized =
+                        com.unifiedledger.application.normalizeImportSourceMinorForCapacity(
+                            amountMinor,
+                            currencyPrecision.toInt(),
+                            capUnit,
+                        ) ?: abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                            ),
+                        )
+                    val available =
+                        when (
+                            val capacity =
+                                effectiveRefunds.remainingCapacity(
+                                    identity.ledgerId,
+                                    com.unifiedledger.domain.TransactionId(originalTransactionId),
+                                    com.unifiedledger.domain.Money.ofMinor(capMinor, capUnit),
+                                )
+                        ) {
+                            is EffectiveRefundCapacityResult.Available -> capacity.remaining.minorUnits
+                            is EffectiveRefundCapacityResult.Exceeded ->
+                                abortImportSpine(
+                                    ImportCandidateDecisionResult.Rejected(
+                                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                                    ),
+                                )
+                            is EffectiveRefundCapacityResult.Rejected ->
+                                abortImportSpine(
+                                    ImportCandidateDecisionResult.Rejected(
+                                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                                    ),
+                                )
+                        }
+                    if (normalized <= 0L || normalized > available) {
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                            ),
+                        )
+                    }
+                }
                 val resolved =
                     ImportResolvedSourceFacts(
                         amountMinor = amountMinor,
@@ -824,6 +1044,7 @@ class SqlDelightImportSpineStore private constructor(
                         ledgerId = identity.ledgerId,
                         resolved = resolved,
                         decisionFields = decisionFields,
+                        authorizedOriginalTransactionId = authorizedOriginal,
                     )
                 val allocatedIds = allocateIds()
                 // Shape gate (spec 4.2 / T-54; D-108 section 4.2): allocated posting IDs

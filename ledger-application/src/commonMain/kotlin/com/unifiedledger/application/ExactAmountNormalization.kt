@@ -95,6 +95,32 @@ internal fun normalizeImportAmountExact(
     }
 }
 
+/**
+ * Capacity-side exact normalization (D-372 batch 3). Converts a source minor amount to
+ * [targetCurrency]'s precision and returns null when no exact integer representation exists.
+ * A capacity comparison must accept an exact power-of-ten scale difference instead of refusing
+ * the row (the same rule the formal factories apply); a genuinely unrepresentable amount still
+ * fails closed.
+ */
+fun normalizeImportSourceMinorForCapacity(
+    amountMinor: Long,
+    sourcePrecision: Int,
+    targetCurrency: CurrencyUnit,
+): Long? =
+    when (
+        val result =
+            normalizeSourceMinorExact(
+                amountMinor = amountMinor,
+                sourceScale = sourcePrecision,
+                targetPrecision = targetCurrency.precision,
+            )
+    ) {
+        is ExactAmountNormalization.Success -> result.amountMinor
+        ExactAmountNormalization.NotRepresentable,
+        ExactAmountNormalization.ArithmeticOverflow,
+        -> null
+    }
+
 /** Parses source time inside the typed factory contract instead of leaking an exception. */
 internal fun parseImportOccurredAt(value: String): DomainResult<Instant> =
     try {
@@ -227,33 +253,52 @@ fun validateImportFormalBindingAgainstCatalog(
     }
 
     val categoryBindingValid =
-        when (val fields = input.decisionFields) {
-            is ImportConfirmDecisionFields.OrdinaryFlow ->
-                when (input.resolved.directionToken) {
-                    "out" ->
-                        selectedAccountMatches(fields.fundingAccountId, AccountKind.ASSET) &&
-                            matchesCategory(0, fields.categoryId, CategoryKind.EXPENSE)
-                    "in" ->
-                        selectedAccountMatches(fields.fundingAccountId, AccountKind.ASSET) &&
-                            matchesCategory(1, fields.categoryId, CategoryKind.INCOME)
-                    else -> false
-                }
-            is ImportConfirmDecisionFields.CreditExpenseFlow ->
-                selectedAccountMatches(fields.creditLiabilityAccountId, AccountKind.LIABILITY) &&
-                    matchesCategory(0, fields.categoryId, CategoryKind.EXPENSE)
-            is ImportConfirmDecisionFields.CreditExpenseRefundFlow ->
-                selectedAccountMatches(fields.creditLiabilityAccountId, AccountKind.LIABILITY) &&
-                    matchesCategory(1, fields.categoryId, CategoryKind.EXPENSE)
-            is ImportConfirmDecisionFields.CreditRepaymentFlow ->
-                selectedAccountMatches(fields.assetAccountId, AccountKind.ASSET) &&
-                    selectedAccountMatches(fields.creditLiabilityAccountId, AccountKind.LIABILITY)
-            is ImportConfirmDecisionFields.MixedPaymentFlow ->
-                selectedAccountMatches(fields.assetAccountId, AccountKind.ASSET) &&
+        // D-372 batch 3 C1: a linked refund reuses the OrdinaryFlow decision fields (destination
+        // account + inherited category) but its formal graph is REFUND_RECEIPT: the destination
+        // must be the real user-owned asset and the negative leg must be the inherited exact
+        // expense category. This branch is what makes the generic binding accept a legitimate
+        // refund factory and reject an ordinary INCOME factory that tries to formalize the same
+        // authorised relation.
+        if (input.authorizedOriginalTransactionId != null) {
+            val fields = input.decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow
+            if (fields == null ||
+                input.resolved.directionToken != "in" ||
+                !selectedAccountMatches(fields.fundingAccountId, AccountKind.ASSET) ||
+                !matchesCategory(1, fields.categoryId, CategoryKind.EXPENSE)
+            ) {
+                false
+            } else {
+                true
+            }
+        } else {
+            when (val fields = input.decisionFields) {
+                is ImportConfirmDecisionFields.OrdinaryFlow ->
+                    when (input.resolved.directionToken) {
+                        "out" ->
+                            selectedAccountMatches(fields.fundingAccountId, AccountKind.ASSET) &&
+                                matchesCategory(0, fields.categoryId, CategoryKind.EXPENSE)
+                        "in" ->
+                            selectedAccountMatches(fields.fundingAccountId, AccountKind.ASSET) &&
+                                matchesCategory(1, fields.categoryId, CategoryKind.INCOME)
+                        else -> false
+                    }
+                is ImportConfirmDecisionFields.CreditExpenseFlow ->
                     selectedAccountMatches(fields.creditLiabilityAccountId, AccountKind.LIABILITY) &&
-                    matchesCategory(0, fields.categoryId, CategoryKind.EXPENSE)
-            is ImportConfirmDecisionFields.TransferFlow ->
-                selectedAccountMatches(fields.fromAccountId, AccountKind.ASSET) &&
-                    selectedAccountMatches(fields.toAccountId, AccountKind.ASSET)
+                        matchesCategory(0, fields.categoryId, CategoryKind.EXPENSE)
+                is ImportConfirmDecisionFields.CreditExpenseRefundFlow ->
+                    selectedAccountMatches(fields.creditLiabilityAccountId, AccountKind.LIABILITY) &&
+                        matchesCategory(1, fields.categoryId, CategoryKind.EXPENSE)
+                is ImportConfirmDecisionFields.CreditRepaymentFlow ->
+                    selectedAccountMatches(fields.assetAccountId, AccountKind.ASSET) &&
+                        selectedAccountMatches(fields.creditLiabilityAccountId, AccountKind.LIABILITY)
+                is ImportConfirmDecisionFields.MixedPaymentFlow ->
+                    selectedAccountMatches(fields.assetAccountId, AccountKind.ASSET) &&
+                        selectedAccountMatches(fields.creditLiabilityAccountId, AccountKind.LIABILITY) &&
+                        matchesCategory(0, fields.categoryId, CategoryKind.EXPENSE)
+                is ImportConfirmDecisionFields.TransferFlow ->
+                    selectedAccountMatches(fields.fromAccountId, AccountKind.ASSET) &&
+                        selectedAccountMatches(fields.toAccountId, AccountKind.ASSET)
+            }
         }
     if (!categoryBindingValid) return DomainResult.Failure(DomainViolation.InvalidFormalTransaction)
     return DomainResult.Success(Unit)

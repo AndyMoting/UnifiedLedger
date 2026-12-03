@@ -91,7 +91,19 @@ object WechatSourceTokens {
      * tokens are read; the merchant prefix is never persisted.
      */
     const val REFUND_TYPE_SUFFIX: String = "-退款"
-    val REFUND_SUCCESS_STATUSES: Set<String> = setOf("已全额退款", "已退款")
+    private const val REFUND_STATUS_AMOUNT: String = "[¥￥]?[0-9]+(?:\\.[0-9]+)?"
+    private val PARTIAL_REFUND_SUCCESS = Regex("已退款(?:\\($REFUND_STATUS_AMOUNT\\)|$REFUND_STATUS_AMOUNT)")
+
+    // Some paid refunds include an amount in the status. Only the dedicated amount cell owns money.
+    fun isSuccessfulRefundStatus(token: String): Boolean = token == "已全额退款" || token == "已退款" || PARTIAL_REFUND_SUCCESS.matches(token)
+
+    const val FUNDING_RULE_ZERO_AMOUNT: String = "wechat-zero-amount-v1"
+    const val FUNDING_RULE_CLOSED_NO_FUNDS: String = "wechat-closed-no-funds-v1"
+    const val FUNDING_RULE_UNRESOLVED_STATUS: String = "wechat-unresolved-status-v1"
+    const val STATUS_CLOSED: String = "交易关闭"
+    const val STATUS_NO_FUNDS: String = "no_funds"
+    const val REVIEW_FLAG_UNRECOGNIZED_TYPE: String = "unrecognized-settled-type"
+    const val REVIEW_FLAG_MISSING_LEG: String = "missing-leg-as-ordinary"
 
     /** D-372 batch 3 safe review markers for the inbound refund source. */
     const val REVIEW_FLAG_REFUND_INBOUND: String = "refund-inbound"

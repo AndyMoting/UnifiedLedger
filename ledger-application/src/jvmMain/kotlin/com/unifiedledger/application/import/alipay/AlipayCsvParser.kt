@@ -423,6 +423,11 @@ object AlipayCsvParser {
         if (composition.unknownLegCount > 0) {
             reviewFlags += AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD
         }
+        if (decision.fundingState == ImportFundingState.SETTLED &&
+            directionMapped != null && fields[1] !in AlipaySourceTokens.ORDINARY_CATEGORY_WITH_KNOWN_ROUTE
+        ) {
+            reviewFlags += AlipaySourceTokens.REVIEW_FLAG_UNRECOGNIZED_TYPE
+        }
         val diagnostics = mutableListOf<AlipayDiagnostic>()
         if (directionMapped == null) {
             diagnostics +=

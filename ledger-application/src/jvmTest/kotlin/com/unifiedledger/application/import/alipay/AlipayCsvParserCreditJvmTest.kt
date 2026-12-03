@@ -260,7 +260,9 @@ class AlipayCsvParserCreditJvmTest {
                 creditRow("网上支付", "支出", "15.35", "退款成功", "2026-08-12 09:01:00", "花呗"),
                 creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-12 09:02:00", ""),
                 creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-12 09:03:00", "余额宝"),
-                creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-12 09:04:00", "余额宝&花呗"),`r`n                // Contradictory explicit 支出 on an asset-only refund: never accepted (the\n                // anonymous baseline rows are neutral; no positive evidence exists for 支出).\n                creditRow("网上支付", "支出", "15.35", "退款成功", "2026-08-12 09:05:00", "余额宝"),
+                creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-12 09:04:00", "余额宝&花呗"),
+                // An explicit outbound direction contradicts an asset refund arriving here.
+                creditRow("网上支付", "支出", "15.35", "退款成功", "2026-08-12 09:05:00", "余额宝"),
             )
         val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
 

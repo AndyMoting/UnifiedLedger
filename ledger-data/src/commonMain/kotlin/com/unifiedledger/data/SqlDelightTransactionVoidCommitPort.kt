@@ -12,6 +12,7 @@ import com.unifiedledger.application.VoidTransactionResult
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.P705FailureCode
 import com.unifiedledger.domain.Posting
@@ -41,6 +42,8 @@ class SqlDelightTransactionVoidCommitPort private constructor(
     constructor(database: LedgerDatabase, driver: SqlDriver) : this(database) {
         configureSqliteConnection(driver)
     }
+
+    private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
 
     companion object {
         /**
@@ -166,20 +169,22 @@ class SqlDelightTransactionVoidCommitPort private constructor(
             .executeAsOne()
 
     /**
-     * DP-13's effective linked-refund probe of the product path. Since P8-03 (D-312) it covers
-     * both product refund writers: the import credit flow's decision snapshot joined to the
-     * confirmation that created the refund transaction, and the manual refund relationship row.
-     * Both arms are filtered by the single effective-predicate view on the refund transaction,
-     * so a voided refund no longer blocks the original. The rgXX_ refund silo has no product
-     * writer and is not read.
+     * DP-13's effective linked-refund probe of the product path, now the single shared relation
+     * read (manual receipt, credit confirmation and C1 route confirmation). Any evidence anomaly —
+     * malformed link or a failed relation read — counts as linked here: void must fail closed, not
+     * treat an unprovable relation as "no refund" and release the original.
      */
     private fun hasEffectiveRefundLink(
         ledgerId: String,
         transactionId: String,
     ): Boolean =
-        database.ledgerQueries
-            .productLinkedRefundCountForTransaction(ledgerId, transactionId, ledgerId, transactionId)
-            .executeAsOne() > 0L
+        when (
+            val links =
+                effectiveRefunds.linkedRefunds(LedgerId(ledgerId), TransactionId(transactionId))
+        ) {
+            is EffectiveRefundLinksResult.Links -> links.links.isNotEmpty()
+            is EffectiveRefundLinksResult.Rejected -> true
+        }
 
     private fun voidState(
         ledgerId: String,

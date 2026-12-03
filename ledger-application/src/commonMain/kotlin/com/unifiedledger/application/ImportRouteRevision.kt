@@ -276,6 +276,12 @@ sealed interface ImportRouteDecisionShape {
         val fromAccountId: AccountId,
         val toAccountId: AccountId,
     ) : ImportRouteDecisionShape
+
+    /** D-372 batch 3 C1: the destination account plus the original the relation was proven on. */
+    data class Refund(
+        val destinationAccountId: AccountId,
+        val originalTransactionId: TransactionId,
+    ) : ImportRouteDecisionShape
 }
 
 /**
@@ -289,6 +295,7 @@ fun importRouteDecisionShape(
     fundingAccountId: String?,
     fromAccountId: String?,
     toAccountId: String?,
+    originalTransactionId: String? = null,
 ): ImportRouteDecisionShape? =
     when (kind) {
         ImportRouteKind.ORDINARY_EXPENSE,
@@ -308,10 +315,14 @@ fun importRouteDecisionShape(
                 null
             }
 
-        // D-372 batch 3: the linked asset-refund confirmation is not reachable in this slice yet;
-        // its route is appendable (so the authorization is recorded) but confirmation refuses it
-        // fail-closed instead of guessing a decision shape.
-        ImportRouteKind.REFUND_RECEIPT -> null
+        // D-372 batch 3 C1: the linked refund carries the destination account; the category is
+        // inherited from the original inside the confirmation and never stored on the route row.
+        ImportRouteKind.REFUND_RECEIPT ->
+            if (fundingAccountId != null && originalTransactionId != null) {
+                ImportRouteDecisionShape.Refund(AccountId(fundingAccountId), TransactionId(originalTransactionId))
+            } else {
+                null
+            }
     }
 
 sealed interface ImportRouteRevisionResult {

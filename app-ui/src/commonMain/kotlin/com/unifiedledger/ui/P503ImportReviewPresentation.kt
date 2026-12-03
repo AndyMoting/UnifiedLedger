@@ -159,6 +159,7 @@ private fun importSessionReviewTokenText(token: String): String =
         "credit-leg-direction-unproven" -> "信用支付腿的收支方向未证明"
         "unknown-investment-subtype" -> "未识别的投资理财子类型，暂不按转账入账"
         "income-distribution-not-transfer" -> "收益发放不是转账，请按收入类决定"
+        "unrecognized-settled-type" -> "未识别的已结算类型，按实际方向计入普通收支，请复核"
         "missing-leg-as-ordinary" -> "由缺腿转账修正为普通收支"
         else -> token
     }
@@ -188,6 +189,9 @@ internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
         return row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
     }
     if (row.fundingState == com.unifiedledger.application.ImportFundingState.NO_FUNDS) return false
+    // D-372 batch 3 C1: a generic refund source is never preselected without a stored refund
+    // route; its only confirmable path is the explicit linked/fallback route append.
+    if (importRowIsRefundFallbackCandidate(row)) return false
     // Without a route only a still-pending row the session started selected qualifies: an
     // unrepaired incomplete row must never be preselected from the persisted selected fact.
     return row.candidateStatus == "pending_confirmation" && row.sessionDefaultSelected == true
