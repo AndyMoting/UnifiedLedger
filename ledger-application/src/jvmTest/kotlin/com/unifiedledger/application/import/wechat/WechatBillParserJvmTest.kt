@@ -535,11 +535,12 @@ class WechatBillParserJvmTest {
                     .apply {
                         metadataRows()
                         header()
-                        dataRow(18, rowCells(time, "商户消费-退款", "收入", num(13.57), "已退款(12.00)"))
-                        dataRow(19, rowCells(time, "微信红包-退款", "收入", num(13.57), "已退款￥12.00"))
+                        dataRow(18, rowCells(time, "商户消费-退款", "收入", num(13.57), "已退款(13.570)"))
+                        dataRow(19, rowCells(time, "微信红包-退款", "收入", num(13.57), "已退款￥13.57"))
                         dataRow(20, rowCells(time, "商户消费-退款", "收入", num(13.57), "已退款关闭"))
                         dataRow(21, rowCells(time, "转入零钱通-来自零钱-退款", "收入", num(13.57), "已全额退款"))
                         dataRow(22, rowCells(time, "商户消费", "收入", num(13.57), "已退款(12.00)"))
+                        dataRow(23, rowCells(time, "商户消费-退款", "收入", num(13.57), "已退款(12.00)"))
                     }.bytes(),
             )
         for (ordinal in 0..1) {
@@ -551,6 +552,7 @@ class WechatBillParserJvmTest {
         assertEquals("SPINE_WEIXIN_REFUND_UNSUPPORTED", rejected(result.rows, 2).diagnostics.single().code)
         assertEquals("CONFLICTING_SOURCE_FACTS", rejected(result.rows, 3).diagnostics.single().code)
         assertEquals("SPINE_WEIXIN_REFUND_UNSUPPORTED", rejected(result.rows, 4).diagnostics.single().code)
+        assertEquals("CONFLICTING_SOURCE_FACTS", rejected(result.rows, 5).diagnostics.single().code)
     }
 
     @Test

@@ -1546,6 +1546,25 @@ class D372ImportRouteConfirmDataTest {
                 afterRoute.refundRouting,
             )
 
+            database.ledgerQueries.updateCatalogAccountActive(0L, ledgerId.value, assetAccount.value)
+            val inactiveDestination =
+                assertIs<ImportCandidateDecisionResult.Rejected>(
+                    confirm(
+                        spine,
+                        catalog,
+                        refundCandidate,
+                        refundHash,
+                        "req-refund-c1-inactive",
+                        routeAccepted.sequence,
+                        category = expenseCategory,
+                        formalFactory = RefundReceiptFormalFactory(catalog),
+                    ),
+                )
+            assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", inactiveDestination.diagnostic.code)
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_request WHERE request_id='req-refund-c1-inactive'"))
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE transaction_id='tx-req-refund-c1-inactive'"))
+            database.ledgerQueries.updateCatalogAccountActive(1L, ledgerId.value, assetAccount.value)
+
             val confirmed =
                 confirm(
                     spine,

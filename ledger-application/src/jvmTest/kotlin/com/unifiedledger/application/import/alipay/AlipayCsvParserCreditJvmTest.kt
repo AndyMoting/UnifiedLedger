@@ -253,6 +253,17 @@ class AlipayCsvParserCreditJvmTest {
     }
 
     @Test
+    fun aProxyRefundStatusDoesNotProveAnArrivalInTheUsersAccount() {
+        val row = creditRow("亲友代付", "不计收支", "15.35", "退款成功", "2026-08-12 09:00:00", "余额宝")
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(listOf(row)))
+        val held = accepted(result.rows, 0)
+        assertEquals(ImportFundingState.UNRESOLVED, held.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, held.facts.statusToken)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_THIRD_PARTY_PAYMENT, held.reviewFlags)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, held.completeness)
+    }
+
+    @Test
     fun creditRefundNonSuccessIsHeldAndAssetOnlyRefundIsGenericSource() {
         val rows =
             listOf(

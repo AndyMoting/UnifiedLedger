@@ -235,7 +235,7 @@ class SqlDelightEffectiveRefunds(
     private fun parseLink(rows: List<EffectiveRefundRow>): EffectiveRefundLink? {
         val first = rows.firstOrNull() ?: return null
         if (first.canonicalKind != REFUND_RECEIPT_CANONICAL_KIND) return null
-        val source = EffectiveRefundSource.fromStorage(first.sourceKind) ?: return null
+        val source = first.sourceKind?.let { EffectiveRefundSource.fromStorage(it) } ?: return null
         val legs = rows.filter { it.postingId != null }
         if (legs.size != 1) return null
         val leg = legs.single()
@@ -360,7 +360,7 @@ internal sealed interface EffectiveRefundLedgerLinksResult {
 private data class EffectiveRefundRow(
     val originalTransactionId: TransactionId,
     val refundTransactionId: TransactionId,
-    val sourceKind: String,
+    val sourceKind: String?,
     val canonicalKind: String?,
     val postingId: String?,
     val accountId: String?,

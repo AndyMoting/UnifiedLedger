@@ -177,6 +177,12 @@ object WechatBillParser {
             val amount =
                 parseAmount(row.getCell(5))
                     ?: return WechatRowResult.Rejected(ordinal, listOf(WechatDiagnostics.fieldAmountInvalid(inputRef, ordinal)))
+            val statusAmount = WechatSourceTokens.refundStatusAmount(statusTokenRaw)
+            if (statusAmount != null &&
+                BigDecimal(statusAmount).compareTo(BigDecimal.valueOf(amount.minor, amount.precision)) != 0
+            ) {
+                return WechatRowResult.Rejected(ordinal, listOf(WechatDiagnostics.conflictingSourceFacts(inputRef, ordinal)))
+            }
             if (amount.minor == 0L) {
                 return noFundsRow(ordinal, ImportRecordKind.ORDINARY_FLOW_SOURCE, amount, occurredAt, "in", WechatSourceTokens.FUNDING_RULE_ZERO_AMOUNT)
             }

@@ -136,7 +136,11 @@ object AlipayCsvParser {
         }
         val typeToken = fields[1]
         val statusRaw = fields[8]
-        // Judgment order 1: refund marker in category or status (reads columns 5/7/8).
+        // These families do not prove a self-funded leg, even if their status mentions a refund.
+        if (typeToken in AlipaySourceTokens.PENDING_REVIEW_TX_TYPES) {
+            return parsePendingReviewRow(inputRef, ordinal, fields, statusRaw, typeToken)
+        }
+        // Refund marker in category or status (reads columns 5/7/8).
         if (typeToken.contains(AlipaySourceTokens.REFUND_MARKER) ||
             statusRaw.contains(AlipaySourceTokens.REFUND_MARKER)
         ) {
@@ -152,13 +156,7 @@ object AlipayCsvParser {
         if (typeToken == AlipaySourceTokens.CREDIT_TX_TYPE) {
             return parseCreditBorrowRepayRow(inputRef, ordinal, fields, statusRaw)
         }
-        // Judgment order 4: 账户存取 / 亲友代付 keep their facts but wait for a user decision.
-        // No frozen direction/subtype evidence exists yet, so a direction is never invented and
-        // another person's payment is never turned into a self-funded leg.
-        if (typeToken in AlipaySourceTokens.PENDING_REVIEW_TX_TYPES) {
-            return parsePendingReviewRow(inputRef, ordinal, fields, statusRaw, typeToken)
-        }
-        // Judgment order 5: every remaining category is an ordinary flow. The payment
+        // Every remaining category is an ordinary flow. The payment
         // composition is identified as a whole before any route decision (D-372 batch 3): the
         // known credit family keeps its dedicated gates, a suspected credit leg (known or
         // unknown) is a typed rejection, and an unknown ordinary payment token never rejects the

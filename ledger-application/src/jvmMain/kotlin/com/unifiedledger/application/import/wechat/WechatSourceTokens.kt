@@ -94,7 +94,10 @@ object WechatSourceTokens {
     private const val REFUND_STATUS_AMOUNT: String = "[¥￥]?[0-9]+(?:\\.[0-9]+)?"
     private val PARTIAL_REFUND_SUCCESS = Regex("已退款(?:\\($REFUND_STATUS_AMOUNT\\)|$REFUND_STATUS_AMOUNT)")
 
-    // Some paid refunds include an amount in the status. Only the dedicated amount cell owns money.
+    // The amount cell owns money; a second amount in the status can disprove it, never replace it.
+    fun refundStatusAmount(token: String): String? =
+        PARTIAL_REFUND_SUCCESS.matchEntire(token)?.value?.removePrefix("已退款")?.removeSurrounding("(", ")")?.trimStart('¥', '￥')
+
     fun isSuccessfulRefundStatus(token: String): Boolean = token == "已全额退款" || token == "已退款" || PARTIAL_REFUND_SUCCESS.matches(token)
 
     const val FUNDING_RULE_ZERO_AMOUNT: String = "wechat-zero-amount-v1"
