@@ -67,6 +67,7 @@ class AlipayCsvParserJvmTest {
         time: String,
         merchOrderNo: String? = "SYN-SECRET-MERCHNO",
         product: String = "SYN-SECRET-PRODUCT",
+        paymentMethod: String = "",
     ): String =
         rawRow(
             listOf(
@@ -77,7 +78,7 @@ class AlipayCsvParserJvmTest {
                 product,
                 direction,
                 amount,
-                "",
+                paymentMethod,
                 status,
                 "SYN-SECRET-TXNO\t",
                 merchOrderNo?.let { "$it\t" } ?: "",
@@ -953,7 +954,7 @@ class AlipayCsvParserJvmTest {
         val result =
             AlipayCsvParser.parse(
                 inputRef,
-                csvBytes(listOf(creditRow("网上支付", "支出", "10.00", "已到账", "2026-08-03 11:00:00", "余额宝&红包"))),
+                csvBytes(listOf(recordRow("网上支付", "支出", "10.00", "已到账", "2026-08-03 11:00:00", paymentMethod = "余额宝&红包"))),
             )
         val row = accepted(result.rows, 0)
         assertEquals(ImportFundingState.UNRESOLVED, row.facts.fundingState)
@@ -969,7 +970,7 @@ class AlipayCsvParserJvmTest {
         val result =
             AlipayCsvParser.parse(
                 inputRef,
-                csvBytes(listOf(creditRow("网上支付", "不计收支", "80.00", "交易成功", "2026-08-03 12:00:00", "花呗"))),
+                csvBytes(listOf(recordRow("网上支付", "不计收支", "80.00", "交易成功", "2026-08-03 12:00:00", paymentMethod = "花呗"))),
             )
         val row = accepted(result.rows, 0)
         assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, row.recordKind)

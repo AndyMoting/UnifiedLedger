@@ -51,6 +51,7 @@ import com.unifiedledger.application.validateImportFormalBindingAgainstCatalog
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.DomainResult
 import com.unifiedledger.domain.FormalTransaction
+import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.TransactionId
 
 internal enum class ImportSpineFailurePoint {
@@ -1052,7 +1053,7 @@ class SqlDelightImportSpineStore private constructor(
                                 effectiveRefunds.remainingCapacity(
                                     identity.ledgerId,
                                     com.unifiedledger.domain.TransactionId(originalTransactionId),
-                                    com.unifiedledger.domain.Money.ofMinor(capMinor, capUnit),
+                                    Money.ofMinor(capMinor, capUnit),
                                 )
                         ) {
                             is EffectiveRefundCapacityResult.Available -> capacity.remaining.minorUnits

@@ -33,6 +33,7 @@ class SqlDelightImportRouteStore(
 ) : ImportRouteRevisionCommitPort {
     private val refundRouting = SqlDelightImportRefundRouting(database)
     private val ordinaryAdmission = SqlDelightImportOrdinaryAdmission(database)
+
     override fun commitRouteOnce(request: ImportRouteRevisionRequest): ImportRouteRevisionResult =
         try {
             database.transactionWithResult {

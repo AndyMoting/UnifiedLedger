@@ -283,7 +283,9 @@ class SqlDelightEffectiveRefunds(
 }
 
 /** The product owner that wrote one effective refund link. */
-enum class EffectiveRefundSource(val storageValue: String) {
+enum class EffectiveRefundSource(
+    val storageValue: String,
+) {
     MANUAL_RECEIPT("manual_receipt"),
     CREDIT_CONFIRMATION("credit_confirmation"),
     ROUTE_CONFIRMATION("route_confirmation"),
@@ -327,23 +329,38 @@ enum class EffectiveRefundFailureCode {
 }
 
 sealed interface EffectiveRefundLinksResult {
-    data class Links(val links: List<EffectiveRefundLink>) : EffectiveRefundLinksResult
+    data class Links(
+        val links: List<EffectiveRefundLink>,
+    ) : EffectiveRefundLinksResult
 
-    data class Rejected(val code: EffectiveRefundFailureCode) : EffectiveRefundLinksResult
+    data class Rejected(
+        val code: EffectiveRefundFailureCode,
+    ) : EffectiveRefundLinksResult
 }
 
 sealed interface EffectiveRefundTotalResult {
-    data class Total(val currency: CurrencyUnit, val refundedMinorUnits: Long) : EffectiveRefundTotalResult
+    data class Total(
+        val currency: CurrencyUnit,
+        val refundedMinorUnits: Long,
+    ) : EffectiveRefundTotalResult
 
-    data class Rejected(val code: EffectiveRefundFailureCode) : EffectiveRefundTotalResult
+    data class Rejected(
+        val code: EffectiveRefundFailureCode,
+    ) : EffectiveRefundTotalResult
 }
 
 sealed interface EffectiveRefundCapacityResult {
-    data class Available(val remaining: Money) : EffectiveRefundCapacityResult
+    data class Available(
+        val remaining: Money,
+    ) : EffectiveRefundCapacityResult
 
-    data class Exceeded(val overage: Money) : EffectiveRefundCapacityResult
+    data class Exceeded(
+        val overage: Money,
+    ) : EffectiveRefundCapacityResult
 
-    data class Rejected(val code: EffectiveRefundFailureCode) : EffectiveRefundCapacityResult
+    data class Rejected(
+        val code: EffectiveRefundFailureCode,
+    ) : EffectiveRefundCapacityResult
 }
 
 internal sealed interface EffectiveRefundLedgerLinksResult {
@@ -352,7 +369,9 @@ internal sealed interface EffectiveRefundLedgerLinksResult {
         val malformedOriginals: Set<TransactionId>,
     ) : EffectiveRefundLedgerLinksResult
 
-    data class Rejected(val code: EffectiveRefundFailureCode) : EffectiveRefundLedgerLinksResult
+    data class Rejected(
+        val code: EffectiveRefundFailureCode,
+    ) : EffectiveRefundLedgerLinksResult
 }
 
 private data class EffectiveRefundRow(
