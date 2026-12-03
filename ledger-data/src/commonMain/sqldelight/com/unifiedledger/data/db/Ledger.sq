@@ -9921,7 +9921,9 @@ SELECT
   -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
   -- and an ambiguous derivation stays NULL instead of guessing.
   route.original_transaction_id AS route_original_transaction_id,
-  CASE
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
     WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
     THEN (
       SELECT refund_category.category_id
@@ -9976,7 +9978,7 @@ SELECT
         ) = 1
       LIMIT 1
     )
-  END AS route_inherited_category_id,
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
@@ -10093,7 +10095,9 @@ SELECT
   -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
   -- and an ambiguous derivation stays NULL instead of guessing.
   route.original_transaction_id AS route_original_transaction_id,
-  CASE
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
     WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
     THEN (
       SELECT refund_category.category_id
@@ -10148,7 +10152,7 @@ SELECT
         ) = 1
       LIMIT 1
     )
-  END AS route_inherited_category_id,
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
@@ -10285,7 +10289,9 @@ SELECT
   -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
   -- and an ambiguous derivation stays NULL instead of guessing.
   route.original_transaction_id AS route_original_transaction_id,
-  CASE
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
     WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
     THEN (
       SELECT refund_category.category_id
@@ -10340,7 +10346,7 @@ SELECT
         ) = 1
       LIMIT 1
     )
-  END AS route_inherited_category_id,
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
@@ -10463,7 +10469,9 @@ SELECT
   -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
   -- and an ambiguous derivation stays NULL instead of guessing.
   route.original_transaction_id AS route_original_transaction_id,
-  CASE
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
     WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
     THEN (
       SELECT refund_category.category_id
@@ -10518,7 +10526,7 @@ SELECT
         ) = 1
       LIMIT 1
     )
-  END AS route_inherited_category_id,
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
@@ -10642,7 +10650,9 @@ SELECT
   -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
   -- and an ambiguous derivation stays NULL instead of guessing.
   route.original_transaction_id AS route_original_transaction_id,
-  CASE
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
     WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
     THEN (
       SELECT refund_category.category_id
@@ -10697,7 +10707,7 @@ SELECT
         ) = 1
       LIMIT 1
     )
-  END AS route_inherited_category_id,
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
