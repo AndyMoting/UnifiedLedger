@@ -6,6 +6,7 @@ import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportDuplicateReviewsResult
 import com.unifiedledger.application.ImportDuplicateStatus
+import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportRefundBlockedReason
 import com.unifiedledger.application.ImportRefundRouting
@@ -110,7 +111,7 @@ class P503ImportRouteReducerTest {
             statusToken = "refund_settled",
             fundingRuleId = "alipay-asset-refund-income-v1",
             route = route,
-        )
+        ).copy(sessionFormatId = ImportFormatCapabilities.ALIPAY_CSV.identifier.value)
 
     private fun linkedRefundProjection(
         originalTransactionId: String? = "tx-orig-1",
@@ -475,11 +476,15 @@ class P503ImportRouteReducerTest {
         val linkedRow = refundRow("c-linked")
         val linkedVerdict = ImportRefundRouting.Linked("tx-orig-1", "category-food")
         val linked = detail("c-linked", linkedRow, routeSubmitting = false, routing = linkedVerdict)
-        // The offer names the refund receipt; every ordinary kind and every non-verdict is refused.
+        // The offer names the refund receipt; blocked/unread offer nothing, while an unlinked
+        // verdict with zero OR multiple trusted originals is the explicit fallback.
         assertEquals(ImportRouteKind.REFUND_RECEIPT, importRouteRepairKind(linkedRow, linkedVerdict))
         assertNull(importRouteRepairKind(linkedRow, ImportRefundRouting.Blocked(ImportRefundBlockedReason.CAPACITY_EXCEEDED)))
         assertNull(importRouteRepairKind(linkedRow, null))
-        assertNull(importRouteRepairKind(linkedRow, ImportRefundRouting.Unlinked(ImportRefundUnlinkedReason.MULTIPLE_TRUSTED_ORIGINALS)))
+        assertEquals(
+            ImportRouteKind.REFUND_FALLBACK_INCOME,
+            importRouteRepairKind(linkedRow, ImportRefundRouting.Unlinked(ImportRefundUnlinkedReason.MULTIPLE_TRUSTED_ORIGINALS)),
+        )
         val offer = assertIs<ImportRefundRouteOffer.Linked>(importRefundRouteOffer(linkedRow, linkedVerdict))
         assertEquals("tx-orig-1", offer.originalTransactionId)
         assertEquals("category-food", offer.inheritedCategoryId)
