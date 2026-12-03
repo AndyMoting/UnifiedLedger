@@ -32,6 +32,7 @@ class SqlDelightImportRouteStore(
     private val database: LedgerDatabase,
 ) : ImportRouteRevisionCommitPort {
     private val refundRouting = SqlDelightImportRefundRouting(database)
+    private val ordinaryAdmission = SqlDelightImportOrdinaryAdmission(database)
     override fun commitRouteOnce(request: ImportRouteRevisionRequest): ImportRouteRevisionResult =
         try {
             database.transactionWithResult {
@@ -264,6 +265,33 @@ class SqlDelightImportRouteStore(
                             SpineDiagnostics.routeNotAuthorized(request.candidateId),
                         ),
                     )
+            }
+        }
+        // D-143 / D-372: an explicit ordinary route (and the explicit refund fallback) may only
+        // select an account the CURRENT persisted catalog still admits — active, owned, real
+        // ASSET. The injected catalog is never proof. The same shared decision runs inside the
+        // confirmation transaction; a rejection here rolls the claim back with no revision.
+        if (request.routeKind == ImportRouteKind.ORDINARY_EXPENSE ||
+            request.routeKind == ImportRouteKind.ORDINARY_INCOME ||
+            request.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME
+        ) {
+            val fundingAccount = request.fundingAccountId?.value
+            if (fundingAccount == null ||
+                ordinaryAdmission.decide(
+                    request.identity.ledgerId,
+                    request.candidateId,
+                    source.source_id,
+                    state.candidate_kind,
+                    source.status_token,
+                    fundingAccount,
+                    fallback = request.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME,
+                ) == SqlDelightImportOrdinaryAdmission.Decision.REJECTED
+            ) {
+                throw RouteFailure(
+                    ImportRouteRevisionResult.Rejected(
+                        SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                    ),
+                )
             }
         }
         val latest =

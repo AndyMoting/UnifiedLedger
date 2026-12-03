@@ -11235,6 +11235,27 @@ selectCatalogAccount:
 SELECT account_id, name, kind, currency_code, currency_precision, owned_by_user, real_account, system_role, hidden, active
 FROM catalog_account WHERE ledger_id = ? AND account_id = ?;
 
+-- D-372 batch 3 admission (D-143 current-catalog recheck): the source's own session header. The
+-- item is bound to the source row's input_ref + record ordinal + source id (never by source alone),
+-- matching the review projection's join, so a route/confirm gate never guesses a provider.
+selectImportSourceSessionFormat:
+SELECT session_row.format_id
+FROM import_source_record AS source
+JOIN import_session_item AS item
+  ON item.ledger_id = source.ledger_id
+ AND item.input_ref = source.input_ref
+ AND item.record_ordinal = source.record_ordinal
+ AND item.source_id = source.source_id
+JOIN import_session AS session_row
+  ON session_row.ledger_id = item.ledger_id
+ AND session_row.input_ref = item.input_ref
+WHERE source.ledger_id = ? AND source.source_id = ?;
+
+-- A pre-session legacy row has no session header; the candidate rule can still prove that the row
+-- is a self-entry import, which keeps the old admission.
+selectImportCandidateRule:
+SELECT rule FROM import_candidate WHERE ledger_id = ? AND candidate_id = ?;
+
 selectCatalogAccounts:
 SELECT account_id, name, kind, currency_code, currency_precision, owned_by_user, real_account, system_role, hidden, active
 FROM catalog_account WHERE ledger_id = ? ORDER BY account_id;

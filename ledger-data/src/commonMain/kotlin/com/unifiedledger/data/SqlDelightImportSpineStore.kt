@@ -151,6 +151,7 @@ class SqlDelightImportSpineStore private constructor(
     // D-372 batch 3 C1: the one refund-relation business preview, shared with the route append
     // gate so the two writers can never disagree on Linked/Unlinked/Blocked.
     private val refundRouting = SqlDelightImportRefundRouting(database, effectiveRefunds)
+    private val ordinaryAdmission = SqlDelightImportOrdinaryAdmission(database)
 
     /**
      * Six-kind success-path projection materialization owner (D-112 UQ-3): every
@@ -914,6 +915,45 @@ class SqlDelightImportSpineStore private constructor(
                                 )
                             }
                         else -> Unit
+                    }
+                }
+                // D-143 / D-372: ordinary import rows (routed or not) and the explicit refund
+                // fallback may only use a currently active, owned, real ASSET. This runs after the
+                // existing evidence/fact/route/refund diagnostics and before any formal ID or
+                // factory callback; the shared decision reads the persisted catalog inside this
+                // claim transaction (the injected snapshot is never proof). The admission for an
+                // explicit route uses the route error; the no-route ordinary row uses the catalog
+                // reference-integrity error.
+                val ordinaryAccount = (decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow)?.fundingAccountId
+                val admissionApplies =
+                    if (routeKind == null) {
+                        candidateKind == "ordinary_flow"
+                    } else {
+                        routeKind == ImportRouteKind.ORDINARY_EXPENSE ||
+                            routeKind == ImportRouteKind.ORDINARY_INCOME ||
+                            routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME
+                    }
+                if (admissionApplies) {
+                    if (ordinaryAccount == null ||
+                        ordinaryAdmission.decide(
+                            identity.ledgerId,
+                            snapshot.candidateId,
+                            source.source_id,
+                            candidateKind,
+                            source.status_token,
+                            ordinaryAccount.value,
+                            fallback = routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME,
+                        ) == SqlDelightImportOrdinaryAdmission.Decision.REJECTED
+                    ) {
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                if (routeKind == null) {
+                                    SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId)
+                                } else {
+                                    SpineDiagnostics.routeNotAuthorized(snapshot.candidateId)
+                                },
+                            ),
+                        )
                     }
                 }
                 // D-372 batch 3 C1: the legacy credit-refund confirmation consumes the SAME
