@@ -594,8 +594,8 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
 
             val newPostings = currentPostingIds(harness, "tx-transfer-v1")
             assertEquals(3, newPostings.size)
-            val sourceOldLink = "link-p705-t-j3v-inherit-posting-0"
-            val destinationOldLink = "link-p705-t-j3v-inherit-posting-1"
+            val sourceOldLink = "link-v1-posting-0"
+            val destinationOldLink = "link-v1-posting-1"
             val sourceRequest = "${requestId.value}:successor:$sourceOldLink"
             val destinationRequest = "${requestId.value}:successor:$destinationOldLink"
 
@@ -683,8 +683,8 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
                 ),
             )
             val newPostings = currentPostingIds(harness, "tx-transfer-v2")
-            val sourceOldLink = "link-p705-t-j3v-mixed-posting-0"
-            val destinationOldLink = "link-p705-t-j3v-mixed-posting-1"
+            val sourceOldLink = "link-v2-posting-0"
+            val destinationOldLink = "link-v2-posting-1"
 
             // Source: unchanged tuple -> CHECKED successor on the new source posting.
             assertEquals(listOf("active", "invalidated"), linkStates(harness, sourceOldLink))
@@ -979,7 +979,7 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
             val after = journalSnapshot(harness, "tx-transfer-v3")
             assertEquals(before, after)
             assertEquals(1L, harness.versionCount("tx-transfer-v3"))
-            assertEquals(listOf("active"), linkStates(harness, "link-p705-t-j3v-postcas-posting-0"))
+            assertEquals(listOf("active"), linkStates(harness, "link-v3-posting-0"))
             assertEquals(1L, harness.ledgerQueryCount("SELECT count(*) FROM evidence_link"))
             assertEquals(0L, harness.ledgerQueryCount("SELECT count(*) FROM transaction_correction_request"))
             assertEquals(0L, harness.ledgerQueryCount("SELECT count(*) FROM reconciliation_correction_snapshot"))
