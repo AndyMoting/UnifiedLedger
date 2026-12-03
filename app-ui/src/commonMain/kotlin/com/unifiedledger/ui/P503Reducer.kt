@@ -4052,7 +4052,7 @@ class P503ReducerImpl(
             is P503UiEvent.ImportReviewResult,
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
-            is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.UpdateImportDecisionField -> state
             // D-372 / PRODUCT_REQUIREMENTS L103 (确认页逐项可见、可单独排除): the confirm page's
             // per-item 「本次不入账」 removes that item from the authorization set BEFORE it is
             // authorized. Remove-only (never adds an id the page did not show) and pinned as
