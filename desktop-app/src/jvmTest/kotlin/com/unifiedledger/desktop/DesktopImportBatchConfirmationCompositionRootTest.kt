@@ -36,6 +36,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -483,6 +484,7 @@ class DesktopImportBatchConfirmationCompositionRootTest {
     fun theWiredRefundSurfaceReadsTheRelationAndRefusesAnUnprovenLinkThroughTheRealGraph() {
         withGraph { graph, driver ->
             val ledgerId = graph.ledgerId.value
+            val ledgerClock = graph.facade.ledgerClock
             // A real original expense exists (the same wired intake + confirm path as above), so
             // the append's foreign key is satisfied by a genuine transaction — the refusal below
             // is about the missing trusted RELATION, not about a dangling id.
@@ -497,7 +499,7 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                                 graph,
                                 mintRequestId(graph),
                                 rows[0],
-                                graph.facade.ledgerClock.now().toString(),
+                                ledgerClock.now().toString(),
                             ),
                         ),
                 )
@@ -576,12 +578,16 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                             categoryId = null,
                             fundingAccountId = graph.paymentAccountId,
                             originalTransactionId = com.unifiedledger.domain.TransactionId(originalTransactionId),
-                            createdAt = graph.facade.ledgerClock.now().toString(),
+                            createdAt = ledgerClock.now().toString(),
                         ),
                     ),
                 )
             assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", refusedAppend.diagnostic.code)
-            assertTrue(graph.database.ledgerQueries.selectImportLatestRouteRevision(ledgerId, refundCandidateId.value).executeAsOneOrNull() == null)
+            val storedRoute =
+                graph.database.ledgerQueries
+                    .selectImportLatestRouteRevision(ledgerId, refundCandidateId.value)
+                    .executeAsOneOrNull()
+            assertNull(storedRoute)
 
             // Even a stored revision that bypassed the append path must be independently refused.
             driver.execute(null, "INSERT INTO import_request VALUES ('$ledgerId','seed-refund-route','confirm_candidate')", 0)
@@ -600,7 +606,7 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                             identity = ImportRequestIdentity(graph.ledgerId, ImportRequestId(mintRequestId(graph))),
                             candidateId = refundCandidateId,
                             expectedContentHash = hash,
-                            explicitConfirmedAt = graph.facade.ledgerClock.now().toString(),
+                            explicitConfirmedAt = ledgerClock.now().toString(),
                             decisionFields =
                                 ImportConfirmDecisionFields.OrdinaryFlow(
                                     categoryId = graph.categoryId,

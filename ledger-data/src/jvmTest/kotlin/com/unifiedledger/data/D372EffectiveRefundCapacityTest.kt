@@ -29,7 +29,7 @@ class D372EffectiveRefundCapacityTest {
     fun theThreeProductSourcesSumIntoOneCapacity() {
         RefundCapacityWorld.inMemory().use { world ->
             world.seedCatalog()
-            world.seedOriginal(ORIGINAL, 100_00L)
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
             world.seedManualReceipt(manualRefund = "refund-manual", amountMinor = 100L)
             world.seedCreditConfirmation(candidate = "candidate-credit", refund = "refund-credit", amountMinor = 50L)
             world.seedRouteConfirmation(
@@ -42,7 +42,7 @@ class D372EffectiveRefundCapacityTest {
                 amountMinor = 25L,
             )
 
-            val linked = world.refunds.linkedRefunds(LedgerId(LEDGER), TransactionId(ORIGINAL))
+            val linked = world.refunds.linkedRefunds(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(REFUND_CAPACITY_ORIGINAL))
             val links = assertIs<EffectiveRefundLinksResult.Links>(linked).links
             assertEquals(
                 setOf(
@@ -53,23 +53,23 @@ class D372EffectiveRefundCapacityTest {
                 links.map { it.source }.toSet(),
             )
             assertEquals(3, links.size)
-            assertEquals(175L, world.refundedTotal(ORIGINAL, CNY))
+            assertEquals(175L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
             assertEquals(
                 100_00L - 175L,
                 assertIs<EffectiveRefundCapacityResult.Available>(
                     world.refunds.remainingCapacity(
-                        LedgerId(LEDGER),
-                        TransactionId(ORIGINAL),
-                        Money.ofMinor(100_00L, CNY),
+                        LedgerId(REFUND_CAPACITY_LEDGER),
+                        TransactionId(REFUND_CAPACITY_ORIGINAL),
+                        Money.ofMinor(100_00L, REFUND_CAPACITY_CNY),
                     ),
                 ).remaining.minorUnits,
             )
             val exceeded =
                 assertIs<EffectiveRefundCapacityResult.Exceeded>(
                     world.refunds.remainingCapacity(
-                        LedgerId(LEDGER),
-                        TransactionId(ORIGINAL),
-                        Money.ofMinor(150L, CNY),
+                        LedgerId(REFUND_CAPACITY_LEDGER),
+                        TransactionId(REFUND_CAPACITY_ORIGINAL),
+                        Money.ofMinor(150L, REFUND_CAPACITY_CNY),
                     ),
                 )
             assertEquals(25L, exceeded.overage.minorUnits)
@@ -80,16 +80,16 @@ class D372EffectiveRefundCapacityTest {
     fun aVoidedRefundReleasesItsCapacityAgain() {
         RefundCapacityWorld.inMemory().use { world ->
             world.seedCatalog()
-            world.seedOriginal(ORIGINAL, 100_00L)
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
             world.seedManualReceipt(manualRefund = "refund-manual", amountMinor = 100L)
             world.seedCreditConfirmation(candidate = "candidate-credit", refund = "refund-credit", amountMinor = 50L)
-            assertEquals(150L, world.refundedTotal(ORIGINAL, CNY))
+            assertEquals(150L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
 
             world.seedVoid("refund-manual")
             val links =
-                assertIs<EffectiveRefundLinksResult.Links>(world.refunds.linkedRefunds(LedgerId(LEDGER), TransactionId(ORIGINAL))).links
+                assertIs<EffectiveRefundLinksResult.Links>(world.refunds.linkedRefunds(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(REFUND_CAPACITY_ORIGINAL))).links
             assertEquals(listOf("refund-credit"), links.map { it.refundTransactionId.value })
-            assertEquals(50L, world.refundedTotal(ORIGINAL, CNY))
+            assertEquals(50L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
         }
     }
 
@@ -97,7 +97,7 @@ class D372EffectiveRefundCapacityTest {
     fun aRouteRevisionTheConfirmationDidNotPointAtIsIgnored() {
         RefundCapacityWorld.inMemory().use { world ->
             world.seedCatalog()
-            world.seedOriginal(ORIGINAL, 100_00L)
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
             // The confirmation snapshot names route sequence 1; a later revision 2 exists without a
             // confirmation of its own, so only the confirmed relation may count.
             world.seedRouteConfirmation(
@@ -113,9 +113,9 @@ class D372EffectiveRefundCapacityTest {
                 candidate = "candidate-route",
                 request = "request-route-2",
                 routeSequence = 2L,
-                original = ORIGINAL,
+                original = REFUND_CAPACITY_ORIGINAL,
             )
-            assertEquals(25L, world.refundedTotal(ORIGINAL, CNY))
+            assertEquals(25L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
         }
     }
 
@@ -123,20 +123,20 @@ class D372EffectiveRefundCapacityTest {
     fun currencyAndPrecisionDisagreementRejectTheTotal() {
         RefundCapacityWorld.inMemory().use { world ->
             world.seedCatalog()
-            world.seedOriginal(ORIGINAL, 100_00L)
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
             world.seedRouteRefund(amountMinor = 100L, refund = "refund-usd", currencyCode = "USD", precision = 2)
             assertEquals(
                 EffectiveRefundFailureCode.CURRENCY_MISMATCH,
-                world.refundedTotalRejection(ORIGINAL, CNY),
+                world.refundedTotalRejection(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY),
             )
 
             RefundCapacityWorld.inMemory().use { precisionWorld ->
                 precisionWorld.seedCatalog()
-                precisionWorld.seedOriginal(ORIGINAL, 100_00L)
+                precisionWorld.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
                 precisionWorld.seedRouteRefund(amountMinor = 100L, refund = "refund-precision", precision = 0)
                 assertEquals(
                     EffectiveRefundFailureCode.PRECISION_MISMATCH,
-                    precisionWorld.refundedTotalRejection(ORIGINAL, CNY),
+                    precisionWorld.refundedTotalRejection(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY),
                 )
             }
         }
@@ -146,12 +146,12 @@ class D372EffectiveRefundCapacityTest {
     fun anOverflowingTotalRejectsInsteadOfWrapping() {
         RefundCapacityWorld.inMemory().use { world ->
             world.seedCatalog()
-            world.seedOriginal(ORIGINAL, Long.MAX_VALUE)
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, Long.MAX_VALUE)
             world.seedRouteRefund(amountMinor = Long.MAX_VALUE, refund = "refund-max")
             world.seedRouteRefund(amountMinor = 1L, refund = "refund-one")
             assertEquals(
                 EffectiveRefundFailureCode.AMOUNT_OVERFLOW,
-                world.refundedTotalRejection(ORIGINAL, CNY),
+                world.refundedTotalRejection(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY),
             )
         }
     }
@@ -160,7 +160,7 @@ class D372EffectiveRefundCapacityTest {
     fun aMalformedLinkedRefundFailsClosedAndDropsTheManualCandidate() {
         RefundCapacityWorld.inMemory().use { world ->
             world.seedCatalog()
-            world.seedOriginal(ORIGINAL, 100_00L)
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
             // A manual receipt whose refund transaction is a generic INCOME: the receipt proves a
             // relation but the transaction is not a canonical REFUND_RECEIPT, so the relation is
             // malformed. It must never be read as zero refunds.
@@ -172,18 +172,18 @@ class D372EffectiveRefundCapacityTest {
             assertEquals(
                 EffectiveRefundFailureCode.MALFORMED_LINK,
                 assertIs<EffectiveRefundLinksResult.Rejected>(
-                    world.refunds.linkedRefunds(LedgerId(LEDGER), TransactionId(ORIGINAL)),
+                    world.refunds.linkedRefunds(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(REFUND_CAPACITY_ORIGINAL)),
                 ).code,
             )
             assertEquals(
                 EffectiveRefundFailureCode.MALFORMED_LINK,
-                world.refundedTotalRejection(ORIGINAL, CNY),
+                world.refundedTotalRejection(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY),
             )
 
             val page =
                 assertIs<ManualRefundCandidatesResult.Loaded>(
                     SqlDelightManualRefundCandidatesReadAdapter(world.database)
-                        .readPage(LedgerId(LEDGER), pageSize = 50, pageOffset = 0),
+                        .readPage(LedgerId(REFUND_CAPACITY_LEDGER), pageSize = 50, pageOffset = 0),
                 )
             assertTrue(page.candidates.isEmpty(), "a malformed relation must not surface as zero refunds")
         }
@@ -193,12 +193,12 @@ class D372EffectiveRefundCapacityTest {
     fun aPartiallyRefundedOriginalKeepsOnlyItsProvenRemaining() {
         RefundCapacityWorld.inMemory().use { world ->
             world.seedCatalog()
-            world.seedOriginal(ORIGINAL, 100_00L)
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
             world.seedManualReceipt(manualRefund = "refund-manual", amountMinor = 250L)
             val page =
                 assertIs<ManualRefundCandidatesResult.Loaded>(
                     SqlDelightManualRefundCandidatesReadAdapter(world.database)
-                        .readPage(LedgerId(LEDGER), pageSize = 50, pageOffset = 0),
+                        .readPage(LedgerId(REFUND_CAPACITY_LEDGER), pageSize = 50, pageOffset = 0),
                 )
             assertEquals(1, page.candidates.size)
             assertEquals(100_00L - 250L, page.candidates.single().remaining.minorUnits)
@@ -223,14 +223,14 @@ private class RefundCapacityWorld(
     }
 
     fun refundedTotal(original: String, currency: CurrencyUnit): Long =
-        when (val total = refunds.refundedTotal(LedgerId(LEDGER), TransactionId(original), currency)) {
+        when (val total = refunds.refundedTotal(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(original), currency)) {
             is EffectiveRefundTotalResult.Total -> total.refundedMinorUnits
             is EffectiveRefundTotalResult.Rejected -> error("total must be provable: ${total.code}")
         }
 
     fun refundedTotalRejection(original: String, currency: CurrencyUnit): EffectiveRefundFailureCode =
         assertIs<EffectiveRefundTotalResult.Rejected>(
-            refunds.refundedTotal(LedgerId(LEDGER), TransactionId(original), currency),
+            refunds.refundedTotal(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(original), currency),
         ).code
 
     /** One canonical EXPENSE original with a single positive expense leg and its asset leg. */
@@ -243,8 +243,8 @@ private class RefundCapacityWorld(
             occurredAt = "2026-01-10T02:00:00Z",
             positiveAccount = EXPENSE_ACCOUNT,
             amountMinor = amountMinor,
-            currencyCode = CNY.code,
-            precision = CNY.precision,
+            currencyCode = REFUND_CAPACITY_CNY.code,
+            precision = REFUND_CAPACITY_CNY.precision,
             negativeAccount = ASSET_ACCOUNT,
         )
     }
@@ -254,14 +254,14 @@ private class RefundCapacityWorld(
         amountMinor: Long,
         canonicalKind: String = "REFUND_RECEIPT",
     ) {
-        ensureRefundTransaction(manualRefund, amountMinor, ASSET_ACCOUNT, CNY.code, CNY.precision, canonicalKind)
+        ensureRefundTransaction(manualRefund, amountMinor, ASSET_ACCOUNT, REFUND_CAPACITY_CNY.code, REFUND_CAPACITY_CNY.precision, canonicalKind)
         insertManualReceipt(
             request = "request-$manualRefund",
             relationship = "relationship-$manualRefund",
             refund = manualRefund,
             amountMinor = amountMinor,
-            currencyCode = CNY.code,
-            precision = CNY.precision,
+            currencyCode = REFUND_CAPACITY_CNY.code,
+            precision = REFUND_CAPACITY_CNY.precision,
             destination = ASSET_ACCOUNT,
         )
     }
@@ -272,21 +272,21 @@ private class RefundCapacityWorld(
         refund: String,
         amountMinor: Long,
     ) {
-        ensureRefundTransaction(refund, amountMinor, LIABILITY_ACCOUNT, CNY.code, CNY.precision, "REFUND_RECEIPT")
+        ensureRefundTransaction(refund, amountMinor, LIABILITY_ACCOUNT, REFUND_CAPACITY_CNY.code, REFUND_CAPACITY_CNY.precision, "REFUND_RECEIPT")
         executeSql(
             "INSERT INTO import_candidate_payment_profile(ledger_id, candidate_id, variant, asset_leg_kind_token, credit_leg_kind_token) " +
-                "VALUES ('$LEDGER', '$candidate', 'credit_expense_refund', NULL, 'credit')",
+                "VALUES ('$REFUND_CAPACITY_LEDGER', '$candidate', 'credit_expense_refund', NULL, 'credit')",
         )
         executeSql(
             "INSERT INTO import_candidate_decision_snapshot(ledger_id, request_id, decision, candidate_id, expected_content_hash, " +
                 "category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, " +
                 "original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, route_sequence) " +
-                "VALUES ('$LEDGER', 'request-$candidate', 'confirm', '$candidate', 'hash-$candidate', '$LEAF', NULL, NULL, NULL, " +
-                "'$LIABILITY_ACCOUNT', NULL, '$ORIGINAL', NULL, NULL, '2026-02-02T02:00:05Z', 0)",
+                "VALUES ('$REFUND_CAPACITY_LEDGER', 'request-$candidate', 'confirm', '$candidate', 'hash-$candidate', '$LEAF', NULL, NULL, NULL, " +
+                "'$LIABILITY_ACCOUNT', NULL, '$REFUND_CAPACITY_ORIGINAL', NULL, NULL, '2026-02-02T02:00:05Z', 0)",
         )
         executeSql(
             "INSERT INTO import_confirmation(ledger_id, confirmation_id, request_id, candidate_id, status_id, transaction_id, operation_class, confirmed_at) " +
-                "VALUES ('$LEDGER', 'confirmation-$candidate', 'request-$candidate', '$candidate', 'status-$candidate', '$refund', 'creation', '2026-02-02T02:00:05Z')",
+                "VALUES ('$REFUND_CAPACITY_LEDGER', 'confirmation-$candidate', 'request-$candidate', '$candidate', 'status-$candidate', '$refund', 'creation', '2026-02-02T02:00:05Z')",
         )
     }
 
@@ -300,25 +300,25 @@ private class RefundCapacityWorld(
         refund: String,
         amountMinor: Long,
     ) {
-        ensureRefundTransaction(refund, amountMinor, ASSET_ACCOUNT, CNY.code, CNY.precision, "REFUND_RECEIPT")
+        ensureRefundTransaction(refund, amountMinor, ASSET_ACCOUNT, REFUND_CAPACITY_CNY.code, REFUND_CAPACITY_CNY.precision, "REFUND_RECEIPT")
         executeSql(
             "INSERT INTO import_candidate_decision_snapshot(ledger_id, request_id, decision, candidate_id, expected_content_hash, " +
                 "category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, " +
                 "original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, route_sequence) " +
-                "VALUES ('$LEDGER', '$confirmRequest', 'confirm', '$candidate', 'hash-$candidate', '$LEAF', '$ASSET_ACCOUNT', NULL, NULL, " +
+                "VALUES ('$REFUND_CAPACITY_LEDGER', '$confirmRequest', 'confirm', '$candidate', 'hash-$candidate', '$LEAF', '$ASSET_ACCOUNT', NULL, NULL, " +
                 "NULL, NULL, NULL, NULL, NULL, '2026-02-03T02:00:05Z', $confirmationSequence)",
         )
         val previousSequenceSql = if (routeSequence == 1L) "NULL" else (routeSequence - 1).toString()
         executeSql(
             "INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, previous_sequence, route_kind, " +
                 "expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id, " +
-                "review_flags, created_at) VALUES ('$LEDGER', '$candidate', $routeSequence, '$request', " +
+                "review_flags, created_at) VALUES ('$REFUND_CAPACITY_LEDGER', '$candidate', $routeSequence, '$request', " +
                 "$previousSequenceSql, 'refund_receipt', 'hash-$candidate', NULL, " +
-                "'$ASSET_ACCOUNT', NULL, NULL, '$ORIGINAL', NULL, '2026-02-03T02:00:00Z')",
+                "'$ASSET_ACCOUNT', NULL, NULL, '$REFUND_CAPACITY_ORIGINAL', NULL, '2026-02-03T02:00:00Z')",
         )
         executeSql(
             "INSERT INTO import_confirmation(ledger_id, confirmation_id, request_id, candidate_id, status_id, transaction_id, operation_class, confirmed_at) " +
-                "VALUES ('$LEDGER', 'confirmation-$confirmRequest', '$confirmRequest', '$candidate', 'status-$confirmRequest', '$refund', 'creation', '2026-02-03T02:00:05Z')",
+                "VALUES ('$REFUND_CAPACITY_LEDGER', 'confirmation-$confirmRequest', '$confirmRequest', '$candidate', 'status-$confirmRequest', '$refund', 'creation', '2026-02-03T02:00:05Z')",
         )
     }
 
@@ -332,7 +332,7 @@ private class RefundCapacityWorld(
         executeSql(
             "INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, previous_sequence, route_kind, " +
                 "expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id, " +
-                "review_flags, created_at) VALUES ('$LEDGER', '$candidate', $routeSequence, '$request', " +
+                "review_flags, created_at) VALUES ('$REFUND_CAPACITY_LEDGER', '$candidate', $routeSequence, '$request', " +
                 "$previousSequenceSql, " +
                 "'refund_receipt', 'hash-$candidate', NULL, '$ASSET_ACCOUNT', NULL, NULL, '$original', NULL, '2026-02-03T02:00:00Z')",
         )
@@ -342,15 +342,15 @@ private class RefundCapacityWorld(
     fun seedRouteRefund(
         amountMinor: Long,
         refund: String,
-        currencyCode: String = CNY.code,
-        precision: Int = CNY.precision,
+        currencyCode: String = REFUND_CAPACITY_CNY.code,
+        precision: Int = REFUND_CAPACITY_CNY.precision,
     ) {
         ensureRefundTransaction(refund, amountMinor, ASSET_ACCOUNT, currencyCode, precision, "REFUND_RECEIPT")
         seedRouteRevisionOnly(
             candidate = "candidate-route-${refund}",
             request = "request-route-$refund",
             routeSequence = 1L,
-            original = ORIGINAL,
+            original = REFUND_CAPACITY_ORIGINAL,
         )
         // The confirmation is what binds the relation; the snapshot points at the revision
         // sequence, while the append request and the confirmation request stay different (the
@@ -359,37 +359,37 @@ private class RefundCapacityWorld(
             "INSERT INTO import_candidate_decision_snapshot(ledger_id, request_id, decision, candidate_id, expected_content_hash, " +
                 "category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, " +
                 "original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, route_sequence) " +
-                "VALUES ('$LEDGER', 'request-confirm-$refund', 'confirm', 'candidate-route-$refund', 'hash-$refund', '$LEAF', " +
+                "VALUES ('$REFUND_CAPACITY_LEDGER', 'request-confirm-$refund', 'confirm', 'candidate-route-$refund', 'hash-$refund', '$LEAF', " +
                 "'$ASSET_ACCOUNT', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '2026-02-03T02:00:05Z', 1)",
         )
         executeSql(
             "INSERT INTO import_confirmation(ledger_id, confirmation_id, request_id, candidate_id, status_id, transaction_id, operation_class, confirmed_at) " +
-                "VALUES ('$LEDGER', 'confirmation-$refund', 'request-confirm-$refund', 'candidate-route-$refund', 'status-$refund', '$refund', 'creation', '2026-02-03T02:00:05Z')",
+                "VALUES ('$REFUND_CAPACITY_LEDGER', 'confirmation-$refund', 'request-confirm-$refund', 'candidate-route-$refund', 'status-$refund', '$refund', 'creation', '2026-02-03T02:00:05Z')",
         )
     }
 
     fun seedVoid(transaction: String) {
         executeSql(
             "INSERT INTO transaction_void_fact(ledger_id, transaction_id, sequence, fact_id, fact_kind, reason_code, reason_note, request_id, confirmation_id, created_at) " +
-                "VALUES ('$LEDGER', '$transaction', 1, 'fact-$transaction', 'void', 'mis_entered', NULL, 'void-request-$transaction', 'void-confirmation-$transaction', '2026-03-01T00:00:00Z')",
+                "VALUES ('$REFUND_CAPACITY_LEDGER', '$transaction', 1, 'fact-$transaction', 'void', 'mis_entered', NULL, 'void-request-$transaction', 'void-confirmation-$transaction', '2026-03-01T00:00:00Z')",
         )
     }
 
     /** Catalog rows the manual candidate SQL needs (one active secondary EXPENSE category). */
     fun seedCatalog() {
-        executeSql("INSERT INTO catalog_version VALUES ('$LEDGER', 1)")
+        executeSql("INSERT INTO catalog_version VALUES ('$REFUND_CAPACITY_LEDGER', 1)")
         executeSql(
-            "INSERT INTO catalog_account VALUES ('$LEDGER', '$ASSET_ACCOUNT', 'asset', 'ASSET', 'CNY', 2, 1, 1, NULL, 0, 1)",
+            "INSERT INTO catalog_account VALUES ('$REFUND_CAPACITY_LEDGER', '$ASSET_ACCOUNT', 'asset', 'ASSET', 'CNY', 2, 1, 1, NULL, 0, 1)",
         )
         executeSql(
-            "INSERT INTO catalog_account VALUES ('$LEDGER', '$EXPENSE_ACCOUNT', 'expense', 'EXPENSE', 'CNY', 2, 0, 0, NULL, 1, 1)",
+            "INSERT INTO catalog_account VALUES ('$REFUND_CAPACITY_LEDGER', '$EXPENSE_ACCOUNT', 'expense', 'EXPENSE', 'CNY', 2, 0, 0, NULL, 1, 1)",
         )
         executeSql(
-            "INSERT INTO catalog_account VALUES ('$LEDGER', '$LIABILITY_ACCOUNT', 'credit', 'LIABILITY', 'CNY', 2, 1, 1, NULL, 0, 1)",
+            "INSERT INTO catalog_account VALUES ('$REFUND_CAPACITY_LEDGER', '$LIABILITY_ACCOUNT', 'credit', 'LIABILITY', 'CNY', 2, 1, 1, NULL, 0, 1)",
         )
-        executeSql("INSERT INTO catalog_category VALUES ('$LEDGER', '$ROOT', 'EXPENSE', NULL, NULL, 1)")
+        executeSql("INSERT INTO catalog_category VALUES ('$REFUND_CAPACITY_LEDGER', '$ROOT', 'EXPENSE', NULL, NULL, 1)")
         executeSql(
-            "INSERT INTO catalog_category VALUES ('$LEDGER', '$LEAF', 'EXPENSE', '$ROOT', '$EXPENSE_ACCOUNT', 1)",
+            "INSERT INTO catalog_category VALUES ('$REFUND_CAPACITY_LEDGER', '$LEAF', 'EXPENSE', '$ROOT', '$EXPENSE_ACCOUNT', 1)",
         )
     }
 
@@ -400,7 +400,7 @@ private class RefundCapacityWorld(
     ) {
         executeSql(
             "INSERT INTO ledger_transaction(transaction_id, ledger_id, kind, canonical_kind) VALUES " +
-                "('$transaction', '$LEDGER', '$ledgerKind', ${canonicalKind?.let { "'$it'" } ?: "NULL"})",
+                "('$transaction', '$REFUND_CAPACITY_LEDGER', '$ledgerKind', ${canonicalKind?.let { "'$it'" } ?: "NULL"})",
         )
     }
 
@@ -437,21 +437,21 @@ private class RefundCapacityWorld(
         precision: Int,
         negativeAccount: String,
     ) {
-        executeSql("INSERT INTO posting_set VALUES ('$postingSet', '$LEDGER')")
+        executeSql("INSERT INTO posting_set VALUES ('$postingSet', '$REFUND_CAPACITY_LEDGER')")
         executeSql(
             "INSERT INTO transaction_version(version_id, transaction_id, ledger_id, version_number, posting_set_id, occurred_at, " +
-                "statistics_at, effective_at, note) VALUES ('$version', '$transaction', '$LEDGER', 1, '$postingSet', '$occurredAt', " +
+                "statistics_at, effective_at, note) VALUES ('$version', '$transaction', '$REFUND_CAPACITY_LEDGER', 1, '$postingSet', '$occurredAt', " +
                 "'$occurredAt', '$occurredAt', NULL)",
         )
         executeSql(
-            "INSERT INTO ledger_transaction_current_version VALUES ('$transaction', '$LEDGER', '$version')",
+            "INSERT INTO ledger_transaction_current_version VALUES ('$transaction', '$REFUND_CAPACITY_LEDGER', '$version')",
         )
         executeSql(
-            "INSERT INTO posting VALUES ('$postingSet-0', '$postingSet', '$LEDGER', 0, '$positiveAccount', $amountMinor, " +
+            "INSERT INTO posting VALUES ('$postingSet-0', '$postingSet', '$REFUND_CAPACITY_LEDGER', 0, '$positiveAccount', $amountMinor, " +
                 "'$currencyCode', $precision)",
         )
         executeSql(
-            "INSERT INTO posting VALUES ('$postingSet-1', '$postingSet', '$LEDGER', 1, '$negativeAccount', ${-amountMinor}, " +
+            "INSERT INTO posting VALUES ('$postingSet-1', '$postingSet', '$REFUND_CAPACITY_LEDGER', 1, '$negativeAccount', ${-amountMinor}, " +
                 "'$currencyCode', $precision)",
         )
     }
@@ -469,7 +469,7 @@ private class RefundCapacityWorld(
             "INSERT INTO manual_refund_receipt(ledger_id, relationship_id, request_id, request_fingerprint, " +
                 "original_transaction_id, refund_transaction_id, amount_minor, currency_code, currency_precision, " +
                 "destination_account_id, category_id, arrived_at, confirmed_at, created_at, confirmation_marker) VALUES " +
-                "('$LEDGER', '$relationship', '$request', 'fingerprint-$request', '$ORIGINAL', '$refund', $amountMinor, " +
+                "('$REFUND_CAPACITY_LEDGER', '$relationship', '$request', 'fingerprint-$request', '$REFUND_CAPACITY_ORIGINAL', '$refund', $amountMinor, " +
                 "'$currencyCode', $precision, '$destination', '$LEAF', '2026-02-02T02:00:00Z', '2026-02-02T02:00:05Z', " +
                 "'2026-02-02T02:00:05Z', 'explicit_manual_confirm')",
         )
@@ -488,8 +488,8 @@ private class RefundCapacityWorld(
     }
 }
 
-private const val LEDGER = "ledger-d372-refund-capacity"
-private const val ORIGINAL = "tx-refund-original"
+private const val REFUND_CAPACITY_LEDGER = "ledger-d372-refund-capacity"
+private const val REFUND_CAPACITY_ORIGINAL = "tx-refund-original"
 private const val ASSET_ACCOUNT = "account-refund-asset"
 private const val EXPENSE_ACCOUNT = "account-refund-expense"
 private const val LIABILITY_ACCOUNT = "account-refund-credit"
@@ -497,4 +497,4 @@ private const val ROOT = "category-refund-root"
 private const val LEAF = "category-refund-leaf"
 private const val CNY_CODE = "CNY"
 private const val CNY_PRECISION = 2
-private val CNY = CurrencyUnit(CNY_CODE, CNY_PRECISION)
+private val REFUND_CAPACITY_CNY = CurrencyUnit(CNY_CODE, CNY_PRECISION)

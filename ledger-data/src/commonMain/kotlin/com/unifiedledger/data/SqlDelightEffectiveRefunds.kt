@@ -124,8 +124,7 @@ class SqlDelightEffectiveRefunds(
      * serves every structural candidate, so the scan stays N+1-free. A malformed original is
      * reported separately so the caller can drop it (fail closed) without failing the page.
      */
-    internal fun linkedRefundsForLedger(ledgerId: LedgerId): EffectiveRefundLedgerLinksResult =
-        readLinks(ledgerId, null)
+    internal fun linkedRefundsForLedger(ledgerId: LedgerId): EffectiveRefundLedgerLinksResult = readLinks(ledgerId, null)
 
     /**
      * One bounded read of the same query; `originalId` narrows all three union arms before the
@@ -291,8 +290,7 @@ enum class EffectiveRefundSource(val storageValue: String) {
     ;
 
     companion object {
-        fun fromStorage(value: String): EffectiveRefundSource? =
-            entries.firstOrNull { it.storageValue == value }
+        fun fromStorage(value: String): EffectiveRefundSource? = entries.firstOrNull { it.storageValue == value }
     }
 }
 

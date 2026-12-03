@@ -129,8 +129,7 @@ internal class SqlDelightImportOrdinaryAdmission(
         ownedByUser: Long,
         realAccount: Long,
         active: Long,
-    ): Boolean =
-        kind == "ASSET" && ownedByUser == 1L && realAccount == 1L && active == 1L
+    ): Boolean = kind == "ASSET" && ownedByUser == 1L && realAccount == 1L && active == 1L
 
     private enum class ProviderClass { WALLET, BANK_OR_SELF, UNKNOWN_LEGACY }
 }

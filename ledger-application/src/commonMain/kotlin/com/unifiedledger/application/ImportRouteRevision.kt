@@ -28,8 +28,7 @@ enum class ImportRouteKind(
 }
 
 /** True for the two route kinds a `refund_settled` source is allowed to confirm through. */
-fun importRouteKindIsRefund(kind: ImportRouteKind?): Boolean =
-    kind == ImportRouteKind.REFUND_RECEIPT || kind == ImportRouteKind.REFUND_FALLBACK_INCOME
+fun importRouteKindIsRefund(kind: ImportRouteKind?): Boolean = kind == ImportRouteKind.REFUND_RECEIPT || kind == ImportRouteKind.REFUND_FALLBACK_INCOME
 
 /**
  * D-372 batch 3: the fixed funding-rule provenance of a parser-produced generic refund income
