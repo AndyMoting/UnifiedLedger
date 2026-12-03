@@ -1,6 +1,7 @@
 package com.unifiedledger.data
 
 import app.cash.sqldelight.db.SqlDriver
+import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
 import com.unifiedledger.application.ImportCandidateCommitPort
 import com.unifiedledger.application.ImportCandidateDecision
 import com.unifiedledger.application.ImportCandidateDecisionResult
@@ -38,6 +39,9 @@ import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.importRouteDecisionShape
 import com.unifiedledger.application.importRouteDirectionMismatch
+import com.unifiedledger.application.importRouteFactsValid
+import com.unifiedledger.application.importRouteFundingNotAuthorized
+import com.unifiedledger.application.importRouteStatusProvesSettlement
 import com.unifiedledger.application.validateImportFormalBindingAgainstCatalog
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.DomainResult
@@ -618,6 +622,22 @@ class SqlDelightImportSpineStore private constructor(
                                 SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
                             ),
                         )
+                // D-372 batch 2c: the credit and mixed funding shapes (and a no-funds source) are not
+                // expressible by a route, so no stored revision may authorize them — including a
+                // seeded revision that never passed the append gate. Refused before any id is
+                // allocated, so the attempt has zero formal effect and zero formal IDs.
+                if (route != null &&
+                    (
+                        candidateKind in IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS ||
+                            importRouteFundingNotAuthorized(source.funding_state)
+                    )
+                ) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                        ),
+                    )
+                }
                 if (snapshot.expectedContentHash != source.content_hash) {
                     abortImportSpine(
                         ImportCandidateDecisionResult.Rejected(
@@ -729,6 +749,38 @@ class SqlDelightImportSpineStore private constructor(
                     abortImportSpine(
                         ImportCandidateDecisionResult.Rejected(
                             SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                        ),
+                    )
+                }
+                // D-372 batch 2c: a routed confirmation reuses the append gate's fact rules on
+                // the RAW Long precision (a direct INSERT with 4294967298 would otherwise truncate
+                // to 2), positive amount, valid currency/time and actual in/out direction. Kept
+                // AFTER the legacy missing-facts diagnostic so a NULL-fact seed keeps
+                // SPINE_CANDIDATE_INCOMPLETE, and before any ID is allocated.
+                if (route != null &&
+                    !importRouteFactsValid(
+                        amountMinor = source.amount_minor,
+                        currencyCode = source.currency_code,
+                        currencyPrecision = source.currency_precision,
+                        occurredAt = source.occurred_at,
+                        directionToken = source.direction_token,
+                    )
+                ) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.routeShapeInvalid(snapshot.candidateId),
+                        ),
+                    )
+                }
+                // D-372 batch 2c: a routed confirmation needs settlement evidence, not just the
+                // parser's funding relay. Kept AFTER the legacy missing-facts diagnostic so a
+                // hand-seeded route on a NULL-fact source keeps its existing
+                // SPINE_CANDIDATE_INCOMPLETE answer, while a row with facts but a closed/unknown
+                // status still fails closed before any ID is allocated.
+                if (route != null && !importRouteStatusProvesSettlement(source.status_token)) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
                         ),
                     )
                 }

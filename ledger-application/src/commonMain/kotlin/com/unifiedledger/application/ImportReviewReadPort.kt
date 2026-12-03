@@ -3,15 +3,21 @@ package com.unifiedledger.application
 import com.unifiedledger.domain.LedgerId
 
 /**
- * P7-04.B import review read model (D-146, spec section 4.5, Appendix A).
- *
- * Pure read-only projections over the v29 import spine tables (zero DDL): the
- * ledger-scoped candidate list, the single-candidate detail, and the duplicate-review
- * comparison set for a candidate's subject source. Every method fails loudly by default
- * (G6, [LedgerCurrentStateReadPort] precedent): an unimplemented port must never present an
- * empty list or a missing detail as a definitive verdict. Implementations (the ledger-data
- * adapter) return genuinely empty or absent results explicitly.
- *
+ * D-372 batch 2c: the latest appended route revision of one candidate, projected onto every review
+ * read. Null on the row when the candidate has no revision. The shape fields are read as persisted;
+ * [kind] names the confirmable decision the confirmation gate requires of the caller.
+ */
+data class ImportRouteProjection(
+    val sequence: Int,
+    val kind: ImportRouteKind,
+    val categoryId: String?,
+    val fundingAccountId: String?,
+    val fromAccountId: String?,
+    val toAccountId: String?,
+    val reviewFlags: String?,
+)
+
+/**
  * One ledger-scoped import-review list row (spec section 4.5.2; all fields are read-only).
  */
 data class ImportReviewRow(
@@ -67,6 +73,37 @@ data class ImportReviewRow(
      * status row is persisted anywhere (D-308 item 4).
      */
     val usedForReconciliation: Boolean = false,
+    /**
+     * D-372 batch 2c: the latest appended route revision (max `sequence` for this
+     * `(ledger, candidate)`, resolved through the revision primary key). Null keeps every
+     * pre-2c call site and every unrouted candidate byte-identical.
+     */
+    val route: ImportRouteProjection? = null,
+    /**
+     * D-372 batch 2c: the candidate's own rule token (`import_candidate.rule`). It names
+     * `self_entry_v1` for a self-entry candidate, which a legacy (pre-session) row needs to tell
+     * apart from a bank or provider row. Null keeps older fixtures compiling.
+     */
+    val candidateRule: String? = null,
+    /**
+     * D-372 batch 2c: the format identifier of the session that owns this candidate's source row
+     * (`import_session.format_id` through the session item's source), or null for a pre-session
+     * legacy row. The route entry is offered only for the WeChat/Alipay formats; a known bank or
+     * self-entry format never gets one.
+     */
+    val sessionFormatId: String? = null,
+    /**
+     * D-372 batch 2c: the session row's authoritative initial `selected` fact, or null when the
+     * source has no session row (pre-session legacy). The UI seeds its selection from this fact,
+     * then applies the authoritative duplicate status.
+     */
+    val sessionDefaultSelected: Boolean? = null,
+    /**
+     * D-372 batch 2c: the session row's review marker, exposed ONLY when the stored
+     * `diagnostic_code` carries the `review:` prefix. A real diagnostic code never lands here,
+     * so a diagnostic can never render as a review explanation.
+     */
+    val sessionReviewMarker: String? = null,
 )
 
 /** Single-candidate detail (spec section 4.5.4): every list-row field plus the history count. */
@@ -169,6 +206,7 @@ data class ImportReviewRowsPage(
  * Import review read port. The port expresses lookups by candidateId; the duplicate-review
  * granularity is the subject source, and implementations resolve candidate -> source via
  * `import_candidate.source_id` (UNIQUE `(ledger_id, source_id)`, Appendix A join note).
+ * Unimplemented methods fail loudly so callers can distinguish a missing read from an empty result.
  */
 interface ImportReviewReadPort {
     /**

@@ -28,10 +28,13 @@ import com.unifiedledger.application.ImportFormalIds
 import com.unifiedledger.application.ImportIdSource
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestId
+import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportStatusHistoryId
 import com.unifiedledger.application.QueryTransactionDetail
 import com.unifiedledger.application.TransactionDetailResult
 import com.unifiedledger.application.UuidV7Generator
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CreditRefundOriginalExpense
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.PostingSetId
@@ -64,6 +67,43 @@ import com.unifiedledger.domain.TransactionVersionId
 data class ImportBatchItem(
     val candidateId: ImportCandidateId,
     val requestId: ImportRequestId,
+    /**
+     * D-372 batch 2c: the stored route revision this item was authorized against, frozen at the
+     * authorization action. Null for a no-route item, whose [draft] is the frozen decision
+     * snapshot. Re-dispatching or replaying reads ONLY this snapshot, never a later route or an
+     * edited draft.
+     */
+    val route: ImportBatchRouteSnapshot? = null,
+    /**
+     * D-372 batch 2c: the decision draft frozen at authorization (no-route path). Null keeps every
+     * pre-2c construction compatible and falls back to the live draft map.
+     */
+    val draft: ImportDecisionDraft? = null,
+    /**
+     * D-372 batch 2c: the row's immutable content hash at authorization. The dispatch/replay
+     * re-check compares the fresh row against this value; a source hash cannot change, so a
+     * mismatch means the row is a different source and the item is skipped/left unknown.
+     */
+    val expectedContentHash: String? = null,
+    /**
+     * D-372 batch 2c: false when the authorization snapshot's candidate id had NO row at
+     * authorization time. Such an item is never dispatchable, even if a later re-read happens to
+     * find the row and a stored draft could be completed — the confirmation preview already told
+     * the user this item would be skipped. Default true keeps every existing test construction
+     * (which authorizes ids it also carries as rows) behaviourally identical.
+     */
+    val rowPresentAtAuthorization: Boolean = true,
+)
+
+/** The immutable route revision frozen into one authorization-snapshot item (D-372 batch 2c). */
+data class ImportBatchRouteSnapshot(
+    val sequence: Int,
+    val kind: ImportRouteKind,
+    val categoryId: CategoryId?,
+    val fundingAccountId: AccountId?,
+    val fromAccountId: AccountId?,
+    val toAccountId: AccountId?,
+    val reviewFlags: String?,
 )
 
 /** The per-item dispatch outcome (spec section 3.3.2 / table 6.2a `ImportItemResult(item, outcome)`). */

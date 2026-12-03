@@ -55,6 +55,7 @@ import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryTransactionDetail
 import com.unifiedledger.application.QueryTransactionVersionHistory
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
+import com.unifiedledger.application.ReplaceImportCandidateRoute
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.ResolveManualIncomeCommitStatus
 import com.unifiedledger.application.ResolveManualLendingCommitStatus
@@ -250,6 +251,12 @@ class P503LedgerFacade(
     // field.
     val importConfirmUseCases: (() -> ImportConfirmUseCaseSet?)? = null,
     val importConfirmRequestIdSource: (() -> String)? = null,
+    // D-372 batch 2c: the candidate-repair route entry. The composition root wires the
+    // claim-first route store behind [ReplaceImportCandidateRoute]; a fresh request id is minted
+    // per append intent. Plain null defaults keep every legacy construction (startup tests)
+    // compiling, and the detail renders no route affordance while it is unwired.
+    val replaceImportCandidateRoute: ReplaceImportCandidateRoute? = null,
+    val importRouteRequestIdSource: (() -> String)? = null,
     // P7-05.B/C (D-156/D-158 slice 1b): the correction and void/restore product surface. The
     // composition roots wire the three execute use cases (correction, void, restore) over the
     // platform's commit ports and the two snapshot-aware unknown-commit resolvers; all nullable

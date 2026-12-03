@@ -74,25 +74,43 @@ internal val ImportCandidateClass.selectable: Boolean
  */
 internal fun classifyImportCandidate(row: ImportReviewRow): ImportCandidateClass =
     when (row.candidateStatus) {
-        // Red line: incomplete is checked before any duplicate branch (R-Q10-3).
-        "incomplete" -> ImportCandidateClass.INCOMPLETE_SOURCE_FACTS
+        // D-372 batch 2c: a candidate carrying a resolved route is no longer "source facts
+        // incomplete" — the route is the user's decision, so it goes through the SAME duplicate
+        // priority/decision matrix as a pending row (suspected duplicates stay review-first, a
+        // confirmed duplicate stays blocked). An unrouted incomplete row keeps the red line.
+        "incomplete" ->
+            if (row.route != null && importRouteProjectionDataGateAllows(row)) {
+                importCandidateDecisionClass(row.duplicateStatus)
+            } else {
+                ImportCandidateClass.INCOMPLETE_SOURCE_FACTS
+            }
         "confirmed", "rejected" -> ImportCandidateClass.RESOLVED
         "pending_confirmation" ->
-            when (row.duplicateStatus) {
-                ImportDuplicateStatus.CONFIRMED_DUPLICATE -> ImportCandidateClass.DUPLICATE_CONFIRMED_BLOCKED
-                ImportDuplicateStatus.DEFERRED -> ImportCandidateClass.SUSPECTED_DUPLICATE_PENDING_REVIEW
-                ImportDuplicateStatus.CONFIRMED_DISTINCT,
-                ImportDuplicateStatus.DISMISSED_LOOKALIKE,
-                -> ImportCandidateClass.RETAINABLE_SIMILAR
-                // No duplicate candidate, or a folded terminal review verdict the UI never issues
-                // (REJECTED 保留 core 值域、UI 不可达): nothing unreviewed remains, and the core
-                // blocks confirmation on CONFIRMED_DUPLICATE only, so the candidate stays the
-                // ordinary user-decision class.
-                null,
-                ImportDuplicateStatus.REJECTED,
-                -> ImportCandidateClass.PENDING_USER_DECISION
+            if (row.route != null && !importRouteProjectionDataGateAllows(row)) {
+                // A seeded route on a credit/mixed/no-funds shape would be rejected by the data
+                // gate; present it as non-selectable instead of selectable-then-rejected.
+                ImportCandidateClass.INCOMPLETE_SOURCE_FACTS
+            } else {
+                importCandidateDecisionClass(row.duplicateStatus)
             }
         else -> throw IllegalStateException("unknown import candidate status token: ${row.candidateStatus}")
+    }
+
+/** The duplicate-status branch shared by a pending row and a routed (repaired) candidate. */
+private fun importCandidateDecisionClass(duplicateStatus: ImportDuplicateStatus?): ImportCandidateClass =
+    when (duplicateStatus) {
+        ImportDuplicateStatus.CONFIRMED_DUPLICATE -> ImportCandidateClass.DUPLICATE_CONFIRMED_BLOCKED
+        ImportDuplicateStatus.DEFERRED -> ImportCandidateClass.SUSPECTED_DUPLICATE_PENDING_REVIEW
+        ImportDuplicateStatus.CONFIRMED_DISTINCT,
+        ImportDuplicateStatus.DISMISSED_LOOKALIKE,
+        -> ImportCandidateClass.RETAINABLE_SIMILAR
+        // No duplicate candidate, or a folded terminal review verdict the UI never issues
+        // (REJECTED 保留 core 值域、UI 不可达): nothing unreviewed remains, and the core blocks
+        // confirmation on CONFIRMED_DUPLICATE only, so the candidate stays the ordinary
+        // user-decision class.
+        null,
+        ImportDuplicateStatus.REJECTED,
+        -> ImportCandidateClass.PENDING_USER_DECISION
     }
 
 /**
@@ -114,6 +132,99 @@ internal data class ImportCandidateClassGroup(
     val classToken: ImportCandidateClass,
     val rows: List<ImportReviewRow>,
 )
+
+/**
+ * D-372 batch 2c: the user-facing text of one session-row review marker. Only the `review:`-prefixed
+ * fact ever reaches this function (the adapter drops real diagnostics), so a diagnostic can never
+ * render as a review explanation. Unknown review tokens show their token behind the same label.
+ */
+internal fun importSessionReviewMarkerText(marker: String?): String? =
+    when {
+        marker == null -> null
+        marker == "review:refund-marker" -> "复核标记：原支出后发生退款/退还，请核对后确认"
+        else -> "复核标记：${marker.removePrefix("review:")}"
+    }
+
+/**
+ * D-372 batch 2c: the authoritative default selection of one row.
+ *
+ * A resolved route is the user's repair decision, so a routed pending/incomplete row is selected
+ * by default. Without a route only a pending row whose session row started selected qualifies;
+ * an unrepaired `incomplete` row or a terminal row is never preselected just because the persisted
+ * `selected` fact is 1. The authoritative duplicate status overrides both: a `DEFERRED` (suspected)
+ * or `CONFIRMED_DUPLICATE` row is never selected by default.
+ */
+internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
+    if (row.duplicateStatus == com.unifiedledger.application.ImportDuplicateStatus.DEFERRED ||
+        row.duplicateStatus == com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DUPLICATE
+    ) {
+        return false
+    }
+    // A candidate already bound to an existing entry must never be preselected for a new one.
+    if (row.usedForReconciliation) return false
+    // A resolved route can repair either an undecided pending row or the legacy incomplete one,
+    // but only when the data gate can confirm that shape: a seeded credit/mixed route or a
+    // NO_FUNDS row must never be preselected.
+    if (row.route != null) {
+        if (!importRouteProjectionDataGateAllows(row)) return false
+        return row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
+    }
+    if (row.fundingState == com.unifiedledger.application.ImportFundingState.NO_FUNDS) return false
+    // Without a route only a still-pending row the session started selected qualifies: an
+    // unrepaired incomplete row must never be preselected from the persisted selected fact.
+    return row.candidateStatus == "pending_confirmation" && row.sessionDefaultSelected == true
+}
+
+/**
+ * D-372 batch 2c: after a successful repair, re-seeds ONLY the repaired row. An explicit user
+ * toggle (including a deselection) always wins; otherwise the row follows the authoritative
+ * default (a resolved route is selected unless a duplicate blocks it). No cursor or other row is
+ * touched.
+ */
+internal fun reseedImportRouteRowSelection(
+    view: ImportReviewView,
+    row: ImportReviewRow?,
+): Set<ImportCandidateId> {
+    if (row == null) return view.selectedCandidateIds
+    // A late refresh for a row outside the loaded range (another page/session) must not add a
+    // selection with no corresponding row on screen.
+    if (view.rows.none { it.candidateId == row.candidateId }) return view.selectedCandidateIds
+    if (row.candidateId in view.userTouchedCandidateIds) return view.selectedCandidateIds
+    return if (importReviewRowSelectedByDefault(row)) {
+        view.selectedCandidateIds + row.candidateId
+    } else {
+        view.selectedCandidateIds - row.candidateId
+    }
+}
+
+/**
+ * D-372 batch 2c: page-by-page selection seeding for the CURRENT import session. Only rows whose
+ * source belongs to [sessionInputRef] are (re)seeded from their authoritative default; a row the
+ * user explicitly toggled keeps the user's choice; rows of another session keep their previous
+ * selection. When no session is being seeded (the ordinary open/refresh path after a restart), the
+ * selection follows the CURRENT range and selected ids that have not landed stay selected.
+ */
+internal fun reseedImportReviewSelection(
+    view: ImportReviewView,
+    rows: List<ImportReviewRow>,
+    sessionInputRef: String?,
+): Set<ImportCandidateId> {
+    val seeded =
+        rows
+            .mapNotNull { row ->
+                val candidateId = row.candidateId
+                when {
+                    candidateId in view.userTouchedCandidateIds -> candidateId.takeIf { it in view.selectedCandidateIds }
+                    sessionInputRef != null && row.sourceInputRef == sessionInputRef -> candidateId.takeIf { importReviewRowSelectedByDefault(row) }
+                    else -> candidateId.takeIf { it in view.selectedCandidateIds }
+                }
+            }.toSet()
+    // The freshly-intaken session is the authoritative range: a selection whose row vanished is
+    // invalid there. An ordinary list load has no such range, so unlanded selections survive.
+    if (sessionInputRef != null) return seeded
+    val present = rows.map { it.candidateId }.toSet()
+    return seeded + view.selectedCandidateIds.filter { it !in present }
+}
 
 /** Groups the rows by the classification matrix in the frozen display order (empty groups omitted). */
 internal fun importCandidateClassGroups(rows: List<ImportReviewRow>): List<ImportCandidateClassGroup> =

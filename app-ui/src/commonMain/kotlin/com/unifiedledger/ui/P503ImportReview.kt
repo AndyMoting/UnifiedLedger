@@ -198,6 +198,18 @@ data class ImportDuplicateGroupDispositionPage(
 data class ImportReviewView(
     val rows: List<com.unifiedledger.application.ImportReviewRow> = emptyList(),
     val selectedCandidateIds: Set<ImportCandidateId> = emptySet(),
+    /**
+     * D-372 batch 2c: the candidate ids the user explicitly selected or deselected in this view.
+     * Their choice always wins over the authoritative default seeding, including across a later
+     * page landing or a successful refresh.
+     */
+    val userTouchedCandidateIds: Set<ImportCandidateId> = emptySet(),
+    /**
+     * D-372 batch 2c: the pick session whose rows seed the default selection. Only that session's
+     * rows are (re)seeded; a row of another session, or a pre-session legacy load, keeps its
+     * previous selection. Null before any intake in this process.
+     */
+    val seedingSessionInputRef: String? = null,
     val decisionDrafts: Map<ImportCandidateId, ImportDecisionDraft> = emptyMap(),
     /**
      * P8-04 i3b (D-19): the most recent self-entry session's match basis per candidate — the
@@ -843,6 +855,8 @@ private fun ImportCandidateRow(
                 .padding(vertical = 4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // A routed repair row classifies through the decision matrix, so the same gate also
+            // renders its checkbox (and lets the seeded default be unchecked).
             if (rowClass.selectable) {
                 Checkbox(
                     checked = selected,
@@ -861,6 +875,9 @@ private fun ImportCandidateRow(
                     importCandidateMetaText(row, presentationProfile),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                importSessionReviewMarkerText(row.sessionReviewMarker)?.let { markerText ->
+                    Text(markerText, style = MaterialTheme.typography.bodySmall)
+                }
                 if (rowClass == ImportCandidateClass.INCOMPLETE_SOURCE_FACTS) {
                     // R-Q10-3: 说明缺什么来源事实，不以通用错误掩盖；无编辑入口。
                     Text(
@@ -928,6 +945,11 @@ internal fun P503ImportCandidateDetailScreen(
     onUpdateDecisionField: (ImportDecisionFieldUpdate) -> Unit,
     onToggleSelection: (ImportCandidateId) -> Unit,
     onSubmitDuplicateReview: (ImportDuplicateReviewUiDecision) -> Unit,
+    /** D-372 batch 2c: true when the composition root wired the route append surface. */
+    routeRepairWired: Boolean,
+    onSubmitImportRoute: (com.unifiedledger.application.ImportRouteKind) -> Unit,
+    /** D-372 batch 2c: targeted detail re-read after a maybe-landed append. */
+    onReloadImportRouteDetail: () -> Unit,
     onRequestBatchConfirm: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -947,6 +969,27 @@ internal fun P503ImportCandidateDetailScreen(
             )
             Spacer(Modifier.height(8.dp))
         }
+        // D-372 batch 2c: after an Accepted append whose detail re-read failed (or a write whose
+        // outcome is unknown), the carried row is stale. Block a second append and offer a
+        // targeted re-read that confirms whether the route already landed.
+        if (state.routeWriteState != ImportRouteWriteState.NONE || state.routeReloadPending) {
+            Text(
+                "本次保存可能已生效，但详情未能确认；请重新读取详情核对，勿直接再次保存。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            if (state.routeReloadPending) {
+                Text("正在重新读取详情……", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Button(
+                    onClick = onReloadImportRouteDetail,
+                    modifier = Modifier.semantics { contentDescription = "重新读取详情" },
+                ) {
+                    Text("重新读取详情")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         val row = (state.detail as? ImportCandidateDetailResult.Found)?.detail?.row
         when {
             state.detail is ImportCandidateDetailResult.Unavailable ->
@@ -963,6 +1006,9 @@ internal fun P503ImportCandidateDetailScreen(
                 Spacer(Modifier.height(4.dp))
                 Text(importCandidateAmountText(row), style = MaterialTheme.typography.bodyMedium)
                 Text(importCandidateMetaText(row, presentationProfile), style = MaterialTheme.typography.bodySmall)
+                importSessionReviewMarkerText(row.sessionReviewMarker)?.let { markerText ->
+                    Text(markerText, style = MaterialTheme.typography.bodySmall)
+                }
                 if (rowClass == ImportCandidateClass.INCOMPLETE_SOURCE_FACTS) {
                     Text(
                         importIncompleteSourceFactsExplanation(row),
@@ -996,7 +1042,9 @@ internal fun P503ImportCandidateDetailScreen(
                 ImportDetailSelectionRow(rowClass, row, state, onToggleSelection)
                 Spacer(Modifier.height(8.dp))
                 val face = importDecisionFormFace(row)
-                if (face != null && rowClass.selectable) {
+                // A stored route is the authoritative decision: the candidate-kind form must not
+                // stay editable beside it (confirm reads the route, not the draft).
+                if (face != null && importRouteDetailShowsDraftForm(row)) {
                     // A-PERF (S2-2): the loading window's presentation decision is the pure,
                     // JVM-tested [importDecisionCatalogPlaceholder] — the explicit 载入中
                     // placeholder, never an empty option set presented as the authoritative
@@ -1036,6 +1084,75 @@ internal fun P503ImportCandidateDetailScreen(
                         )
                     } else {
                         Text("决策已补全。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                // D-372 batch 2c: the stored route is shown read-only; confirmation uses it.
+                row.route?.let { storedRoute ->
+                    Spacer(Modifier.height(8.dp))
+                    Text("已存路线 #${storedRoute.sequence}", style = MaterialTheme.typography.titleMedium)
+                    val storedKind =
+                        when (storedRoute.kind) {
+                            com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE -> "普通支出"
+                            com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME -> "普通收入"
+                            com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
+                            com.unifiedledger.application.ImportRouteKind.ACCOUNT_TRANSFER -> "账户转账"
+                        }
+                    val storedLegs =
+                        if (storedRoute.kind == com.unifiedledger.application.ImportRouteKind.ACCOUNT_TRANSFER) {
+                            "转出账户 ${storedRoute.fromAccountId ?: "未解"}；转入账户 ${storedRoute.toAccountId ?: "未解"}"
+                        } else {
+                            "分类 ${storedRoute.categoryId ?: "未解"}；资金账户 ${storedRoute.fundingAccountId ?: "未解"}"
+                        }
+                    Text("$storedKind；$storedLegs", style = MaterialTheme.typography.bodySmall)
+                    importRouteReviewFlagText(storedRoute.reviewFlags)?.let { flagText ->
+                        Text("复核标记：$flagText", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("确认将按该已存路线入账。", style = MaterialTheme.typography.bodySmall)
+                }
+                // D-372 batch 2c: the explicit repair-route action. It reuses the SAME catalog
+                // selectors the decision form uses (real asset accounts, direction-matched
+                // categories) and writes an append-only revision; the confirmation page then
+                // presents the stored route instead of the candidate's original kind.
+                val repairKind = importRouteRepairKind(row)
+                if (routeRepairWired && repairKind != null && importRouteAppendAllowed(state, row)) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("修正入账路线", style = MaterialTheme.typography.titleMedium)
+                    val kindLabel =
+                        if (repairKind == com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME) "普通收入" else "普通支出"
+                    Text(
+                        "将按实际方向记为$kindLabel（追加一条只读决定，不改写来源事实）。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (row.candidateKind == "transfer_flow_missing_leg") {
+                        Text(
+                            "确认预览会显示复核标记：由缺腿转账修正为普通收支。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Text("分类", style = MaterialTheme.typography.titleSmall)
+                    importDecisionCategoryOptions("ordinary_flow", row.directionToken, incomeCategories, expenseCategories).forEach { option ->
+                        TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.Category(option.categoryId)) }) {
+                            Text(if (option.categoryId == state.form.categoryId) "● ${option.label}" else "○ ${option.label}")
+                        }
+                    }
+                    Text("资金账户", style = MaterialTheme.typography.titleSmall)
+                    catalogAccounts
+                        .filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
+                        .forEach { option ->
+                            TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.FundingAccount(option.accountId)) }) {
+                                Text(if (option.accountId == state.form.fundingAccountId) "● ${option.name}" else "○ ${option.name}")
+                            }
+                        }
+                    if (state.routeSubmitting) {
+                        Text("路线保存中……", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Button(
+                            onClick = { onSubmitImportRoute(repairKind) },
+                            enabled = state.form.categoryId != null && state.form.fundingAccountId != null,
+                            modifier = Modifier.semantics { contentDescription = "保存修正路线" },
+                        ) {
+                            Text("保存修正路线")
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))

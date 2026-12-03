@@ -26,6 +26,90 @@ enum class ImportRouteKind(
 }
 
 /**
+ * D-372 batch 2c: these candidate kinds describe a specialised funding shape (a credit liability
+ * leg, two funding legs, or no funding at all) that the four-kind route vocabulary cannot express.
+ * The route append port and the routed confirm gate both refuse them with
+ * [SpineDiagnostics.routeNotAuthorized], so neither a seeded revision nor a caller can turn such a
+ * candidate into an ordinary asset entry. Candidates without a route keep their existing kind
+ * dispatch unchanged.
+ */
+val IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS: Set<String> =
+    setOf("credit_expense", "credit_repayment", "mixed_payment")
+
+/** True when [fundingState] is the spine's no-funds fact, which no route may formalize. */
+fun importRouteFundingNotAuthorized(fundingState: String?): Boolean = fundingState == "NO_FUNDS"
+
+/**
+ * D-372 batch 2c: the review marker written when a `transfer_flow_missing_leg` candidate is
+ * repaired into ordinary income/expense. The confirmation preview renders its business meaning;
+ * the token itself is the persisted fact (route revision `review_flags`), separate from the
+ * session row's `review:` marker vocabulary.
+ */
+const val IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY: String = "review:missing-leg-as-ordinary"
+
+/**
+ * D-372 batch 2c: the WeChat positive statuses a PRE-2b candidate still carries raw (2b mapped
+ * them to `settled` for new intakes). A legacy missing-leg or incomplete row whose status is one
+ * of these has explicit positive provider evidence, so a repair route may rely on it. The set is
+ * exactly the approved WeChat status whitelist; it never claims a provider for `settled` alone.
+ */
+val IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS: Set<String> =
+    setOf(
+        "支付成功",
+        "已存入零钱",
+        "已到账",
+        "提现已到账",
+        "已转账",
+        "已收钱",
+        "对方已收钱",
+        "充值完成",
+        "已转入零钱通",
+        "朋友已收钱",
+        "资金已到账",
+    )
+
+/** Status tokens that prove settlement for a repair route. The funding state alone is insufficient. */
+val IMPORT_ROUTE_SETTLED_STATUS_TOKENS: Set<String> =
+    setOf("settled", "对方已退还", "已全额退款", "已退款") + IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS
+
+fun importRouteStatusProvesSettlement(statusToken: String?): Boolean = statusToken != null && statusToken in IMPORT_ROUTE_SETTLED_STATUS_TOKENS
+
+/**
+ * D-372 batch 2c: the one fact-shape predicate a repair route may rely on. The amount is a positive
+ * magnitude, the currency parses through the domain [com.unifiedledger.domain.CurrencyUnit] rules,
+ * the occurrence time parses as an [kotlin.time.Instant], and the direction is an explicit `in` or
+ * `out`. A non-null value that does not satisfy these rules is not a reliable fact.
+ */
+fun importRouteFactsValid(
+    amountMinor: Long?,
+    currencyCode: String?,
+    currencyPrecision: Long?,
+    occurredAt: String?,
+    directionToken: String?,
+): Boolean {
+    if (amountMinor == null || amountMinor <= 0L) return false
+    if (directionToken != "in" && directionToken != "out") return false
+    val code = currencyCode ?: return false
+    val precisionLong = currencyPrecision ?: return false
+    // Check the raw Long BEFORE narrowing: 4294967298 truncates to 2 and would otherwise pass as
+    // a valid precision.
+    if (precisionLong < 0L || precisionLong > 18L) return false
+    val precision = precisionLong.toInt()
+    try {
+        com.unifiedledger.domain.CurrencyUnit(code, precision)
+    } catch (_: IllegalArgumentException) {
+        return false
+    }
+    val occurred = occurredAt ?: return false
+    try {
+        kotlin.time.Instant.parse(occurred)
+    } catch (_: IllegalArgumentException) {
+        return false
+    }
+    return true
+}
+
+/**
  * One appended route decision. The shape carries exactly the fields its [routeKind] needs and no
  * others, mirroring the table's CHECK; [ImportRouteShapeValid] is the single predicate both the
  * application and the store rely on.
@@ -41,6 +125,16 @@ data class ImportRouteRevisionRequest(
     val toAccountId: AccountId? = null,
     /** Free-form review markers (for example an externalized-transfer flag); never identity. */
     val reviewFlags: String? = null,
+    /**
+     * D-372 batch 2c: the latest route sequence the caller observed (0 = none) when it decided to
+     * append. The store compares it inside the claim transaction before inserting, so a stale
+     * detail that already lost the race cannot append a duplicate revision under a fresh request
+     * id — it gets the typed stale rejection and zero writes. Null keeps every pre-2c request
+     * byte-identical (no CAS claim). Replay equivalence includes this field when non-null: the
+     * stored revision's `previous_sequence ?: 0` must equal it, so the same request shape replays
+     * to its original sequence while a different observed sequence is a typed conflict.
+     */
+    val expectedLatestSequence: Int? = null,
     val createdAt: String,
 )
 

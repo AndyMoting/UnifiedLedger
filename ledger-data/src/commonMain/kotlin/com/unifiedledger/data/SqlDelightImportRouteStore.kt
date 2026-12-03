@@ -1,11 +1,15 @@
 package com.unifiedledger.data
 
+import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
 import com.unifiedledger.application.ImportRouteRevisionCommitPort
 import com.unifiedledger.application.ImportRouteRevisionRequest
 import com.unifiedledger.application.ImportRouteRevisionResult
 import com.unifiedledger.application.SPINE_ROUTE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.importRouteDirectionMismatch
+import com.unifiedledger.application.importRouteFactsValid
+import com.unifiedledger.application.importRouteFundingNotAuthorized
+import com.unifiedledger.application.importRouteStatusProvesSettlement
 import com.unifiedledger.data.db.LedgerDatabase
 
 /**
@@ -61,6 +65,10 @@ class SqlDelightImportRouteStore(
                         SpineDiagnostics.requestIdentityConflict(request.identity.requestId),
                     ),
                 )
+        // `expectedLatestSequence` is a public nullable property declared in another module; Kotlin
+        // cannot smart-cast such a property across the `||`, so bind a stable local first (the same
+        // SMARTCAST_IMPOSSIBLE fix as the batch 2b store).
+        val expectedLatestSequence = request.expectedLatestSequence
         val equivalent =
             existing.candidate_id == request.candidateId.value &&
                 existing.route_kind == request.routeKind.storageValue &&
@@ -69,7 +77,13 @@ class SqlDelightImportRouteStore(
                 existing.funding_account_id == request.fundingAccountId?.value &&
                 existing.from_account_id == request.fromAccountId?.value &&
                 existing.to_account_id == request.toAccountId?.value &&
-                existing.review_flags == request.reviewFlags
+                existing.review_flags == request.reviewFlags &&
+                // D-372 batch 2c: an observed-sequence expectation is part of the replayed shape.
+                // A request without the expectation keeps the pre-2c replay compatibility.
+                (
+                    expectedLatestSequence == null ||
+                        (existing.previous_sequence ?: 0L) == expectedLatestSequence.toLong()
+                )
         if (!equivalent) {
             throw RouteFailure(
                 ImportRouteRevisionResult.Rejected(
@@ -104,6 +118,17 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
+        // D-372 batch 2c: the credit and mixed funding shapes cannot be expressed by the four-kind
+        // route vocabulary, so appending a route for them is refused with the same typed code the
+        // confirmation gate uses. Refusing here keeps the route table free of revisions the confirm
+        // gate would have to reject anyway, and blocks a caller that pre-dates the entry gate.
+        if (state.candidate_kind in IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                ),
+            )
+        }
         val source =
             database.ledgerQueries
                 .selectImportSourceForCandidate(
@@ -122,6 +147,18 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
+        // D-372 batch 2c: a no-funds source describes no money movement, so a route may never turn
+        // it into a formal entry. Checked BEFORE the direction comparison so a row whose direction
+        // token never mapped still answers with the funding verdict, not a direction code. It
+        // shares the forbidden-kind verdict rather than the shape error: the funding shape is not
+        // authorized, not merely malformed.
+        if (importRouteFundingNotAuthorized(source.funding_state)) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                ),
+            )
+        }
         // D-372 item 2: the ledger effect follows the row's actual direction, so a route kind that
         // asserts the opposite direction is a contradiction, not a repair. A null token satisfies
         // no asserting kind and therefore fails closed here instead of reaching the formal factory.
@@ -132,12 +169,52 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
+        // A repair route only formalizes a row whose amount is a positive magnitude, whose
+        // currency parses through the domain rules, whose occurrence time parses as an Instant,
+        // and whose direction is an explicit in/out. Null is not the same as valid.
+        if (!importRouteFactsValid(
+                amountMinor = source.amount_minor,
+                currencyCode = source.currency_code,
+                currencyPrecision = source.currency_precision,
+                occurredAt = source.occurred_at,
+                directionToken = source.direction_token,
+            )
+        ) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeShapeInvalid(request.candidateId),
+                ),
+            )
+        }
+        // The funding state relay alone is never settlement evidence; only a positive status
+        // token proves the row settled. A closed or unknown token fails closed.
+        if (!importRouteStatusProvesSettlement(source.status_token)) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                ),
+            )
+        }
         val latest =
             database.ledgerQueries
                 .selectImportLatestRouteRevision(
                     request.identity.ledgerId.value,
                     request.candidateId.value,
                 ).executeAsOneOrNull()
+        // D-372 batch 2c: an atomic observed-sequence gate. A caller whose detail still showed no
+        // route (expected 0) cannot append a second revision after another attempt already landed
+        // one; the typed stale rejection rolls the claim back with zero writes.
+        request.expectedLatestSequence?.let { expected ->
+            // Compare in the stored Long domain: never narrow the sequence to make the check pass.
+            val current = latest?.sequence ?: 0L
+            if (current != expected.toLong()) {
+                throw RouteFailure(
+                    ImportRouteRevisionResult.Rejected(
+                        SpineDiagnostics.routeSequenceStale(request.candidateId),
+                    ),
+                )
+            }
+        }
         val sequence = (latest?.sequence ?: 0L) + 1L
         database.ledgerQueries.insertImportRouteRevision(
             request.identity.ledgerId.value,

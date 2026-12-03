@@ -94,6 +94,7 @@ import com.unifiedledger.application.QueryMerchantMonthlyAccumulation
 import com.unifiedledger.application.QuerySearchPage
 import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
+import com.unifiedledger.application.ReplaceImportCandidateRoute
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.ResolveManualIncomeCommitStatus
 import com.unifiedledger.application.ResolveManualLendingCommitStatus
@@ -140,6 +141,7 @@ import com.unifiedledger.data.CatalogBootstrapResult
 import com.unifiedledger.data.SqlDelightCreationEntryBatchReader
 import com.unifiedledger.data.SqlDelightEvidenceProjectionStore
 import com.unifiedledger.data.SqlDelightImportReviewReadAdapter
+import com.unifiedledger.data.SqlDelightImportRouteStore
 import com.unifiedledger.data.SqlDelightImportSessionItemStore
 import com.unifiedledger.data.SqlDelightLedgerCurrentStateReadAdapter
 import com.unifiedledger.data.SqlDelightManualRefundCandidatesReadAdapter
@@ -1465,6 +1467,10 @@ private fun buildLedgerGraph(
     val importReviewReadAdapter = SqlDelightImportReviewReadAdapter(database)
     val importReviewIdGenerator = UuidV7Generator(::secureRandomBytes)
     val importDuplicateReview = ReviewImportDuplicateCandidate(commitPort = handle.importSpineStore)
+    // D-372 batch 2c: the candidate-repair route append over the same connection, with one fresh
+    // UUIDv7 request id per append intent.
+    val importRouteStore = SqlDelightImportRouteStore(database)
+    val importRouteRequestIdGenerator = UuidV7Generator(::secureRandomBytes)
     // P7-04.D (D-146; spec section 9 P7-04.D row): the per-kind ConfirmImportCandidate wiring
     // over the handle's platform-configured spine store — commitPort = the spine store, an
     // ImportCommitIds mint with the kind's frozen posting count (the shape-gated 3/2 split),
@@ -1702,6 +1708,8 @@ private fun buildLedgerGraph(
             // per item, minted once per authorization intent by the host).
             importConfirmUseCases = importConfirmUseCasesFactory,
             importConfirmRequestIdSource = { importConfirmRequestIdGenerator.next() },
+            replaceImportCandidateRoute = ReplaceImportCandidateRoute(importRouteStore),
+            importRouteRequestIdSource = { importRouteRequestIdGenerator.next() },
             // A-PERF (P7-04 read-governance batch, spec section 2.1): the shared
             // intake-completion statistics refresh — the handle's controlled driver entry,
             // invoked by the shared P503App host pipeline off the UI thread right after the

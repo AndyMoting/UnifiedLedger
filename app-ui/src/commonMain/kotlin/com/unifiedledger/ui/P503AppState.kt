@@ -886,6 +886,18 @@ sealed interface P503AppState {
         val form: ImportDecisionDraft,
         /** True while the host's duplicate-review use case call is in flight (duplicate submits absorbed). */
         val reviewPending: Boolean = false,
+        /** D-372 batch 2c: true while the route append is in flight (repeated submits absorbed). */
+        val routeSubmitting: Boolean = false,
+        /**
+         * D-372 batch 2c: the append outcome awaiting confirmation (see [ImportRouteWriteState]).
+         * Accepted-but-unconfirmed and call-threw-unknown are distinct states; both block a second
+         * append until a targeted re-read proves the route exists or does not exist.
+         */
+        val routeWriteState: ImportRouteWriteState = ImportRouteWriteState.NONE,
+        /** The Accepted revision sequence, kept while [routeWriteState] is unconfirmed. */
+        val routeWriteSequence: Int? = null,
+        /** D-372 batch 2c: true while the targeted detail re-read after a route append is running. */
+        val routeReloadPending: Boolean = false,
         val notice: ImportReviewNotice? = null,
     ) : P503AppState
 

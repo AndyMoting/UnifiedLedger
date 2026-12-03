@@ -1,5 +1,6 @@
 package com.unifiedledger.data
 
+import com.unifiedledger.application.IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX
 import com.unifiedledger.application.ImportCandidateDetailRow
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
@@ -14,6 +15,8 @@ import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportReviewReadPort
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsPage
+import com.unifiedledger.application.ImportRouteKind
+import com.unifiedledger.application.ImportRouteProjection
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.LedgerId
@@ -740,6 +743,18 @@ private data class ImportReviewRowColumns(
     // P8-01a i3a (spec section 2.7): the subject evidence id plus the derived active-link marker.
     val evidence_id: String?,
     val used_for_reconciliation: Boolean,
+    // D-372 batch 2c: latest route revision plus the session-row facts, shared by all five reads.
+    val route_sequence: Long?,
+    val route_kind: String?,
+    val route_category_id: String?,
+    val route_funding_account_id: String?,
+    val route_from_account_id: String?,
+    val route_to_account_id: String?,
+    val route_review_flags: String?,
+    val candidate_rule: String,
+    val session_format_id: String?,
+    val session_default_selected: Long?,
+    val session_diagnostic_code: String?,
 )
 
 private fun com.unifiedledger.data.db.ImportReviewRowsForLedger.toColumns(): ImportReviewRowColumns =
@@ -766,6 +781,17 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedger.toColumns(): Imp
         payment_profile_credit_leg_kind_token,
         evidence_id,
         used_for_reconciliation,
+        route_sequence,
+        route_kind,
+        route_category_id,
+        route_funding_account_id,
+        route_from_account_id,
+        route_to_account_id,
+        route_review_flags,
+        candidate_rule,
+        session_format_id,
+        session_default_selected,
+        session_diagnostic_code,
     )
 
 private fun com.unifiedledger.data.db.ImportReviewRowForCandidate.toColumns(): ImportReviewRowColumns =
@@ -792,6 +818,17 @@ private fun com.unifiedledger.data.db.ImportReviewRowForCandidate.toColumns(): I
         payment_profile_credit_leg_kind_token,
         evidence_id,
         used_for_reconciliation,
+        route_sequence,
+        route_kind,
+        route_category_id,
+        route_funding_account_id,
+        route_from_account_id,
+        route_to_account_id,
+        route_review_flags,
+        candidate_rule,
+        session_format_id,
+        session_default_selected,
+        session_diagnostic_code,
     )
 
 /**
@@ -824,6 +861,17 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedgerPage.toColumns():
         payment_profile_credit_leg_kind_token,
         evidence_id,
         used_for_reconciliation,
+        route_sequence,
+        route_kind,
+        route_category_id,
+        route_funding_account_id,
+        route_from_account_id,
+        route_to_account_id,
+        route_review_flags,
+        candidate_rule,
+        session_format_id,
+        session_default_selected,
+        session_diagnostic_code,
     )
 
 /**
@@ -856,6 +904,17 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForSessionPage.toColumns()
         payment_profile_credit_leg_kind_token,
         evidence_id,
         used_for_reconciliation,
+        route_sequence,
+        route_kind,
+        route_category_id,
+        route_funding_account_id,
+        route_from_account_id,
+        route_to_account_id,
+        route_review_flags,
+        candidate_rule,
+        session_format_id,
+        session_default_selected,
+        session_diagnostic_code,
     )
 
 /**
@@ -889,6 +948,17 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForCandidates.toColumns():
         payment_profile_credit_leg_kind_token,
         evidence_id,
         used_for_reconciliation,
+        route_sequence,
+        route_kind,
+        route_category_id,
+        route_funding_account_id,
+        route_from_account_id,
+        route_to_account_id,
+        route_review_flags,
+        candidate_rule,
+        session_format_id,
+        session_default_selected,
+        session_diagnostic_code,
     )
 
 private fun ImportReviewRowColumns.toImportReviewRow(
@@ -928,6 +998,30 @@ private fun ImportReviewRowColumns.toImportReviewRow(
         paymentProfileCreditLegKindToken = payment_profile_credit_leg_kind_token,
         evidenceId = evidence_id,
         usedForReconciliation = used_for_reconciliation,
+        route = toRouteProjection(),
+        // The rule token only matters to the repair-entry eligibility as the self-entry marker;
+        // every other rule is the record-kind storage value and carries no display meaning, so it
+        // stays out of the row and the pre-2c fixtures keep their equality.
+        candidateRule = candidate_rule.takeIf { it == "self_entry_v1" },
+        sessionFormatId = session_format_id,
+        sessionDefaultSelected = session_default_selected?.let { it != 0L },
+        // Only a `review:` marker is a review fact; any other stored diagnostic_code is a real
+        // diagnostic and must never render as a review explanation.
+        sessionReviewMarker = session_diagnostic_code?.takeIf { it.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX) },
+    )
+}
+
+private fun ImportReviewRowColumns.toRouteProjection(): ImportRouteProjection? {
+    val sequence = route_sequence ?: return null
+    val kind = ImportRouteKind.fromStorage(route_kind) ?: return null
+    return ImportRouteProjection(
+        sequence = sequence.toInt(),
+        kind = kind,
+        categoryId = route_category_id,
+        fundingAccountId = route_funding_account_id,
+        fromAccountId = route_from_account_id,
+        toAccountId = route_to_account_id,
+        reviewFlags = route_review_flags,
     )
 }
 

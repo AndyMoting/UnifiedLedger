@@ -1123,6 +1123,49 @@ sealed interface P503UiEvent {
     ) : P503UiEvent
 
     /**
+     * D-372 batch 2c: appends ONE route revision for the detail's candidate from the explicit
+     * category/account values the user picked in the detail's repair section. Effect only on
+     * ImportCandidateDetail (in-flight marker while the host runs the claim-first append and reads
+     * the detail/list back); absorbed everywhere else.
+     */
+    data class SubmitImportRoute(
+        val kind: com.unifiedledger.application.ImportRouteKind,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 2c: the append result plus the host's same-lease re-read of the SAME candidate's
+     * detail. The event carries its candidate id so a late result can only land on that candidate's
+     * open detail (or merge its row into the carried list) — never replace another detail. A typed
+     * rejection is shown with its diagnostic code and writes nothing; an accepted/no-change append
+     * merges the refreshed row so the next confirmation reads the stored route. A refresh read
+     * failure after a successful append is NOT a write failure and never re-labels the append.
+     */
+    data class ImportRouteResult(
+        val candidateId: com.unifiedledger.application.ImportCandidateId,
+        val result: com.unifiedledger.application.ImportRouteRevisionResult? = null,
+        val detail: com.unifiedledger.application.ImportCandidateDetailResult? = null,
+        val duplicates: com.unifiedledger.application.ImportDuplicateReviewsResult? = null,
+        /** The append returned a verdict but the same-lease detail re-read failed. */
+        val readFailureCode: String? = null,
+        /** The append call itself threw: its outcome is unknown and may have landed. */
+        val writeOutcomeUnknownCode: String? = null,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 2c: re-reads ONLY the open candidate's detail (plus its duplicate comparison) to
+     * confirm whether an appended route landed. No list page read, no whole-ledger read.
+     */
+    data object ReloadImportRouteDetail : P503UiEvent
+
+    /** The targeted re-read result; only the same candidate's open detail may consume it. */
+    data class ImportRouteDetailReloaded(
+        val candidateId: com.unifiedledger.application.ImportCandidateId,
+        val detail: com.unifiedledger.application.ImportCandidateDetailResult?,
+        val duplicates: com.unifiedledger.application.ImportDuplicateReviewsResult? = null,
+        val uiFailureCode: String? = null,
+    ) : P503UiEvent
+
+    /**
      * P704SPEC-12 registered mechanism: opens the 整组确认页 for the current pick session's
      * suspected-duplicate group. The host resolved the FIRST PAGE of the per-item enumeration
      * (B6 group-card paging batch, D-280: [totalCount] is the WHOLE-group total from the

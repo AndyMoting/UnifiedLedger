@@ -267,6 +267,9 @@ internal class P503HostCoordinator(
     @Volatile
     private var importDuplicateReviewInFlight = false
 
+    /** D-372 batch 2c: the route-append single flight (one append intent at a time). */
+    private var importRouteInFlight = false
+
     /**
      * P7-04.C (P704C-SPEC-01/QUAL-02): the group-disposition enumeration (the per-candidate
      * duplicate-review reads behind the 整组确认页) is currently running; a concurrent second
@@ -872,6 +875,39 @@ internal class P503HostCoordinator(
     /** Clears the review single-flight marker once the review result has been dispatched. */
     internal fun importDuplicateReviewCompleted() {
         importDuplicateReviewInFlight = false
+    }
+
+    /**
+     * D-372 batch 2c: the route-append single flight — one claim-first revision append may be in
+     * flight from the detail; repeated evaluations are dropped until
+     * [importRouteAppendCompleted] clears the marker. Returns whether this evaluation started it.
+     */
+    internal fun submitImportRouteOnce(action: () -> Unit): Boolean {
+        if (!tryAcquireImportRoute()) return false
+        action()
+        return true
+    }
+
+    /**
+     * D-372 batch 2c: explicit acquire for a coroutine that must re-check its detail intent before
+     * emitting the start event. Returns false while another route append owns the slot.
+     */
+    internal fun tryAcquireImportRoute(): Boolean {
+        if (importRouteInFlight) return false
+        importRouteInFlight = true
+        return true
+    }
+
+    /**
+     * D-372 batch 2c: a lock-free probe of the route-append single flight. The host checks it
+     * BEFORE emitting the in-flight start event, so a second detail's button is never marked
+     * "saving" when another candidate's append owns the slot.
+     */
+    internal fun importRouteBusy(): Boolean = importRouteInFlight
+
+    /** Clears the route-append single-flight marker once its result has been dispatched. */
+    internal fun importRouteAppendCompleted() {
+        importRouteInFlight = false
     }
 
     /**
