@@ -36,6 +36,14 @@ sealed interface AlipayRowResult {
         override val diagnostics: List<AlipayDiagnostic>,
         /** P4-06 slice 1: non-null exactly for v3 kinds; carries only normalized whitelist tokens. */
         val paymentProfile: ImportPaymentProfile? = null,
+        /**
+         * D-372 batch 3: safe provider-neutral review markers for a row that is accepted but
+         * must be reviewed before use (an unproven payment composition, a third-party payment,
+         * a closed-but-funded row, an unknown investment subtype). Comma-joined fixed tokens
+         * only; no raw column text ever leaves the parser here. Null keeps every pre-3 row
+         * byte-identical.
+         */
+        val reviewFlags: String? = null,
     ) : AlipayRowResult
 
     /** Rejected rows carry exactly one diagnostic and produce no record (zero write). */

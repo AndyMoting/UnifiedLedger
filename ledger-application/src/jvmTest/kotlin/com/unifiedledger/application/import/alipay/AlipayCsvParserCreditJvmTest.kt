@@ -246,34 +246,25 @@ class AlipayCsvParserCreditJvmTest {
         }
     }
 
-    // ---- Matrix 3: non-whitelist legs (SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG) ----
+    // ---- Matrix 3: non-whitelist legs (D-372 batch 3 split) ----
 
     @Test
-    fun nonWhitelistLegsRejectTypedWithZeroRecords() {
+    fun creditAndMalformedLegsRejectTypedWithZeroRecords() {
         val vectors =
             listOf(
-                "红包",
-                "优惠",
-                "花呗立减",
-                "闪购支付红包",
-                "网上消费红包",
-                "支付宝随机立减",
-                "到店支付立减券",
-                "他人代付账户",
-                "零钱",
-                "零钱通",
-                "数字人民币钱包",
+                // Suspected credit instruments (a raw credit-family name, never a frozen leg).
                 "信用卡",
-                "(0123)",
                 "花呗(abc)",
+                "花呗分期",
+                "花呗立减",
+                "花呗&支付宝随机立减",
+                // Malformed bracket/leg shapes stay structure failures.
+                "(0123)",
                 "招商银行储蓄卡(123)",
                 "招商银行储蓄卡(01234)",
-                "花呗分期",
                 "账户余额(个人余额x)",
                 "余额宝(1234",
-                "花呗&支付宝随机立减",
                 "余额宝&",
-                "SYN-SECRET-METHOD",
             )
         val rows =
             vectors.mapIndexed { index, method ->
@@ -291,6 +282,66 @@ class AlipayCsvParserCreditJvmTest {
             assertEquals(ordinal, diagnostic.recordOrdinal)
             assertNull(diagnostic.fieldRole)
         }
+    }
+
+    @Test
+    fun unknownOrdinaryPaymentLegsKeepTheRowWithSafeReviewMarkers() {
+        val vectors =
+            listOf(
+                "红包",
+                "优惠",
+                "闪购支付红包",
+                "网上消费红包",
+                "支付宝随机立减",
+                "到店支付立减券",
+                "他人代付账户",
+                "零钱",
+                "零钱通",
+                "数字人民币钱包",
+                "SYN-SECRET-METHOD",
+            )
+        val rows =
+            vectors.mapIndexed { index, method ->
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-13 %02d:00:00".format(index), method)
+            }
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        assertEquals(AlipayBatchOutcome.COMPLETE, result.outcome)
+        vectors.indices.forEach { ordinal ->
+            val row = accepted(result.rows, ordinal)
+            // An unknown token never persists its raw text, never becomes a funding leg, and
+            // only yields the fixed safe review marker.
+            assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, row.recordKind)
+            assertEquals(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD, row.reviewFlags)
+            assertNull(row.paymentProfile)
+            assertEquals(ImportFundingState.SETTLED, row.facts.fundingState)
+            assertEquals("settled", row.facts.statusToken)
+        }
+        val outputs = result.rows.filterIsInstance<AlipayRowResult.Accepted>().flatMap { listOfNotNull(it.reviewFlags, it.facts.statusToken, it.facts.directionToken) }
+        vectors.forEach { secret ->
+            assertTrue(outputs.none { it.contains(secret) }, "unknown payment token leaked: $secret")
+        }
+    }
+
+    @Test
+    fun unknownLegAlongsideARecognizedAssetLegStaysPendingReview() {
+        val rows =
+            listOf(
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-13 01:00:00", "余额宝&红包"),
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-13 02:00:00", "红包&优惠"),
+                creditRow("网上支付", "支出", "10.00", "交易关闭", "2026-08-13 03:00:00", ""),
+            )
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        val oneAssetOneUnknown = accepted(result.rows, 0)
+        assertEquals(ImportFundingState.UNRESOLVED, oneAssetOneUnknown.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, oneAssetOneUnknown.facts.statusToken)
+        assertTrue(oneAssetOneUnknown.reviewFlags!!.contains(AlipaySourceTokens.REVIEW_FLAG_MULTIPLE_FUNDING_LEGS))
+        val twoUnknown = accepted(result.rows, 1)
+        assertEquals(ImportFundingState.UNRESOLVED, twoUnknown.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, twoUnknown.facts.statusToken)
+        // A no-funds decision wins over the composition ambiguity.
+        val closed = accepted(result.rows, 2)
+        assertEquals(ImportFundingState.NO_FUNDS, closed.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_NO_FUNDS, closed.facts.statusToken)
     }
 
     // ---- Matrix 4: mixed legs activate (6d, D-108); directionality ----

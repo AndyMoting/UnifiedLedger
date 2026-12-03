@@ -1041,13 +1041,33 @@ class ImportSpineAlipayYuebaoTransferEndToEndTest {
             assertEquals(AlipayBatchOutcome.PARTIAL, result.outcome)
             val acceptedRows = result.rows.filterIsInstance<AlipayRowResult.Accepted>()
             val rejectedRows = result.rows.filterIsInstance<AlipayRowResult.Rejected>()
-            assertEquals(10, acceptedRows.size)
-            assertEquals(5, rejectedRows.size)
+            assertEquals(14, acceptedRows.size)
+            assertEquals(1, rejectedRows.size)
             rejectedRows.forEach { assertEquals(1, it.diagnostics.size, "rejected row carries exactly one diagnostic") }
 
-            // Intake only the 10 accepted records (parser output drives intake); rejected rows
-            // (Y-08/Y-10/Y-11/Y-13/Y-15) cannot be intaked at all (zero record, zero intake call).
-            val batches = acceptedRows.map { intakeIds("y${it.recordOrdinal}", "status-y${it.recordOrdinal}-1") }
+            // Intake only the accepted records (parser output drives intake); the single
+            // rejected row (Y-15 refund status) cannot be intaked at all (zero record, zero
+            // intake call). D-372 batch 3 holds the unknown investment subtypes and treats the
+            // two closed rows without a payment method as no-funds, so all of them are
+            // accepted records with zero formal effect.
+            // The two no-funds (Z) rows each demand exactly one closed/failed duplicate id group.
+            val batches =
+                acceptedRows.map { row ->
+                    val base = intakeIds("y${row.recordOrdinal}", "status-y${row.recordOrdinal}-1")
+                    if (row.facts.fundingState == ImportFundingState.NO_FUNDS) {
+                        base.copy(
+                            duplicateIds =
+                                listOf(
+                                    com.unifiedledger.application.ImportDuplicateIntakeIds(
+                                        com.unifiedledger.application.ImportDuplicateCandidateId("duplicate-y${row.recordOrdinal}"),
+                                        ImportStatusHistoryId("duplicate-status-y${row.recordOrdinal}"),
+                                    ),
+                                ),
+                        )
+                    } else {
+                        base
+                    }
+                }
             val executor = transferExecutor(database, driver, catalog(ledgerId), BatchIntakeIdSource(batches), BatchCommitIdSource(emptyList()), BatchStatusIdSource(emptyList()))
             var acceptedCount = 0
             val rejectedOrdinals = rejectedRows.map { it.recordOrdinal }.toSet()
@@ -1058,10 +1078,11 @@ class ImportSpineAlipayYuebaoTransferEndToEndTest {
                 )
                 acceptedCount++
             }
-            assertEquals(10, acceptedCount)
-            assertEquals(listOf(10L, 10L, 10L, 10L, 10L, 0L, 0L, 10L), spineCounts(database))
+            assertEquals(14, acceptedCount)
+            assertEquals(listOf(14L, 14L, 14L, 14L, 14L, 0L, 0L, 14L), spineCounts(database))
             assertEquals(listOf(0L, 0L, 0L), formalCounts(database))
-            // The Y-12 (ordinal 11) candidate is the lone incomplete in the batch.
+            // Y-08 (ordinal 7) and Y-12 (ordinal 11) are no-funds (Z): incomplete candidates and
+            // exactly one closed/failed duplicate group each.
             assertEquals(
                 "incomplete",
                 database.ledgerQueries
@@ -1069,6 +1090,14 @@ class ImportSpineAlipayYuebaoTransferEndToEndTest {
                     .executeAsOne()
                     .status,
             )
+            assertEquals(
+                "incomplete",
+                database.ledgerQueries
+                    .selectImportCandidateCurrentStatus(ledgerId.value, "candidate-y7")
+                    .executeAsOne()
+                    .status,
+            )
+            assertEquals(2L, scalarText(driver, "SELECT COUNT(*) FROM import_duplicate_candidate WHERE kind = 'CLOSED_OR_FAILED_NO_FUNDS'").toLong())
             // No source row exists for any rejected ordinal.
             rejectedOrdinals.forEach { ordinal ->
                 assertTrue(

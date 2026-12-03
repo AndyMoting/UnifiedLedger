@@ -33,6 +33,7 @@ import com.unifiedledger.application.SelfEntryMatchBasis
 import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.UuidV7Generator
 import com.unifiedledger.application.aggregateImportIntakeRecords
+import com.unifiedledger.application.import.alipay.AlipaySourceTokens
 import com.unifiedledger.application.import.selfentry.SelfEntryTemplateGenerator
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
@@ -579,6 +580,54 @@ class JvmImportFileIntakeJvmTest {
             ),
         )
     }
+
+    /**
+     * D-372 batch 3: the Alipay row's safe review marker rides the session item exactly like
+     * the WeChat marker does, and a held (UNRESOLVED funding) row starts unselected.
+     */
+    @Test
+    fun theAlipayReviewMarkerReachesTheSessionWriter() {
+        val writer = RecordingSessionItemPort()
+        val session = newSession()
+        val outcome =
+            orchestrator(RecordingIntakePort(), sessionItems = writer).intake(
+                ImportFileIntakeInput(
+                    format = ImportFormatCapabilities.ALIPAY_CSV.identifier,
+                    platform = ImportPlatformKind.DESKTOP,
+                    session = session,
+                    bytes = alipayCsvBytes(),
+                ),
+            )
+
+        assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
+        val item = writer.calls.single().items.single()
+        assertEquals(ImportSessionItemDisposition.INTAKEN, item.disposition)
+        assertEquals(false, item.selected)
+        assertEquals("review:third-party-payment", item.reviewMarker)
+    }
+
+    /** Synthetic Alipay bytes: one 亲友代付 row whose payment came from another person. */
+    private fun alipayCsvBytes(): ByteArray =
+        buildString {
+            (0..22).forEach { append("SYN-META-").append(it).append("\n") }
+            append(AlipaySourceTokens.HEADER_TOKENS.joinToString(",")).append(",\n")
+            append(
+                listOf(
+                    "2026-09-02 10:00:00",
+                    "亲友代付",
+                    "SYN-COUNTERPARTY",
+                    "SYN-ACCOUNT",
+                    "SYN-PRODUCT",
+                    "支出",
+                    "66.00",
+                    "",
+                    "代付成功",
+                    "SYN-TXNO\t",
+                    "",
+                    "SYN-NOTE",
+                ).joinToString(","),
+            ).append(",\n")
+        }.toByteArray(Charsets.UTF_8)
 
     /** A spine rejection is the row's `intake_failed` disposition, never a silent omission. */
     @Test
