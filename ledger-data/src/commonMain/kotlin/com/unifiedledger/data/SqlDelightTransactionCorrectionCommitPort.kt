@@ -67,15 +67,16 @@ import com.unifiedledger.domain.isP705CorrectionSupportedKind
  *   (D-158 fourth residual, T-12) and changes no reconciliation or evidence row.
  *
  * `P705_MATCHED_FUNDING_LEG_CHANGED` stays in the frozen failure-code family but has no
- * trigger point left in this port. Fail-closed: when a link genuinely needs invalidation but
- * no D-113 store is wired (the platform-configured factory cannot construct one driverless),
- * the correction is rejected through the constraint backstop rather than silently leaving a
- * stale match - today that gap is unreachable on the platform path because no product writer
- * creates evidence links there.
+ * trigger point left in this port. Both factories wire the D-113 store, so no construction
+ * path leaves an invalidation without an owner: the driverless
+ * `SqlDelightCorrectionStore.forPlatformConfiguredDatabase` factory shares the platform's
+ * already-configured connection without re-issuing the JDBC `configureSqliteConnection`
+ * PRAGMAs (the Android `executeForChangedRowCount` path rejects the row-returning
+ * `busy_timeout` statement).
  */
 class SqlDelightTransactionCorrectionCommitPort private constructor(
     private val database: LedgerDatabase,
-    private val reconciliationCorrection: P408CorrectionCommitPort?,
+    private val reconciliationCorrection: P408CorrectionCommitPort,
 ) : CorrectTransactionVersionCommitPort {
     constructor(database: LedgerDatabase, driver: SqlDriver) : this(
         database,
@@ -94,14 +95,17 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
          * (ledger-data androidMain) calls it; app composition roots never see the driver
          * (P7-05 slice 1b wiring, D-156/D-158).
          *
-         * The D-113 invalidation store is not wired on this path (its driverless constructor is
-         * private to the store), so a correction that would need an invalidation is the
-         * fail-closed constraint rejection described on the class - unreachable while no product
-         * writer creates evidence links on the platform.
+         * The D-113 invalidation owner is wired here through its own platform-configured factory,
+         * which reuses the same shared connection without re-issuing the JDBC PRAGMAs, so the
+         * narrowed DP-10 composition (D-228 J3) is live on the platform path.
          */
         internal fun forPlatformConfiguredDatabase(
             database: LedgerDatabase,
-        ): SqlDelightTransactionCorrectionCommitPort = SqlDelightTransactionCorrectionCommitPort(database, null)
+        ): SqlDelightTransactionCorrectionCommitPort =
+            SqlDelightTransactionCorrectionCommitPort(
+                database,
+                SqlDelightCorrectionStore.forPlatformConfiguredDatabase(database),
+            )
     }
 
     override fun commitOnce(
@@ -342,9 +346,6 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
                             ).executeAsList()
                     }.sortedBy { activeLink -> activeLink.link_id }
             for (activeLink in activeLinks) {
-                val correctionStore =
-                    reconciliationCorrection
-                        ?: throw RollbackSignal(CorrectTransactionVersionResult.Rejected(P705FailureCode.P705_CONSTRAINT_VIOLATION))
                 val invalidation =
                     P408CorrectLinkRequest(
                         ledgerId = identity.ledgerId.value,
@@ -364,7 +365,7 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
                         confirmedAt = requestSnapshot.statisticsAt.toString(),
                         reconciliationId = reconciliation.reconciliation_id,
                     )
-                if (correctionStore.correct(invalidation) !is P408ReconciliationResult.Accepted) {
+                if (reconciliationCorrection.correct(invalidation) !is P408ReconciliationResult.Accepted) {
                     // The D-113 store rolled its nested writes back to its savepoint; throwing
                     // here rolls back the correction's own transaction too, so a rejection can
                     // never leave an earlier leg's successful invalidation in effect

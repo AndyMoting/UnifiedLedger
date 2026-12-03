@@ -265,13 +265,14 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
     }
 
     /**
-     * The composition's fail-closed gate: a port built by the platform factory carries no
-     * D-113 store (its driverless construction is impossible), so a correction that would need
-     * an invalidation is the constraint backstop - never a silent pass-through that leaves the
-     * stale match alive, and never a partial write.
+     * The platform factory wires the D-113 owner through the store's shared, PRAGMA-free
+     * construction, so a correction that needs an invalidation succeeds on the platform
+     * connection: the version CAS advances, the replaced leg's active match is invalidated
+     * (`posting_replaced`, `MISSING`) inside the same transaction, and the derived request and
+     * receipt exist. This is the JVM counterpart of the Android production-handle evidence.
      */
     @Test
-    fun aPlatformConfiguredPortWithoutTheInvalidationStoreFailsClosedOnAnActiveMatch() {
+    fun aPlatformConfiguredPortInvalidatesTheActiveMatchThroughTheSharedStore() {
         P705Database.create("p705-t-j3-platform-").use { harness ->
             insertManualTransfer(harness, "tx-transfer-j3p", destinationCreditMinor = 10_000L, feeMinor = 200L)
             seedCatalogRows(harness)
@@ -279,32 +280,43 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
             val ids = TransferIds("p705-t-j3-platform")
             val platformPort = SqlDelightTransactionCorrectionCommitPort.forPlatformConfiguredDatabase(harness.database)
 
-            assertEquals(
-                CorrectTransactionVersionResult.Rejected(P705FailureCode.P705_CONSTRAINT_VIOLATION),
-                ExecuteCorrectTransactionVersion(platformPort, ids.correctSource, P705Fixture.admissionReader)
-                    .execute(
-                        ExplicitlyConfirmedTransactionCorrection(
-                            ledgerId = ledgerId,
-                            requestId = ids.requestId(),
-                            transactionId = TransactionId("tx-transfer-j3p"),
-                            expectedCurrentVersionId = TransactionVersionId("tx-transfer-j3p-version-1"),
-                            note = "platform",
-                            statisticsAt = P705Fixture.marchStatistics,
-                            amount = Money.ofMinor(8_000L, P705Fixture.cny),
-                            categoryId = P705Fixture.food,
-                            fundingAccountId = P705Fixture.bankA,
-                            destinationAccountId = P705Fixture.bankB,
-                            feeMinor = 200L,
-                            confirmation = ExplicitManualSave,
+            val created =
+                assertIs<CorrectTransactionVersionResult.Created>(
+                    ExecuteCorrectTransactionVersion(platformPort, ids.correctSource, P705Fixture.admissionReader)
+                        .execute(
+                            ExplicitlyConfirmedTransactionCorrection(
+                                ledgerId = ledgerId,
+                                requestId = ids.requestId(),
+                                transactionId = TransactionId("tx-transfer-j3p"),
+                                expectedCurrentVersionId = TransactionVersionId("tx-transfer-j3p-version-1"),
+                                note = "platform",
+                                statisticsAt = P705Fixture.marchStatistics,
+                                amount = Money.ofMinor(8_000L, P705Fixture.cny),
+                                categoryId = P705Fixture.food,
+                                fundingAccountId = P705Fixture.bankA,
+                                destinationAccountId = P705Fixture.bankB,
+                                feeMinor = 200L,
+                                confirmation = ExplicitManualSave,
+                            ),
                         ),
-                    ),
+                )
+            // The version CAS advanced and the replaced leg's match was invalidated atomically.
+            assertEquals(2L, harness.versionCount("tx-transfer-j3p"))
+            assertEquals(created.receipt.versionId.value, harness.currentVersionId("tx-transfer-j3p"))
+            assertEquals(
+                listOf("active", "invalidated"),
+                harness.ledgerQueryTexts("SELECT state FROM evidence_link_history WHERE link_id = 'link-j3p-src' ORDER BY sequence"),
             )
-            // Zero-write: the version was not appended, the match is still active and the claim
-            // left no request row behind.
-            assertEquals(1L, harness.versionCount("tx-transfer-j3p"))
-            assertEquals(listOf("active"), harness.ledgerQueryTexts("SELECT state FROM evidence_link_history WHERE link_id = 'link-j3p-src' ORDER BY sequence"))
-            assertEquals(0L, harness.ledgerQueryCount("SELECT count(*) FROM transaction_correction_request"))
-            assertEquals(1L, harness.ledgerQueryCount("SELECT count(*) FROM reconciliation_request"))
+            assertEquals(
+                listOf("confirmed", "posting_replaced"),
+                harness.ledgerQueryTexts("SELECT reason FROM evidence_link_history WHERE link_id = 'link-j3p-src' ORDER BY sequence"),
+            )
+            assertEquals("MISSING", harness.ledgerQueryText("SELECT status FROM posting_reconciliation WHERE posting_id = 'tx-transfer-j3p-posting-0'"))
+            // The derived D-113 request and receipt exist, and one correction snapshot was written.
+            assertEquals(2L, harness.ledgerQueryCount("SELECT count(*) FROM reconciliation_request"))
+            assertEquals(1L, harness.ledgerQueryCount("SELECT count(*) FROM reconciliation_receipt"))
+            assertEquals(1L, harness.ledgerQueryCount("SELECT count(*) FROM reconciliation_correction_snapshot"))
+            assertEquals(1L, harness.ledgerQueryCount("SELECT count(*) FROM transaction_correction_request"))
         }
     }
 

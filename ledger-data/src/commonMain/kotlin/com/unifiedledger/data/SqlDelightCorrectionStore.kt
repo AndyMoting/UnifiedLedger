@@ -394,6 +394,17 @@ class SqlDelightCorrectionStore private constructor(
     /** Frozen D-113 correction-family codes (spec V-F / SPEC-006): inline literals
      * are banned so the string values stay pinned in one place. */
     companion object {
+        /**
+         * Platform-configured factory (the `forPlatformConfiguredDatabase` precedent of the
+         * four manual commit ports): the platform handle already configured its one shared
+         * connection - on Android that is the `ForeignKeysCallback`, which intentionally issues
+         * no JDBC busy timeout because the setting statement returns a row and
+         * `executeForChangedRowCount` rejects it - so this factory constructs the store without
+         * the JDBC-only `configureSqliteConnection` PRAGMA setup. Internal: the data-assembly
+         * layer (ledger-data) composes it; app modules never see the store directly.
+         */
+        internal fun forPlatformConfiguredDatabase(database: LedgerDatabase): SqlDelightCorrectionStore = SqlDelightCorrectionStore(database)
+
         const val CODE_INVALIDATE_LINK_NOT_ACTIVE = "P408_INVALIDATE_LINK_NOT_ACTIVE"
 
         // Shape-contiguity guard lives in P408CorrectLinkRequest (constructor-level
