@@ -530,8 +530,10 @@ internal fun P503TransactionDetailScreen(
                 // The P7-05 correction/void entries. The detail read path only returns effective
                 // transactions (spec section 3.6 #3), so `isEffective = true` is the read
                 // invariant echoed here; the support matrix — kind AND the payload's authoritative
-                // creation lineage (import-created is a later slice, DP-5) — and the host callbacks
-                // gate the rest.
+                // creation lineage — and the host callbacks gate the rest. Batch 4 (D-372): an
+                // import-created row carries its single edit-eligibility fact from the data
+                // layer, so the EDIT half opens only for a qualified lineage while the VOID half
+                // stays manual-only.
                 val affordances =
                     detailCorrectionAffordancesVisible(
                         kind = data.kind,
@@ -539,6 +541,7 @@ internal fun P503TransactionDetailScreen(
                         isEffective = true,
                         hasCorrectionOrigin = onEditTransaction != null,
                         hasVoidTarget = onVoidTransaction != null,
+                        importFieldCorrectionEligible = data.importFieldCorrectionEligible,
                     )
                 if (affordances.any) {
                     Spacer(Modifier.height(8.dp))

@@ -1,5 +1,10 @@
--- Batch-4 version-switch evidence inheritance (D-113 base only): the v2 confirm authority of one
--- EXISTING evidence link, resolved from the single class of authority that created it.
+-- Batch-4 correction reads (D-372 field edits, D-113 base only): the v2 confirm authority of one
+-- EXISTING evidence link, the import-creation edit admission facts, the creation category of one
+-- transaction and the proprietary target-leg probe. Every statement is read-only and lives in an
+-- own file so `Ledger.sq` (and with it the existing P801 public read contract) stays untouched.
+--
+-- The link-authority statement resolves the v2 confirm authority from the single class that
+-- created the link:
 --
 -- TWO CLASSES, NEVER MERGED. A link created by the confirm path carries
 -- `reconciliation_request_snapshot` under its own `request_id`; a link created by the D-113
@@ -62,3 +67,100 @@ LEFT JOIN reconciliation_correction_snapshot AS correction
  AND correction.successor_responsibility = link.responsibility
  AND correction.successor_candidate_id = link.candidate_id
 WHERE link.ledger_id = :ledger_id AND link.link_id = :link_id;
+
+-- D-372 batch 4 field-edit admission: the creation lineage of one transaction, resolved from its
+-- ONE creation confirmation through the candidate and source to the intake session that owns the
+-- source row. `session_format_id` is the explicit provider evidence: only the two approved
+-- consumer formats pass the port gate (a legacy row carries no session and is therefore refused —
+-- a reconstructed `legacy_reconstructed` session with one of those formats is the explicit
+-- provider evidence that admits an older row). The payment profile and the decision snapshot's
+-- proprietary target legs are the immutable credit/mixed provenance: their presence forbids the
+-- ordinary/own-asset correction shape, so a credit or mixed account can never be rewritten as a
+-- plain asset leg. The caller requires exactly one row; zero means "not import-created" and more
+-- than one creation confirmation fails closed.
+importCreationEditAdmission:
+SELECT
+  confirmation.confirmation_id AS confirmation_id,
+  confirmation.candidate_id AS candidate_id,
+  candidate.candidate_kind AS candidate_kind,
+  profile.variant AS payment_profile_variant,
+  decision.credit_liability_account_id AS credit_liability_account_id,
+  decision.asset_account_id AS asset_account_id,
+  decision.asset_leg_minor AS asset_leg_minor,
+  decision.credit_leg_minor AS credit_leg_minor,
+  session.format_id AS session_format_id,
+  session.session_origin AS session_origin
+FROM import_confirmation AS confirmation
+JOIN import_candidate AS candidate
+  ON candidate.ledger_id = confirmation.ledger_id AND candidate.candidate_id = confirmation.candidate_id
+JOIN import_source_record AS source
+  ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
+LEFT JOIN import_session AS session
+  ON session.ledger_id = source.ledger_id AND session.input_ref = source.input_ref
+LEFT JOIN import_candidate_payment_profile AS profile
+  ON profile.ledger_id = candidate.ledger_id AND profile.candidate_id = candidate.candidate_id
+LEFT JOIN import_candidate_decision_snapshot AS decision
+  ON decision.ledger_id = confirmation.ledger_id AND decision.request_id = confirmation.request_id
+WHERE confirmation.ledger_id = :ledger_id
+  AND confirmation.transaction_id = :transaction_id
+  AND confirmation.operation_class = 'creation';
+
+-- D-372 batch 4 refund-inheritance guard: the category the transaction was CREATED with, across
+-- the three manual creation owners and the import decision snapshot (whose category is NULL for
+-- the fee-less transfer shape). The port compares the requested category against this stored id
+-- when an effective linked refund exists, so a correction cannot silently diverge from the
+-- category the refund inherited. Exactly one row is required; zero or several fail closed.
+-- `category_present` carries the "no category" shape explicitly (a fee-less transfer), so the
+-- id column itself stays a non-null string and never depends on compound-select nullability.
+transactionCreationCategory:
+SELECT created.category_id AS category_id, created.category_present AS category_present
+FROM (
+  SELECT COALESCE(expense.category_id, '') AS category_id,
+    CASE WHEN expense.category_id IS NULL THEN 0 ELSE 1 END AS category_present,
+    receipt.ledger_id AS ledger_id, receipt.transaction_id AS transaction_id
+  FROM confirmed_expense_receipt AS receipt
+  JOIN manual_expense_request AS expense
+    ON expense.ledger_id = receipt.ledger_id AND expense.request_id = receipt.request_id
+  UNION ALL
+  SELECT COALESCE(income.category_id, ''),
+    CASE WHEN income.category_id IS NULL THEN 0 ELSE 1 END,
+    receipt.ledger_id, receipt.transaction_id
+  FROM confirmed_income_receipt AS receipt
+  JOIN manual_income_request AS income
+    ON income.ledger_id = receipt.ledger_id AND income.request_id = receipt.request_id
+  UNION ALL
+  SELECT COALESCE(transfer.fee_category_id, ''),
+    CASE WHEN transfer.fee_category_id IS NULL THEN 0 ELSE 1 END,
+    receipt.ledger_id, receipt.transaction_id
+  FROM confirmed_transfer_receipt AS receipt
+  JOIN manual_transfer_request AS transfer
+    ON transfer.ledger_id = receipt.ledger_id AND transfer.request_id = receipt.request_id
+  UNION ALL
+  SELECT COALESCE(decision.category_id, ''),
+    CASE WHEN decision.category_id IS NULL THEN 0 ELSE 1 END,
+    confirmation.ledger_id, confirmation.transaction_id
+  FROM import_confirmation AS confirmation
+  JOIN import_candidate_decision_snapshot AS decision
+    ON decision.ledger_id = confirmation.ledger_id AND decision.request_id = confirmation.request_id
+  WHERE confirmation.operation_class = 'creation'
+) AS created
+WHERE created.ledger_id = :ledger_id AND created.transaction_id = :transaction_id;
+
+-- D-372 batch 4 proprietary-shape probe: how many postings of the CURRENT version sit on a
+-- LIABILITY account. A credit purchase, a credit repayment/refund and a mixed payment all carry
+-- one; the ordinary EXPENSE/INCOME and own-asset ACCOUNT_TRANSFER shapes never do. This is the
+-- data-level backstop behind the import profile/decision guards: a supported transaction kind with
+-- a liability leg is a proprietary shape and is refused before any plan is built.
+transactionProprietaryLegCount:
+SELECT count(*)
+FROM posting AS posting
+JOIN transaction_version AS version
+  ON version.ledger_id = posting.ledger_id AND version.posting_set_id = posting.posting_set_id
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = version.ledger_id
+ AND current_version.transaction_id = version.transaction_id
+ AND current_version.current_version_id = version.version_id
+JOIN catalog_account AS account
+  ON account.ledger_id = posting.ledger_id AND account.account_id = posting.account_id
+WHERE posting.ledger_id = :ledger_id AND version.transaction_id = :transaction_id
+  AND account.kind = 'LIABILITY';

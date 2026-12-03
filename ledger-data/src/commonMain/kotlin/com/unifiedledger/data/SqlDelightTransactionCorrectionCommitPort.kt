@@ -62,7 +62,14 @@ import com.unifiedledger.domain.isP705CorrectionSupportedKind
  *   `CHECKED` is never silently downgraded to `MISSING` or replaced by a guess;
  * - a replaced old leg with only a `PENDING` placeholder row (or no reconciliation row at all)
  *   has no invalidation object and proceeds untouched; an empty affected set (note-only /
- *   statistics-only corrections) is never rejected (D-158 fourth residual, T-12).
+ *   statistics-only corrections) is never rejected (D-158 fourth residual, T-12);
+ * - batch 4 (D-372) no longer refuses import-created transactions wholesale: the ONE creation
+ *   confirmation must resolve through its candidate and source to an approved WeChat/Alipay
+ *   intake session, and the immutable provenance must show an ordinary/own-asset shape (no v3
+ *   payment profile, no credit/mixed candidate kind, no proprietary target leg, no liability leg
+ *   in the current posting set). Everything else keeps `P705_CREATION_LINEAGE_NOT_SUPPORTED`
+ *   (bank/legacy/credit/mixed shapes stay fail-closed), and an effective linked refund restricts
+ *   the correction to a provably note/statistics-only change.
  *
  * `P705_MATCHED_FUNDING_LEG_CHANGED` stays in the frozen failure-code family but has no
  * trigger point left in this port. Both factories wire the D-113 store, so no construction
@@ -170,8 +177,20 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
                 requestRowShapeRejection(kind, requestSnapshot)?.let { shapeRejection ->
                     return@transactionWithResult reject(identity, shapeRejection)
                 }
-                if (importCreationConfirmationCount(requestSnapshot) > 0L) {
-                    return@transactionWithResult reject(identity, P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+                // Batch 4 (D-372) import-created edit admission. The decision is the single
+                // shared helper below, which the detail read port calls too, so the UI never
+                // restates provider fields and the button and the commit can never disagree. An
+                // import-created transaction is admitted only when its ONE creation confirmation
+                // resolves to the approved WeChat/Alipay session format and the immutable
+                // provenance shows an ordinary/own-asset shape; the helper's liability-leg probe
+                // refuses the mixed/credit shapes that ride a supported EXPENSE kind, while the
+                // kind matrix above already refuses CREDIT_REPAYMENT / REFUND_RECEIPT.
+                when (val admission = importCorrectionAdmission(database, identity.ledgerId.value, requestSnapshot.transactionId.value)) {
+                    is ImportCorrectionAdmission.Rejected ->
+                        return@transactionWithResult reject(identity, admission.code)
+                    ImportCorrectionAdmission.Eligible,
+                    ImportCorrectionAdmission.NotImportCreated,
+                    -> Unit
                 }
                 if (!voidState(requestSnapshot).isEffective) {
                     return@transactionWithResult reject(identity, P705FailureCode.P705_TRANSACTION_VOIDED)
@@ -205,6 +224,20 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
                         ) {
                             return@transactionWithResult reject(identity, P705FailureCode.P705_CONSTRAINT_VIOLATION)
                         }
+                        // Batch 4 (D-372) refund-inheritance guard: an original with an effective
+                        // linked refund may only be corrected when the change is provably
+                        // note/statistics-only - the leg multiset is unchanged (so amount,
+                        // accounts and currency are exact) AND the requested category equals the
+                        // category the transaction was created with (the refund inherited it, and
+                        // its amount must stay within the original). Batch 3's shared effective-
+                        // refund capacity reader will later relax the amount half at this exact
+                        // point; until it lands this conservative existing-seam guard IS the
+                        // contract, and no placeholder for the shared reader is introduced.
+                        effectiveRefundCorrectionRejection(
+                            identity,
+                            requestSnapshot,
+                            planned.reuseCurrentPostingSet,
+                        )?.let { return@transactionWithResult reject(identity, it) }
                         // DP-10 narrowed + D-113 composition (D-228 J3): changed/removed matched
                         // real legs are invalidated before the version append, unchanged matched
                         // legs are deferred to their CHECKED successor after the CAS - all inside
@@ -331,12 +364,50 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
         }
     }
 
-    private fun importCreationConfirmationCount(requestSnapshot: TransactionCorrectionRequestSnapshot): Long =
-        database.ledgerQueries
-            .importCreationConfirmationCountForTransaction(
-                requestSnapshot.ledgerId.value,
-                requestSnapshot.transactionId.value,
-            ).executeAsOne()
+    /**
+     * Batch 4 (D-372) refund-inheritance guard. `null` means the correction is admissible; a
+     * code means an effective linked refund makes this change violate the refund's inherited
+     * category or the original amount capacity.
+     *
+     * The existing product seam ([productLinkedRefundCountForTransaction]) answers whether an
+     * effective linked refund exists. When it does, only a provably note/statistics-only change is
+     * admitted: the leg multiset must be unchanged (exact amount/account/currency, so capacity is
+     * preserved) and the requested category must equal the stored CREATION category (the category
+     * the refund inherited). The frozen failure-code family has no refund-correction token; the
+     * batch ruling reports this through `P705_FIELD_NOT_SUPPORTED`, the same discipline the frozen
+     * field set uses for values it has no dedicated token for.
+     *
+     * The refund-capacity relaxation is intentionally not part of this tree: the shared
+     * effective-refund read is unified at final merge. The conservative existing-seam guard above
+     * is the contract until then, and no placeholder for that read is declared here.
+     */
+    private fun effectiveRefundCorrectionRejection(
+        identity: TransactionCorrectionRequestIdentity,
+        snapshot: TransactionCorrectionRequestSnapshot,
+        reuseCurrentPostingSet: Boolean,
+    ): P705FailureCode? {
+        val linkedRefundCount =
+            database.ledgerQueries
+                .productLinkedRefundCountForTransaction(
+                    identity.ledgerId.value,
+                    snapshot.transactionId.value,
+                    identity.ledgerId.value,
+                    snapshot.transactionId.value,
+                ).executeAsOne()
+        if (linkedRefundCount <= 0L) return null
+        if (!reuseCurrentPostingSet) return P705FailureCode.P705_FIELD_NOT_SUPPORTED
+        val creationCategories =
+            database.versionCorrectionReconciliationQueries
+                .transactionCreationCategory(identity.ledgerId.value, snapshot.transactionId.value)
+                .executeAsList()
+        if (creationCategories.size != 1) return P705FailureCode.P705_FIELD_NOT_SUPPORTED
+        val creation = creationCategories.single()
+        val creationCategoryId = if (creation.category_present == 1L) creation.category_id else null
+        if (snapshot.categoryId?.value != creationCategoryId) {
+            return P705FailureCode.P705_FIELD_NOT_SUPPORTED
+        }
+        return null
+    }
 
     /**
      * The spec section 8.3 write-time row-shape invariants by kind (fail-closed): a transfer row
@@ -469,6 +540,97 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
 }
 
 private const val EXPLICIT_MANUAL_SAVE_MARKER = "explicit_manual_save"
+
+/** The two approved consumer session formats admitted for field edits (D-372 batch 4). */
+private val ADMITTED_IMPORT_EDIT_FORMATS: Set<String> = setOf("wechat-xlsx", "alipay-csv")
+
+/** The import candidate kinds whose shapes have no field-correction form in batch 4. */
+private val PROPRIETARY_IMPORT_CANDIDATE_KINDS: Set<String> =
+    setOf("credit_expense", "credit_repayment", "mixed_payment")
+
+/**
+ * D-372 batch 4: the ONE import-creation edit admission. Both the correction commit port and the
+ * detail read port ([com.unifiedledger.data.SqlDelightLedgerCurrentStateReadAdapter]) call this
+ * function, so there is no second UI/data copy of the provider rules.
+ *
+ * [NotImportCreated] keeps the manual/unmarked path untouched (the caller's first-slice behaviour).
+ * [Rejected] carries the frozen failure code the commit must return; the read side only asks
+ * whether the result is [Eligible]. The decision is fail-closed on immutable creation facts:
+ * exactly one creation confirmation; its candidate/source/session chain proving one of the two
+ * approved consumer formats (a pre-session legacy row has no provider evidence and is refused —
+ * a reconstructed legacy session carrying that format is the explicit evidence that admits an
+ * older row); no payment profile; no credit/mixed candidate kind; no proprietary target leg on
+ * the decision snapshot; and no LIABILITY leg in the current posting set.
+ *
+ * The refund-capacity half is not part of this read: it stays the commit port's conservative
+ * existing-seam guard until the shared effective-refund read is unified at final merge (no
+ * placeholder for that read is declared here).
+ */
+internal sealed interface ImportCorrectionAdmission {
+    data object NotImportCreated : ImportCorrectionAdmission
+
+    data object Eligible : ImportCorrectionAdmission
+
+    data class Rejected(
+        val code: P705FailureCode,
+    ) : ImportCorrectionAdmission
+}
+
+internal fun importCorrectionAdmission(
+    database: LedgerDatabase,
+    ledgerId: String,
+    transactionId: String,
+): ImportCorrectionAdmission {
+    // The creation-confirmation count is the authoritative "is this import-created" fact; the
+    // admission read then proves the provider/shape. A count above one, or a confirmation whose
+    // candidate/source join does not resolve, fails closed instead of silently admitting.
+    val creationConfirmations =
+        database.ledgerQueries
+            .importCreationConfirmationCountForTransaction(ledgerId, transactionId)
+            .executeAsOne()
+    if (creationConfirmations > 0L) {
+        val confirmations =
+            database.versionCorrectionReconciliationQueries
+                .importCreationEditAdmission(ledgerId, transactionId)
+                .executeAsList()
+        if (creationConfirmations != 1L || confirmations.size != 1) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+        val confirmation = confirmations.single()
+        val formatId = confirmation.session_format_id
+        if (formatId == null || formatId !in ADMITTED_IMPORT_EDIT_FORMATS) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+        if (confirmation.candidate_kind in PROPRIETARY_IMPORT_CANDIDATE_KINDS) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+        if (confirmation.payment_profile_variant != null) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+        if (confirmation.credit_liability_account_id != null ||
+            confirmation.asset_account_id != null ||
+            confirmation.asset_leg_minor != null ||
+            confirmation.credit_leg_minor != null
+        ) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+    }
+    // The data-level backstop applies to every transaction: a supported EXPENSE/INCOME leg set
+    // carrying a LIABILITY account is a proprietary credit/mixed shape, never an ordinary asset
+    // correction target.
+    val liabilityLegs =
+        database.versionCorrectionReconciliationQueries
+            .transactionProprietaryLegCount(ledgerId, transactionId)
+            .executeAsOne()
+    if (liabilityLegs > 0L) {
+        return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_KIND_NOT_SUPPORTED)
+    }
+    return if (creationConfirmations > 0L) {
+        ImportCorrectionAdmission.Eligible
+    } else {
+        ImportCorrectionAdmission.NotImportCreated
+    }
+}
 
 /**
  * Control-flow signal of the zero-write exits: thrown where the transaction must roll back in

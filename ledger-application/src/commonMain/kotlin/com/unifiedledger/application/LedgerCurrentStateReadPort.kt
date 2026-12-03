@@ -335,6 +335,22 @@ interface LedgerCurrentStateReadPort {
         )
 
     /**
+     * D-372 batch 4: whether the import-created transaction's creation lineage qualifies for a
+     * field correction (approved WeChat/Alipay provider session, no proprietary credit/mixed
+     * profile or target leg). [QueryTransactionDetail] reads it for `IMPORT_CREATED` only and
+     * carries the answer to the detail page, so the UI never restates provider fields.
+     *
+     * A neutral `false` default is deliberate and safe here, unlike the typed lineage reads above:
+     * it only HIDES the edit entry. It can never admit a write — the correction commit port
+     * re-runs the same admission inside its own transaction and fails closed. Existing fake read
+     * ports therefore keep compiling and render no dead entrance.
+     */
+    fun isImportFieldCorrectionEligible(
+        ledgerId: LedgerId,
+        transactionId: TransactionId,
+    ): Boolean = false
+
+    /**
      * P7-03.A: read-only reconciliation leg projection for the transaction's current
      * version (R-Q07-4 / spec section 3.2.1). Never writes reconciliation state.
      *

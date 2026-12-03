@@ -134,6 +134,60 @@ class P503CorrectionPresentationTest {
         assertFalse(isP705CreationLineageSupported(CreationEntry.IMPORT_CREATED))
     }
 
+    @Test
+    fun aQualifiedImportOpensEditWithoutOpeningVoid() {
+        // Batch 4 (D-372): the import half opens EDIT only; the VOID half stays manual-only, so one
+        // switch can never open both entries. The single eligibility fact comes from the detail
+        // payload (the data layer's one admission read), never from UI-restated provider fields.
+        assertEquals(
+            DetailCorrectionAffordances(edit = true, void = false),
+            detailCorrectionAffordancesVisible(
+                TransactionKind.EXPENSE,
+                CreationEntry.IMPORT_CREATED,
+                isEffective = true,
+                hasCorrectionOrigin = true,
+                hasVoidTarget = true,
+                importFieldCorrectionEligible = true,
+            ),
+        )
+        // The same row without the eligibility fact keeps both entries closed - the default every
+        // pre-batch call site passes.
+        assertEquals(
+            DetailCorrectionAffordances(edit = false, void = false),
+            detailCorrectionAffordancesVisible(
+                TransactionKind.EXPENSE,
+                CreationEntry.IMPORT_CREATED,
+                isEffective = true,
+                hasCorrectionOrigin = true,
+                hasVoidTarget = true,
+            ),
+        )
+        // The eligibility fact only adds the import half: a manual row keeps both entries.
+        assertEquals(
+            DetailCorrectionAffordances(edit = true, void = true),
+            detailCorrectionAffordancesVisible(
+                TransactionKind.EXPENSE,
+                CreationEntry.MANUAL_CREATED,
+                isEffective = true,
+                hasCorrectionOrigin = true,
+                hasVoidTarget = true,
+                importFieldCorrectionEligible = true,
+            ),
+        )
+        // A qualified import still renders no dead edit entry without a resolvable origin.
+        assertEquals(
+            DetailCorrectionAffordances(edit = false, void = false),
+            detailCorrectionAffordancesVisible(
+                TransactionKind.ACCOUNT_TRANSFER,
+                CreationEntry.IMPORT_CREATED,
+                isEffective = true,
+                hasCorrectionOrigin = false,
+                hasVoidTarget = true,
+                importFieldCorrectionEligible = true,
+            ),
+        )
+    }
+
     // ---- P8-06 typed returnTo 批 1: the detail's sub-surface entry gate (D-360 Q3/D-361 冻结签名) ----
 
     @Test

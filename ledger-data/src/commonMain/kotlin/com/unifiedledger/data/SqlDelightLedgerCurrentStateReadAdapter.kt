@@ -720,6 +720,18 @@ class SqlDelightLedgerCurrentStateReadAdapter(
             is EffectiveRefundLinksResult.Rejected -> true
         }
 
+    /**
+     * D-372 batch 4: the detail page's edit-entry eligibility. It answers through the SAME
+     * admission helper the correction commit port runs, so the UI never restates provider fields;
+     * a database failure propagates and [com.unifiedledger.application.QueryTransactionDetail]
+     * maps it to its typed `Unavailable` result.
+     */
+    override fun isImportFieldCorrectionEligible(
+        ledgerId: LedgerId,
+        transactionId: TransactionId,
+    ): Boolean =
+        importCorrectionAdmission(database, ledgerId.value, transactionId.value) is ImportCorrectionAdmission.Eligible
+
     /** P7-05.B: persisted correction request/receipt pair for the unknown-commit resolver. */
     override fun findTransactionCorrectionByRequest(
         ledgerId: LedgerId,
