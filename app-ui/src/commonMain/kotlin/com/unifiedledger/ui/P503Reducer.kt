@@ -4830,7 +4830,8 @@ class P503ReducerImpl(
                                 unavailable = event.unavailable,
                             ),
                         acceptedReadEpoch = event.readEpoch,
-                    ).withEligibleTargetOrNone()
+                    )
+                        .withEligibleTargetOrNone()
                 }
             // The transfer options projection landed (read AFTER the explicit surface open). The token
             // guard already matched; the EPOCH decides which overlapping read wins (an older answer is
@@ -4842,7 +4843,8 @@ class P503ReducerImpl(
                     state.copy(
                         targetOptions = event.options,
                         acceptedReadEpoch = event.readEpoch,
-                    ).withEligibleTargetOrNone()
+                    )
+                        .withEligibleTargetOrNone()
                 }
             is P503UiEvent.ConfirmRouteReplacement ->
                 // 提交中不重入; a surface that already landed, went stale, failed its read-back or has

@@ -221,11 +221,6 @@ internal fun routeReplacementReadbackRetryAllowed(state: P503AppState.RouteRepla
     state.readbackFailed && state.receipt != null && !state.submitting && !state.submitUnknown
 
 /**
- * Whether the surface may start a commit right now: an available preview, a completed target, no
- * commit in flight, no unresolved outcome, not stale, no read-back failure and no already-recorded
- * receipt. This is the reducer's gate AND the screen's disabled state, so the two can never agree.
- */
-/**
  * D-372 batch 4: the monotonic READ-EPOCH mint for the asynchronous reads of ONE replacement
  * surface. Every options/candidate/refresh read stamps its landing with a strictly newer epoch, and
  * the reducer applies a landing only when it is not OLDER than the latest one already applied. That
