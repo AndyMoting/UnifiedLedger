@@ -3729,13 +3729,20 @@ class P503ReducerImpl(
                             (result as com.unifiedledger.application.ImportRouteRevisionResult.Accepted).sequence
                         else -> state.routeWriteSequence
                     }
-                val mergedRows = mergeImportRouteRows(state.overview.importReview?.rows.orEmpty(), event.detail)
-                val mergedView = state.overview.importReview?.let { view ->
-                    view.copy(
-                        rows = mergedRows,
-                        selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
+                val mergedRows =
+                    mergeImportRouteRows(
+                        state.overview.importReview
+                            ?.rows
+                            .orEmpty(),
+                        event.detail,
                     )
-                }
+                val mergedView =
+                    state.overview.importReview?.let { view ->
+                        view.copy(
+                            rows = mergedRows,
+                            selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
+                        )
+                    }
                 state.copy(
                     overview = mergedView?.let { state.overview.copy(importReview = it) } ?: state.overview,
                     detail = if (event.detail != null) event.detail else state.detail,
@@ -3772,13 +3779,14 @@ class P503ReducerImpl(
                         state.routeWriteState == ImportRouteWriteState.OUTCOME_UNKNOWN -> null
                         else -> ImportReviewNotice.ReviewReadFailed
                     }
-                val mergedView = state.overview.importReview?.let { view ->
-                    val mergedRows = mergeImportRouteRows(view.rows, event.detail)
-                    view.copy(
-                        rows = mergedRows,
-                        selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
-                    )
-                }
+                val mergedView =
+                    state.overview.importReview?.let { view ->
+                        val mergedRows = mergeImportRouteRows(view.rows, event.detail)
+                        view.copy(
+                            rows = mergedRows,
+                            selectedCandidateIds = reseedImportRouteRowSelection(view, found?.detail?.row),
+                        )
+                    }
                 state.copy(
                     overview = mergedView?.let { state.overview.copy(importReview = it) } ?: state.overview,
                     detail = found?.let { event.detail } ?: state.detail,

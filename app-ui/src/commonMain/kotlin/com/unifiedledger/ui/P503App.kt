@@ -3389,8 +3389,10 @@ private fun P503AppContent(
                 // possibly-landed append is not retried under a fresh request id.
                 val needsProbe =
                     work.leaseUnavailable ||
-                        (work.result != null &&
-                            (work.detail !is com.unifiedledger.application.ImportCandidateDetailResult.Found))
+                        (
+                            work.result != null &&
+                                work.detail !is com.unifiedledger.application.ImportCandidateDetailResult.Found
+                        )
                 val probeLease =
                     if (needsProbe) {
                         withContext(Dispatchers.Default) {

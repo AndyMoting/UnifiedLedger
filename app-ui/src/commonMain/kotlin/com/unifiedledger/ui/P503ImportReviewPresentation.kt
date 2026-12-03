@@ -210,14 +210,15 @@ internal fun reseedImportReviewSelection(
     sessionInputRef: String?,
 ): Set<ImportCandidateId> {
     val seeded =
-        rows.mapNotNull { row ->
-            val candidateId = row.candidateId
-            when {
-                candidateId in view.userTouchedCandidateIds -> candidateId.takeIf { it in view.selectedCandidateIds }
-                sessionInputRef != null && row.sourceInputRef == sessionInputRef -> candidateId.takeIf { importReviewRowSelectedByDefault(row) }
-                else -> candidateId.takeIf { it in view.selectedCandidateIds }
-            }
-        }.toSet()
+        rows
+            .mapNotNull { row ->
+                val candidateId = row.candidateId
+                when {
+                    candidateId in view.userTouchedCandidateIds -> candidateId.takeIf { it in view.selectedCandidateIds }
+                    sessionInputRef != null && row.sourceInputRef == sessionInputRef -> candidateId.takeIf { importReviewRowSelectedByDefault(row) }
+                    else -> candidateId.takeIf { it in view.selectedCandidateIds }
+                }
+            }.toSet()
     // The freshly-intaken session is the authoritative range: a selection whose row vanished is
     // invalid there. An ordinary list load has no such range, so unlanded selections survive.
     if (sessionInputRef != null) return seeded

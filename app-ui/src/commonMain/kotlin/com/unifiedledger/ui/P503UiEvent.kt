@@ -1128,7 +1128,9 @@ sealed interface P503UiEvent {
      * ImportCandidateDetail (in-flight marker while the host runs the claim-first append and reads
      * the detail/list back); absorbed everywhere else.
      */
-    data class SubmitImportRoute(val kind: com.unifiedledger.application.ImportRouteKind) : P503UiEvent
+    data class SubmitImportRoute(
+        val kind: com.unifiedledger.application.ImportRouteKind,
+    ) : P503UiEvent
 
     /**
      * D-372 batch 2c: the append result plus the host's same-lease re-read of the SAME candidate's

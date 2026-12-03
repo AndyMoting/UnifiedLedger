@@ -134,8 +134,7 @@ internal fun importRouteKindRoutable(candidateKind: String): Boolean = candidate
  * candidate's confirmation reads the revision, so showing an editable draft beside it would
  * misrepresent what will be submitted.
  */
-internal fun importRouteDetailShowsDraftForm(row: ImportReviewRow): Boolean =
-    row.route == null && importDecisionFormFace(row) != null && classifyImportCandidate(row).selectable
+internal fun importRouteDetailShowsDraftForm(row: ImportReviewRow): Boolean = row.route == null && importDecisionFormFace(row) != null && classifyImportCandidate(row).selectable
 
 /** True when a stored route projection can be confirmed at all under the data gate. */
 internal fun importRouteProjectionDataGateAllows(row: ImportReviewRow): Boolean =

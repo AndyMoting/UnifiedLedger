@@ -143,13 +143,14 @@ internal fun importBatchConfirmItemSummary(
                 else -> route.categoryId != null && route.fundingAccountId != null
             }
         val review =
-            route.reviewFlags?.let { flags ->
-                if (flags.contains("missing-leg-as-ordinary")) {
-                    "；复核标记：由缺腿转账修正为普通收支"
-                } else {
-                    "；复核标记：$flags"
-                }
-            }.orEmpty()
+            route.reviewFlags
+                ?.let { flags ->
+                    if (flags.contains("missing-leg-as-ordinary")) {
+                        "；复核标记：由缺腿转账修正为普通收支"
+                    } else {
+                        "；复核标记：$flags"
+                    }
+                }.orEmpty()
         val sessionReview =
             importSessionReviewMarkerText(row.sessionReviewMarker)?.let { "；$it" }.orEmpty()
         return "已存路线 #${route.sequence}：$kindLabel；$legs$review$sessionReview；" +
