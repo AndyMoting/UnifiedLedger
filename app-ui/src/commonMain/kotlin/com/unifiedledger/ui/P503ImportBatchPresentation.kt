@@ -129,6 +129,9 @@ internal fun importBatchConfirmItemSummary(
                 ImportRouteKind.ORDINARY_EXPENSE -> "普通支出"
                 ImportRouteKind.ORDINARY_INCOME -> "普通收入"
                 ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
+                // D-372 batch 3 C1: the linked refund route is visible to the user before the
+                // dispatch wiring lands; the use-case/decision-field branches below stay null.
+                ImportRouteKind.REFUND_RECEIPT -> "关联退款（暂不可确认）"
                 ImportRouteKind.ACCOUNT_TRANSFER -> "账户转账"
             }
         val legs =
@@ -275,6 +278,7 @@ internal fun importConfirmUseCaseForRoute(
         ImportRouteKind.ORDINARY_INCOME,
         ImportRouteKind.REFUND_FALLBACK_INCOME,
         -> useCases?.ordinaryFlow
+        ImportRouteKind.REFUND_RECEIPT -> null
         ImportRouteKind.ACCOUNT_TRANSFER -> useCases?.transferFlow
     }
 
@@ -297,6 +301,9 @@ internal fun importBatchRouteDecisionFields(route: ImportBatchRouteSnapshot): Im
                 ImportConfirmDecisionFields.OrdinaryFlow(categoryId, fundingAccountId)
             }
         }
+        // D-372 batch 3 C1: the linked refund's decision fields are wired in the next slice; until
+        // then the frozen route cannot build a request, so dispatch skips it typed (fail closed).
+        ImportRouteKind.REFUND_RECEIPT -> null
         ImportRouteKind.ACCOUNT_TRANSFER -> {
             val fromAccountId = route.fromAccountId
             val toAccountId = route.toAccountId

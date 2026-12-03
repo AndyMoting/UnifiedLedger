@@ -485,7 +485,7 @@ class WechatBillParserJvmTest {
         assertEquals(IMPORT_REFUND_SETTLED_STATUS_TOKEN, refund.facts.statusToken)
         assertEquals(ImportFundingState.SETTLED, refund.facts.fundingState)
         assertEquals(WechatSourceTokens.FUNDING_RULE_REFUND_INCOME, refund.facts.fundingRuleId)
-        assertEquals(ImportCompleteness.VALID_COMPLETE, refund.completeness)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, refund.completeness)
         assertTrue(refund.reviewFlags!!.contains(WechatSourceTokens.REVIEW_FLAG_REFUND_INBOUND))
         assertTrue(refund.reviewFlags!!.contains(WechatSourceTokens.REVIEW_FLAG_REFUND_ORIGINAL_ROLE_PENDING))
 

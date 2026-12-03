@@ -208,12 +208,12 @@ object WechatBillParser {
                     fundingRuleId = WechatSourceTokens.FUNDING_RULE_REFUND_INCOME,
                     fundingRuleVersion = 1,
                 ),
-                // A generic refund source is never confirmable without an authorized refund route.\r
-                ImportCompleteness.VALID_INCOMPLETE,\r
-                emptyList(),\r
-                reviewFlags = reviewFlags,\r
-            )\r
-        }\r
+                // A generic refund source is never confirmable without an authorized refund route.
+                ImportCompleteness.VALID_INCOMPLETE,
+                emptyList(),
+                reviewFlags = reviewFlags,
+            )
+        }
         // Judgment order 1 (D-372 batch 2b): an ORIGINAL expense row that merely reports a later
         // refund keeps its own row and lands as an ordinary expense with a review flag. The
         // original-expense family covers the accepted ordinary types and the registered

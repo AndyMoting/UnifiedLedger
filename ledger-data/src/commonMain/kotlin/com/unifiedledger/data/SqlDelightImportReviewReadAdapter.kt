@@ -754,6 +754,9 @@ private data class ImportReviewRowColumns(
     val candidate_rule: String,
     val session_format_id: String?,
     val session_default_selected: Long?,
+    // D-372 batch 3: the refund-income discriminator is the source funding rule, shared by all
+    // five reads so a restored session (or a v40 row with no item row) still proves its origin.
+    val source_funding_rule_id: String,
     val session_diagnostic_code: String?,
 )
 
@@ -791,6 +794,7 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedger.toColumns(): Imp
         candidate_rule,
         session_format_id,
         session_default_selected,
+        source_funding_rule_id,
         session_diagnostic_code,
     )
 
@@ -828,6 +832,7 @@ private fun com.unifiedledger.data.db.ImportReviewRowForCandidate.toColumns(): I
         candidate_rule,
         session_format_id,
         session_default_selected,
+        source_funding_rule_id,
         session_diagnostic_code,
     )
 
@@ -871,6 +876,7 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedgerPage.toColumns():
         candidate_rule,
         session_format_id,
         session_default_selected,
+        source_funding_rule_id,
         session_diagnostic_code,
     )
 
@@ -914,6 +920,7 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForSessionPage.toColumns()
         candidate_rule,
         session_format_id,
         session_default_selected,
+        source_funding_rule_id,
         session_diagnostic_code,
     )
 
@@ -958,6 +965,7 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForCandidates.toColumns():
         candidate_rule,
         session_format_id,
         session_default_selected,
+        source_funding_rule_id,
         session_diagnostic_code,
     )
 
