@@ -10,17 +10,21 @@ import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 
 /**
- * D-372 batch 3: the ONE effective-refund relation read of the product path, behind the single
- * SQL named query `selectEffectiveRefundLinks` (no DDL, schema stays v40).
+ * D-372 batches 3 and 4: the ONE effective-refund relation read of the product path, behind the
+ * single SQL named query `selectEffectiveRefundLinks` (no DDL, schema stays v40).
  *
- * The query already deduplicates the three product owners of a link (manual refund receipt,
- * legacy import credit confirmation, D-372 C1 route confirmation) by
- * `(ledger, original, refund transaction)` and follows the single effective-predicate view on the
- * REFUND transaction, so a voided refund releases its capacity again. This class is the single
- * Kotlin validation point: a link must be a canonical `REFUND_RECEIPT`, carry EXACTLY ONE positive
- * arrival leg, and — when the manual receipt stored its own account/amount/currency/precision —
- * agree with that leg. Any anomaly is a typed rejection, never a silent zero: capacity reads must
- * fail closed, because reading an abnormal relation as "nothing refunded" would over-refund.
+ * The query already deduplicates the four product owners of a link (manual refund receipt,
+ * legacy import credit confirmation, D-372 C1 route confirmation, D-372 batch-4 route replacement)
+ * by `(ledger, original, refund transaction)` and follows the single effective-predicate view on
+ * the REFUND transaction, so a voided refund releases its capacity again. A route replacement
+ * contributes only through its successful command chain (accepted receipt, accepted item result,
+ * the revision appended under that same request and the same-transaction creation confirmation),
+ * so a summary variant, a rolled-back attempt or a still-claimed request counts nothing. This
+ * class is the single Kotlin validation point: a link must be a canonical `REFUND_RECEIPT`, carry
+ * EXACTLY ONE positive arrival leg, and — when the manual receipt stored its own account/amount/
+ * currency/precision — agree with that leg. Any anomaly is a typed rejection, never a silent
+ * zero: capacity reads must fail closed, because reading an abnormal relation as "nothing
+ * refunded" would over-refund.
  *
  * Every method is read-only. [linkedRefunds] and [refundedTotal] answer one original;
  * [remainingCapacity] subtracts the proven total from the structural cap. `refundedTotal` validates
@@ -127,7 +131,7 @@ class SqlDelightEffectiveRefunds(
     internal fun linkedRefundsForLedger(ledgerId: LedgerId): EffectiveRefundLedgerLinksResult = readLinks(ledgerId, null)
 
     /**
-     * One bounded read of the same query; `originalId` narrows all three union arms before the
+     * One bounded read of the same query; `originalId` narrows all four union arms before the
      * dedupe (known-original point read), while `null` keeps the ledger-wide page read.
      */
     private fun readLinks(
@@ -289,6 +293,7 @@ enum class EffectiveRefundSource(
     MANUAL_RECEIPT("manual_receipt"),
     CREDIT_CONFIRMATION("credit_confirmation"),
     ROUTE_CONFIRMATION("route_confirmation"),
+    ROUTE_REPLACEMENT("route_replacement"),
     ;
 
     companion object {

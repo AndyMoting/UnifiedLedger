@@ -9400,7 +9400,8 @@ WHERE link.ledger_id = ? AND link.evidence_id = ?
 ORDER BY link.link_id;
 
 selectP408ActiveLinksForPostingResponsibility:
-SELECT link.link_id, link.evidence_id, link.transaction_id, link.candidate_id, link.request_id
+SELECT link.link_id, link.evidence_id, link.transaction_id, link.candidate_id, link.request_id,
+  link.responsibility
 FROM evidence_link AS link
 JOIN evidence_link_history AS history
   ON history.ledger_id = link.ledger_id AND history.link_id = link.link_id
@@ -11974,20 +11975,26 @@ importCreationConfirmationCountForTransaction:
 SELECT count(*) FROM import_confirmation
 WHERE ledger_id = ? AND transaction_id = ? AND operation_class = 'creation';
 
--- P7-05 (D-156, DP-13) / D-372 batch 3: the ONE effective-refund relation read of the product
--- path. Three product owners write a refund link: the manual refund receipt (its immutable row
--- carries both ids); the legacy import credit confirmation (its decision snapshot stores
+-- P7-05 (D-156, DP-13) / D-372 batch 3 + batch 4: the ONE effective-refund relation read of the
+-- product path. Four product owners write a refund link: the manual refund receipt (its immutable
+-- row carries both ids); the legacy import credit confirmation (its decision snapshot stores
 -- `original_transaction_id` and the confirmation created by the same request carries the refund
--- transaction); and the D-372 C1 route confirmation (the route revision the confirmation
--- snapshot's `route_sequence` actually points at, bound to the same confirmation request). The
--- link is deduplicated by (ledger, original, refund transaction) and follows the single
--- effective-predicate view on the REFUND transaction, so a voided refund drops out and releases
--- its capacity again (DP-13 asks for an *effective* linked refund). The current version's
+-- transaction); the D-372 C1 route confirmation (the route revision the confirmation snapshot's
+-- `route_sequence` actually points at, bound to the same confirmation request); and the D-372
+-- batch-4 route replacement (a `route_replace` command whose accepted receipt and accepted item
+-- result bind the route revision appended under that same request to the same import-created
+-- transaction). The link is deduplicated by (ledger, original, refund transaction) and follows
+-- the single effective-predicate view on the REFUND transaction, so a voided refund drops out and
+-- releases its capacity again (DP-13 asks for an *effective* linked refund). The current version's
 -- positive posting is the arrival leg. A link whose refund is effective but malformed (wrong
 -- canonical kind, no unique positive leg, or a manual receipt whose stored account/amount/
 -- currency/precision disagrees with the leg) is still returned, so the Kotlin layer fails closed
 -- instead of reading an abnormal relation as zero capacity. The rgXX_ refund silo is deliberately
--- not read: it has no product writer, and DP-13's precondition is about product facts.
+-- not read: it has no product writer, and DP-13's precondition is about product facts. A
+-- route_replace command only contributes after it succeeded: the accepted receipt, the accepted
+-- item result, the revision written under that request and the same-transaction creation
+-- confirmation are all INNER joins, so a rolled-back, rejected or still-claimed attempt counts
+-- nothing.
 --
 -- The optional `:original_id` narrows EACH union arm before the dedupe, so a known-original
 -- confirmation/void read is a point read; the bounded manual-candidate page passes NULL and keeps
@@ -12049,6 +12056,44 @@ WITH links AS (
     AND route.route_kind = 'refund_receipt'
     AND route.original_transaction_id IS NOT NULL
     AND decision.decision = 'confirm'
+  UNION ALL
+  -- D-372 batch 4: a route_replace command contributes the refund relation only after it
+  -- succeeded. The accepted receipt and accepted item result (item_index 0) are INNER joins, the
+  -- revision must have been written under the command's own request for the item's candidate, and
+  -- the creation confirmation must name the SAME import-created transaction the item froze. A
+  -- rolled-back attempt leaves no receipt, a rejected item result fails its predicate, and a later
+  -- unconfirmed revision (another request) fails the request_id join, so none of them count.
+  SELECT command.ledger_id,
+    route.original_transaction_id,
+    item.transaction_id,
+    'route_replacement',
+    NULL, NULL, NULL, NULL
+  FROM import_command_request AS command
+  JOIN import_command_receipt AS receipt
+    ON receipt.ledger_id = command.ledger_id
+   AND receipt.request_id = command.request_id
+  JOIN import_command_item_result AS item_result
+    ON item_result.ledger_id = command.ledger_id
+   AND item_result.request_id = command.request_id
+   AND item_result.item_index = 0
+   AND item_result.result_kind = 'accepted'
+  JOIN import_command_item AS item
+    ON item.ledger_id = command.ledger_id
+   AND item.request_id = command.request_id
+   AND item.item_index = 0
+  JOIN import_candidate_route_revision AS route
+    ON route.ledger_id = command.ledger_id
+   AND route.request_id = command.request_id
+   AND route.candidate_id = item.candidate_id
+  JOIN import_confirmation AS confirmation
+    ON confirmation.ledger_id = command.ledger_id
+   AND confirmation.candidate_id = item.candidate_id
+   AND confirmation.transaction_id = item.transaction_id
+  WHERE command.ledger_id = :ledger_id
+    AND (:original_id IS NULL OR route.original_transaction_id = :original_id)
+    AND command.kind = 'route_replace'
+    AND route.route_kind = 'refund_receipt'
+    AND route.original_transaction_id IS NOT NULL
 ),
 deduped AS (
   SELECT ledger_id,

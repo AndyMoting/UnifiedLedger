@@ -807,7 +807,7 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
             assertEquals(listOf(destinationHop2), linksOnPosting(harness, versionThreePostings[1]))
             assertEquals(listOf("active", "invalidated"), linkStates(harness, "link-v6-posting-1"))
             assertEquals(listOf("active", "invalidated"), linkStates(harness, destinationHop1))
-            assertEquals(listOf("active"), destinationHop2)
+            assertEquals(listOf("active"), linkStates(harness, destinationHop2))
             assertEquals("CHECKED", reconciliationStatus(harness, versionOnePostings[0]))
             assertEquals("CHECKED", reconciliationStatus(harness, versionTwoPostings[0]))
             assertEquals("CHECKED", reconciliationStatus(harness, versionThreePostings[0]))
@@ -876,7 +876,7 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
                     ExecuteCorrectTransactionVersion(
                         harness.correctionPort,
                         ids.correctSource,
-                        CatalogAdmissionReader { admissionCatalogWithTakeoutFeeAccount() },
+                        admissionCatalogWithTakeoutFeeAccount(),
                     ).execute(
                         ExplicitlyConfirmedTransactionCorrection(
                             ledgerId = ledgerId,
@@ -1105,27 +1105,29 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
     private val takeoutFeeCategory = CategoryId("category-p705-takeout")
     private val takeoutFeeAccount = AccountId("expense-p705-takeout-account")
 
-    private fun admissionCatalogWithTakeoutFeeAccount(): LedgerCatalog =
-        when (
-            val result =
-                LedgerCatalog.create(
-                    accounts =
-                        listOf(
-                            Account(P705Fixture.bankA, ledgerId, AccountKind.ASSET, P705Fixture.cny, ownedByUser = true, realAccount = true),
-                            Account(P705Fixture.bankB, ledgerId, AccountKind.ASSET, P705Fixture.cny, ownedByUser = true, realAccount = true),
-                            Account(P705Fixture.expenseAccount, ledgerId, AccountKind.EXPENSE, P705Fixture.cny, ownedByUser = false, realAccount = false),
-                            Account(takeoutFeeAccount, ledgerId, AccountKind.EXPENSE, P705Fixture.cny, ownedByUser = false, realAccount = false),
-                        ),
-                    categories =
-                        listOf(
-                            Category(P705Fixture.foodParent, ledgerId, null, null, active = true),
-                            Category(P705Fixture.food, ledgerId, P705Fixture.foodParent, P705Fixture.expenseAccount, active = true),
-                            Category(takeoutFeeCategory, ledgerId, P705Fixture.foodParent, takeoutFeeAccount, active = true),
-                        ),
-                )
-        ) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> error("takeout admission catalog must be valid")
+    private fun admissionCatalogWithTakeoutFeeAccount(): CatalogAdmissionReader =
+        CatalogAdmissionReader {
+            when (
+                val result =
+                    LedgerCatalog.create(
+                        accounts =
+                            listOf(
+                                Account(P705Fixture.bankA, ledgerId, AccountKind.ASSET, P705Fixture.cny, ownedByUser = true, realAccount = true),
+                                Account(P705Fixture.bankB, ledgerId, AccountKind.ASSET, P705Fixture.cny, ownedByUser = true, realAccount = true),
+                                Account(P705Fixture.expenseAccount, ledgerId, AccountKind.EXPENSE, P705Fixture.cny, ownedByUser = false, realAccount = false),
+                                Account(takeoutFeeAccount, ledgerId, AccountKind.EXPENSE, P705Fixture.cny, ownedByUser = false, realAccount = false),
+                            ),
+                        categories =
+                            listOf(
+                                Category(P705Fixture.foodParent, ledgerId, null, null, active = true),
+                                Category(P705Fixture.food, ledgerId, P705Fixture.foodParent, P705Fixture.expenseAccount, active = true),
+                                Category(takeoutFeeCategory, ledgerId, P705Fixture.foodParent, takeoutFeeAccount, active = true),
+                            ),
+                    )
+            ) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> error("takeout admission catalog must be valid")
+            }
         }
 
     private fun currentPostingIds(

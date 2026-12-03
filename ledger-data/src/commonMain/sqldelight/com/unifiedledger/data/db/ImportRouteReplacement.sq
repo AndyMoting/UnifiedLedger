@@ -2,9 +2,9 @@
 -- frozen v39/v40 command, route-revision and formal-version tables. The new SELECTs are the
 -- verifiable binding between ONE successful route_replace command/receipt and the route revision
 -- it appended plus the SAME import-created transaction that the confirmation created. The shared
--- effective-refund read keeps its single definition in the batch-3 `selectEffectiveRefundLinks`;
--- the exact UNION member that the route_replace owner must contribute is documented on
--- `selectRouteReplacementRefundLinksForOriginal` below (it is not copied here as a second truth).
+-- effective-refund read keeps its single definition in `selectEffectiveRefundLinks` (Ledger.sq),
+-- where the batch-4 `route_replacement` UNION member now lives; it is deliberately not restated
+-- here, so a voided replacement refund releases capacity exactly like the other three owners.
 
 insertRouteReplacementCommandRequest:
 INSERT INTO import_command_request(ledger_id, request_id, kind, scope_id, request_fingerprint, created_at)
@@ -44,25 +44,37 @@ INSERT INTO import_candidate_route_revision(
 -- D-372 batch 4 is the ONLY writer allowed to move `kind`; the mapping is byte-for-byte the
 -- insertTransaction CASE pair (legacy `kind` column + canonical_kind), and the expected effective
 -- kind makes the pair update a CAS of its own. A second replacement sees the new kind and cannot
--- pass the same expected value.
+-- pass the same expected value. The membership test is the equality chain insertTransaction uses:
+-- SQLDelight infers `:canonical_kind IN (...)` as a boolean placeholder, while the equality form
+-- keeps it TEXT.
 updateRouteReplacementTransactionKindPair:
 UPDATE ledger_transaction
 SET kind = CASE
-    WHEN :canonical_kind IN (
-      'REFUND_RECEIPT', 'BALANCE_ADJUSTMENT', 'BALANCE_ADJUSTMENT_REVERSAL',
-      'STORED_VALUE_RECHARGE', 'STORED_VALUE_SPEND', 'STORED_VALUE_EXPIRY_LOSS',
-      'STORED_VALUE_PRE_ACTIVATION_BALANCE_ADJUSTMENT', 'LEND', 'COLLECT',
-      'PREPAID_PURCHASE', 'PREPAID_RECOGNITION'
-    ) THEN 'EXPENSE'
+    WHEN :canonical_kind = 'REFUND_RECEIPT'
+      OR :canonical_kind = 'BALANCE_ADJUSTMENT'
+      OR :canonical_kind = 'BALANCE_ADJUSTMENT_REVERSAL'
+      OR :canonical_kind = 'STORED_VALUE_RECHARGE'
+      OR :canonical_kind = 'STORED_VALUE_SPEND'
+      OR :canonical_kind = 'STORED_VALUE_EXPIRY_LOSS'
+      OR :canonical_kind = 'STORED_VALUE_PRE_ACTIVATION_BALANCE_ADJUSTMENT'
+      OR :canonical_kind = 'LEND'
+      OR :canonical_kind = 'COLLECT'
+      OR :canonical_kind = 'PREPAID_PURCHASE'
+      OR :canonical_kind = 'PREPAID_RECOGNITION' THEN 'EXPENSE'
     ELSE :canonical_kind
   END,
   canonical_kind = CASE
-    WHEN :canonical_kind IN (
-      'REFUND_RECEIPT', 'BALANCE_ADJUSTMENT', 'BALANCE_ADJUSTMENT_REVERSAL',
-      'STORED_VALUE_RECHARGE', 'STORED_VALUE_SPEND', 'STORED_VALUE_EXPIRY_LOSS',
-      'STORED_VALUE_PRE_ACTIVATION_BALANCE_ADJUSTMENT', 'LEND', 'COLLECT',
-      'PREPAID_PURCHASE', 'PREPAID_RECOGNITION'
-    ) THEN :canonical_kind
+    WHEN :canonical_kind = 'REFUND_RECEIPT'
+      OR :canonical_kind = 'BALANCE_ADJUSTMENT'
+      OR :canonical_kind = 'BALANCE_ADJUSTMENT_REVERSAL'
+      OR :canonical_kind = 'STORED_VALUE_RECHARGE'
+      OR :canonical_kind = 'STORED_VALUE_SPEND'
+      OR :canonical_kind = 'STORED_VALUE_EXPIRY_LOSS'
+      OR :canonical_kind = 'STORED_VALUE_PRE_ACTIVATION_BALANCE_ADJUSTMENT'
+      OR :canonical_kind = 'LEND'
+      OR :canonical_kind = 'COLLECT'
+      OR :canonical_kind = 'PREPAID_PURCHASE'
+      OR :canonical_kind = 'PREPAID_RECOGNITION' THEN :canonical_kind
     ELSE NULL
   END
 WHERE transaction_id = :transaction_id
@@ -225,81 +237,3 @@ JOIN transaction_version AS replacement
  AND replacement.version_number = expected.version_number + 1
 WHERE command.ledger_id = :ledger_id
   AND command.request_id = :request_id;
-
--- Route-replacement-created refund links on one original. This is the batch-4 half of the ONE
--- effective-refund relation. The fourth UNION member is proven by this exact chain, never by the
--- latest route row: command(kind='route_replace') -> accepted import_command_receipt for that
--- request -> accepted import_command_item_result at item_index 0 for that request -> the route
--- revision whose request_id is the command and whose candidate is the item's candidate -> the
--- creation import_confirmation of the same candidate with
--- confirmation.transaction_id = item.transaction_id (same-transaction identity) ->
--- route.route_kind='refund_receipt' with a non-null original. The merge must also add
--- `ROUTE_REPLACEMENT("route_replacement")` to `EffectiveRefundSource`, otherwise the Kotlin
--- validation point refuses the member as a malformed link.
---
--- Ledger-wide form (the member added to the batch-3 `selectEffectiveRefundLinks` UNION):
---
---   UNION ALL
---   SELECT command.ledger_id, route.original_transaction_id, item.transaction_id,
---     'route_replacement', NULL, NULL, NULL, NULL
---   FROM import_command_request AS command
---   JOIN import_command_receipt AS receipt
---     ON receipt.ledger_id = command.ledger_id AND receipt.request_id = command.request_id
---   JOIN import_command_item_result AS item_result
---     ON item_result.ledger_id = command.ledger_id AND item_result.request_id = command.request_id
---    AND item_result.item_index = 0 AND item_result.result_kind = 'accepted'
---   JOIN import_command_item AS item
---     ON item.ledger_id = command.ledger_id AND item.request_id = command.request_id
---    AND item.item_index = 0
---   JOIN import_candidate_route_revision AS route
---     ON route.ledger_id = command.ledger_id AND route.request_id = command.request_id
---    AND route.candidate_id = item.candidate_id
---   JOIN import_confirmation AS confirmation
---     ON confirmation.ledger_id = command.ledger_id
---    AND confirmation.candidate_id = item.candidate_id
---    AND confirmation.transaction_id = item.transaction_id
---   WHERE command.ledger_id = :ledger_id
---     AND command.kind = 'route_replace'
---     AND route.route_kind = 'refund_receipt'
---     AND route.original_transaction_id IS NOT NULL
---     AND route.original_transaction_id = :original_id  -- point read only; ledger-wide UNION omits
---
--- (The effective predicate is applied by the enclosing UNION exactly as it is for the other three
--- members.) Until B3 lands, `selectRouteReplacementRefundLinksForOriginal` below is the complete
--- transitional point read (point-scoped by `:original_transaction_id`); delete it once the union is
--- merged.
-selectRouteReplacementRefundLinksForOriginal:
-SELECT
-  route.original_transaction_id AS original_transaction_id,
-  item.transaction_id AS refund_transaction_id,
-  route.sequence AS route_sequence
-FROM import_command_request AS command
-JOIN import_command_receipt AS receipt
-  ON receipt.ledger_id = command.ledger_id
- AND receipt.request_id = command.request_id
-JOIN import_command_item_result AS item_result
-  ON item_result.ledger_id = command.ledger_id
- AND item_result.request_id = command.request_id
- AND item_result.item_index = 0
- AND item_result.result_kind = 'accepted'
-JOIN import_command_item AS item
-  ON item.ledger_id = command.ledger_id
- AND item.request_id = command.request_id
- AND item.item_index = 0
-JOIN import_candidate_route_revision AS route
-  ON route.ledger_id = command.ledger_id
- AND route.request_id = command.request_id
- AND route.candidate_id = item.candidate_id
-JOIN import_confirmation AS confirmation
-  ON confirmation.ledger_id = command.ledger_id
- AND confirmation.candidate_id = item.candidate_id
- AND confirmation.transaction_id = item.transaction_id
-JOIN transaction_effective_state AS effective
-  ON effective.ledger_id = item.ledger_id
- AND effective.transaction_id = item.transaction_id
- AND effective.is_effective = 1
-WHERE command.ledger_id = :ledger_id
-  AND command.kind = 'route_replace'
-  AND route.route_kind = 'refund_receipt'
-  AND route.original_transaction_id IS NOT NULL
-  AND route.original_transaction_id = :original_transaction_id;

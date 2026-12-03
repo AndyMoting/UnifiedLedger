@@ -706,10 +706,11 @@ class SqlDelightLedgerCurrentStateReadAdapter(
     /**
      * P7-05.C (D-156, DP-13) / P8-03 (D-312) / D-372 batch 3: read-only effective-refund-linkage
      * probe of the *product* path. It delegates to the single shared relation read covering the
-     * manual refund relationship, the legacy credit confirmation and the C1 route confirmation,
-     * filtered by the single effective-predicate view. Any evidence anomaly — malformed link or a
-     * failed relation read — answers `true` (fail closed): a detail surface must never claim "no
-     * linked refund" when the relation cannot be proven. The rgXX_ refund silo is not read.
+     * manual refund relationship, the legacy credit confirmation, the C1 route confirmation and the
+     * D-372 route replacement, filtered by the single effective-predicate view. Any evidence anomaly
+     * — malformed link or a failed relation read — answers `true` (fail closed): a detail surface
+     * must never claim "no linked refund" when the relation cannot be proven. The rgXX_ refund silo
+     * is not read.
      */
     override fun hasEffectiveRefundLink(
         ledgerId: LedgerId,

@@ -81,10 +81,12 @@ import com.unifiedledger.domain.isP705CorrectionSupportedKind
  */
 class SqlDelightTransactionCorrectionCommitPort private constructor(
     private val database: LedgerDatabase,
+    private val effectiveRefunds: SqlDelightEffectiveRefunds,
     private val versionReconciliation: SqlDelightVersionCorrectionReconciliation,
 ) : CorrectTransactionVersionCommitPort {
     constructor(database: LedgerDatabase, driver: SqlDriver) : this(
         database,
+        SqlDelightEffectiveRefunds(database),
         SqlDelightVersionCorrectionReconciliation.create(database, SqlDelightCorrectionStore(database, driver)),
     ) {
         configureSqliteConnection(driver)
@@ -117,6 +119,7 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
         ): SqlDelightTransactionCorrectionCommitPort =
             SqlDelightTransactionCorrectionCommitPort(
                 database,
+                SqlDelightEffectiveRefunds(database),
                 SqlDelightVersionCorrectionReconciliation.create(
                     database,
                     SqlDelightCorrectionStore.forPlatformConfiguredDatabase(database),
@@ -229,10 +232,10 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
                         // note/statistics-only - the leg multiset is unchanged (so amount,
                         // accounts and currency are exact) AND the requested category equals the
                         // category the transaction was created with (the refund inherited it, and
-                        // its amount must stay within the original). Batch 3's shared effective-
-                        // refund capacity reader will later relax the amount half at this exact
-                        // point; until it lands this conservative existing-seam guard IS the
-                        // contract, and no placeholder for the shared reader is introduced.
+                        // its amount must stay within the original). The guard reads the ONE
+                        // effective-refund relation, so a manual, credit-import, C1 route
+                        // confirmation or batch-4 route replacement link all block alike; the
+                        // capacity relaxation is a separate decision and not part of this slice.
                         effectiveRefundCorrectionRejection(
                             identity,
                             requestSnapshot,
@@ -369,32 +372,32 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
      * code means an effective linked refund makes this change violate the refund's inherited
      * category or the original amount capacity.
      *
-     * The existing product seam ([productLinkedRefundCountForTransaction]) answers whether an
-     * effective linked refund exists. When it does, only a provably note/statistics-only change is
-     * admitted: the leg multiset must be unchanged (exact amount/account/currency, so capacity is
-     * preserved) and the requested category must equal the stored CREATION category (the category
-     * the refund inherited). The frozen failure-code family has no refund-correction token; the
-     * batch ruling reports this through `P705_FIELD_NOT_SUPPORTED`, the same discipline the frozen
-     * field set uses for values it has no dedicated token for.
+     * The ONE effective-refund relation read ([SqlDelightEffectiveRefunds]) answers whether an
+     * effective linked refund exists — manual receipt, credit-import confirmation, C1 route
+     * confirmation or batch-4 route replacement. A rejected relation read counts as "a dependency
+     * exists" (fail closed), so an abnormal relation is never read as zero refunds. When a link
+     * exists, only a provably note/statistics-only change is admitted: the leg multiset must be
+     * unchanged (exact amount/account/currency, so capacity is preserved) and the requested
+     * category must equal the stored CREATION category (the category the refund inherited). The
+     * frozen failure-code family has no refund-correction token; the batch ruling reports this
+     * through `P705_FIELD_NOT_SUPPORTED`, the same discipline the frozen field set uses for values
+     * it has no dedicated token for.
      *
-     * The refund-capacity relaxation is intentionally not part of this tree: the shared
-     * effective-refund read is unified at final merge. The conservative existing-seam guard above
-     * is the contract until then, and no placeholder for that read is declared here.
+     * Relieving the capacity half is a separate decision outside this slice: here the shared read
+     * replaces the pre-merge existence seam, so every effective link retains the conservative
+     * note/statistics-only contract.
      */
     private fun effectiveRefundCorrectionRejection(
         identity: TransactionCorrectionRequestIdentity,
         snapshot: TransactionCorrectionRequestSnapshot,
         reuseCurrentPostingSet: Boolean,
     ): P705FailureCode? {
-        val linkedRefundCount =
-            database.ledgerQueries
-                .productLinkedRefundCountForTransaction(
-                    identity.ledgerId.value,
-                    snapshot.transactionId.value,
-                    identity.ledgerId.value,
-                    snapshot.transactionId.value,
-                ).executeAsOne()
-        if (linkedRefundCount <= 0L) return null
+        val links =
+            when (val linked = effectiveRefunds.linkedRefunds(identity.ledgerId, snapshot.transactionId)) {
+                is EffectiveRefundLinksResult.Links -> linked.links
+                is EffectiveRefundLinksResult.Rejected -> return P705FailureCode.P705_FIELD_NOT_SUPPORTED
+            }
+        if (links.isEmpty()) return null
         if (!reuseCurrentPostingSet) return P705FailureCode.P705_FIELD_NOT_SUPPORTED
         val creationCategories =
             database.versionCorrectionReconciliationQueries

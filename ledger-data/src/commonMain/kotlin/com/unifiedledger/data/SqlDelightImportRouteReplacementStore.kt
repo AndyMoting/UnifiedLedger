@@ -74,12 +74,12 @@ import kotlin.time.Instant
  * snapshot no longer matches, or the observed route/current version is stale, and the attempt
  * writes nothing.
  *
- * Compilation prerequisite for the merge tree: the batch-3 capacity owner
- * [SqlDelightEffectiveRefunds] and the public exact-scale helper
- * `normalizeImportSourceMinorForCapacity` are not part of this branch yet. They are referenced, not
- * copied, so the three-source effective-refund relation keeps its single definition. The exact
- * UNION member this owner must contribute to `selectEffectiveRefundLinks` is documented in
- * `ImportRouteReplacement.sq`.
+ * The batch-3 capacity owner [SqlDelightEffectiveRefunds] and the public exact-scale helper
+ * `normalizeImportSourceMinorForCapacity` are referenced, not copied, so the effective-refund
+ * relation keeps its single definition. The `route_replacement` contribution this owner writes
+ * lives in the ONE `selectEffectiveRefundLinks` (Ledger.sq); this writer never reads a second
+ * relation definition, and a transaction already backing a route-replacement refund is refused as
+ * a transfer through that same read.
  */
 class SqlDelightImportRouteReplacementStore private constructor(
     private val database: LedgerDatabase,
@@ -193,7 +193,6 @@ class SqlDelightImportRouteReplacementStore private constructor(
             database.importRouteReplacementQueries
                 .selectRouteReplacementSessionFormat(ledgerId, target.source_id)
                 .executeAsOneOrNull()
-                ?.format_id
         if (!importD372SessionFormatAllowed(sessionFormat)) {
             abortRouteReplacement(
                 ImportRouteReplacementResult.Rejected(
@@ -585,7 +584,7 @@ class SqlDelightImportRouteReplacementStore private constructor(
             request_id = request.identity.requestId.value,
             created_at = request.createdAt,
         )
-        ImportRouteReplacementResult.Replaced(
+        return ImportRouteReplacementResult.Replaced(
             ImportRouteReplacementReceipt(
                 requestId = request.identity.requestId,
                 candidateId = candidateId,
@@ -669,8 +668,10 @@ class SqlDelightImportRouteReplacementStore private constructor(
                 ),
             )
         }
-        // A transaction that already backs an effective refund can never be converted into a
-        // transfer: the refund relation would lose the expense it depends on.
+        // A transaction that already backs an effective refund — manual, credit-import, C1 route
+        // confirmation or a previous batch-4 route replacement — can never be converted into a
+        // transfer: the refund relation would lose the expense it depends on. The single relation
+        // read covers all four owners, so this guard needs no second query.
         when (val links = effectiveRefunds.linkedRefunds(request.identity.ledgerId, TransactionId(target.transaction_id))) {
             is EffectiveRefundLinksResult.Links ->
                 if (links.links.isNotEmpty()) {
@@ -688,18 +689,6 @@ class SqlDelightImportRouteReplacementStore private constructor(
                         "REFUND_DEPENDENCY_${links.code.name}",
                     ),
                 )
-        }
-        if (database.importRouteReplacementQueries
-                .selectRouteReplacementRefundLinksForOriginal(request.identity.ledgerId.value, target.transaction_id)
-                .executeAsList()
-                .isNotEmpty()
-        ) {
-            abortRouteReplacement(
-                ImportRouteReplacementResult.Rejected(
-                    RouteReplacementDiagnostics.notAuthorized(candidateId),
-                    "REFUND_DEPENDENCY",
-                ),
-            )
         }
         return PlannedReplacement.Transfer(
             fromAccountId = from.id,

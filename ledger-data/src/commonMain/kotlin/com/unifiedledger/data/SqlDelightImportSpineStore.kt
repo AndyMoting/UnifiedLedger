@@ -139,7 +139,7 @@ class SqlDelightImportSpineStore private constructor(
     private val fingerprint: ImportContentFingerprint,
     // D-372 batch 3 C1: the ONE effective-refund implementation. No injected port and no second
     // capacity result type: credit and linked-refund confirmations consume this same read, so the
-    // three-source total can never disagree between callers.
+    // four-source effective-refund total can never disagree between callers.
     private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database),
 ) : ImportIntakeCommitPort,
     ImportCandidateCommitPort,

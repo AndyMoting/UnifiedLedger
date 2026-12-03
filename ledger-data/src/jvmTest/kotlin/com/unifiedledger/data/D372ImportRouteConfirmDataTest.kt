@@ -3034,6 +3034,9 @@ class D372ImportRouteConfirmDataTest {
             val replacements = SqlDelightImportRouteReplacementStore(database, driver)
             val catalog = replacementCatalog()
             val ledger = ledgerId.value
+            // The confirm admission reads the persisted catalog inside the claim transaction, so
+            // the DB half must carry the same accounts/categories as [catalog].
+            seedCatalogRows(driver)
 
             val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-r1", 0, 1_234L)
             seedImportSessionHeader(driver, "wechat-xlsx", 1)
@@ -3296,6 +3299,7 @@ class D372ImportRouteConfirmDataTest {
             val replacements = SqlDelightImportRouteReplacementStore(database, driver)
             val catalog = replacementCatalog()
             val ledger = ledgerId.value
+            seedCatalogRows(driver)
 
             val (candidateId, contentHash) =
                 intake(
@@ -3437,6 +3441,8 @@ class D372ImportRouteConfirmDataTest {
                     ImportRecordKind.ORDINARY_FLOW_SOURCE,
                     ImportCompleteness.VALID_COMPLETE,
                     direction = "in",
+                    statusToken = IMPORT_REFUND_SETTLED_STATUS_TOKEN,
+                    fundingRuleId = IMPORT_FUNDING_RULE_REFUND_ALIPAY,
                 )
             assertIs<ImportRouteRevisionResult.Accepted>(
                 route(
@@ -3574,6 +3580,25 @@ class D372ImportRouteConfirmDataTest {
                 ),
             )
 
+            // The successful route_replace is the fourth product owner of the ONE effective-refund
+            // relation: the unified read sees the link the real command wrote and its amount
+            // occupies the original's capacity.
+            val refunds = SqlDelightEffectiveRefunds(database)
+            val linkedAfterReplacement =
+                assertIs<EffectiveRefundLinksResult.Links>(
+                    refunds.linkedRefunds(ledgerId, TransactionId(originalTransactionId)),
+                ).links
+            assertEquals(
+                listOf(EffectiveRefundSource.ROUTE_REPLACEMENT to refundTransactionId),
+                linkedAfterReplacement.map { it.source to it.refundTransactionId.value },
+            )
+            assertEquals(
+                3_000L,
+                assertIs<EffectiveRefundTotalResult.Total>(
+                    refunds.refundedTotal(ledgerId, TransactionId(originalTransactionId), cny),
+                ).refundedMinorUnits,
+            )
+
             // Replay returns the first version/route.
             val (replay, _) =
                 replaceConfirmedImport(
@@ -3591,8 +3616,8 @@ class D372ImportRouteConfirmDataTest {
             assertEquals(receipt.versionId, assertIs<ImportRouteReplacementResult.NoChange>(replay).receipt.versionId)
 
             // The replaced original now has an effective refund dependency: it can never become a
-            // transfer. The batch-4 binding read supplies the half of the relation that the
-            // pre-merge capacity owner cannot see yet.
+            // transfer. The ONE effective-refund read covers all four owners, so the replacement
+            // link itself is what the guard sees.
             val (transferBlocked, _) =
                 replaceConfirmedImport(
                     replacements,
@@ -3624,6 +3649,8 @@ class D372ImportRouteConfirmDataTest {
                     ImportRecordKind.ORDINARY_FLOW_SOURCE,
                     ImportCompleteness.VALID_COMPLETE,
                     direction = "in",
+                    statusToken = IMPORT_REFUND_SETTLED_STATUS_TOKEN,
+                    fundingRuleId = IMPORT_FUNDING_RULE_REFUND_ALIPAY,
                 )
             seedImportSessionItem(driver, "req-intake-fb2", 2, "source-2")
             assertIs<ImportRouteRevisionResult.Accepted>(
@@ -3666,6 +3693,16 @@ class D372ImportRouteConfirmDataTest {
                     "SELECT count(*) FROM import_candidate_route_revision WHERE request_id='req-replace-refund2'",
                 ),
                 "the capacity rejection appends no route revision",
+            )
+
+            // Logical void of the replacement refund releases its share end-to-end: the same
+            // relation read drops it and the original's proven refunded total returns to zero.
+            seedVoid(driver, refundTransactionId)
+            assertEquals(
+                0L,
+                assertIs<EffectiveRefundTotalResult.Total>(
+                    refunds.refundedTotal(ledgerId, TransactionId(originalTransactionId), cny),
+                ).refundedMinorUnits,
             )
         } finally {
             driver.close()

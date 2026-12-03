@@ -913,8 +913,8 @@ class P705CorrectionCommitPortTest {
     /**
      * Refund inheritance/capacity guard (D-372 batch 4): an original with an effective linked
      * refund may only be corrected note/statistics-only. The amount change and the category change
-     * are typed zero-write rejections; the note-only change commits. This uses the existing
-     * product refund seam ([productLinkedRefundCountForTransaction]) and the stored creation
+     * are typed zero-write rejections; the note-only change commits. This uses the ONE
+     * effective-refund relation read ([SqlDelightEffectiveRefunds]) and the stored creation
      * category; the batch-3 capacity reader will later relax the amount half at the port's
      * documented guard point.
      */
@@ -923,8 +923,13 @@ class P705CorrectionCommitPortTest {
         P705Database.create("p705-refund-guard-").use { harness ->
             harness.insertOrdinaryExpense("tx-expense-origin", amountMinor = 10_000L)
             harness.insertManualExpenseCreationReceipt("tx-expense-origin")
-            harness.insertOrdinaryExpense("tx-refund", amountMinor = 4_000L)
-            harness.insertProductLinkedRefund("tx-expense-origin", "tx-refund")
+            // The helper mints the canonical REFUND_RECEIPT itself (positive credit-liability
+            // arrival leg), so only its amount is passed here.
+            harness.insertProductLinkedRefund(
+                originalTransactionId = "tx-expense-origin",
+                refundTransactionId = "tx-refund",
+                amountMinor = 4_000L,
+            )
             val ids = P705Ids("p705-refund-guard")
             val originVersion = TransactionVersionId("tx-expense-origin-version-1")
 
