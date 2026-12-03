@@ -517,7 +517,7 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                     "record_kind, content_hash, contract_version, completeness, amount_minor, currency_code, " +
                     "currency_precision, occurred_at, direction_token, status_token, funding_state, funding_rule_id, " +
                     "funding_rule_version, candidate_generated_at) VALUES ('$ledgerId','source-refund-1','req-intake-refund'," +
-                    "'pick-refund-graph',0,'ordinary_flow_source','$hash',2,'valid_incomplete',500,'CNY',2," +
+                    "'pick-refund-graph',0,'ordinary_flow_source','$hash',1,'valid_incomplete',500,'CNY',2," +
                     "'2026-11-02T09:00:00+08:00','in','refund_settled','SETTLED','alipay-asset-refund-income-v1',1,'2026-11-30T10:00:00+08:00')",
                 0,
             )
@@ -561,10 +561,8 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                 )
             }
 
-            // A stored refund_receipt route naming a real but non-derived original is accepted by
-            // the append gate (shape + FK), then REFUSED fail-closed by the confirmation.
-            val appended =
-                assertIs<com.unifiedledger.application.ImportRouteRevisionResult.Accepted>(
+            val refusedAppend =
+                assertIs<com.unifiedledger.application.ImportRouteRevisionResult.Rejected>(
                     graph.facade.replaceImportCandidateRoute!!.execute(
                         com.unifiedledger.application.ImportRouteRevisionRequest(
                             identity =
@@ -582,8 +580,19 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                         ),
                     ),
                 )
-            assertEquals(1, appended.sequence)
+            assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", refusedAppend.diagnostic.code)
+            assertTrue(graph.database.ledgerQueries.selectImportLatestRouteRevision(ledgerId, refundCandidateId.value).executeAsOneOrNull() == null)
 
+            // Even a stored revision that bypassed the append path must be independently refused.
+            driver.execute(null, "INSERT INTO import_request VALUES ('$ledgerId','seed-refund-route','confirm_candidate')", 0)
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate_route_revision(ledger_id,candidate_id,sequence,request_id,route_kind," +
+                    "expected_content_hash,funding_account_id,original_transaction_id,created_at) " +
+                    "VALUES ('$ledgerId','${refundCandidateId.value}',1,'seed-refund-route','refund_receipt'," +
+                    "'$hash','${graph.paymentAccountId.value}','$originalTransactionId','2026-11-30T10:00:00Z')",
+                0,
+            )
             val refused =
                 assertIs<ImportCandidateDecisionResult.Rejected>(
                     refundUseCase!!.execute(
