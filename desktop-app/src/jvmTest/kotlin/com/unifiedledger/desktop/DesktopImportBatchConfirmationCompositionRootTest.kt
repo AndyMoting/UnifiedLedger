@@ -422,7 +422,10 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                             categoryId = graph.categoryId,
                             fundingAccountId = graph.paymentAccountId,
                             reviewFlags = com.unifiedledger.application.IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY,
-                            createdAt = graph.facade.ledgerClock.now().toString(),
+                            createdAt =
+                                graph.facade.ledgerClock
+                                    .now()
+                                    .toString(),
                         ),
                     ),
                 )
@@ -431,7 +434,8 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                 assertIs<com.unifiedledger.application.ImportCandidateDetailResult.Found>(
                     graph.facade.queryImportCandidateDetail!!.query(graph.ledgerId, candidateId),
                 )
-            assertEquals(1, routed.detail.row.route?.sequence)
+            val route = routed.detail.row.route
+            assertEquals(1, route?.sequence)
 
             // The REAL wired confirm use case formalizes the repaired route into an expense.
             val confirmed =
@@ -448,7 +452,10 @@ class DesktopImportBatchConfirmationCompositionRootTest {
                                     ),
                                 candidateId = candidateId,
                                 expectedContentHash = hash,
-                                explicitConfirmedAt = graph.facade.ledgerClock.now().toString(),
+                                explicitConfirmedAt =
+                                    graph.facade.ledgerClock
+                                        .now()
+                                        .toString(),
                                 decisionFields =
                                     ImportConfirmDecisionFields.OrdinaryFlow(
                                         categoryId = graph.categoryId,
