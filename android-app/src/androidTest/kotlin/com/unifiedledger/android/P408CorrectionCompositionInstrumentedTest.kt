@@ -172,19 +172,13 @@ class P408CorrectionCompositionInstrumentedTest {
         val queries = database.ledgerQueries
         val linkHistory =
             queries
-                .p801ReconciledLegLinkHistory(
-                    ledger_id = ledgerId.value,
-                    posting_id = postingId,
-                )
+                .p801ReconciledLegLinkHistory(ledger_id = ledgerId.value, posting_id = postingId)
                 .executeAsList()
         assertEquals(listOf("active", "invalidated"), linkHistory.map { it.state })
         assertEquals(listOf("confirmed", "posting_replaced"), linkHistory.map { it.reason })
         val reconciliation =
             queries
-                .p801ReconciledLegReconciliationHistory(
-                    ledger_id = ledgerId.value,
-                    posting_id = postingId,
-                )
+                .p801ReconciledLegReconciliationHistory(ledger_id = ledgerId.value, posting_id = postingId)
                 .executeAsList()
         assertEquals("MISSING", reconciliation.first().current_status)
         assertEquals(listOf("PENDING", "CHECKED", "MISSING"), reconciliation.map { it.status })
