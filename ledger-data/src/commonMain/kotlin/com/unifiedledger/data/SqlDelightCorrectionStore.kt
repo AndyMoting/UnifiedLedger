@@ -33,7 +33,24 @@ class SqlDelightCorrectionStore private constructor(
     /** Projection authority used by the re-expression gate; shares the database. */
     private val projections = SqlDelightEvidenceProjectionStore.createShared(database)
 
-    override fun correct(request: P408CorrectLinkRequest): P408ReconciliationResult {
+    override fun correct(request: P408CorrectLinkRequest): P408ReconciliationResult =
+        reconcile(request, PostingIntegrityGate.P408_TRANSFER)
+
+    /**
+     * Internal entry for the batch-4 version-switch composition: the SAME D-113 correction
+     * transaction, but the affected/successor posting is gated by the P801 kind-neutral
+     * current-effective real-leg query ([selectP801ReconciliationWriteIntegrity]) instead of the
+     * transfer-only P408 gate. The public [correct] contract keeps the P408 gate unchanged, so
+     * existing P408 callers observe no behavioural change; field corrections and route_replace
+     * reach this entry through `SqlDelightVersionCorrectionReconciliation`.
+     */
+    internal fun reconcileVersionLink(request: P408CorrectLinkRequest): P408ReconciliationResult =
+        reconcile(request, PostingIntegrityGate.P801_ELIGIBLE_REAL)
+
+    private fun reconcile(
+        request: P408CorrectLinkRequest,
+        postingGate: PostingIntegrityGate,
+    ): P408ReconciliationResult {
         val fingerprint = request.fingerprint()
         return try {
             rollbackP408 {
@@ -131,26 +148,24 @@ class SqlDelightCorrectionStore private constructor(
                         }
 
                         val posting =
-                            database.ledgerQueries
-                                .selectP408PostingIntegrity(request.ledgerId, successor.postingId)
-                                .executeAsOneOrNull()
+                            postingIntegrityFact(request.ledgerId, successor.postingId, postingGate)
                                 ?: abortP408(P408ReconciliationResult.Rejected("P408_POSTING_NOT_ELIGIBLE"))
-                        if (posting.ledger_id != request.ledgerId ||
-                            posting.amount_minor != P408Computation.signedAmount(successor.amountMinor, successor.direction) ||
-                            posting.currency_code != successor.currencyCode ||
-                            posting.currency_precision != successor.currencyPrecision.toLong() ||
-                            posting.account_id != successor.accountId
+                        if (posting.ledgerId != request.ledgerId ||
+                            posting.amountMinor != P408Computation.signedAmount(successor.amountMinor, successor.direction) ||
+                            posting.currencyCode != successor.currencyCode ||
+                            posting.currencyPrecision != successor.currencyPrecision.toLong() ||
+                            posting.accountId != successor.accountId
                         ) {
                             abortP408(P408ReconciliationResult.Rejected("P408_POSTING_FACT_MISMATCH"))
                         }
-                        if (successor.transactionId != posting.transaction_id) {
+                        if (successor.transactionId != posting.transactionId) {
                             abortP408(P408ReconciliationResult.Rejected("P408_TRANSACTION_ID_MISMATCH"))
                         }
-                        if (!responsibilityMatchesPostingSide(successor, posting.amount_minor < 0L)) {
+                        if (!responsibilityMatchesPostingSide(successor, posting.amountMinor < 0L)) {
                             abortP408(P408ReconciliationResult.Rejected("P408_RESPONSIBILITY_POSTING_MISMATCH"))
                         }
                         val actualDistance =
-                            P408Computation.naturalDayDistance(successor.sourceOccurredAt, posting.occurred_at)
+                            P408Computation.naturalDayDistance(successor.sourceOccurredAt, posting.occurredAt)
                                 ?: abortP408(P408ReconciliationResult.Rejected("P408_POSTING_TIME_UNRESOLVED"))
                         if (actualDistance != successor.naturalDayDistance || actualDistance > successor.windowDays) {
                             abortP408(P408ReconciliationResult.Rejected("P408_POSTING_TIME_WINDOW_MISMATCH"))
@@ -172,11 +187,11 @@ class SqlDelightCorrectionStore private constructor(
                             abortP408(P408ReconciliationResult.Rejected("P408_POSTING_RESPONSIBILITY_ALREADY_LINKED"))
                         }
                     } else {
-                        // Invalidation-only: the affected posting must resolve as a
-                        // current eligible ACCOUNT_TRANSFER posting (spec V-C).
-                        database.ledgerQueries
-                            .selectP408PostingIntegrity(request.ledgerId, request.affectedPostingId)
-                            .executeAsOneOrNull()
+                        // Invalidation-only: the affected posting must resolve as a current
+                        // eligible leg under the gate - the transfer-only P408 query for the
+                        // public contract, the P801 kind-neutral current-effective real-leg
+                        // query for the version-switch entry.
+                        postingIntegrityFact(request.ledgerId, request.affectedPostingId, postingGate)
                             ?: abortP408(P408ReconciliationResult.Rejected(CODE_AFFECTED_POSTING_MISMATCH))
                     }
 
@@ -391,6 +406,65 @@ class SqlDelightCorrectionStore private constructor(
                     !postingNegative
             )
 
+    /** Which frozen posting-integrity contract gates the affected/successor posting. */
+    private enum class PostingIntegrityGate {
+        /** Public P408 contract: current eligible ACCOUNT_TRANSFER posting (byte-identical gate). */
+        P408_TRANSFER,
+
+        /** Batch-4 version switch: P801 kind-neutral current-effective real-account leg. */
+        P801_ELIGIBLE_REAL,
+    }
+
+    /** The common column face of both posting-integrity queries. */
+    private data class PostingIntegrityFact(
+        val ledgerId: String,
+        val amountMinor: Long,
+        val currencyCode: String,
+        val currencyPrecision: Long,
+        val accountId: String,
+        val transactionId: String,
+        val occurredAt: String,
+    )
+
+    private fun postingIntegrityFact(
+        ledgerId: String,
+        postingId: String,
+        gate: PostingIntegrityGate,
+    ): PostingIntegrityFact? =
+        when (gate) {
+            PostingIntegrityGate.P408_TRANSFER ->
+                database.ledgerQueries
+                    .selectP408PostingIntegrity(ledgerId, postingId)
+                    .executeAsOneOrNull()
+                    ?.let { row ->
+                        PostingIntegrityFact(
+                            ledgerId = row.ledger_id,
+                            amountMinor = row.amount_minor,
+                            currencyCode = row.currency_code,
+                            currencyPrecision = row.currency_precision,
+                            accountId = row.account_id,
+                            transactionId = row.transaction_id,
+                            occurredAt = row.occurred_at,
+                        )
+                    }
+
+            PostingIntegrityGate.P801_ELIGIBLE_REAL ->
+                database.ledgerQueries
+                    .selectP801ReconciliationWriteIntegrity(ledgerId, postingId)
+                    .executeAsOneOrNull()
+                    ?.let { row ->
+                        PostingIntegrityFact(
+                            ledgerId = row.ledger_id,
+                            amountMinor = row.amount_minor,
+                            currencyCode = row.currency_code,
+                            currencyPrecision = row.currency_precision,
+                            accountId = row.account_id,
+                            transactionId = row.transaction_id,
+                            occurredAt = row.occurred_at,
+                        )
+                    }
+        }
+
     /** Frozen D-113 correction-family codes (spec V-F / SPEC-006): inline literals
      * are banned so the string values stay pinned in one place. */
     companion object {
@@ -402,6 +476,12 @@ class SqlDelightCorrectionStore private constructor(
          * `executeForChangedRowCount` rejects it - so this factory constructs the store without
          * the JDBC-only `configureSqliteConnection` PRAGMA setup. Internal: the data-assembly
          * layer (ledger-data) composes it; app modules never see the store directly.
+         *
+         * Precondition: the platform connection already enforces foreign keys (the Android
+         * `ForeignKeysCallback` does). Skipping the JDBC setup also skips
+         * `PRAGMA foreign_keys = ON`, so this factory must never be used on a connection whose
+         * caller has not enabled FK enforcement - the evidence-link and reconciliation foreign
+         * keys are part of the fail-closed guards this store relies on.
          */
         internal fun forPlatformConfiguredDatabase(database: LedgerDatabase): SqlDelightCorrectionStore = SqlDelightCorrectionStore(database)
 

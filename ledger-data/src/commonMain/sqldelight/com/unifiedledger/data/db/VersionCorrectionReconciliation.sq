@@ -1,0 +1,64 @@
+-- Batch-4 version-switch evidence inheritance (D-113 base only): the v2 confirm authority of one
+-- EXISTING evidence link, resolved from the single class of authority that created it.
+--
+-- TWO CLASSES, NEVER MERGED. A link created by the confirm path carries
+-- `reconciliation_request_snapshot` under its own `request_id`; a link created by the D-113
+-- correction path (a CHECKED successor) carries its own `reconciliation_correction_snapshot`,
+-- whose `successor_link_id` names the link. The correction join also matches the ledger,
+-- evidence, posting, transaction, responsibility and candidate the snapshot recorded, so a
+-- snapshot that merely shares one identifier is never treated as this link's authority. A
+-- successor link has no request snapshot, and a corrected link's request row is a separate
+-- request, so the two reads are exclusive by construction and the CASE below selects exactly
+-- one of them.
+--
+-- NO WRITES, NO DDL. This is a read-only named query in its own file: the existing P801
+-- `p801ReconciledLegEvidenceAudit` public read contract stays byte-identical, and nothing in
+-- this query changes a table, column, index or trigger.
+--
+-- AMBIGUITY IS RETURNED, NOT HIDDEN. The query keeps one row per matching correction snapshot
+-- (no LIMIT and no aggregate), so a corrupt chain with two authorities for one link yields two
+-- rows and the caller fails closed instead of guessing one.
+versionCorrectionLinkAuthority:
+SELECT
+  link.link_id AS link_id,
+  link.evidence_id AS evidence_id,
+  link.posting_id AS posting_id,
+  link.transaction_id AS transaction_id,
+  link.candidate_id AS candidate_id,
+  link.responsibility AS responsibility,
+  CASE
+    WHEN correction.successor_link_id IS NOT NULL THEN 'correction_snapshot'
+    ELSE 'request_snapshot'
+  END AS authority_kind,
+  CASE
+    WHEN correction.successor_link_id IS NOT NULL THEN correction.basis_version
+    ELSE request.basis_version
+  END AS basis_version,
+  CASE
+    WHEN correction.successor_link_id IS NOT NULL THEN correction.successor_match_basis
+    ELSE request.match_basis
+  END AS match_basis,
+  CASE
+    WHEN correction.successor_link_id IS NOT NULL THEN correction.successor_window_days
+    ELSE request.window_days
+  END AS window_days,
+  CASE
+    WHEN correction.successor_link_id IS NOT NULL THEN correction.successor_natural_day_distance
+    ELSE request.natural_day_distance
+  END AS natural_day_distance,
+  CASE
+    WHEN correction.successor_link_id IS NOT NULL THEN correction.successor_source_occurred_at
+    ELSE request.source_occurred_at
+  END AS source_occurred_at
+FROM evidence_link AS link
+LEFT JOIN reconciliation_request_snapshot AS request
+  ON request.ledger_id = link.ledger_id AND request.request_id = link.request_id
+LEFT JOIN reconciliation_correction_snapshot AS correction
+  ON correction.ledger_id = link.ledger_id
+ AND correction.successor_link_id = link.link_id
+ AND correction.evidence_id = link.evidence_id
+ AND correction.successor_posting_id = link.posting_id
+ AND correction.successor_transaction_id = link.transaction_id
+ AND correction.successor_responsibility = link.responsibility
+ AND correction.successor_candidate_id = link.candidate_id
+WHERE link.ledger_id = :ledger_id AND link.link_id = :link_id;
