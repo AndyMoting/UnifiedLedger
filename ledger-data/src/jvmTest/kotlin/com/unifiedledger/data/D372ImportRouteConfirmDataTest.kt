@@ -1500,6 +1500,27 @@ class D372ImportRouteConfirmDataTest {
             assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", wrongOriginal.diagnostic.code)
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_request WHERE request_id='req-refund-c1-wrong'"))
 
+            driver.execute(
+                null,
+                "INSERT INTO catalog_account VALUES ('${ledgerId.value}','asset-scale-three','asset','ASSET','CNY',3,1,1,NULL,0,1)",
+                0,
+            )
+            val wrongPrecision =
+                assertIs<ImportRouteRevisionResult.Rejected>(
+                    route(
+                        routes,
+                        refundCandidate,
+                        refundHash,
+                        "req-refund-c1-wrong-precision",
+                        kind = ImportRouteKind.REFUND_RECEIPT,
+                        category = null,
+                        fundingAccount = AccountId("asset-scale-three"),
+                        originalTransaction = originalTransaction,
+                    ),
+                )
+            assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", wrongPrecision.diagnostic.code)
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_request WHERE request_id='req-refund-c1-wrong-precision'"))
+
             val routeAccepted =
                 assertIs<ImportRouteRevisionResult.Accepted>(
                     route(
@@ -1539,7 +1560,11 @@ class D372ImportRouteConfirmDataTest {
             assertIs<ImportCandidateDecisionResult.Accepted>(confirmed)
             assertEquals(
                 1L,
-                queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE transaction_id='tx-req-refund-c1-confirm' AND kind='REFUND_RECEIPT'"),
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM ledger_transaction WHERE transaction_id='tx-req-refund-c1-confirm' " +
+                        "AND COALESCE(canonical_kind, kind)='REFUND_RECEIPT'",
+                ),
             )
             // The formal graph is destination real asset + inherited EXACT expense category.
             val postings =
@@ -1841,7 +1866,7 @@ class D372ImportRouteConfirmDataTest {
                 queryCount(driver, "SELECT count(*) FROM import_candidate_decision_snapshot WHERE request_id='req-cap-b-confirm'"),
             )
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_request WHERE request_id='req-cap-b-confirm'"))
-            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE kind='REFUND_RECEIPT'"))
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE COALESCE(canonical_kind, kind)='REFUND_RECEIPT'"))
             assertEquals(
                 ImportRefundRouting.Blocked(ImportRefundBlockedReason.CAPACITY_EXCEEDED),
                 assertNotNull(readPort.loadImportCandidateDetail(ledgerId, refundBCandidate)).refundRouting,

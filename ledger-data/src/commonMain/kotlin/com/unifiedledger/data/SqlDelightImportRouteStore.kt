@@ -234,9 +234,12 @@ class SqlDelightImportRouteStore(
             request.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME
         ) {
             when (val preview = refundRouting.readForCandidate(request.identity.ledgerId, request.candidateId)) {
-                is ImportRefundRouting.Linked ->
+                is ImportRefundRouting.Linked -> {
+                    val destination = request.fundingAccountId?.value
                     if (request.routeKind != ImportRouteKind.REFUND_RECEIPT ||
-                        request.originalTransactionId?.value != preview.originalTransactionId
+                        request.originalTransactionId?.value != preview.originalTransactionId ||
+                        destination == null ||
+                        refundRouting.linkedRefundDestinationCurrency(request.identity.ledgerId, preview.originalTransactionId, destination) == null
                     ) {
                         throw RouteFailure(
                             ImportRouteRevisionResult.Rejected(
@@ -244,6 +247,7 @@ class SqlDelightImportRouteStore(
                             ),
                         )
                     }
+                }
                 is ImportRefundRouting.Unlinked ->
                     if (request.routeKind != ImportRouteKind.REFUND_FALLBACK_INCOME) {
                         throw RouteFailure(

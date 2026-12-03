@@ -896,7 +896,14 @@ class SqlDelightImportSpineStore private constructor(
                                     ),
                                 )
                             }
-                            authorizedOriginal = com.unifiedledger.domain.TransactionId(linked.originalTransactionId)
+                            val destination = ordinaryFields.fundingAccountId
+                            val expectedCurrency =
+                                refundRouting.linkedRefundDestinationCurrency(identity.ledgerId, linked.originalTransactionId, destination.value)
+                            val refundAccount = catalog.accounts.firstOrNull { it.ledgerId == identity.ledgerId && it.id == destination }
+                            if (expectedCurrency == null || refundAccount == null || refundAccount.currency != expectedCurrency || !refundAccount.active) {
+                                abortImportSpine(ImportCandidateDecisionResult.Rejected(SpineDiagnostics.routeNotAuthorized(snapshot.candidateId)))
+                            }
+                            authorizedOriginal = TransactionId(linked.originalTransactionId)
                         }
                         ImportRouteKind.REFUND_FALLBACK_INCOME ->
                             if (preview !is ImportRefundRouting.Unlinked) {
@@ -972,7 +979,7 @@ class SqlDelightImportSpineStore private constructor(
                                     SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
                                 ),
                             )
-                    if (capCurrency != currencyCode) {
+                    if (capCurrency != currencyCode || capPrecision !in 0L..18L || currencyPrecision !in 0L..18L) {
                         abortImportSpine(
                             ImportCandidateDecisionResult.Rejected(
                                 SpineDiagnostics.domainValidationFailed(snapshot.candidateId),

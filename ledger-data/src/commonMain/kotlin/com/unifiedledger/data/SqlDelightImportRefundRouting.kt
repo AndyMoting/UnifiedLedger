@@ -54,7 +54,7 @@ class SqlDelightImportRefundRouting(
             val sourceAmount = source.amount_minor
             val sourceCurrency = source.currency_code
             val sourcePrecision = source.currency_precision
-            if (sourceAmount == null || sourceAmount <= 0L || sourceCurrency == null || sourcePrecision == null) {
+            if (sourceAmount == null || sourceAmount <= 0L || sourceCurrency == null || sourcePrecision == null || sourcePrecision !in 0L..18L) {
                 return ImportRefundRouting.Blocked(ImportRefundBlockedReason.ORIGINAL_NOT_STRUCTURALLY_REFUNDABLE)
             }
             val originals =
@@ -73,18 +73,13 @@ class SqlDelightImportRefundRouting(
                     .selectManualRefundableOriginal(ledgerId.value, original)
                     .executeAsOneOrNull()
                     ?: return ImportRefundRouting.Blocked(ImportRefundBlockedReason.ORIGINAL_NOT_STRUCTURALLY_REFUNDABLE)
-            val capMinor =
-                structural.amount_minor
-                    ?: return ImportRefundRouting.Blocked(ImportRefundBlockedReason.ORIGINAL_NOT_STRUCTURALLY_REFUNDABLE)
-            val capCurrency =
-                structural.currency_code
-                    ?: return ImportRefundRouting.Blocked(ImportRefundBlockedReason.ORIGINAL_NOT_STRUCTURALLY_REFUNDABLE)
-            val capPrecision =
-                structural.currency_precision
-                    ?: return ImportRefundRouting.Blocked(ImportRefundBlockedReason.ORIGINAL_NOT_STRUCTURALLY_REFUNDABLE)
-            val categoryId =
-                structural.category_id
-                    ?: return ImportRefundRouting.Blocked(ImportRefundBlockedReason.ORIGINAL_NOT_STRUCTURALLY_REFUNDABLE)
+            val capMinor = structural.amount_minor
+            val capCurrency = structural.currency_code
+            val capPrecision = structural.currency_precision
+            val categoryId = structural.category_id
+            if (capPrecision !in 0L..18L) {
+                return ImportRefundRouting.Blocked(ImportRefundBlockedReason.ORIGINAL_NOT_STRUCTURALLY_REFUNDABLE)
+            }
             if (capCurrency != sourceCurrency) {
                 return ImportRefundRouting.Blocked(ImportRefundBlockedReason.CURRENCY_MISMATCH)
             }
@@ -135,5 +130,26 @@ class SqlDelightImportRefundRouting(
         } catch (_: Exception) {
             ImportRefundRouting.Blocked(ImportRefundBlockedReason.CAPACITY_UNAVAILABLE)
         }
+    }
+
+    /** Only an active, owned real asset in the original expense leg's currency can receive it. */
+    internal fun linkedRefundDestinationCurrency(
+        ledgerId: LedgerId,
+        originalTransactionId: String,
+        destinationAccountId: String,
+    ): CurrencyUnit? {
+        val original = database.ledgerQueries.selectManualRefundableOriginal(ledgerId.value, originalTransactionId).executeAsOneOrNull() ?: return null
+        val destination = database.ledgerQueries.selectCatalogAccount(ledgerId.value, destinationAccountId).executeAsOneOrNull() ?: return null
+        if (destination.kind != "ASSET" ||
+            destination.owned_by_user != 1L ||
+            destination.real_account != 1L ||
+            destination.active != 1L ||
+            destination.currency_code != original.currency_code ||
+            destination.currency_precision != original.currency_precision ||
+            original.currency_precision !in 0L..18L
+        ) {
+            return null
+        }
+        return CurrencyUnit(original.currency_code, original.currency_precision.toInt())
     }
 }

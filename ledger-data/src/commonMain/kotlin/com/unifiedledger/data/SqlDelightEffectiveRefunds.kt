@@ -244,7 +244,7 @@ class SqlDelightEffectiveRefunds(
         val amountMinor = leg.amountMinor ?: return null
         val currencyCode = leg.currencyCode ?: return null
         val currencyPrecision = leg.currencyPrecision ?: return null
-        if (amountMinor <= 0L) return null
+        if (amountMinor <= 0L || currencyPrecision !in 0L..18L) return null
         val currency =
             try {
                 CurrencyUnit(currencyCode, currencyPrecision.toInt())
