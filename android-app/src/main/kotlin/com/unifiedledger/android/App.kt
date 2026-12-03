@@ -95,7 +95,9 @@ import com.unifiedledger.application.QuerySearchPage
 import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
 import com.unifiedledger.application.RefundReceiptFormalFactory
+import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
+import com.unifiedledger.application.ResolveImportRouteReplacementCommitStatus
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.ResolveManualIncomeCommitStatus
 import com.unifiedledger.application.ResolveManualLendingCommitStatus
@@ -121,6 +123,7 @@ import com.unifiedledger.application.UuidV7ConfirmedManualTransferIdSource
 import com.unifiedledger.application.UuidV7CounterpartyIdSource
 import com.unifiedledger.application.UuidV7Generator
 import com.unifiedledger.application.UuidV7ImportIntakeIdSource
+import com.unifiedledger.application.UuidV7ImportRouteReplacementIdSource
 import com.unifiedledger.application.UuidV7ManualExpenseRequestIdSource
 import com.unifiedledger.application.UuidV7ManualIncomeRequestIdSource
 import com.unifiedledger.application.UuidV7ManualLendingRequestIdSource
@@ -142,6 +145,8 @@ import com.unifiedledger.data.CatalogBootstrapResult
 import com.unifiedledger.data.SqlDelightCreationEntryBatchReader
 import com.unifiedledger.data.SqlDelightEvidenceProjectionStore
 import com.unifiedledger.data.SqlDelightImportReviewReadAdapter
+import com.unifiedledger.data.SqlDelightImportRouteReplacementCommitStatusAdapter
+import com.unifiedledger.data.SqlDelightImportRouteReplacementPreviewAdapter
 import com.unifiedledger.data.SqlDelightImportRouteStore
 import com.unifiedledger.data.SqlDelightImportSessionItemStore
 import com.unifiedledger.data.SqlDelightLedgerCurrentStateReadAdapter
@@ -1472,6 +1477,21 @@ private fun buildLedgerGraph(
     // UUIDv7 request id per append intent.
     val importRouteStore = SqlDelightImportRouteStore(database)
     val importRouteRequestIdGenerator = UuidV7Generator(::secureRandomBytes)
+    // D-372 batch 4: the route-replacement surface on the SAME platform-configured connection the
+    // transaction detail reads. The preview/resolver adapters are driver-free reads over the
+    // handle's database; the commit port is the typed store the handle created from its private
+    // driver; the request id and the formal version/posting ids come from two INDEPENDENT UUIDv7
+    // generators (never the batch-2c route-append or import-confirm counters). The commit port is
+    // claim-first, so one explicit confirmation consumes exactly one request id and one four-id
+    // allocation, and the resolver receives the frozen request itself, never a re-derivation.
+    val importRouteReplacementPreview = SqlDelightImportRouteReplacementPreviewAdapter(database)
+    val importRouteReplacementRequestIdGenerator = UuidV7Generator(::secureRandomBytes)
+    val importRouteReplacementIdSource = UuidV7ImportRouteReplacementIdSource(UuidV7Generator(::secureRandomBytes))
+    val replaceImportRoute = ReplaceConfirmedImportRoute(handle.importRouteReplacementStore)
+    val resolveRouteReplacementCommitStatus =
+        ResolveImportRouteReplacementCommitStatus(
+            SqlDelightImportRouteReplacementCommitStatusAdapter(database),
+        )
     // P7-04.D (D-146; spec section 9 P7-04.D row): the per-kind ConfirmImportCandidate wiring
     // over the handle's platform-configured spine store — commitPort = the spine store, an
     // ImportCommitIds mint with the kind's frozen posting count (the shape-gated 3/2 split),
@@ -1716,6 +1736,16 @@ private fun buildLedgerGraph(
             importConfirmRequestIdSource = { importConfirmRequestIdGenerator.next() },
             replaceImportCandidateRoute = ReplaceImportCandidateRoute(importRouteStore),
             importRouteRequestIdSource = { importRouteRequestIdGenerator.next() },
+            // D-372 batch 4: the route-replacement five-field surface. The preview and resolver
+            // are read-only adapters over the same database the transaction detail reads; the
+            // commit is the claim-first store from the handle; the request id and formal ids are
+            // two independent UUIDv7 mints. All five fields are wired so the host's composite
+            // probe opens the entry and a lost commit's Unknown state is always checkable by hand.
+            importRouteReplacementPreview = importRouteReplacementPreview,
+            replaceImportRoute = replaceImportRoute,
+            importRouteReplacementIdSource = importRouteReplacementIdSource,
+            importRouteReplacementRequestIdSource = { importRouteReplacementRequestIdGenerator.next() },
+            resolveRouteReplacementCommitStatus = resolveRouteReplacementCommitStatus,
             // A-PERF (P7-04 read-governance batch, spec section 2.1): the shared
             // intake-completion statistics refresh — the handle's controlled driver entry,
             // invoked by the shared P503App host pipeline off the UI thread right after the

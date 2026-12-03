@@ -656,6 +656,14 @@ class LedgerLeaseScope(
     /** D-372 batch 2c: one fresh route-append request id, or null when the surface is unwired. */
     fun importRouteRequestId(): String? = owner.facade?.importRouteRequestIdSource?.invoke()
 
+    /**
+     * D-372 batch 4: one fresh UUIDv7 STRING for the route replacement's explicit confirmation, or
+     * null when the surface is unwired. It is a different id family from
+     * [importRouteReplacementIdSource]'s four FORMAL ids, and the host calls it exactly once per
+     * confirmed intent so the frozen request identity never moves.
+     */
+    fun importRouteReplacementRequestId(): String? = owner.facade?.importRouteReplacementRequestIdSource?.invoke()
+
     fun importIntakeSessionFactory(): ImportIntakeSessionIdentity? = owner.facade?.importIntakeSessionFactory?.invoke()
 
     /**
@@ -847,6 +855,20 @@ class LedgerLeaseScope(
                 // D-372 batch 2c: the candidate-repair route write is wired (the claim-first
                 // append use case plus its request-id mint); a pure null check.
                 importRouteRepair = facade.replaceImportCandidateRoute != null && facade.importRouteRequestIdSource != null,
+                // D-372 batch 4: the READ-ONLY route-replacement preview is wired. A pure null
+                // check of the facade field, never an invocation; the host calls the port only
+                // inside the transaction detail's operation lease, and the preview is never a
+                // commit permission.
+                importRouteReplacementPreview = facade.importRouteReplacementPreview != null,
+                // D-372 batch 4: the WRITE half of the replacement (the execute use case plus the
+                // one-allocation id mint) and the standalone read-only lost-commit resolver. Pure
+                // null checks, never an invocation. All three (with the preview above) must be
+                // wired before the detail renders the entry: a surface that could commit but could
+                // never CHECK an Unknown result would violate the no-fake-Unknown rule.
+                routeReplacementCommit = facade.replaceImportRoute != null,
+                routeReplacementFormalIdSource = facade.importRouteReplacementIdSource != null,
+                routeReplacementRequestIdSource = facade.importRouteReplacementRequestIdSource != null,
+                routeReplacementRecovery = facade.resolveRouteReplacementCommitStatus != null,
                 // P7-06 06.1 fix: the REAL batch-confirm wiring probe — a lease-free null check
                 // of the use-case FACTORY itself (a pure field read, never an invocation). The
                 // factory's invocation reads the catalog, so it must never run here (outside a
@@ -1033,6 +1055,36 @@ class LedgerLeaseScope(
         }
 
     /**
+     * D-372 batch 4 (review): the ACQUIRE-FIRST read of the CURRENT graph — the facade is resolved
+     * ONLY AFTER the lease is held, so a graph switch between "read the facade" and "acquire" can
+     * never let the block observe an old facade under a new generation (the [leased] order's known
+     * mismatch). Narrowly named for the route-replacement paths, whose detail preview lands the
+     * captured [Generation] and whose confirm/page/read-back/re-check all carry it.
+     *
+     * The route-replacement COMMIT also runs through this helper: the SAME lease must bind the write
+     * to the graph the preview was read on, and only this acquire-first order guarantees that. The
+     * name says "read" because every caller's first act is one of this batch's reads (the preview,
+     * the candidate page, the stored binding, or the fresh detail); the write itself is the
+     * claim-first `ImportRouteReplacementCommitPort` the caller already carries.
+     */
+    fun <T> leasedCurrentGraphRead(block: (P503LedgerFacade, Generation) -> T): LeaseOutcome<T> =
+        when (val acquired = owner.acquireLease()) {
+            LeaseAcquireResult.RuntimeNotReady -> LeaseOutcome.NotReady
+            is LeaseAcquireResult.Acquired -> {
+                try {
+                    val facade = owner.facade
+                    if (facade == null) {
+                        LeaseOutcome.NotReady
+                    } else {
+                        LeaseOutcome.Completed(acquired.lease.generation, block(facade, acquired.lease.generation))
+                    }
+                } finally {
+                    acquired.lease.close()
+                }
+            }
+        }
+
+    /**
      * Section 4.3/4.4: like [withFacade], but reports whether a lease was acquired so a landing
      * hop can still distinguish "the runtime refused the work" from "the work produced a null
      * result", and carries the captured generation for the discard check.
@@ -1086,6 +1138,25 @@ data class LedgerSurfaces(
     val importDuplicateReview: Boolean = false,
     /** D-372 batch 2c: the candidate-repair route append surface is wired. */
     val importRouteRepair: Boolean = false,
+    /**
+     * D-372 batch 4: the READ-ONLY route-replacement preview port is wired on the facade. A pure
+     * composition-wiring probe (never an invocation): the host renders the transaction detail's
+     * replacement entry only when this is true, and still calls the port inside the detail's
+     * operation lease. The preview answers eligibility for display; the commit revalidates the
+     * complete snapshot in its own claim transaction, so this flag is never commit permission.
+     */
+    val importRouteReplacementPreview: Boolean = false,
+    /**
+     * D-372 batch 4: the route-replacement WRITE half — the `ReplaceConfirmedImportRoute` execute
+     * use case, the one-allocation formal id mint and the standalone read-only lost-commit
+     * resolver. Each is a pure composition-wiring probe (never an invocation). The composite
+     * [routeReplacement] requires all four (with the preview), so a root that wires the write but
+     * not the resolver never opens the surface — an Unknown result must always be checkable by hand.
+     */
+    val routeReplacementCommit: Boolean = false,
+    val routeReplacementFormalIdSource: Boolean = false,
+    val routeReplacementRequestIdSource: Boolean = false,
+    val routeReplacementRecovery: Boolean = false,
     val importBatchConfirm: Boolean = false,
     val importReviewRows: Boolean = false,
     val incomeCommitStatus: Boolean = false,
@@ -1157,6 +1228,21 @@ data class LedgerSurfaces(
     /** P8-03 i2b: the refund-receipt entry is fully reachable — read, submit and recovery all wired. */
     val manualRefundEntry: Boolean
         get() = manualRefundCandidateRead && manualRefundSubmit && manualRefundRecovery
+
+    /**
+     * D-372 batch 4: the route-replacement surface is fully reachable — the bounded preview read,
+     * the `route_replace` execute use case, the one-allocation id mint and the standalone
+     * lost-commit resolver. A missing preview renders no entry; a missing write/recovery half
+     * keeps the entry hidden too, so the host never offers a replacement whose Unknown outcome it
+     * could not resolve by hand (the manual-refund composite's discipline).
+     */
+    val routeReplacement: Boolean
+        get() =
+            importRouteReplacementPreview &&
+                routeReplacementCommit &&
+                routeReplacementFormalIdSource &&
+                routeReplacementRequestIdSource &&
+                routeReplacementRecovery
 }
 
 /**

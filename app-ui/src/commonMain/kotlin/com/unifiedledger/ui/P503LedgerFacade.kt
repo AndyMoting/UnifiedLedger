@@ -18,6 +18,8 @@ import com.unifiedledger.application.ExecuteVoidTransaction
 import com.unifiedledger.application.ImportFileIntakePort
 import com.unifiedledger.application.ImportIntakeSessionIdentity
 import com.unifiedledger.application.ImportPlatformKind
+import com.unifiedledger.application.ImportRouteReplacementIdSource
+import com.unifiedledger.application.ImportRouteReplacementPreviewReadPort
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LendingPositionReadPort
 import com.unifiedledger.application.ManualExpenseOptionsProvider
@@ -55,7 +57,9 @@ import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryTransactionDetail
 import com.unifiedledger.application.QueryTransactionVersionHistory
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
+import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
+import com.unifiedledger.application.ResolveImportRouteReplacementCommitStatus
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.ResolveManualIncomeCommitStatus
 import com.unifiedledger.application.ResolveManualLendingCommitStatus
@@ -257,6 +261,32 @@ class P503LedgerFacade(
     // compiling, and the detail renders no route affordance while it is unwired.
     val replaceImportCandidateRoute: ReplaceImportCandidateRoute? = null,
     val importRouteRequestIdSource: (() -> String)? = null,
+    // D-372 batch 4: the READ-ONLY route-replacement preview seam behind the transaction detail.
+    // The composition root wires the bounded read port; a plain null default keeps every legacy
+    // construction (startup tests, unwired roots) compiling with the entry simply absent. The
+    // field is a pure value: the host invokes [ImportRouteReplacementPreviewReadPort.preview] ONLY
+    // under a read lease on the detail's captured graph generation, never during
+    // composition and never on the main thread. The answer is a preview, never commit permission.
+    val importRouteReplacementPreview: ImportRouteReplacementPreviewReadPort? = null,
+    // D-372 batch 4: the WRITE half of the route replacement (the two approved one-way shapes) and
+    // its standalone READ-ONLY lost-commit resolver. [replaceImportRoute] is the application use case
+    // over the claim-first `route_replace` store. [importRouteReplacementIdSource] mints the
+    // 4 formal ids of ONE allocation (version + posting set + two postings) for exactly one explicit
+    // confirmation; [resolveRouteReplacementCommitStatus] answers "did my frozen request land" from
+    // the stored command binding — it never calls the commit port, never replays and never retries.
+    // All three are plain nullable defaults (the R-222-4 discipline) so every legacy construction
+    // keeps compiling. The host commits only when ALL of them (plus the preview) are wired, so an
+    // unwired root never opens a surface whose Unknown state could not be checked by hand.
+    val replaceImportRoute: ReplaceConfirmedImportRoute? = null,
+    val importRouteReplacementIdSource: ImportRouteReplacementIdSource? = null,
+    // D-372 batch 4: the ONE request-id mint of the replacement's explicit confirmation. A plain
+    // String-shaped source (the batch-2c `importRouteRequestIdSource` precedent) because the frozen
+    // request identity is a single UUIDv7 STRING, while [importRouteReplacementIdSource] mints the
+    // four FORMAL ids inside the commit transaction. They are different id families and the
+    // composition root wires them from two independent generators; the host calls this source
+    // exactly once per explicit confirm and never swaps the id afterwards.
+    val importRouteReplacementRequestIdSource: (() -> String)? = null,
+    val resolveRouteReplacementCommitStatus: ResolveImportRouteReplacementCommitStatus? = null,
     // P7-05.B/C (D-156/D-158 slice 1b): the correction and void/restore product surface. The
     // composition roots wire the three execute use cases (correction, void, restore) over the
     // platform's commit ports and the two snapshot-aware unknown-commit resolvers; all nullable
@@ -347,6 +377,8 @@ class P503LedgerFacade(
         baseIncomeOptionsProvider ?: ManualIncomeOptionsProvider { ManualIncomeOptions(emptyList(), emptyList()) }
     private val fallbackTransferOptionsProvider =
         baseTransferOptionsProvider ?: ManualTransferOptionsProvider { ManualTransferOptions(emptyList(), emptyList()) }
+    /** D-372 batch 4: the constructor's own base provider presence (the fallback is not wiring). */
+    private val transferOptionsBaseProviderWired = baseTransferOptionsProvider != null
     private val fallbackLendingOptionsProvider =
         baseLendingOptionsProvider ?: ManualLendingOptionsProvider { ManualLendingOptions(emptyList(), emptyList()) }
 
@@ -361,6 +393,16 @@ class P503LedgerFacade(
     /** P7-02.B: current authoritative transfer options projection; follows [refreshCatalog]. */
     val transferOptionsProvider: ManualTransferOptionsProvider
         get() = session?.transferOptionsProvider ?: fallbackTransferOptionsProvider
+
+    /**
+     * D-372 batch 4: whether the composition root actually WIRED an authoritative transfer-options
+     * provider. The empty lambda fallback above keeps legacy constructions compiling, but it is not
+     * a wiring proof: an unwired root would otherwise look exactly like a successfully loaded empty
+     * directory. The route-replacement options read consults this probe so an unwired root answers
+     * "unavailable" instead of "no eligible account".
+     */
+    val transferOptionsWired: Boolean
+        get() = session != null || transferOptionsBaseProviderWired
 
     /** P7-02.C: current authoritative lending options projection; follows [refreshCatalog]. */
     val lendingOptionsProvider: ManualLendingOptionsProvider

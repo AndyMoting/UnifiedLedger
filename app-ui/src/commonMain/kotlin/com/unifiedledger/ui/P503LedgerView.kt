@@ -484,6 +484,13 @@ internal fun P503TransactionDetailScreen(
     // never a fabricated chain); a Success carries the full chain; the typed failures render
     // their honest lines. Display-only, zero action entries.
     versionHistory: com.unifiedledger.application.TransactionVersionHistoryResult? = null,
+    // D-372 batch 4 (recovery §14-15): the route-replacement entry. Null renders NO button (the
+    // file's "no dead affordance" pattern): the host supplies it only when the HOME-only edit gate
+    // ([detailSubSurfaceEntriesVisible]'s `edit`), the five composition-wiring probes AND an
+    // available read-only preview all pass. [routeReplacementEntryLabel] is the shape's frozen
+    // display label (改为转账 / 关联退款) resolved from the preview's offer.
+    onReplaceRoute: ((TransactionDetail) -> Unit)? = null,
+    routeReplacementEntryLabel: String? = null,
 ) {
     val palette = LocalP8Palette.current
     // D-369 C: the profile selection point of the secondary surfaces. LEGACY (Desktop's composition
@@ -564,6 +571,14 @@ internal fun P503TransactionDetailScreen(
                 if (onEditAnnotation != null) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = { onEditAnnotation.invoke(data) }) { Text("标签与商家") }
+                }
+                // D-372 batch 4: the route-replacement entry. Its own row (independent of the
+                // correction support matrix), rendered only when the host resolved the whole gate.
+                if (onReplaceRoute != null) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = { onReplaceRoute.invoke(data) }) {
+                        Text(routeReplacementEntryLabel ?: "路线替换")
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 // P7-08 08.D (spec section 3.5; plan :280 历史金融版本与注释历史分开显示): the
