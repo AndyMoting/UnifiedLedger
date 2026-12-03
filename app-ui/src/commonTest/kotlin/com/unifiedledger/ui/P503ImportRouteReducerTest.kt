@@ -604,11 +604,10 @@ class P503ImportRouteReducerTest {
             )
         assertFalse(landed.routeReloadPending)
         assertEquals(ImportRouteWriteState.NONE, landed.routeWriteState)
-        assertEquals(1, assertIs<ImportCandidateDetailResult.Found>(landed.detail).detail.row.route?.sequence)
-        assertEquals(
-            "tx-orig-1",
-            assertIs<ImportCandidateDetailResult.Found>(landed.detail).detail.row.route?.originalTransactionId,
-        )
+        val landedDetail = assertIs<ImportCandidateDetailResult.Found>(landed.detail)
+        val route = landedDetail.detail.row.route
+        assertEquals(1, route?.sequence)
+        assertEquals("tx-orig-1", route?.originalTransactionId)
     }
 
     @Test

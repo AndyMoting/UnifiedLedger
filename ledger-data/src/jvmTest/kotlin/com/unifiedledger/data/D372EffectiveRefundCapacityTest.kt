@@ -42,7 +42,7 @@ class D372EffectiveRefundCapacityTest {
                 amountMinor = 25L,
             )
 
-            val linked = world.refunds.linkedRefunds(LEDGER, ORIGINAL)
+            val linked = world.refunds.linkedRefunds(LedgerId(LEDGER), TransactionId(ORIGINAL))
             val links = assertIs<EffectiveRefundLinksResult.Links>(linked).links
             assertEquals(
                 setOf(
@@ -58,8 +58,8 @@ class D372EffectiveRefundCapacityTest {
                 100_00L - 175L,
                 assertIs<EffectiveRefundCapacityResult.Available>(
                     world.refunds.remainingCapacity(
-                        LEDGER,
-                        ORIGINAL,
+                        LedgerId(LEDGER),
+                        TransactionId(ORIGINAL),
                         Money.ofMinor(100_00L, CNY),
                     ),
                 ).remaining.minorUnits,
@@ -67,8 +67,8 @@ class D372EffectiveRefundCapacityTest {
             val exceeded =
                 assertIs<EffectiveRefundCapacityResult.Exceeded>(
                     world.refunds.remainingCapacity(
-                        LEDGER,
-                        ORIGINAL,
+                        LedgerId(LEDGER),
+                        TransactionId(ORIGINAL),
                         Money.ofMinor(150L, CNY),
                     ),
                 )
@@ -87,7 +87,7 @@ class D372EffectiveRefundCapacityTest {
 
             world.seedVoid("refund-manual")
             val links =
-                assertIs<EffectiveRefundLinksResult.Links>(world.refunds.linkedRefunds(LEDGER, ORIGINAL)).links
+                assertIs<EffectiveRefundLinksResult.Links>(world.refunds.linkedRefunds(LedgerId(LEDGER), TransactionId(ORIGINAL))).links
             assertEquals(listOf("refund-credit"), links.map { it.refundTransactionId.value })
             assertEquals(50L, world.refundedTotal(ORIGINAL, CNY))
         }
@@ -172,7 +172,7 @@ class D372EffectiveRefundCapacityTest {
             assertEquals(
                 EffectiveRefundFailureCode.MALFORMED_LINK,
                 assertIs<EffectiveRefundLinksResult.Rejected>(
-                    world.refunds.linkedRefunds(LEDGER, ORIGINAL),
+                    world.refunds.linkedRefunds(LedgerId(LEDGER), TransactionId(ORIGINAL)),
                 ).code,
             )
             assertEquals(
@@ -183,7 +183,7 @@ class D372EffectiveRefundCapacityTest {
             val page =
                 assertIs<ManualRefundCandidatesResult.Loaded>(
                     SqlDelightManualRefundCandidatesReadAdapter(world.database)
-                        .readPage(LEDGER, pageSize = 50, pageOffset = 0),
+                        .readPage(LedgerId(LEDGER), pageSize = 50, pageOffset = 0),
                 )
             assertTrue(page.candidates.isEmpty(), "a malformed relation must not surface as zero refunds")
         }
@@ -198,7 +198,7 @@ class D372EffectiveRefundCapacityTest {
             val page =
                 assertIs<ManualRefundCandidatesResult.Loaded>(
                     SqlDelightManualRefundCandidatesReadAdapter(world.database)
-                        .readPage(LEDGER, pageSize = 50, pageOffset = 0),
+                        .readPage(LedgerId(LEDGER), pageSize = 50, pageOffset = 0),
                 )
             assertEquals(1, page.candidates.size)
             assertEquals(100_00L - 250L, page.candidates.single().remaining.minorUnits)
@@ -223,14 +223,14 @@ private class RefundCapacityWorld(
     }
 
     fun refundedTotal(original: String, currency: CurrencyUnit): Long =
-        when (val total = refunds.refundedTotal(LEDGER, TransactionId(original), currency)) {
+        when (val total = refunds.refundedTotal(LedgerId(LEDGER), TransactionId(original), currency)) {
             is EffectiveRefundTotalResult.Total -> total.refundedMinorUnits
             is EffectiveRefundTotalResult.Rejected -> error("total must be provable: ${total.code}")
         }
 
     fun refundedTotalRejection(original: String, currency: CurrencyUnit): EffectiveRefundFailureCode =
         assertIs<EffectiveRefundTotalResult.Rejected>(
-            refunds.refundedTotal(LEDGER, TransactionId(original), currency),
+            refunds.refundedTotal(LedgerId(LEDGER), TransactionId(original), currency),
         ).code
 
     /** One canonical EXPENSE original with a single positive expense leg and its asset leg. */
