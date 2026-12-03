@@ -3,6 +3,7 @@ package com.unifiedledger.data
 import com.unifiedledger.application.IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportFormatCapabilities
+import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.LedgerId
 
 /**

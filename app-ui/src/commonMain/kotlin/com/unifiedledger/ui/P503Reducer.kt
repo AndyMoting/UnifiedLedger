@@ -4058,7 +4058,7 @@ class P503ReducerImpl(
             // authorized. Remove-only (never adds an id the page did not show) and pinned as
             // user-touched so a later reseed cannot bring it back. An already authorized
             // ImportBatchSubmitting snapshot absorbs the same event untouched.
-            is P503UiEvent.ToggleImportCandidateSelection -> reduceImportBatchConfirmExclusion(state, event.candidateId),
+            is P503UiEvent.ToggleImportCandidateSelection -> reduceImportBatchConfirmExclusion(state, event.candidateId)
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
