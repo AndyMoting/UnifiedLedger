@@ -6,6 +6,7 @@ import com.unifiedledger.application.ImportRefundRouting
 import com.unifiedledger.application.ImportRefundUnlinkedReason
 import com.unifiedledger.application.importSourceIsGenericRefundIncome
 import com.unifiedledger.application.normalizeImportSourceMinorForCapacity
+import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money

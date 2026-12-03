@@ -12,9 +12,9 @@ import com.unifiedledger.application.ImportRefundRouting
 import com.unifiedledger.application.ImportRefundUnlinkedReason
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportRouteKind
-import com.unifiedledger.application.importSourceIsGenericRefundIncome
 import com.unifiedledger.application.importRouteFactsValid
 import com.unifiedledger.application.importRouteStatusProvesSettlement
+import com.unifiedledger.application.importSourceIsGenericRefundIncome
 
 /**
  * D-372 batch 2c: the post-append state of one detail.
@@ -79,8 +79,7 @@ internal sealed interface ImportRefundRouteOffer {
  * The relation verdict carried by one detail read. Only `Found` carries one; a missing/absent read
  * yields null, which the offer maps to "no action" rather than to a guess.
  */
-internal fun importRefundRoutingOf(detail: ImportCandidateDetailResult?): ImportRefundRouting? =
-    (detail as? ImportCandidateDetailResult.Found)?.detail?.refundRouting
+internal fun importRefundRoutingOf(detail: ImportCandidateDetailResult?): ImportRefundRouting? = (detail as? ImportCandidateDetailResult.Found)?.detail?.refundRouting
 
 /** Maps the detail read's verdict onto the one UI action the row may take (pure). */
 internal fun importRefundRouteOffer(
@@ -232,8 +231,7 @@ internal fun importRefundRouteResaveKind(
 internal fun importRouteAuthorizedKind(
     row: ImportReviewRow,
     routing: ImportRefundRouting? = null,
-): ImportRouteKind? =
-    if (row.route == null) importRouteRepairKind(row, routing) else importRefundRouteResaveKind(row, routing)
+): ImportRouteKind? = if (row.route == null) importRouteRepairKind(row, routing) else importRefundRouteResaveKind(row, routing)
 
 /**
  * D-372 plan L130: true when a stored route may be replaced by an explicit NEW revision. The
@@ -405,8 +403,7 @@ internal fun importRouteKindRoutable(candidateKind: String): Boolean = candidate
  * misrepresent what will be submitted. A generic refund source never shows it either: its only
  * authorized entries are the two refund routes (the data gate refuses a plain ordinary confirm).
  */
-internal fun importRouteDetailShowsDraftForm(row: ImportReviewRow): Boolean =
-    row.route == null && !importRowIsRefundFallbackCandidate(row) && importDecisionFormFace(row) != null && classifyImportCandidate(row).selectable
+internal fun importRouteDetailShowsDraftForm(row: ImportReviewRow): Boolean = row.route == null && !importRowIsRefundFallbackCandidate(row) && importDecisionFormFace(row) != null && classifyImportCandidate(row).selectable
 
 /** True when a stored route projection can be confirmed at all under the data gate. */
 internal fun importRouteProjectionDataGateAllows(row: ImportReviewRow): Boolean {
