@@ -875,13 +875,14 @@ private fun candidatesOf(harness: P803DatabaseHarness): List<Candidate> =
     ) {
         is ManualRefundCandidatesResult.Loaded ->
             page.candidates.map {
+                val currency = it.structuralCap.currency
                 Candidate(
                     transactionId = it.transactionId.value,
                     occurredAt = it.occurredAt.toString(),
                     categoryId = it.categoryId.value,
                     structuralCapMinor = it.structuralCap.minorUnits,
-                    currencyCode = it.structuralCap.currency.code,
-                    currencyPrecision = it.structuralCap.currency.precision.toLong(),
+                    currencyCode = currency.code,
+                    currencyPrecision = currency.precision.toLong(),
                     remainingMinor = it.remaining.minorUnits,
                     categoryName = it.categoryName,
                 )

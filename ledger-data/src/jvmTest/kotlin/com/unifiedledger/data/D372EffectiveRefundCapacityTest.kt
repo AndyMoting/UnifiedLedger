@@ -201,8 +201,9 @@ class D372EffectiveRefundCapacityTest {
                         .readPage(LedgerId(REFUND_CAPACITY_LEDGER), pageSize = 50, pageOffset = 0),
                 )
             assertEquals(1, page.candidates.size)
-            assertEquals(100_00L - 250L, page.candidates.single().remaining.minorUnits)
-            assertEquals(100_00L, page.candidates.single().structuralCap.minorUnits)
+            val candidate = page.candidates.single()
+            assertEquals(100_00L - 250L, candidate.remaining.minorUnits)
+            assertEquals(100_00L, candidate.structuralCap.minorUnits)
         }
     }
 }
@@ -222,19 +223,28 @@ private class RefundCapacityWorld(
         driver.close()
     }
 
-    fun refundedTotal(original: String, currency: CurrencyUnit): Long =
+    fun refundedTotal(
+        original: String,
+        currency: CurrencyUnit,
+    ): Long =
         when (val total = refunds.refundedTotal(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(original), currency)) {
             is EffectiveRefundTotalResult.Total -> total.refundedMinorUnits
             is EffectiveRefundTotalResult.Rejected -> error("total must be provable: ${total.code}")
         }
 
-    fun refundedTotalRejection(original: String, currency: CurrencyUnit): EffectiveRefundFailureCode =
+    fun refundedTotalRejection(
+        original: String,
+        currency: CurrencyUnit,
+    ): EffectiveRefundFailureCode =
         assertIs<EffectiveRefundTotalResult.Rejected>(
             refunds.refundedTotal(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(original), currency),
         ).code
 
     /** One canonical EXPENSE original with a single positive expense leg and its asset leg. */
-    fun seedOriginal(original: String, amountMinor: Long) {
+    fun seedOriginal(
+        original: String,
+        amountMinor: Long,
+    ) {
         insertTransaction(original, ledgerKind = "EXPENSE", canonicalKind = null)
         insertVersionAndPostings(
             transaction = original,
@@ -347,7 +357,7 @@ private class RefundCapacityWorld(
     ) {
         ensureRefundTransaction(refund, amountMinor, ASSET_ACCOUNT, currencyCode, precision, "REFUND_RECEIPT")
         seedRouteRevisionOnly(
-            candidate = "candidate-route-${refund}",
+            candidate = "candidate-route-$refund",
             request = "request-route-$refund",
             routeSequence = 1L,
             original = REFUND_CAPACITY_ORIGINAL,

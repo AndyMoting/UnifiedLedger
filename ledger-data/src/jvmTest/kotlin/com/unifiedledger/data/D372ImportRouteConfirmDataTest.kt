@@ -148,7 +148,10 @@ class D372ImportRouteConfirmDataTest {
     }
 
     /** Seeds one logical void of [transaction] with its request row (FK-enforced driver). */
-    private fun seedVoid(driver: JdbcSqliteDriver, transaction: String) {
+    private fun seedVoid(
+        driver: JdbcSqliteDriver,
+        transaction: String,
+    ) {
         val ledger = ledgerId.value
         driver.execute(
             null,
@@ -1397,6 +1400,7 @@ class D372ImportRouteConfirmDataTest {
             driver.close()
         }
     }
+
     @Test
     fun aGenericRefundSourceNeedsAnAuthorizedRefundRouteAndTheFallbackConfirms() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
@@ -1517,6 +1521,7 @@ class D372ImportRouteConfirmDataTest {
             driver.close()
         }
     }
+
     @Test
     fun c1LinkedRefundDerivesTheOriginalPreviewsAndConsumesRemainingCapacity() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
