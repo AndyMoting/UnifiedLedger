@@ -1040,6 +1040,21 @@ sealed interface P503UiEvent {
          * pre-D-293 dispatch site), which keeps those call sites compiling unchanged.
          */
         val nextAfterCandidateId: String? = null,
+        /**
+         * D-372 batch 5: the scope the read was issued under. A landing whose scope is not the one
+         * the view is showing (the user opened another session, or 切回全部, while the page was in
+         * flight) is absorbed — a late page or a post-confirm refresh can never copy another
+         * session's rows into the visible list. Null is the pre-batch/“does not track scope” form.
+         */
+        val scope: ImportReviewScope? = null,
+        /**
+         * D-372 batch 5: the scope EPOCH this read was captured under. The A→B→A race makes the
+         * scope value alone insufficient: the second A compares equal to the abandoned first one,
+         * so a page captured under the first A would pass the scope test and could overwrite the
+         * new A's rows and cursor. A landing whose epoch is not the view's current one is absorbed.
+         * Null is the pre-batch/"does not track the epoch" dispatch site.
+         */
+        val scopeEpoch: Long? = null,
     ) : P503UiEvent
 
     /**
@@ -1049,6 +1064,64 @@ sealed interface P503UiEvent {
      */
     data class AppendImportReviewPage(
         val result: com.unifiedledger.application.ImportReviewRowsPageResult,
+        /** D-372 batch 5: the scope the page was read under; see [ImportReviewResult.scope]. */
+        val scope: ImportReviewScope? = null,
+        /** D-372 batch 5: the scope epoch the page was read under; see [ImportReviewResult.scopeEpoch]. */
+        val scopeEpoch: Long? = null,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5 (task-19): opens the import-session management panel. The reducer starts a read
+     * round (bumping the round token) and the host reads the first page; absorbed on every other
+     * surface.
+     */
+    data object OpenImportSessionManagement : P503UiEvent
+
+    /**
+     * Closes the panel. The session filter, if one is open, stays until the explicit
+     * [ReturnToAllImportSessions] — closing the list is not the same act as leaving the filter.
+     */
+    data object CloseImportSessionManagement : P503UiEvent
+
+    /**
+     * 刷新会话: one new list round. The reducer bumps the round token and keeps the rows already on
+     * screen until the new page lands (读失败不篡改).
+     */
+    data object RefreshImportSessions : P503UiEvent
+
+    /**
+     * One management-list page landed. [requestId] is the round it was read under; a page from
+     * another round is absorbed. [append] distinguishes 加载更多 from a round's first page, and the
+     * append path drops an already-listed handle, so a repeated tap cannot duplicate rows.
+     */
+    data class ImportSessionsLanded(
+        val requestId: Long,
+        val load: ImportSessionPageLoad,
+        val append: Boolean,
+    ) : P503UiEvent
+
+    /**
+     * Opens one session by its explicit handle: the review list is filtered to that session and the
+     * host reads its first page through the existing session-scoped query. The rows, cursor and
+     * selection of the previous scope are dropped — a reopened session starts with nothing selected,
+     * so any posting still needs the user's explicit batch grant.
+     */
+    data class OpenImportSession(
+        val inputRef: String,
+    ) : P503UiEvent
+
+    /** 切回全部: the ONE explicit exit from the session filter, back to the ledger-wide list. */
+    data object ReturnToAllImportSessions : P503UiEvent
+
+    /**
+     * The opened session's authoritative counts landed. [requestId]/[inputRef] pin the round and the
+     * handle they were read for, so a detail landing for another session or an older round is
+     * absorbed.
+     */
+    data class ImportSessionDetailLanded(
+        val requestId: Long,
+        val inputRef: String,
+        val load: ImportSessionDetailLoad,
     ) : P503UiEvent
 
     /**

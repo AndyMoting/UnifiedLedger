@@ -610,6 +610,11 @@ internal fun importIntakeFailureText(failure: ImportIntakeBatchFailure): String 
         // path, or URI (D06).
         is ImportIntakeBatchFailure.StorageUnavailable ->
             "导入已中止；已成功的记录保留。"
+        // D-372 batch 5 (task-19): the handle already names a different session. Nothing was
+        // written, so the copy never borrows StorageUnavailable's "kept records" sentence, and it
+        // offers no retry of this handle — only a fresh pick can produce a different session id.
+        is ImportIntakeBatchFailure.SessionIdentityConflict ->
+            "本次导入的会话标识与已保存的另一份导入不一致，未写入任何记录。请重新选择文件后再导入。"
     }
 
 /** The typed L0 stream-failure copy (no raw exception text, path, or URI; D06). */

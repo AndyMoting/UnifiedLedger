@@ -120,6 +120,11 @@ class P503ReducerImpl(
         if (routeReplacementEventAbsorbed(effective, event)) return effective
         if (listScrollRestoredEventAbsorbed(effective, event)) return effective
         if (importRouteEventAbsorbed(effective, event)) return effective
+        // D-372 batch 5 (task-19): the import-session management family. Its only designed effects
+        // are the OverviewEmpty transitions below; every other surface absorbs them here, so a late
+        // page or a stale detail can never open a panel on a surface that is not the import list
+        // (the same central-guard shape as the families above, and no new `unhandled` combination).
+        if (importSessionEventAbsorbed(effective, event)) return effective
         // D-369 B (spec section 7.1): the ACCOUNTS 账户与分类管理 route family — the same central
         // guard shape as the families above. Its only designed effect is the two OverviewEmpty
         // transitions below; every other state absorbs both intents, so no dispatch can become an ISE.
@@ -973,6 +978,30 @@ class P503ReducerImpl(
             P503UiEvent.ReloadImportRouteDetail,
             is P503UiEvent.ImportRouteDetailReloaded,
             -> state !is P503AppState.ImportCandidateDetail
+            else -> false
+        }
+
+    /**
+     * D-372 batch 5 (task-19): the import-session management family's central guard. Its seven
+     * events have a designed effect on the IMPORT overview only (the panel round, the opened
+     * session's counts, and the scope switch that starts a session-scoped page read). Every other
+     * surface absorbs them instead of reaching `unhandled`, which is what keeps a late page — or a
+     * page landing after the user left the import list for a detail, a confirm page or a restore —
+     * from turning into an ISE.
+     */
+    private fun importSessionEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            P503UiEvent.OpenImportSessionManagement,
+            P503UiEvent.CloseImportSessionManagement,
+            P503UiEvent.RefreshImportSessions,
+            is P503UiEvent.ImportSessionsLanded,
+            is P503UiEvent.OpenImportSession,
+            P503UiEvent.ReturnToAllImportSessions,
+            is P503UiEvent.ImportSessionDetailLanded,
+            -> state !is P503AppState.OverviewEmpty
             else -> false
         }
 
@@ -1862,6 +1891,16 @@ class P503ReducerImpl(
             is P503UiEvent.ImportFileIntakeResult -> reduceImportFileIntakeResult(state, event)
             is P503UiEvent.ImportReviewResult -> reduceImportReviewResult(state, event)
             is P503UiEvent.AppendImportReviewPage -> reduceAppendImportReviewPage(state, event)
+            // D-372 batch 5 (task-19): the import-session management entry and the session-scoped
+            // list. All seven events are pure state transitions here; the reads are the host's.
+            P503UiEvent.OpenImportSessionManagement -> openSessionManagement(state)
+            P503UiEvent.CloseImportSessionManagement ->
+                state.importReview?.let { state.copy(importReview = it.copy(sessionManagement = null)) } ?: state
+            P503UiEvent.RefreshImportSessions -> refreshSessionManagement(state)
+            is P503UiEvent.ImportSessionsLanded -> reduceImportSessionsLanded(state, event)
+            is P503UiEvent.OpenImportSession -> openImportSession(state, event.inputRef)
+            P503UiEvent.ReturnToAllImportSessions -> returnToAllImportSessions(state)
+            is P503UiEvent.ImportSessionDetailLanded -> reduceImportSessionDetailLanded(state, event)
             is P503UiEvent.SelectImportCandidate ->
                 // Effect (the UI affords it only on IMPORT rows): enter the detail with the exact
                 // overview preserved as the back-target payload and the same candidate's in-session
@@ -3342,31 +3381,45 @@ class P503ReducerImpl(
             outcome is ImportIntakePipelineOutcome.Intaken &&
                 outcome.outcome !is com.unifiedledger.application.ImportFileIntakeOutcome.Rejected
         val rowsResult = event.rows
+        // D-372 batch 5 (task-19): while the user is looking at ONE opened session, a fresh pick's
+        // landing rows belong to the new session, not to it. The filter is only ever left by the
+        // explicit 切回全部, so the visible rows, cursor and selection stay exactly as they were; the
+        // landing still reports the new pick through the session summary, its drafts and its
+        // duplicate-group count.
+        val filteredToOpenSession = view.openSessionInputRef != null
         val nextRows =
-            when (rowsResult) {
-                is com.unifiedledger.application.ImportReviewRowsResult.Rows -> rowsResult.rows
-                com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.rows
+            if (filteredToOpenSession) {
+                view.rows
+            } else {
+                when (rowsResult) {
+                    is com.unifiedledger.application.ImportReviewRowsResult.Rows -> rowsResult.rows
+                    com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.rows
+                }
             }
         // P7-04 D-4 (B4 接治落地读有界): the landing re-read is ONE page, so its cursor rides in the
         // event. A failed page read keeps the PREVIOUS cursor — clearing it would make 加载更多
         // restart from page one while the previous rows are still on screen.
         val nextAfterCandidateId =
-            when (rowsResult) {
-                is com.unifiedledger.application.ImportReviewRowsResult.Rows -> event.nextAfterCandidateId
-                com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.nextAfterCandidateId
+            if (filteredToOpenSession) {
+                view.nextAfterCandidateId
+            } else {
+                when (rowsResult) {
+                    is com.unifiedledger.application.ImportReviewRowsResult.Rows -> event.nextAfterCandidateId
+                    com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.nextAfterCandidateId
+                }
             }
         // D-372 batch 2c: the landed rows seed the default selection for THIS pick session only —
         // page by page, with the authoritative duplicate status overriding the session's initial
         // `selected` fact and every explicit user toggle preserved. A failed page read keeps the
         // previous rows, cursor and selection untouched.
         val nextSeedingSessionInputRef =
-            if (rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
-                event.session.inputRef
-            } else {
-                view.seedingSessionInputRef
+            when {
+                filteredToOpenSession -> view.seedingSessionInputRef
+                rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows -> event.session.inputRef
+                else -> view.seedingSessionInputRef
             }
         val retainedSelection =
-            if (rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
+            if (!filteredToOpenSession && rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
                 reseedImportReviewSelection(view, nextRows, event.session.inputRef)
             } else {
                 view.selectedCandidateIds
@@ -3374,6 +3427,9 @@ class P503ReducerImpl(
         val notice =
             when {
                 !success -> ImportReviewNotice.IntakeFailed(event.session.outcome)
+                // A failed landing read only describes the list the filter is not showing, so it is
+                // not this view's banner.
+                filteredToOpenSession -> null
                 rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> ImportReviewNotice.ReviewReadFailed
                 else -> null
             }
@@ -3430,6 +3486,16 @@ class P503ReducerImpl(
                     // page branch — because the count was read in the landing lease post-commit and
                     // describes the just-committed session; a null never masquerades as zero.
                     currentSessionDuplicateGroupCount = event.currentSessionDuplicateGroupCount,
+                    // D-372 batch 5: a landing that REPLACES the list is a scope transition too (the
+                    // list is now the new pick's), so pages captured for the previous list — a
+                    // continuation read included — are absorbed instead of overwriting or extending
+                    // the new one. A filtered view keeps its rows, so its epoch stays put.
+                    sessionScopeEpoch =
+                        if (!filteredToOpenSession && rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
+                            view.sessionScopeEpoch + 1L
+                        } else {
+                            view.sessionScopeEpoch
+                        },
                     notice = notice,
                     groupDisposition = null,
                 ),
@@ -3448,6 +3514,12 @@ class P503ReducerImpl(
         event: P503UiEvent.ImportReviewResult,
     ): P503AppState {
         val view = state.importReview ?: ImportReviewView()
+        // D-372 batch 5: a page read under another scope (the user opened a session, or 切回全部,
+        // while it was in flight) is absorbed. Landing it would put another session's rows — or the
+        // whole ledger's — behind a filter that says otherwise. The EPOCH matters as much as the
+        // scope: in the A→B→A race the second A compares equal to the abandoned first one, so a page
+        // captured under the first A must still be dropped instead of overwriting the new A.
+        if (!event.scope.admits(view, event.scopeEpoch)) return state
         return when (val result = event.result) {
             is com.unifiedledger.application.ImportReviewRowsResult.Rows ->
                 state.copy(
@@ -3482,6 +3554,10 @@ class P503ReducerImpl(
         event: P503UiEvent.AppendImportReviewPage,
     ): P503AppState {
         val view = state.importReview ?: ImportReviewView()
+        // D-372 batch 5: the same scope+epoch guard as the first-page landing — a continuation read
+        // for another scope, or for an EARLIER visit to the same scope, must never be appended to the
+        // visible list, and its cursor must never replace the current one.
+        if (!event.scope.admits(view, event.scopeEpoch)) return state
         return when (val result = event.result) {
             is com.unifiedledger.application.ImportReviewRowsPageResult.Page ->
                 state.copy(
@@ -3498,6 +3574,216 @@ class P503ReducerImpl(
                 )
             com.unifiedledger.application.ImportReviewRowsPageResult.Unavailable ->
                 state.copy(importReview = view.copy(notice = ImportReviewNotice.ReviewReadFailed))
+        }
+    }
+
+    // ---------------------------------------------------------- import-session management (D-372 b5)
+
+    /**
+     * D-372 batch 5 (task-19): opening the management panel starts a fresh read round. The round
+     * token is bumped, so a page still in flight from a previous round can never land in the new
+     * list, and nothing is assumed about what the ledger holds until that page reads back.
+     */
+    private fun openSessionManagement(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview ?: ImportReviewView()
+        val round = (view.sessionManagement?.requestId ?: 0L) + 1L
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement = ImportSessionManagementView(requestId = round),
+                ),
+        )
+    }
+
+    /**
+     * 刷新会话: one new round. The rows already read stay on screen (读失败不篡改) and only the round
+     * token advances, so an older page — the late one — is absorbed when it arrives.
+     */
+    private fun refreshSessionManagement(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement =
+                        management.copy(
+                            requestId = management.requestId + 1L,
+                            nextAfterInputRef = null,
+                            notice = null,
+                        ),
+                ),
+        )
+    }
+
+    /**
+     * One management-list page landed for [P503UiEvent.ImportSessionsLanded.requestId]. A page for
+     * another round is a late page for a list that no longer exists and is absorbed; a failed read
+     * keeps the rows and the cursor and raises the typed retry notice (a failure never looks like
+     * the end of the list).
+     */
+    private fun reduceImportSessionsLanded(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ImportSessionsLanded,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        if (management.requestId != event.requestId) return state
+        return when (val load = event.load) {
+            is ImportSessionPageLoad.Page -> {
+                val merged =
+                    if (event.append) {
+                        // The handle is the identity: a repeated 加载更多 on the same cursor keeps the
+                        // rows already listed instead of rendering the same session twice.
+                        val landed = management.sessions.map { it.inputRef }.toSet()
+                        management.sessions + load.page.sessions.filter { it.inputRef !in landed }
+                    } else {
+                        load.page.sessions
+                    }
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement =
+                                management.copy(
+                                    sessions = merged,
+                                    nextAfterInputRef = load.page.nextAfterInputRef,
+                                    notice = null,
+                                ),
+                        ),
+                )
+            }
+            ImportSessionPageLoad.Unavailable ->
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement =
+                                management.copy(notice = ImportSessionManagementNotice.ListReadFailed),
+                        ),
+                )
+        }
+    }
+
+    /**
+     * D-372 batch 5 (task-19): one explicit handle opened. Opening a session is the scope switch, so
+     * the previous scope's rows, cursor and selection are dropped: a reopened session shows nothing
+     * pre-checked, and its remaining rows therefore still need the user's explicit batch grant
+     * (D-146 Q09.3/Q10.2). The first page and the authoritative counts are the host's reads.
+     */
+    private fun openImportSession(
+        state: P503AppState.OverviewEmpty,
+        inputRef: String,
+    ): P503AppState {
+        if (inputRef.isEmpty()) return state
+        val view = state.importReview ?: ImportReviewView()
+        val management = view.sessionManagement
+        val nextManagement =
+            if (management == null) {
+                null
+            } else {
+                management.copy(
+                    openedDetailInputRef = inputRef,
+                    openedDetail = null,
+                    detailRequestId = management.detailRequestId + 1L,
+                    notice = null,
+                )
+            }
+        return state.copy(
+            importReview =
+                view.copy(
+                    rows = emptyList(),
+                    nextAfterCandidateId = null,
+                    selectedCandidateIds = emptySet(),
+                    userTouchedCandidateIds = emptySet(),
+                    // A reopened session is never reseeded from a default: the grant that follows is
+                    // the user's own explicit one, not an inherited check mark.
+                    seedingSessionInputRef = null,
+                    notice = null,
+                    openSessionInputRef = inputRef,
+                    // The epoch advances on EVERY scope entry, including a re-entry of the same
+                    // handle: that is what makes the abandoned visit's pages land nowhere (A→B→A).
+                    sessionScopeEpoch = view.sessionScopeEpoch + 1L,
+                    sessionManagement = nextManagement,
+                ),
+        )
+    }
+
+    /**
+     * 切回全部 — the ONE explicit exit from the session filter. The rows of the opened session are
+     * dropped so the ledger-wide first page is what the user sees, and the opened counts go with
+     * the filter they described.
+     */
+    private fun returnToAllImportSessions(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview ?: return state
+        if (view.openSessionInputRef == null) return state
+        val management = view.sessionManagement
+        val nextManagement =
+            if (management == null) {
+                null
+            } else {
+                management.copy(
+                    openedDetailInputRef = null,
+                    openedDetail = null,
+                    detailRequestId = management.detailRequestId + 1L,
+                )
+            }
+        return state.copy(
+            importReview =
+                view.copy(
+                    rows = emptyList(),
+                    nextAfterCandidateId = null,
+                    selectedCandidateIds = emptySet(),
+                    userTouchedCandidateIds = emptySet(),
+                    seedingSessionInputRef = null,
+                    notice = null,
+                    openSessionInputRef = null,
+                    sessionScopeEpoch = view.sessionScopeEpoch + 1L,
+                    sessionManagement = nextManagement,
+                ),
+        )
+    }
+
+    /**
+     * The opened session's authoritative counts. The landing is matched on BOTH its round and its
+     * handle, so counts read for session A can never be shown as session B's, and a landing that
+     * arrives after the user switched session (or left the filter) is absorbed.
+     */
+    private fun reduceImportSessionDetailLanded(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ImportSessionDetailLanded,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        if (management.detailRequestId != event.requestId) return state
+        if (management.openedDetailInputRef != event.inputRef) return state
+        return when (val load = event.load) {
+            is ImportSessionDetailLoad.Found ->
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement = management.copy(openedDetail = load.detail, notice = null),
+                        ),
+                )
+            ImportSessionDetailLoad.Absent ->
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement =
+                                management.copy(
+                                    openedDetail = null,
+                                    notice = ImportSessionManagementNotice.NotFound,
+                                ),
+                        ),
+                )
+            ImportSessionDetailLoad.Unavailable ->
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement =
+                                management.copy(
+                                    openedDetail = null,
+                                    notice = ImportSessionManagementNotice.DetailReadFailed,
+                                ),
+                        ),
+                )
         }
     }
 

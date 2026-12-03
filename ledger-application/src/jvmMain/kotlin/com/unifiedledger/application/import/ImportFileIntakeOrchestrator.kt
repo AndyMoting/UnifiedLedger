@@ -210,8 +210,9 @@ class JvmImportFileIntake(
         // with the typed storage failure before any source dispatch, so a session it cannot
         // describe is never started. Coroutine cancellation is rethrown and a fatal `Error` is
         // never caught (same boundary as the per-record dispatch below). A header that disagrees
-        // with the stored one is an identity conflict, not a storage verdict: it escapes to the
-        // caller instead of inviting a retry that can never succeed.
+        // with the stored one is an identity conflict, not a storage verdict: it lands as its own
+        // pre-dispatch rejection ([ImportIntakeBatchFailure.SessionIdentityConflict]) instead of a
+        // retryable storage failure.
         if (sessionWriter != null) {
             try {
                 sessionWriter.recordSessionHeader(
@@ -223,8 +224,12 @@ class JvmImportFileIntake(
                 )
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (conflict: ImportSessionHeaderConflictException) {
-                throw conflict
+            } catch (_: ImportSessionHeaderConflictException) {
+                // D-372 batch 5 (task-19): the handle already names a different session. Decided
+                // before the first dispatch and mapped to its own pre-dispatch member, so the
+                // caller sees a normal landing (zero intake writes, no partial batch) and the
+                // copy can send the user back to a fresh pick instead of a retry of this handle.
+                return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.SessionIdentityConflict)
             } catch (_: Exception) {
                 return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
             }

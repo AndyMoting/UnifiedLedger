@@ -20,6 +20,7 @@ import com.unifiedledger.application.ImportIntakeSessionIdentity
 import com.unifiedledger.application.ImportPlatformKind
 import com.unifiedledger.application.ImportRouteReplacementIdSource
 import com.unifiedledger.application.ImportRouteReplacementPreviewReadPort
+import com.unifiedledger.application.ImportSessionManagementPort
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LendingPositionReadPort
 import com.unifiedledger.application.ManualExpenseOptionsProvider
@@ -172,6 +173,11 @@ class P503LedgerFacade(
     val importFileIntake: ImportFileIntakePort? = null,
     val importPlatformKind: ImportPlatformKind? = null,
     val importIntakeSessionFactory: () -> ImportIntakeSessionIdentity? = { null },
+    // D-372 batch 5 (task-19): the import-session management read (keyset page + one opened
+    // session). Plain nullable default keeps every legacy construction (startup tests) compiling
+    // with the entry simply absent, per the same no-dead-affordance discipline as the rest of the
+    // import surface; both product roots pass the store that already writes the session rows.
+    val importSessionManagement: ImportSessionManagementPort? = null,
     // P8-04 i4 (D-18 supply seam; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`):
     // the per-dispatch authoritative catalog for the SELF_ENTRY intake arm's name matching —
     // D-18's supply seam, wired exactly like [tagMerchantCatalogReader]'s composition-root

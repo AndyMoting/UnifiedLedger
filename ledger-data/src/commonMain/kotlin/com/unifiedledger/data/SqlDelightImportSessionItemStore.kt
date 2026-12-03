@@ -2,12 +2,16 @@ package com.unifiedledger.data
 
 import com.unifiedledger.application.IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportSessionDetail
 import com.unifiedledger.application.ImportSessionHeaderConflictException
 import com.unifiedledger.application.ImportSessionItemDisposition
 import com.unifiedledger.application.ImportSessionItemPort
 import com.unifiedledger.application.ImportSessionItemProvenance
 import com.unifiedledger.application.ImportSessionItemRecord
 import com.unifiedledger.application.ImportSessionItemWrite
+import com.unifiedledger.application.ImportSessionListItem
+import com.unifiedledger.application.ImportSessionListPage
+import com.unifiedledger.application.ImportSessionManagementPort
 import com.unifiedledger.application.ImportSessionRecovery
 import com.unifiedledger.application.ImportSessionRecoveryPort
 import com.unifiedledger.application.ImportSessionUnprovenRow
@@ -43,11 +47,18 @@ import com.unifiedledger.domain.LedgerId
  * persisted, a record it never stored is rebuilt when its source and receipt prove the intake,
  * a source row whose receipt does not prove it is listed as unproven, and the rest are counted as
  * unlocated. Nothing is inferred past that evidence.
+ *
+ * [loadSessionPage] and [loadSessionDetail] back the management entry: a keyset page over the
+ * headers merged with the header-less source groups, and one opened session. Both read only the
+ * evidence classes above, so a restore says what the ledger actually holds (a confirmed row needs
+ * no re-authorization, every other intaken row is exactly the remaining work) instead of trusting
+ * a draft or a selection.
  */
 class SqlDelightImportSessionItemStore(
     private val database: LedgerDatabase,
 ) : ImportSessionItemPort,
-    ImportSessionRecoveryPort {
+    ImportSessionRecoveryPort,
+    ImportSessionManagementPort {
     override fun recordSessionHeader(
         ledgerId: LedgerId,
         inputRef: String,
@@ -118,7 +129,15 @@ class SqlDelightImportSessionItemStore(
                 firstRowByOrdinal(
                     receiptRows.map {
                         it.record_ordinal to
-                            ReceiptFact(it.owner_request_id, it.source_id, it.funding_state, it.outcome, it.receipt_source_id)
+                            ReceiptFact(
+                                ownerRequestId = it.owner_request_id,
+                                sourceId = it.source_id,
+                                fundingState = it.funding_state,
+                                outcome = it.outcome,
+                                receiptSourceId = it.receipt_source_id,
+                                confirmedTransactionId = it.confirmed_transaction_id,
+                                confirmedAt = it.confirmed_at,
+                            )
                     },
                 )
             val expected = header.expected_record_count
@@ -142,7 +161,7 @@ class SqlDelightImportSessionItemStore(
                     val marker = code?.takeIf { it.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX) }
                     items +=
                         ImportSessionItemRecord(
-                            recordOrdinal = ordinal.toInt(),
+                            recordOrdinal = ordinalOf(ordinal),
                             disposition = dispositionOf(stored.intake_disposition),
                             selected = stored.selected != 0L,
                             intakeRequestId = stored.intake_request_id,
@@ -153,6 +172,8 @@ class SqlDelightImportSessionItemStore(
                             diagnosticScope = stored.diagnostic_scope,
                             diagnosticFieldRole = stored.diagnostic_field_role,
                             provenance = ImportSessionItemProvenance.PERSISTED,
+                            confirmedTransactionId = stored.confirmed_transaction_id,
+                            confirmedAt = stored.confirmed_at,
                         )
                     continue
                 }
@@ -164,7 +185,7 @@ class SqlDelightImportSessionItemStore(
                 // source row alone is a claim, not a receipt. The ordinal is listed, never claimed,
                 // and never folded into the unlocated count.
                 if (source.outcome == null || source.receiptSourceId != source.sourceId) {
-                    unproven += ImportSessionUnprovenRow(ordinal.toInt(), source.sourceId)
+                    unproven += ImportSessionUnprovenRow(ordinalOf(ordinal), source.sourceId)
                     continue
                 }
                 // The spine committed this row and its receipt proves it. The selection is not
@@ -172,7 +193,7 @@ class SqlDelightImportSessionItemStore(
                 // until the user re-authorizes them (D-146 Q09.3/Q10.2).
                 items +=
                     ImportSessionItemRecord(
-                        recordOrdinal = ordinal.toInt(),
+                        recordOrdinal = ordinalOf(ordinal),
                         disposition =
                             if (source.fundingState == ImportFundingState.NO_FUNDS.name) {
                                 ImportSessionItemDisposition.SKIPPED_NO_FUNDS
@@ -183,6 +204,8 @@ class SqlDelightImportSessionItemStore(
                         intakeRequestId = source.ownerRequestId,
                         sourceId = source.sourceId,
                         provenance = ImportSessionItemProvenance.RECOVERED_FROM_RECEIPT,
+                        confirmedTransactionId = source.confirmedTransactionId,
+                        confirmedAt = source.confirmedAt,
                     )
             }
 
@@ -201,6 +224,119 @@ class SqlDelightImportSessionItemStore(
                 unlocatedRecordCount = unlocated,
             )
         }
+
+    override fun loadSessionPage(
+        ledgerId: LedgerId,
+        pageSize: Long,
+        afterInputRef: String,
+    ): ImportSessionListPage {
+        require(pageSize >= 1) { "pageSize must be at least 1" }
+        val limit = pageSize.coerceAtMost(Int.MAX_VALUE.toLong())
+        return database.transactionWithResult(noEnclosing = true) {
+            val headed =
+                database.ledgerQueries
+                    .selectImportSessionManagementPage(ledgerId.value, afterInputRef, limit)
+                    .executeAsList()
+                    .map {
+                        ImportSessionListItem(
+                            inputRef = it.input_ref,
+                            formatId = it.format_id,
+                            expectedRecordCount = it.expected_record_count,
+                            createdAt = it.created_at,
+                            recordedItemCount = narrowedInt(it.recorded_item_count, "recorded_item_count"),
+                            sourceRecordCount = narrowedInt(it.source_record_count, "source_record_count"),
+                            headerBacked = true,
+                        )
+                    }
+            val aggregated =
+                database.ledgerQueries
+                    .selectUnrecordedImportSourceSessionPage(ledgerId.value, afterInputRef, limit)
+                    .executeAsList()
+                    .map {
+                        ImportSessionListItem(
+                            inputRef = it.input_ref,
+                            formatId = null,
+                            expectedRecordCount = null,
+                            createdAt = null,
+                            recordedItemCount = 0,
+                            sourceRecordCount = narrowedInt(it.source_record_count, "source_record_count"),
+                            headerBacked = false,
+                        )
+                    }
+            // Both reads are ascending and bounded by the same limit, so the merge is one stable
+            // keyset walk and the merged page is never larger than the requested size.
+            val merged = (headed + aggregated).sortedBy { it.inputRef }.take(limit.toInt())
+            ImportSessionListPage(
+                sessions = merged,
+                nextAfterInputRef = if (merged.size.toLong() < pageSize) null else merged.lastOrNull()?.inputRef,
+            )
+        }
+    }
+
+    override fun loadSessionDetail(
+        ledgerId: LedgerId,
+        inputRef: String,
+    ): ImportSessionDetail? {
+        // A headed session is the frozen recovery projection. The header-less fallback below runs
+        // only when no header exists, and product wiring never adds a header to an existing handle
+        // afterwards (a pick mints a fresh handle and writes its header before any source), so the
+        // two snapshots cannot describe different session shapes.
+        readSession(ledgerId, inputRef)?.let { return ImportSessionDetail.Recorded(it) }
+        return database.transactionWithResult(noEnclosing = true) {
+            val facts =
+                firstRowByOrdinal(
+                    database.ledgerQueries
+                        .selectImportSessionSourceReceipts(ledgerId.value, inputRef)
+                        .executeAsList()
+                        .map {
+                            it.record_ordinal to
+                                ReceiptFact(
+                                    ownerRequestId = it.owner_request_id,
+                                    sourceId = it.source_id,
+                                    fundingState = it.funding_state,
+                                    outcome = it.outcome,
+                                    receiptSourceId = it.receipt_source_id,
+                                    confirmedTransactionId = it.confirmed_transaction_id,
+                                    confirmedAt = it.confirmed_at,
+                                )
+                        },
+                )
+            if (facts.isEmpty()) {
+                null
+            } else {
+                val items = mutableListOf<ImportSessionItemRecord>()
+                val unproven = mutableListOf<ImportSessionUnprovenRow>()
+                for (ordinal in facts.keys.sorted()) {
+                    val fact = facts.getValue(ordinal)
+                    if (fact.outcome == null || fact.receiptSourceId != fact.sourceId) {
+                        unproven += ImportSessionUnprovenRow(ordinalOf(ordinal), fact.sourceId)
+                        continue
+                    }
+                    items +=
+                        ImportSessionItemRecord(
+                            recordOrdinal = ordinalOf(ordinal),
+                            disposition =
+                                if (fact.fundingState == ImportFundingState.NO_FUNDS.name) {
+                                    ImportSessionItemDisposition.SKIPPED_NO_FUNDS
+                                } else {
+                                    ImportSessionItemDisposition.INTAKEN
+                                },
+                            selected = false,
+                            intakeRequestId = fact.ownerRequestId,
+                            sourceId = fact.sourceId,
+                            provenance = ImportSessionItemProvenance.RECOVERED_FROM_RECEIPT,
+                            confirmedTransactionId = fact.confirmedTransactionId,
+                            confirmedAt = fact.confirmedAt,
+                        )
+                }
+                ImportSessionDetail.Aggregated(
+                    inputRef = inputRef,
+                    items = items,
+                    unprovenRows = unproven,
+                )
+            }
+        }
+    }
 
     /**
      * Writes the header unless the same `(ledger, input_ref)` already has one. A repeated write
@@ -253,7 +389,26 @@ class SqlDelightImportSessionItemStore(
         val fundingState: String,
         val outcome: String?,
         val receiptSourceId: String?,
+        val confirmedTransactionId: String?,
+        val confirmedAt: String?,
     )
+
+    /**
+     * The record ordinal is a physical row index produced by the parsers (bounded by their own
+     * physical-row limit), so it belongs in an `Int`. The stored column is an `INTEGER` that a
+     * hand-edited or external database could hold anything in; narrowing silently would collide two
+     * rows onto one ordinal, so an out-of-range value fails loud instead.
+     */
+    private fun ordinalOf(stored: Long): Int = narrowedInt(stored, "record_ordinal")
+
+    /** The same fail-loud narrowing for the management list's `COUNT(*)` columns. */
+    private fun narrowedInt(
+        stored: Long,
+        what: String,
+    ): Int {
+        require(stored in 0..Int.MAX_VALUE.toLong()) { "$what outside the supported Int range" }
+        return stored.toInt()
+    }
 
     private fun insertItems(
         ledgerId: LedgerId,

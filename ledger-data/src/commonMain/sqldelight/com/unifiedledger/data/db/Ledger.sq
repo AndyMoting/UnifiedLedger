@@ -9034,24 +9034,66 @@ FROM import_session
 WHERE ledger_id = ? AND input_ref = ?;
 
 selectImportSessionItems:
-SELECT record_ordinal, intake_request_id, source_id, intake_disposition, selected,
-  diagnostic_code, diagnostic_severity, diagnostic_scope, diagnostic_field_role
-FROM import_session_item
-WHERE ledger_id = ? AND input_ref = ?
-ORDER BY record_ordinal;
+SELECT item.record_ordinal, item.intake_request_id, item.source_id, item.intake_disposition, item.selected,
+  item.diagnostic_code, item.diagnostic_severity, item.diagnostic_scope, item.diagnostic_field_role,
+  confirmation.transaction_id AS confirmed_transaction_id, confirmation.confirmed_at
+FROM import_session_item AS item
+LEFT JOIN import_candidate AS candidate
+  ON candidate.ledger_id = item.ledger_id AND candidate.source_id = item.source_id
+LEFT JOIN import_confirmation AS confirmation
+  ON confirmation.ledger_id = candidate.ledger_id AND confirmation.candidate_id = candidate.candidate_id
+WHERE item.ledger_id = ? AND item.input_ref = ?
+ORDER BY item.record_ordinal;
 
 -- One row per committed source of the session, with the receipt of the request that owns it.
 -- `receipt.outcome` is NULL exactly when that request wrote no receipt, which is what separates
 -- a provable intake from a source row whose commit cannot be shown; `receipt_source_id` lets the
--- reader check that the receipt describes this very source before it claims the row.
+-- reader check that the receipt describes this very source before it claims the row. The candidate
+-- and its creation confirmation ride the same row (UNIQUE (ledger_id, candidate_id) on
+-- import_confirmation), so a restored row can say whether the ledger already holds its formal
+-- transaction — the evidence a restore uses instead of the draft/selection state.
 selectImportSessionSourceReceipts:
 SELECT source.record_ordinal, source.source_id, source.owner_request_id, source.funding_state,
-  receipt.outcome, receipt.source_id AS receipt_source_id
+  receipt.outcome, receipt.source_id AS receipt_source_id,
+  confirmation.transaction_id AS confirmed_transaction_id, confirmation.confirmed_at
 FROM import_source_record AS source
 LEFT JOIN import_receipt AS receipt
   ON receipt.ledger_id = source.ledger_id AND receipt.request_id = source.owner_request_id
+LEFT JOIN import_candidate AS candidate
+  ON candidate.ledger_id = source.ledger_id AND candidate.source_id = source.source_id
+LEFT JOIN import_confirmation AS confirmation
+  ON confirmation.ledger_id = candidate.ledger_id AND confirmation.candidate_id = candidate.candidate_id
 WHERE source.ledger_id = ? AND source.input_ref = ?
 ORDER BY source.record_ordinal;
+
+-- D-372 batch 5 (task-19): one page of the management list. Ordered by the opaque pick handle,
+-- which is a UUIDv7 and therefore sorts chronologically; `input_ref > ?` is the keyset (the caller
+-- passes '' for the first page, every real handle being non-empty). The two counts are index range
+-- probes on the session's own primary keys, never whole-table scans.
+selectImportSessionManagementPage:
+SELECT session.input_ref, session.format_id, session.expected_record_count, session.created_at,
+  (SELECT COUNT(*) FROM import_session_item AS item
+     WHERE item.ledger_id = session.ledger_id AND item.input_ref = session.input_ref) AS recorded_item_count,
+  (SELECT COUNT(*) FROM import_source_record AS source
+     WHERE source.ledger_id = session.ledger_id AND source.input_ref = session.input_ref) AS source_record_count
+FROM import_session AS session
+WHERE session.ledger_id = ? AND session.input_ref > ?
+ORDER BY session.input_ref
+LIMIT ?;
+
+-- D-372 batch 5 (task-19): the header-less groups of the same page: pick handles that own source
+-- rows but have no import_session row (pre-v39 data, or an intake interrupted before its header).
+-- Only facts are aggregated; no format and no physical-row count exists here, so the reader reports
+-- them as unknown instead of deriving a header it does not have.
+selectUnrecordedImportSourceSessionPage:
+SELECT source.input_ref, COUNT(*) AS source_record_count
+FROM import_source_record AS source
+LEFT JOIN import_session AS session
+  ON session.ledger_id = source.ledger_id AND session.input_ref = source.input_ref
+WHERE source.ledger_id = ? AND session.input_ref IS NULL AND source.input_ref > ?
+GROUP BY source.input_ref
+ORDER BY source.input_ref
+LIMIT ?;
 
 -- D-372 batch 2b closure: the raw-identity replay result carries no receipt, so the session
 -- item's owner request is read back from the source row's own claim. Read-only; the writing

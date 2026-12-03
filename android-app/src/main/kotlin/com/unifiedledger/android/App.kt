@@ -1458,12 +1458,13 @@ private fun buildLedgerGraph(
             idSource = UuidV7ImportIntakeIdSource(UuidV7Generator(::secureRandomBytes)),
             fingerprint = ImportContentFingerprint(),
         )
+    val importSessionStore = SqlDelightImportSessionItemStore(database)
     val importFileIntake =
         JvmImportFileIntake(
             ledgerId = ledgerId,
             executeIntake = executeImportIntake,
             candidateGeneratedAt = { ledgerClock.now().toString() },
-            sessionItems = SqlDelightImportSessionItemStore(database),
+            sessionItems = importSessionStore,
         )
     // P7-04.C (D-146; spec sections 4.5/6.1): the import review read surface over the same
     // database — the adapter over the handle's platform-configured connection, the three read
@@ -1690,6 +1691,9 @@ private fun buildLedgerGraph(
             // through the facade to build the typed intake input.
             importFilePickPort = importFilePickPort,
             importFileIntake = importFileIntake,
+            // D-372 batch 5 (task-19): the management read over the same session rows the intake
+            // writes, so the entry lists exactly what this ledger persisted.
+            importSessionManagement = importSessionStore,
             importPlatformKind = ImportPlatformKind.ANDROID,
             importIntakeSessionFactory = { ImportIntakeSessionIdentity.forFilePick(importIntakeGenerator) },
             // P8-04 i4 (D-18 supply seam): the per-dispatch authoritative catalog — the supplier

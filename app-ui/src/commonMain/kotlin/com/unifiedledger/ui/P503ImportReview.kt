@@ -189,6 +189,52 @@ data class ImportDuplicateGroupDispositionPage(
 )
 
 /**
+ * D-372 batch 5: the explicit scope one review-list read was issued under.
+ *
+ * Opening a session in the management entry filters the list to that session; only an explicit
+ * 切回全部 returns to [All]. Every review-list read names its scope on the landing event, so a page
+ * that arrives after the user changed scope is absorbed instead of replacing the visible rows with
+ * another session's (or the whole ledger's).
+ */
+sealed interface ImportReviewScope {
+    /** The ordinary ledger-wide list. */
+    data object All : ImportReviewScope
+
+    /** The one opened session's candidates (`source.input_ref == inputRef`). */
+    data class Session(
+        val inputRef: String,
+    ) : ImportReviewScope
+}
+
+/** The scope the current view is showing: [ImportReviewView.openSessionInputRef] decides. */
+internal fun ImportReviewView.currentImportReviewScope(): ImportReviewScope =
+    openSessionInputRef?.let { ImportReviewScope.Session(it) } ?: ImportReviewScope.All
+
+/**
+ * Whether a landing read issued under [scope] may land on this view. A null scope is a dispatch
+ * site that does not track scope (the coordinator's lease-never-ran failure path and every
+ * pre-batch construction): it carries no rows from another session, so it lands as before.
+ */
+internal fun ImportReviewScope?.admits(view: ImportReviewView): Boolean =
+    this == null || this == view.currentImportReviewScope()
+
+/**
+ * Whether a landing read issued under [scope] at [scopeEpoch] may land on this view.
+ *
+ * The scope alone is not enough: the A→B→A race re-enters a scope whose value compares equal to the
+ * abandoned visit's, so a page captured before the switch would still look in-scope and could
+ * replace (or be appended to) the new visit's rows. [view]'s
+ * [ImportReviewView.sessionScopeEpoch] advances on every scope transition — the same round-token
+ * idea the management list uses — and a landing from another epoch is absorbed. A null epoch is a
+ * dispatch site that does not track the epoch (the pre-batch constructions), and only the scope
+ * check applies to it.
+ */
+internal fun ImportReviewScope?.admits(
+    view: ImportReviewView,
+    scopeEpoch: Long?,
+): Boolean = admits(view) && (scopeEpoch == null || scopeEpoch == view.sessionScopeEpoch)
+
+/**
  * The IMPORT tab's authoritative projection on the overview (spec section 6.1): the candidate list
  * (presented through the section 3.3.1 classification matrix, a pure projection), the selection
  * set (勾选集, gated by the same matrix), the in-session decision drafts, the most recent intake
@@ -264,6 +310,32 @@ data class ImportReviewView(
      * never land as null-with-no-rows (see ImportReviewRowsPageResult.Unavailable).
      */
     val nextAfterCandidateId: String? = null,
+    /**
+     * D-372 batch 5: the session the list is filtered to, or null for the whole ledger. Opening a
+     * session in the management entry sets it and every subsequent page of the list is read through
+     * the same session-scoped query; only an explicit 切回全部 clears it. A read issued under
+     * another scope is absorbed on landing (see [ImportReviewScope.admits]).
+     */
+    val openSessionInputRef: String? = null,
+    /**
+     * D-372 batch 5: the scope EPOCH — a round token for the list's scope, advanced by every scope
+     * transition (opening a session, 切回全部, and an intake landing that replaces the list).
+     *
+     * It exists because a scope VALUE cannot tell two visits apart: in the A→B→A race the second A
+     * compares equal to the abandoned first one, so a page captured under the first A would pass a
+     * scope test and could replace the new A's rows or be appended to them, and a stale next-page
+     * cursor could win over the new one. Every landing event carries the epoch it was captured
+     * under, and a landing from another epoch is absorbed (see [ImportReviewScope.admits]). The
+     * shape is the same round token the management list keeps
+     * ([ImportSessionManagementView.requestId]) — no second queue, no host-side capture window.
+     */
+    val sessionScopeEpoch: Long = 0L,
+    /**
+     * D-372 batch 5: the management entry's panel state; null while the IMPORT surface shows the
+     * candidate list alone. Opening the panel, refreshing it and opening one session are the only
+     * transitions that touch it, and none of them writes anything.
+     */
+    val sessionManagement: ImportSessionManagementView? = null,
 )
 
 /** The host's post-review re-read payload of [P503UiEvent.ImportDuplicateReviewResult]. */
@@ -453,6 +525,13 @@ internal fun P503ImportScreen(
      * button.
      */
     onUseForReconciliation: ((String) -> Unit)? = null,
+    /**
+     * D-372 batch 5: the import-session management entry's callbacks. Null when the composition
+     * wired no session-management read (a startup test, a platform without the store), and the
+     * surface then renders neither the entry nor a dead button — the same null-wire convention as
+     * [onUseForReconciliation].
+     */
+    sessions: ImportSessionManagementWiring? = null,
 ) {
     // A-VIS (J1/J4, R1; D-330 Q3 re-anchor): the 整组确认页's comparison payloads still default
     // to fully expanded — one R1 product decision the re-anchoring keeps — and one card-level
@@ -486,6 +565,27 @@ internal fun P503ImportScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
     ) {
+        // D-372 batch 5 (task-19): the session-management entry and the filtered-list banner ride
+        // the SAME LazyColumn as one extra leading item, so the panel and the candidate list share
+        // one scroll container on Android and desktop. The review render model
+        // ([importReviewRenderItems]) is untouched: an unwired surface (`sessions == null`) renders
+        // exactly the pre-batch item sequence.
+        if (sessions != null) {
+            item(key = "import-session-management-entry", contentType = "importSessionManagement") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    val management = view?.sessionManagement
+                    if (management == null) {
+                        TextButton(onClick = sessions.open) { Text("导入会话管理") }
+                    } else {
+                        ImportSessionManagementPanel(management, sessions)
+                    }
+                    val openScope = view?.openSessionInputRef
+                    if (openScope != null) {
+                        ImportSessionScopeBanner(openScope, sessions.returnToAll)
+                    }
+                }
+            }
+        }
         items(
             items =
                 importReviewRenderItems(

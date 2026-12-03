@@ -847,19 +847,22 @@ class JvmImportFileIntakeJvmTest {
     }
 
     /**
-     * D-372 batch 5: a header that disagrees with the stored session is an identity conflict, so
-     * it reaches the caller instead of being flattened into the retryable storage failure — and it
-     * does so before any source dispatch, so nothing is written under the wrong handle.
+     * D-372 batch 5 (task-19): a header that disagrees with the stored session is an identity
+     * conflict, so it lands as the family's own pre-dispatch member — zero source dispatches, zero
+     * intake writes, and a normal rejected landing for the host (never an exception escaping the
+     * coroutine, which would also strand the single-flight slot).
      */
     @Test
-    fun aHeaderConflictIsRethrownInsteadOfBecomingTheTypedFailure() {
+    fun aHeaderConflictBecomesThePreDispatchSessionIdentityRejection() {
         val port = RecordingIntakePort()
-        assertFailsWith<ImportSessionHeaderConflictException> {
+        val outcome =
             orchestrator(
                 port,
                 sessionItems = ThrowingSessionItemPort(ImportSessionHeaderConflictException("injected conflict"), onHeader = true),
             ).intake(cmbInput(newSession(), listOf(cmbRow())))
-        }
+
+        val rejected = assertIs<ImportFileIntakeOutcome.Rejected>(outcome)
+        assertEquals(ImportIntakeBatchFailure.SessionIdentityConflict, rejected.failure)
         assertEquals(0, port.snapshots.size)
     }
 

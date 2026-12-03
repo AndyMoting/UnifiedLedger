@@ -880,6 +880,11 @@ class LedgerLeaseScope(
                 // restores base's unwired early-return instead of falling through to a typed
                 // Unavailable failure banner on a surface the composition never wired.
                 importReviewRows = facade.queryImportReviewRows != null,
+                // D-372 batch 5 (task-19): the import-session management read (keyset page + one
+                // opened session) is wired by BOTH product roots to the store that already writes
+                // the session rows. A pure null check, never an invocation; unwired keeps the entry
+                // absent instead of dead.
+                importSessionManagement = facade.importSessionManagement != null,
                 incomeCommitStatus = facade.resolveIncomeCommitStatus != null,
                 transferCommitStatus = facade.resolveTransferCommitStatus != null,
                 lendingCommitStatus = facade.resolveLendingCommitStatus != null,
@@ -1159,6 +1164,8 @@ data class LedgerSurfaces(
     val routeReplacementRecovery: Boolean = false,
     val importBatchConfirm: Boolean = false,
     val importReviewRows: Boolean = false,
+    /** D-372 batch 5: the import-session management read (keyset page + one opened session) is wired. */
+    val importSessionManagement: Boolean = false,
     val incomeCommitStatus: Boolean = false,
     val transferCommitStatus: Boolean = false,
     val lendingCommitStatus: Boolean = false,

@@ -1079,12 +1079,13 @@ internal fun buildLedgerGraph(
             idSource = UuidV7ImportIntakeIdSource(UuidV7Generator(::secureRandomBytes)),
             fingerprint = ImportContentFingerprint(),
         )
+    val importSessionStore = SqlDelightImportSessionItemStore(database)
     val importFileIntake =
         JvmImportFileIntake(
             ledgerId = ledgerId,
             executeIntake = executeImportIntake,
             candidateGeneratedAt = { ledgerClock.now().toString() },
-            sessionItems = SqlDelightImportSessionItemStore(database),
+            sessionItems = importSessionStore,
         )
     // The desktop pick port: the real Swing chooser dialog plus FileInputStream. P7-04.C wires the
     // results into the shared channel; the modal chooser blocks the calling (UI event handler)
@@ -1304,6 +1305,9 @@ internal fun buildLedgerGraph(
             // through the facade to build the typed intake input.
             importFilePickPort = importFilePickPort,
             importFileIntake = importFileIntake,
+            // D-372 batch 5 (task-19): the management read over the same session rows the intake
+            // writes, so the entry lists exactly what this ledger persisted.
+            importSessionManagement = importSessionStore,
             importPlatformKind = ImportPlatformKind.DESKTOP,
             importIntakeSessionFactory = { ImportIntakeSessionIdentity.forFilePick(importIntakeGenerator) },
             // P8-04 i4 (D-18 supply seam): the per-dispatch authoritative catalog — the supplier

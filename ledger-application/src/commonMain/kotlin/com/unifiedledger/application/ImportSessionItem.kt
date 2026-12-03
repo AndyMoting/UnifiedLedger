@@ -13,14 +13,16 @@ const val IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX: String = "review:"
 /**
  * D-372 batch 5: how many known physical-row dispositions one session-item write carries.
  *
- * The intake cap is 10,000 accepted rows (D-146 Q08.2), so one row-per-transaction would pay
- * 10,000 commits for a single pick. A bounded batch keeps the session-item IO proportional to
- * the row count at a fraction of that (at most 20 batches for a full-cap session) while still
- * moving each known disposition to storage as soon as it is known. The price is the crash
- * window: a process death can lose the dispositions of the last, not-yet-flushed batch — at
- * most this many rows — and those records then surface either as rows rebuilt from their spine
- * receipt ([ImportSessionItemProvenance.RECOVERED_FROM_RECEIPT]) or as part of the unlocated
- * count of [ImportSessionRecovery], never as invented ordinals.
+ * One row-per-transaction would pay one commit per physical row, and the batch size is set against
+ * the PARSED-ROW bound, not the accepted-record cap: the parsers admit up to 10,000 physical rows
+ * for WeChat and 20,000 for the other formats, while the L2 bound (D-146 Q08.2) caps accepted
+ * records at 10,000. A bounded batch keeps the session-item IO proportional to the row count at a
+ * fraction of that (at most 40 batches for a full parsed pick) while still moving each known
+ * disposition to storage as soon as it is known. The price is the crash window: a process death can
+ * lose the dispositions of the last, not-yet-flushed batch — at most this many rows — and those
+ * records then surface either as rows rebuilt from their spine receipt
+ * ([ImportSessionItemProvenance.RECOVERED_FROM_RECEIPT]) or as part of the unlocated count of
+ * [ImportSessionRecovery], never as invented ordinals.
  */
 const val IMPORT_SESSION_ITEM_FLUSH_BATCH: Int = 500
 
@@ -199,6 +201,16 @@ data class ImportSessionItemRecord(
     val diagnosticScope: String? = null,
     val diagnosticFieldRole: String? = null,
     val provenance: ImportSessionItemProvenance = ImportSessionItemProvenance.PERSISTED,
+    /**
+     * D-372 batch 5 (task-19): the formal creation effect this row already produced, or null when
+     * it has none yet. Read from `import_confirmation` (one creation confirmation per candidate),
+     * never from a draft or a selection, so a restored session says what the ledger actually
+     * holds: a row carrying a transaction needs no re-authorization, and every other intaken row
+     * is exactly "awaiting the user's explicit authorization" (D-146 Q09.3/Q10.2).
+     */
+    val confirmedTransactionId: String? = null,
+    /** When that confirmation happened, as stored; null exactly when [confirmedTransactionId] is null. */
+    val confirmedAt: String? = null,
 )
 
 /**
@@ -247,10 +259,26 @@ data class ImportSessionRecovery(
     /** Records this session can locate (known or unproven). */
     val accountedCount: Int get() = items.size + unprovenRows.size
 
+    /** Known rows that already produced a formal transaction, so a restore need not re-authorize them. */
+    val confirmedCount: Int get() = items.count { it.confirmedTransactionId != null }
+
+    /**
+     * Known intaken rows with no formal effect yet — exactly the remaining rows a restore has to
+     * put in front of the user for explicit re-authorization (D-146 Q09.3/Q10.2). A skipped,
+     * rejected or failed row is not awaiting authorization: it never becomes a posting.
+     */
+    val awaitingAuthorizationCount: Int
+        get() = items.count { it.disposition == ImportSessionItemDisposition.INTAKEN && it.confirmedTransactionId == null }
+
     /**
      * True when the session claims a record count and accounts for all of it with provable rows:
-     * no unproven row and nothing unlocated. A session that is not terminal must not be read as
-     * complete, and one that is terminal has nothing left to explain.
+     * no unproven row and nothing unlocated. It means **complete localization** — every parsed
+     * record is either shown or proven — and nothing more: a terminal session can still have every
+     * intaken row awaiting the user's authorization, so the UI must not read it as "import
+     * finished", "authorized" or "nothing left to do".
+     *
+     * A session that is not terminal must not be read as complete either; it has rows it can
+     * neither show nor prove.
      */
     val isTerminal: Boolean
         get() = expectedRecordCount != null && unprovenRows.isEmpty() && unlocatedRecordCount == 0L
@@ -267,10 +295,11 @@ data class ImportSessionRecovery(
 interface ImportSessionRecoveryPort {
     /**
      * Rebuilds the session for `(ledgerId, inputRef)` in one read transaction, so the header,
-     * the stored rows and the receipts all describe the same snapshot. Null when no header was
-     * ever written — a pre-v39 pick or an intake interrupted before the header landed — because
-     * such a session has no recorded row count and must not be presented as a recoverable
-     * session.
+     * the stored rows and the receipts all describe the same snapshot. The call opens its OWN
+     * transaction (`noEnclosing = true`) and refuses to nest: a caller must not invoke it from
+     * inside another transaction. Null when no header was ever written — a pre-v39 pick or an
+     * intake interrupted before the header landed — because such a session has no recorded row
+     * count and must not be presented as a recoverable session.
      *
      * A read failure is the caller's typed storage failure; it is never flattened into an
      * empty or complete-looking session.
@@ -279,4 +308,95 @@ interface ImportSessionRecoveryPort {
         ledgerId: LedgerId,
         inputRef: String,
     ): ImportSessionRecovery?
+}
+
+/**
+ * D-372 batch 5 (task-19): one entry of the import-session management list.
+ *
+ * A header-backed session carries the header's own format, expected count and creation time. A
+ * pick that predates v39, or one interrupted before its header landed, has only source rows:
+ * [formatId], [expectedRecordCount] and [createdAt] are then null and the UI must show them as
+ * unknown — a value it could only guess is never written here.
+ */
+data class ImportSessionListItem(
+    val inputRef: String,
+    /** The stored header format, or null when no header exists (unknown, not guessed). */
+    val formatId: String?,
+    /** The header's parsed physical-record count, or null when no header exists (unknown). */
+    val expectedRecordCount: Long?,
+    /** The header's creation time, or null when no header exists (unknown). */
+    val createdAt: String?,
+    /** `import_session_item` rows the session actually stored. */
+    val recordedItemCount: Int,
+    /** `import_source_record` rows the pick committed (the only count a header-less pick has). */
+    val sourceRecordCount: Int,
+    /** True when `import_session` backs this entry; false when it is aggregated from sources alone. */
+    val headerBacked: Boolean,
+)
+
+/**
+ * One page of the management list, in ascending [ImportSessionListItem.inputRef] order (a UUIDv7
+ * handle sorts by creation time, so the order is also chronological).
+ *
+ * The keyset contract mirrors the review list: [nextAfterInputRef] is the last handle of this page
+ * when the page is full, and null when the page admitted fewer entries than the requested size —
+ * a short page is the end. Passing "" as the cursor starts at the first entry.
+ */
+data class ImportSessionListPage(
+    val sessions: List<ImportSessionListItem>,
+    val nextAfterInputRef: String?,
+)
+
+/**
+ * D-372 batch 5 (task-19): one session opened from the management list.
+ *
+ * [Recorded] is a headed session and hands back the frozen [ImportSessionRecovery] projection,
+ * which already separates what is confirmed (by receipt) from what still needs the user's explicit
+ * authorization. [Aggregated] is the header-less case: the pick's source rows are known, the
+ * physical-row total is not, so nothing claims a count and no disposition is invented for a row
+ * that nothing recorded.
+ */
+sealed interface ImportSessionDetail {
+    data class Recorded(
+        val recovery: ImportSessionRecovery,
+    ) : ImportSessionDetail
+
+    data class Aggregated(
+        val inputRef: String,
+        /** Rows proven by a source plus its receipt, in ordinal order. */
+        val items: List<ImportSessionItemRecord>,
+        /** Source rows whose receipt does not prove them; listed, never claimed. */
+        val unprovenRows: List<ImportSessionUnprovenRow>,
+    ) : ImportSessionDetail
+}
+
+/**
+ * D-372 batch 5 (task-19): the read side of the import-session management entry.
+ *
+ * Both reads are ledger-scoped and run in one read transaction each, so a page or a detail is one
+ * stable snapshot; both are keyset-bounded, so a ledger with many picks never materializes its
+ * whole session table. Implementations fail loud on a read failure instead of returning an empty
+ * page or an absent detail.
+ */
+interface ImportSessionManagementPort {
+    /**
+     * One page of the management list: header-backed sessions merged with the header-less source
+     * groups, ordered by `input_ref`. [afterInputRef] is the previous page's
+     * [ImportSessionListPage.nextAfterInputRef]; "" starts at the first entry. [pageSize] bounds
+     * the merged page, not each source query.
+     */
+    fun loadSessionPage(
+        ledgerId: LedgerId,
+        pageSize: Long,
+        afterInputRef: String,
+    ): ImportSessionListPage
+
+    /**
+     * Opens one session by handle. Null means the handle names nothing on this ledger — no header
+     * and no source row — which the UI must present as "not found", never as an empty session.
+     */
+    fun loadSessionDetail(
+        ledgerId: LedgerId,
+        inputRef: String,
+    ): ImportSessionDetail?
 }
