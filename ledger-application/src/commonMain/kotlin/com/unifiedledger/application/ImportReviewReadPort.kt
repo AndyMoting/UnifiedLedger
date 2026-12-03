@@ -3,16 +3,6 @@ package com.unifiedledger.application
 import com.unifiedledger.domain.LedgerId
 
 /**
- * P7-04.B import review read model (D-146, spec section 4.5, Appendix A).
- *
- * Pure read-only projections over the v29 import spine tables (zero DDL): the
- * ledger-scoped candidate list, the single-candidate detail, and the duplicate-review
- * comparison set for a candidate's subject source. Every method fails loudly by default
- * (G6, [LedgerCurrentStateReadPort] precedent): an unimplemented port must never present an
- * empty list or a missing detail as a definitive verdict. Implementations (the ledger-data
- * adapter) return genuinely empty or absent results explicitly.
- */
-/**
  * D-372 batch 2c: the latest appended route revision of one candidate, projected onto every review
  * read. Null on the row when the candidate has no revision. The shape fields are read as persisted;
  * [kind] names the confirmable decision the confirmation gate requires of the caller.
@@ -216,6 +206,7 @@ data class ImportReviewRowsPage(
  * Import review read port. The port expresses lookups by candidateId; the duplicate-review
  * granularity is the subject source, and implementations resolve candidate -> source via
  * `import_candidate.source_id` (UNIQUE `(ledger_id, source_id)`, Appendix A join note).
+ * Unimplemented methods fail loudly so callers can distinguish a missing read from an empty result.
  */
 interface ImportReviewReadPort {
     /**

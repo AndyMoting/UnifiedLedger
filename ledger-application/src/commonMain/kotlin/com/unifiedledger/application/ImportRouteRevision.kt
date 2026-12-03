@@ -48,15 +48,6 @@ fun importRouteFundingNotAuthorized(fundingState: String?): Boolean = fundingSta
 const val IMPORT_ROUTE_REVIEW_FLAG_MISSING_LEG_AS_ORDINARY: String = "review:missing-leg-as-ordinary"
 
 /**
- * D-372 batch 2c: the status tokens that prove a source row actually settled, which is the one
- * funding fact a repair route may rely on. `funding_state = SETTLED` alone is a parser relay, not
- * settlement evidence, so it is deliberately absent from this predicate. `settled` is the mapped
- * token the WeChat/Alipay parsers emit for their frozen positive-status whitelists; the remaining
- * entries are the explicit positive WeChat statuses that survive raw (the 2b accepted
- * `对方已退还` original transfer and the refund-marked original expenses). An explicitly closed,
- * unknown or unresolved token is never proven.
- */
-/**
  * D-372 batch 2c: the WeChat positive statuses a PRE-2b candidate still carries raw (2b mapped
  * them to `settled` for new intakes). A legacy missing-leg or incomplete row whose status is one
  * of these has explicit positive provider evidence, so a repair route may rely on it. The set is
@@ -77,6 +68,7 @@ val IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS: Set<String> =
         "资金已到账",
     )
 
+/** Status tokens that prove settlement for a repair route. The funding state alone is insufficient. */
 val IMPORT_ROUTE_SETTLED_STATUS_TOKENS: Set<String> =
     setOf("settled", "对方已退还", "已全额退款", "已退款") + IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS
 
