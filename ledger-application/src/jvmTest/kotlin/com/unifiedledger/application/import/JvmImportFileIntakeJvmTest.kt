@@ -2,6 +2,7 @@ package com.unifiedledger.application.import
 
 import com.unifiedledger.application.ExecuteImportIntake
 import com.unifiedledger.application.IMPORT_INTAKE_MAX_ACCEPTED_RECORDS
+import com.unifiedledger.application.IMPORT_SESSION_ITEM_FLUSH_BATCH
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportContentFingerprint
@@ -23,6 +24,7 @@ import com.unifiedledger.application.ImportIntakeSnapshot
 import com.unifiedledger.application.ImportPlatformKind
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportSessionHeaderConflictException
 import com.unifiedledger.application.ImportSessionItemDisposition
 import com.unifiedledger.application.ImportSessionItemPort
 import com.unifiedledger.application.ImportSessionItemWrite
@@ -93,6 +95,8 @@ class JvmImportFileIntakeJvmTest {
     /** Recording commit port: mints ids for each dispatched snapshot and returns them. */
     private class RecordingIntakePort(
         private val mode: Mode = Mode.ACCEPT,
+        /** D-372 batch 5: shared call-order log, so a test can pin the header-before-dispatch order. */
+        private val events: MutableList<String>? = null,
     ) : ImportIntakeCommitPort {
         enum class Mode { ACCEPT, NO_CHANGE }
 
@@ -104,6 +108,7 @@ class JvmImportFileIntakeJvmTest {
             allocateIds: (requiredDuplicateIds: Int) -> ImportIntakeIds,
         ): ImportIntakeResult {
             snapshots += snapshot
+            events?.add("dispatch-${snapshot.recordOrdinal}")
             if (mode == Mode.NO_CHANGE) {
                 return ImportIntakeResult.NoChange(emptyList(), null, SPINE_NO_CHANGE_REASON_CODE)
             }
@@ -135,12 +140,14 @@ class JvmImportFileIntakeJvmTest {
         idSource: ImportIntakeIdSource = CountingIntakeIdSource(),
         charsetSupported: (String) -> Boolean = { true },
         sessionItems: ImportSessionItemPort? = null,
+        sessionItemFlushBatch: Int = IMPORT_SESSION_ITEM_FLUSH_BATCH,
     ) = JvmImportFileIntake(
         ledgerId = ledgerId,
         executeIntake = ExecuteImportIntake(port, idSource, ImportContentFingerprint()),
         candidateGeneratedAt = { "2026-09-01T00:00:00Z" },
         charsetSupported = charsetSupported,
         sessionItems = sessionItems,
+        sessionItemFlushBatch = sessionItemFlushBatch,
     )
 
     // ---------------------------------------------------------------- CMB CSV fixtures
@@ -398,15 +405,33 @@ class JvmImportFileIntakeJvmTest {
 
     // ------------------------------------------------ D-372 batch 2b: the session-item writer
 
-    private class RecordingSessionItemPort : ImportSessionItemPort {
-        data class Call(
+    private class RecordingSessionItemPort(
+        /** D-372 batch 5: shared call-order log, so a test can pin the header-before-dispatch order. */
+        private val events: MutableList<String>? = null,
+    ) : ImportSessionItemPort {
+        data class Header(
             val inputRef: String,
             val formatId: String,
             val expectedRecordCount: Int,
-            val items: List<ImportSessionItemWrite>,
+            val createdAt: String,
         )
 
-        val calls = mutableListOf<Call>()
+        val headers = mutableListOf<Header>()
+        val progressBatches = mutableListOf<List<ImportSessionItemWrite>>()
+
+        /** The one-step form is preserved for callers that still write a whole session at once. */
+        val singleShotBatches = mutableListOf<List<ImportSessionItemWrite>>()
+
+        override fun recordSessionHeader(
+            ledgerId: LedgerId,
+            inputRef: String,
+            formatId: String,
+            expectedRecordCount: Int,
+            createdAt: String,
+        ) {
+            headers += Header(inputRef, formatId, expectedRecordCount, createdAt)
+            events?.add("header")
+        }
 
         override fun recordSessionItems(
             ledgerId: LedgerId,
@@ -416,7 +441,16 @@ class JvmImportFileIntakeJvmTest {
             createdAt: String,
             items: List<ImportSessionItemWrite>,
         ) {
-            calls += Call(inputRef, formatId, expectedRecordCount, items)
+            singleShotBatches += items
+        }
+
+        override fun recordSessionItemProgress(
+            ledgerId: LedgerId,
+            inputRef: String,
+            items: List<ImportSessionItemWrite>,
+        ) {
+            progressBatches += items
+            events?.add("progress-${items.size}")
         }
 
         override fun ownerRequestId(
@@ -425,9 +459,24 @@ class JvmImportFileIntakeJvmTest {
         ): String? = null
     }
 
+    /**
+     * D-372 batch 5: a writer whose chosen call raises. [onHeader] picks the header write (the
+     * first call of a pick) or the item-progress write (the first call after a committed batch).
+     */
     private class ThrowingSessionItemPort(
         private val throwable: Throwable,
+        private val onHeader: Boolean = true,
     ) : ImportSessionItemPort {
+        override fun recordSessionHeader(
+            ledgerId: LedgerId,
+            inputRef: String,
+            formatId: String,
+            expectedRecordCount: Int,
+            createdAt: String,
+        ) {
+            if (onHeader) throw throwable
+        }
+
         override fun recordSessionItems(
             ledgerId: LedgerId,
             inputRef: String,
@@ -436,6 +485,49 @@ class JvmImportFileIntakeJvmTest {
             createdAt: String,
             items: List<ImportSessionItemWrite>,
         ): Unit = throw throwable
+
+        override fun recordSessionItemProgress(
+            ledgerId: LedgerId,
+            inputRef: String,
+            items: List<ImportSessionItemWrite>,
+        ) {
+            if (!onHeader) throw throwable
+        }
+
+        override fun ownerRequestId(
+            ledgerId: LedgerId,
+            sourceId: String,
+        ): String? = null
+    }
+
+    /** D-372 batch 5: writes the header, then raises on the first item-progress batch. */
+    private class FailingProgressSessionPort : ImportSessionItemPort {
+        var headers = 0
+
+        override fun recordSessionHeader(
+            ledgerId: LedgerId,
+            inputRef: String,
+            formatId: String,
+            expectedRecordCount: Int,
+            createdAt: String,
+        ) {
+            headers++
+        }
+
+        override fun recordSessionItems(
+            ledgerId: LedgerId,
+            inputRef: String,
+            formatId: String,
+            expectedRecordCount: Int,
+            createdAt: String,
+            items: List<ImportSessionItemWrite>,
+        ): Unit = throw IllegalStateException("injected session write failure")
+
+        override fun recordSessionItemProgress(
+            ledgerId: LedgerId,
+            inputRef: String,
+            items: List<ImportSessionItemWrite>,
+        ): Unit = throw IllegalStateException("injected session write failure")
 
         override fun ownerRequestId(
             ledgerId: LedgerId,
@@ -513,11 +605,16 @@ class JvmImportFileIntakeJvmTest {
             ),
             accepted.records.map { it.disposition },
         )
-        val call = writer.calls.single()
-        assertEquals(session.inputRef, call.inputRef)
-        assertEquals("self-entry-xlsx", call.formatId)
-        assertEquals(4, call.expectedRecordCount)
-        assertEquals(listOf(0, 1, 2, 3), call.items.map { it.recordOrdinal })
+        // The header lands once, before the dispatch, with the parsed physical-row count.
+        val header = writer.headers.single()
+        assertEquals(session.inputRef, header.inputRef)
+        assertEquals("self-entry-xlsx", header.formatId)
+        assertEquals(4, header.expectedRecordCount)
+        // The rows then leave in one bounded batch (the session is well under the batch size).
+        val call = writer.progressBatches.single()
+        assertEquals(4, call.size)
+        assertEquals(emptyList(), writer.singleShotBatches)
+        assertEquals(listOf(0, 1, 2, 3), call.map { it.recordOrdinal })
         assertEquals(
             listOf(
                 ImportSessionItemDisposition.INTAKEN,
@@ -525,23 +622,23 @@ class JvmImportFileIntakeJvmTest {
                 ImportSessionItemDisposition.SKIPPED_NO_FUNDS,
                 ImportSessionItemDisposition.INTAKEN,
             ),
-            call.items.map { it.disposition },
+            call.map { it.disposition },
         )
         // Initial selection: only the complete intaken row starts selected; the skipped row and
         // the incomplete intaken row (blank 币种) start unselected.
-        assertEquals(listOf(true, false, false, false), call.items.map { it.selected })
-        assertEquals("REQUIRED_FACT_MISSING", call.items[1].diagnosticCode)
-        assertEquals("incomplete", call.items[1].diagnosticSeverity)
-        assertEquals("field", call.items[1].diagnosticScope)
-        assertEquals("type", call.items[1].diagnosticFieldRole)
-        assertEquals(null, call.items[1].intakeRequestId)
-        assertEquals(null, call.items[1].sourceId)
-        assertEquals(null, call.items[0].reviewMarker)
-        assertTrue(!call.items[0].intakeRequestId.isNullOrEmpty())
-        assertTrue(!call.items[0].sourceId.isNullOrEmpty())
-        assertTrue(!call.items[2].sourceId.isNullOrEmpty())
-        assertTrue(!call.items[3].intakeRequestId.isNullOrEmpty())
-        assertTrue(!call.items[3].sourceId.isNullOrEmpty())
+        assertEquals(listOf(true, false, false, false), call.map { it.selected })
+        assertEquals("REQUIRED_FACT_MISSING", call[1].diagnosticCode)
+        assertEquals("incomplete", call[1].diagnosticSeverity)
+        assertEquals("field", call[1].diagnosticScope)
+        assertEquals("type", call[1].diagnosticFieldRole)
+        assertEquals(null, call[1].intakeRequestId)
+        assertEquals(null, call[1].sourceId)
+        assertEquals(null, call[0].reviewMarker)
+        assertTrue(!call[0].intakeRequestId.isNullOrEmpty())
+        assertTrue(!call[0].sourceId.isNullOrEmpty())
+        assertTrue(!call[2].sourceId.isNullOrEmpty())
+        assertTrue(!call[3].intakeRequestId.isNullOrEmpty())
+        assertTrue(!call[3].sourceId.isNullOrEmpty())
     }
 
     /**
@@ -645,14 +742,14 @@ class JvmImportFileIntakeJvmTest {
             listOf(ImportIntakeRecordDisposition.INTAKE_ACCEPTED, ImportIntakeRecordDisposition.INTAKE_REJECTED),
             accepted.records.map { it.disposition },
         )
-        val call = writer.calls.single()
-        assertEquals(2, call.expectedRecordCount)
+        assertEquals(2, writer.headers.single().expectedRecordCount)
+        val call = writer.progressBatches.single()
         assertEquals(
             listOf(ImportSessionItemDisposition.INTAKEN, ImportSessionItemDisposition.INTAKE_FAILED),
-            call.items.map { it.disposition },
+            call.map { it.disposition },
         )
-        assertEquals(listOf(true, false), call.items.map { it.selected })
-        assertEquals("SPINE_CANDIDATE_NOT_PENDING", call.items[1].diagnosticCode)
+        assertEquals(listOf(true, false), call.map { it.selected })
+        assertEquals("SPINE_CANDIDATE_NOT_PENDING", call[1].diagnosticCode)
     }
 
     /** An empty-record session still writes its `expected_record_count = 0` header. */
@@ -671,15 +768,18 @@ class JvmImportFileIntakeJvmTest {
 
         val accepted = assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
         assertEquals(0, accepted.records.size)
-        val call = writer.calls.single()
-        assertEquals(0, call.expectedRecordCount)
-        assertEquals(emptyList(), call.items)
+        // The header is the whole session here: zero physical rows, and no item batch at all.
+        assertEquals(0, writer.headers.single().expectedRecordCount)
+        assertEquals(emptyList(), writer.progressBatches)
+        assertEquals(emptyList(), writer.singleShotBatches)
     }
 
     /**
      * A row that did reach the spine as intaken cannot be written without its source id (the
      * table's CHECK forbids it); losing the marker silently is worse, so the batch fails closed
-     * with the existing payload-free typed storage failure and writes no session item.
+     * with the existing payload-free typed storage failure and writes no session item. The header
+     * has already committed by then (D-372 batch 5), which is what lets recovery state that the
+     * pick had one physical row and could not explain it.
      */
     @Test
     fun anAcceptedRowWithoutASourceIdFailsClosed() {
@@ -688,7 +788,9 @@ class JvmImportFileIntakeJvmTest {
 
         val rejected = assertIs<ImportFileIntakeOutcome.Rejected>(outcome)
         assertEquals(ImportIntakeBatchFailure.StorageUnavailable, rejected.failure)
-        assertEquals(emptyList(), writer.calls)
+        assertEquals(1, writer.headers.single().expectedRecordCount)
+        assertEquals(emptyList(), writer.progressBatches)
+        assertEquals(emptyList(), writer.singleShotBatches)
     }
 
     /** The NoChange replay path has the same requirement: recover the source or fail closed. */
@@ -701,14 +803,34 @@ class JvmImportFileIntakeJvmTest {
 
         val rejected = assertIs<ImportFileIntakeOutcome.Rejected>(outcome)
         assertEquals(ImportIntakeBatchFailure.StorageUnavailable, rejected.failure)
-        assertEquals(emptyList(), writer.calls)
+        assertEquals(1, writer.headers.single().expectedRecordCount)
+        assertEquals(emptyList(), writer.progressBatches)
     }
 
+    /**
+     * D-372 batch 5: the header is the first thing a pick writes, so a cancellation raised there
+     * is rethrown before any source dispatch — the call never starts a session it cannot describe.
+     */
     @Test
-    fun aCancellationFromTheSessionWriterIsRethrown() {
+    fun aCancellationFromTheHeaderWriteIsRethrownBeforeAnyDispatch() {
         val port = RecordingIntakePort()
         assertFailsWith<CancellationException> {
-            orchestrator(port, sessionItems = ThrowingSessionItemPort(CancellationException("cancelled")))
+            orchestrator(port, sessionItems = ThrowingSessionItemPort(CancellationException("cancelled"), onHeader = true))
+                .intake(cmbInput(newSession(), listOf(cmbRow())))
+        }
+        assertEquals(0, port.snapshots.size)
+    }
+
+    /**
+     * A cancellation raised by the item-progress write is not a storage verdict either: it is
+     * rethrown after the records of that batch already committed, so it can never surface as a
+     * retryable typed "import aborted".
+     */
+    @Test
+    fun aCancellationFromTheProgressWriteIsRethrown() {
+        val port = RecordingIntakePort()
+        assertFailsWith<CancellationException> {
+            orchestrator(port, sessionItems = ThrowingSessionItemPort(CancellationException("cancelled"), onHeader = false))
                 .intake(cmbInput(newSession(), listOf(cmbRow())))
         }
         assertEquals(1, port.snapshots.size)
@@ -718,10 +840,83 @@ class JvmImportFileIntakeJvmTest {
     fun aFatalErrorFromTheSessionWriterPropagates() {
         val port = RecordingIntakePort()
         assertFailsWith<OutOfMemoryError> {
-            orchestrator(port, sessionItems = ThrowingSessionItemPort(OutOfMemoryError("injected")))
+            orchestrator(port, sessionItems = ThrowingSessionItemPort(OutOfMemoryError("injected"), onHeader = true))
                 .intake(cmbInput(newSession(), listOf(cmbRow())))
         }
-        assertEquals(1, port.snapshots.size)
+        assertEquals(0, port.snapshots.size)
+    }
+
+    /**
+     * D-372 batch 5: a header that disagrees with the stored session is an identity conflict, so
+     * it reaches the caller instead of being flattened into the retryable storage failure — and it
+     * does so before any source dispatch, so nothing is written under the wrong handle.
+     */
+    @Test
+    fun aHeaderConflictIsRethrownInsteadOfBecomingTheTypedFailure() {
+        val port = RecordingIntakePort()
+        assertFailsWith<ImportSessionHeaderConflictException> {
+            orchestrator(
+                port,
+                sessionItems = ThrowingSessionItemPort(ImportSessionHeaderConflictException("injected conflict"), onHeader = true),
+            ).intake(cmbInput(newSession(), listOf(cmbRow())))
+        }
+        assertEquals(0, port.snapshots.size)
+    }
+
+    /**
+     * D-372 batch 5: the header commits after the parse and the bound and before the first source
+     * dispatch. The shared event log pins the order rather than inferring it from counts.
+     */
+    @Test
+    fun theSessionHeaderIsWrittenBeforeTheFirstSourceDispatch() {
+        val events = mutableListOf<String>()
+        val writer = RecordingSessionItemPort(events)
+        val port = RecordingIntakePort(events = events)
+        val outcome =
+            orchestrator(port, sessionItems = writer)
+                .intake(cmbInput(newSession(), listOf(cmbRow(), cmbRow(date = "20260902"))))
+
+        assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
+        assertEquals(listOf("header", "dispatch-0", "dispatch-1", "progress-2"), events)
+    }
+
+    /**
+     * D-372 batch 5 (performance): a pick well past the batch bound leaves storage in bounded
+     * batches instead of one commit per row or one commit for the whole session.
+     */
+    @Test
+    fun knownDispositionsLeaveInBoundedBatchesWhileTheDispatchRuns() {
+        val writer = RecordingSessionItemPort()
+        val rows = (1..5).map { day -> cmbRow(date = "2026090$day") }
+        val outcome = orchestrator(RecordingIntakePort(), sessionItems = writer, sessionItemFlushBatch = 2).intake(cmbInput(newSession(), rows))
+
+        assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
+        assertEquals(5, writer.headers.single().expectedRecordCount)
+        assertEquals(
+            listOf(listOf(0, 1), listOf(2, 3), listOf(4)),
+            writer.progressBatches.map { batch -> batch.map { it.recordOrdinal } },
+        )
+        assertEquals(emptyList(), writer.singleShotBatches)
+    }
+
+    /**
+     * D-372 batch 5: a failed item batch stops the dispatch with the typed storage failure. The
+     * header stays, the rows of the failed batch keep their committed spine outcomes, and the
+     * rows after it never reach the spine — so recovery can explain what exists and counts the
+     * rest as unlocated.
+     */
+    @Test
+    fun aProgressWriteFailureStopsTheDispatchAfterTheCommittedBatch() {
+        val writer = FailingProgressSessionPort()
+        val port = RecordingIntakePort()
+        val outcome =
+            orchestrator(port, sessionItems = writer, sessionItemFlushBatch = 2)
+                .intake(cmbInput(newSession(), listOf(cmbRow(), cmbRow(date = "20260902"), cmbRow(date = "20260903"))))
+
+        val rejected = assertIs<ImportFileIntakeOutcome.Rejected>(outcome)
+        assertEquals(ImportIntakeBatchFailure.StorageUnavailable, rejected.failure)
+        assertEquals(1, writer.headers)
+        assertEquals(2, port.snapshots.size)
     }
 
     // ---------------------------------------------------------------- format / charset gates

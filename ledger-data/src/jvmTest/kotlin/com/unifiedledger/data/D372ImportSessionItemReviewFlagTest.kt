@@ -265,12 +265,28 @@ class D372ImportSessionItemReviewFlagTest {
             val database = LedgerDatabase(driver)
             val failingWriter =
                 object : ImportSessionItemPort {
+                    // D-372 batch 5: the header lands (that is what makes the pick recoverable) and
+                    // the item write is the one that fails.
+                    override fun recordSessionHeader(
+                        ledgerId: LedgerId,
+                        inputRef: String,
+                        formatId: String,
+                        expectedRecordCount: Int,
+                        createdAt: String,
+                    ) = Unit
+
                     override fun recordSessionItems(
                         ledgerId: LedgerId,
                         inputRef: String,
                         formatId: String,
                         expectedRecordCount: Int,
                         createdAt: String,
+                        items: List<ImportSessionItemWrite>,
+                    ): Unit = throw IllegalStateException("database or disk is full (code 13 SQLITE_FULL)")
+
+                    override fun recordSessionItemProgress(
+                        ledgerId: LedgerId,
+                        inputRef: String,
                         items: List<ImportSessionItemWrite>,
                     ): Unit = throw IllegalStateException("database or disk is full (code 13 SQLITE_FULL)")
 
@@ -639,8 +655,12 @@ class D372ImportSessionItemReviewFlagTest {
                     ),
                 )
             assertEquals(ImportIntakeBatchFailure.StorageUnavailable, outcome.failure)
+            // D-372 batch 5: the header commits before the first source dispatch, so the failed
+            // pick still states its physical-row count. No item row was written, so recovery sees
+            // one row it cannot explain instead of an unexplained pick with no header at all.
             assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session_item"))
-            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_session"))
+            assertEquals(listOf("1"), queryColumn(driver, "SELECT expected_record_count FROM import_session"))
+            assertEquals(listOf("0"), queryColumn(driver, "SELECT COUNT(*) FROM import_source_record"))
         } finally {
             driver.close()
         }
@@ -807,10 +827,22 @@ class D372ImportSessionItemReviewFlagTest {
             queryColumn(driver, "SELECT COUNT(*) FROM $table WHERE ledger_id = '${ledgerId.value}'").single()
         }
 
+    /**
+     * D-372 batch 5: fails the item-progress write (the header still lands, which is what makes
+     * the retry a NoChange replay of an already committed pick) until [remainingFailures] runs out.
+     */
     private class FlakySessionItemWriter(
         private val delegate: ImportSessionItemPort,
         var remainingFailures: Int = 1,
     ) : ImportSessionItemPort {
+        override fun recordSessionHeader(
+            ledgerId: LedgerId,
+            inputRef: String,
+            formatId: String,
+            expectedRecordCount: Int,
+            createdAt: String,
+        ) = delegate.recordSessionHeader(ledgerId, inputRef, formatId, expectedRecordCount, createdAt)
+
         override fun recordSessionItems(
             ledgerId: LedgerId,
             inputRef: String,
@@ -824,6 +856,18 @@ class D372ImportSessionItemReviewFlagTest {
                 throw IllegalStateException("database or disk is full (code 13 SQLITE_FULL)")
             }
             delegate.recordSessionItems(ledgerId, inputRef, formatId, expectedRecordCount, createdAt, items)
+        }
+
+        override fun recordSessionItemProgress(
+            ledgerId: LedgerId,
+            inputRef: String,
+            items: List<ImportSessionItemWrite>,
+        ) {
+            if (remainingFailures > 0) {
+                remainingFailures--
+                throw IllegalStateException("database or disk is full (code 13 SQLITE_FULL)")
+            }
+            delegate.recordSessionItemProgress(ledgerId, inputRef, items)
         }
 
         override fun ownerRequestId(

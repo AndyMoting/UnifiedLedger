@@ -2,6 +2,7 @@ package com.unifiedledger.application.import
 
 import com.unifiedledger.application.ExecuteImportIntake
 import com.unifiedledger.application.IMPORT_INTAKE_MAX_ACCEPTED_RECORDS
+import com.unifiedledger.application.IMPORT_SESSION_ITEM_FLUSH_BATCH
 import com.unifiedledger.application.IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX
 import com.unifiedledger.application.ImportBatchParserDiagnostic
 import com.unifiedledger.application.ImportCandidateId
@@ -22,6 +23,7 @@ import com.unifiedledger.application.ImportPaymentProfile
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReturnedIdKind
+import com.unifiedledger.application.ImportSessionHeaderConflictException
 import com.unifiedledger.application.ImportSessionItemDisposition
 import com.unifiedledger.application.ImportSessionItemPort
 import com.unifiedledger.application.ImportSessionItemWrite
@@ -78,10 +80,13 @@ import kotlin.coroutines.cancellation.CancellationException
  * whose execution raises (DEF-IMPORT-ENOSPC-CRASH-01) stops the dispatch: the remaining
  * records never reach the spine, the call returns the typed
  * [ImportIntakeBatchFailure.StorageUnavailable], and records already committed keep their
- * outcomes. (f2) when a session-item writer is wired, every physical row's disposition is
- * persisted for the pick — the header's expected count is the parsed physical-row count, and a
- * NoChange replay recovers the row's spine ids from the original receipt instead of writing a
- * second effect. (g) aggregation per the frozen fold.
+ * outcomes. (f2) when a session-item writer is wired, the session header commits after the parse
+ * and the accepted-record bound and before the first source dispatch (D-372 batch 5), so an
+ * interrupted pick still states how many physical rows it had; each known row disposition then
+ * flushes in a bounded batch ([sessionItemFlushBatch]) instead of one row-per-transaction, with
+ * the tail flushed after the loop. The header's expected count is the parsed physical-row count,
+ * and a NoChange replay recovers the row's spine ids from the original receipt instead of writing
+ * a second effect. (g) aggregation per the frozen fold.
  *
  * Per-row parser rejections are carried in the summaries as safe-location digests only
  * (code/severity/scope/ordinal/field role — D-097/D06); raw row content, file names and
@@ -111,7 +116,18 @@ class JvmImportFileIntake(
      * rows. Null (every pre-batch construction) writes no session row at all.
      */
     private val sessionItems: ImportSessionItemPort? = null,
+    /**
+     * D-372 batch 5: how many known row dispositions one session-item transaction carries
+     * ([IMPORT_SESSION_ITEM_FLUSH_BATCH] by default). Bounded so a full-cap pick stays a bounded
+     * number of commits; it is a constructor parameter so a test can observe the batching without
+     * a 500-row fixture.
+     */
+    private val sessionItemFlushBatch: Int = IMPORT_SESSION_ITEM_FLUSH_BATCH,
 ) : ImportFileIntakePort {
+    init {
+        require(sessionItemFlushBatch >= 1) { "sessionItemFlushBatch must be at least 1" }
+    }
+
     override fun intake(input: ImportFileIntakeInput): ImportFileIntakeOutcome {
         val descriptor = ImportFormatCapabilities.byIdentifier(input.format)
         val session = input.session
@@ -179,12 +195,41 @@ class JvmImportFileIntake(
         // (f) Per-record dispatch through the spine use case.
         val summaries = mutableListOf<ImportIntakeRecordSummary>()
         val newCandidateIds = mutableListOf<ImportCandidateId>()
-        // D-372 batch 2b: one session record per physical row, collected for the optional
-        // session-item writer below. The header's expected count and these rows must agree. A
-        // construction without the writer stays byte-identical to the pre-batch behaviour: no
-        // row is collected and no source-id gate fires.
+        // D-372 batch 2b/5: one session record per physical row, flushed in bounded batches to
+        // the optional session-item writer below. The header's expected count and these rows must
+        // agree. A construction without the writer stays byte-identical to the pre-batch
+        // behaviour: no row is collected, no header is written and no source-id gate fires.
         val sessionWriter = sessionItems
         val sessionItemWrites = mutableListOf<ImportSessionItemWrite>()
+
+        // D-372 batch 5: the session header commits here — after the parse and the accepted-record
+        // bound, before the first source dispatch — so a crash from this point on leaves a session
+        // that states its physical-row count. From here the pick is replayable: re-dispatching the
+        // same session reuses the same handle and request ids, and recovery can tell a lost row
+        // from a row that never existed. A raised write means no header landed: the call stops
+        // with the typed storage failure before any source dispatch, so a session it cannot
+        // describe is never started. Coroutine cancellation is rethrown and a fatal `Error` is
+        // never caught (same boundary as the per-record dispatch below). A header that disagrees
+        // with the stored one is an identity conflict, not a storage verdict: it escapes to the
+        // caller instead of inviting a retry that can never succeed.
+        if (sessionWriter != null) {
+            try {
+                sessionWriter.recordSessionHeader(
+                    ledgerId = ledgerId,
+                    inputRef = inputRef,
+                    formatId = descriptor.identifier.value,
+                    expectedRecordCount = records.size,
+                    createdAt = generatedAt,
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (conflict: ImportSessionHeaderConflictException) {
+                throw conflict
+            } catch (_: Exception) {
+                return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
+            }
+        }
+
         for (record in records) {
             when (record) {
                 is ParsedRecord.Rejected -> {
@@ -355,36 +400,52 @@ class JvmImportFileIntake(
                     }
                 }
             }
+            // D-372 batch 5: a bounded batch of known dispositions leaves for storage as soon as
+            // it is full, so the session keeps pace with the dispatch instead of holding 10,000
+            // rows in memory. One transaction per batch bounds the IO; a crash loses at most the
+            // rows after the last flush, which recovery then explains by receipt or counts as
+            // unlocated. A raised write is the typed storage failure, never swallowed.
+            if (sessionWriter != null && sessionItemWrites.size >= sessionItemFlushBatch) {
+                val failure = flushSessionItems(sessionWriter, inputRef, sessionItemWrites)
+                if (failure != null) return ImportFileIntakeOutcome.Rejected(failure)
+            }
         }
 
-        // (f2) D-372 batch 2b: every physical row reaches the session item writer, if one is
-        // wired — including an empty session, whose header still carries expected_record_count
-        // 0. A failure here is surfaced as the same typed storage failure the per-record dispatch
-        // uses, never swallowed: a lost row would make the session disagree with the spine while
-        // the import reports success. Coroutine cancellation is not a storage verdict and is
-        // rethrown (a fatal `Error` is never caught); records committed before the failure keep
-        // their outcomes, and a retry is keyed on (ledger, input_ref, ordinal), so no row is
-        // rewritten.
-        if (sessionWriter != null) {
-            try {
-                sessionWriter.recordSessionItems(
-                    ledgerId = ledgerId,
-                    inputRef = inputRef,
-                    formatId = descriptor.identifier.value,
-                    expectedRecordCount = records.size,
-                    createdAt = generatedAt,
-                    items = sessionItemWrites,
-                )
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                return ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.StorageUnavailable)
-            }
+        // (f2) D-372 batch 5: the tail of the session rows, including an empty session whose
+        // header already carries expected_record_count 0. A failure here is surfaced as the same
+        // typed storage failure the per-record dispatch uses, never swallowed: a lost row would
+        // make the session disagree with the spine while the import reports success. Coroutine
+        // cancellation is not a storage verdict and is rethrown (a fatal `Error` is never
+        // caught); records committed before the failure keep their outcomes, and every write is
+        // keyed on (ledger, input_ref, ordinal), so no row — and no stored selection — is
+        // rewritten by a retry.
+        if (sessionWriter != null && sessionItemWrites.isNotEmpty()) {
+            val failure = flushSessionItems(sessionWriter, inputRef, sessionItemWrites)
+            if (failure != null) return ImportFileIntakeOutcome.Rejected(failure)
         }
 
         // (g) Frozen aggregation fold.
         return aggregateImportIntakeRecords(summaries, newCandidateIds)
     }
+
+    // D-372 batch 5: one bounded batch of known dispositions, in one storage transaction. The
+    // batch is written from a snapshot so a writer that keeps the list cannot observe later
+    // appends, and it is cleared only after the write returned, so a failure leaves the batch
+    // pending rather than pretending it was stored.
+    private fun flushSessionItems(
+        writer: ImportSessionItemPort,
+        inputRef: String,
+        pending: MutableList<ImportSessionItemWrite>,
+    ): ImportIntakeBatchFailure? =
+        try {
+            writer.recordSessionItemProgress(ledgerId, inputRef, pending.toList())
+            pending.clear()
+            null
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            ImportIntakeBatchFailure.StorageUnavailable
+        }
 
     // D-372 batch 2b: one session record per physical row. A NO_FUNDS source is still committed
     // by the spine (source, evidence, candidate, the closed/failed duplicate group, status and

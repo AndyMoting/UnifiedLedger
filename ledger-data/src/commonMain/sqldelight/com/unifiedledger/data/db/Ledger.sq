@@ -9004,11 +9004,13 @@ insertImportReceipt:
 INSERT INTO import_receipt(ledger_id, request_id, outcome, source_id, evidence_id, candidate_id, confirmation_id, transaction_id)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
--- D-372 batch 2b: the one production writer of a session row. Every physical row lands one
--- item with its own disposition and initial selection: only a complete intaken row starts
--- selected (1), every other row starts 0. An intaken row's review marker rides `diagnostic_code`
--- behind the `review:` prefix because a real diagnostic would demote its completeness, while a
--- rejected or failed row fills the safe-location diagnostic columns.
+-- D-372 batch 2b: the one production writer of a session row. Batch 5 writes the header through
+-- this same statement before the first source dispatch, so an interrupted pick still states its
+-- physical-row count. Every physical row lands one item with its own disposition and initial
+-- selection: only a complete intaken row starts selected (1), every other row starts 0. An
+-- intaken row's review marker rides `diagnostic_code` behind the `review:` prefix because a real
+-- diagnostic would demote its completeness, while a rejected or failed row fills the safe-location
+-- diagnostic columns.
 insertImportSession:
 INSERT INTO import_session(ledger_id, input_ref, format_id, session_origin, expected_record_count, created_at)
 VALUES (?, ?, ?, 'live_intake', ?, ?)
@@ -9018,6 +9020,38 @@ insertImportSessionItem:
 INSERT INTO import_session_item(ledger_id, input_ref, record_ordinal, intake_request_id, source_id, intake_disposition, selected, diagnostic_code, diagnostic_severity, diagnostic_scope, diagnostic_field_role)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (ledger_id, input_ref, record_ordinal) DO NOTHING;
+
+-- D-372 batch 5: the session is written in three places, all on the existing v40 tables (zero
+-- DDL). The header lands before the first source dispatch, the known row dispositions follow in
+-- bounded batches, and the projection below rebuilds what survived a crash. Every write is
+-- idempotent on the natural key, so a replayed pick keeps the first header and the first rows
+-- (including the user's stored selection); a record the pick never stored is explained by its own
+-- receipt or counted as unlocated, never guessed into an ordinal.
+
+selectImportSession:
+SELECT ledger_id, input_ref, format_id, session_origin, expected_record_count, created_at
+FROM import_session
+WHERE ledger_id = ? AND input_ref = ?;
+
+selectImportSessionItems:
+SELECT record_ordinal, intake_request_id, source_id, intake_disposition, selected,
+  diagnostic_code, diagnostic_severity, diagnostic_scope, diagnostic_field_role
+FROM import_session_item
+WHERE ledger_id = ? AND input_ref = ?
+ORDER BY record_ordinal;
+
+-- One row per committed source of the session, with the receipt of the request that owns it.
+-- `receipt.outcome` is NULL exactly when that request wrote no receipt, which is what separates
+-- a provable intake from a source row whose commit cannot be shown; `receipt_source_id` lets the
+-- reader check that the receipt describes this very source before it claims the row.
+selectImportSessionSourceReceipts:
+SELECT source.record_ordinal, source.source_id, source.owner_request_id, source.funding_state,
+  receipt.outcome, receipt.source_id AS receipt_source_id
+FROM import_source_record AS source
+LEFT JOIN import_receipt AS receipt
+  ON receipt.ledger_id = source.ledger_id AND receipt.request_id = source.owner_request_id
+WHERE source.ledger_id = ? AND source.input_ref = ?
+ORDER BY source.record_ordinal;
 
 -- D-372 batch 2b closure: the raw-identity replay result carries no receipt, so the session
 -- item's owner request is read back from the source row's own claim. Read-only; the writing
