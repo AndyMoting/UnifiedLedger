@@ -103,14 +103,16 @@ class D372ImportRouteConfirmDataTest {
     private val assetAccount = AccountId("account-asset-a")
 
     /**
-     * D-372 batch 3: the persisted catalog rows the read-side refund queries join against. They
-     * mirror the in-memory [catalog] exactly (the product keeps both in sync; the synthetic test
-     * must seed the DB half explicitly).
+     * D-372 batch 3/4: the persisted catalog rows the read-side refund queries and the V-2
+     * admission inside the route-replacement write join against. They mirror the in-memory
+     * [catalog] plus the second self-owned real asset account the transfer replacement fixture
+     * needs (`replacementCatalog`), because the writer no longer accepts a caller snapshot.
      */
     private fun seedCatalogRows(driver: JdbcSqliteDriver) {
         val ledger = ledgerId.value
         driver.execute(null, "INSERT INTO catalog_version VALUES ('$ledger', 1)", 0)
         driver.execute(null, "INSERT INTO catalog_account VALUES ('$ledger','${assetAccount.value}','asset','ASSET','CNY',2,1,1,NULL,0,1)", 0)
+        driver.execute(null, "INSERT INTO catalog_account VALUES ('$ledger','${secondAssetAccount.value}','asset b','ASSET','CNY',2,1,1,NULL,0,1)", 0)
         driver.execute(null, "INSERT INTO catalog_account VALUES ('$ledger','expense-account-food','expense','EXPENSE','CNY',2,0,0,NULL,1,1)", 0)
         driver.execute(null, "INSERT INTO catalog_account VALUES ('$ledger','income-account-salary','income','INCOME','CNY',2,0,0,NULL,1,1)", 0)
         driver.execute(null, "INSERT INTO catalog_category VALUES ('$ledger','category-primary-food','EXPENSE',NULL,NULL,1)", 0)
@@ -2932,6 +2934,7 @@ class D372ImportRouteConfirmDataTest {
     private fun seedRefundCatalogAuthority(driver: JdbcSqliteDriver) {
         val ledger = ledgerId.value
         listOf(
+            "INSERT INTO catalog_version VALUES ('$ledger', 1)",
             "INSERT INTO catalog_account VALUES ('$ledger','account-asset-a','asset a','ASSET','CNY',2,1,1,NULL,0,1)",
             "INSERT INTO catalog_account VALUES ('$ledger','account-asset-b','asset b','ASSET','CNY',2,1,1,NULL,0,1)",
             "INSERT INTO catalog_account VALUES ('$ledger','expense-account-food','food','EXPENSE','CNY',2,0,0,NULL,0,1)",
@@ -2947,16 +2950,18 @@ class D372ImportRouteConfirmDataTest {
      * The ledger-scoped session that proves a trusted D-372 provider format. A route replacement
      * refuses a source whose session is missing (pre-v39/unverified) or whose format is not the
      * approved `wechat-xlsx` / `alipay-csv`, so the test fixture never relies on the UI scope.
+     * [sessionInputRef] lets a vector place a second, unrelated session next to the real one.
      */
     private fun seedImportSessionHeader(
         driver: JdbcSqliteDriver,
         formatId: String,
         expectedRecordCount: Int,
+        sessionInputRef: String = inputRef,
     ) {
         driver.execute(
             null,
             "INSERT INTO import_session(ledger_id, input_ref, format_id, session_origin, expected_record_count, created_at) " +
-                "VALUES ('${ledgerId.value}','$inputRef','$formatId','live_intake',$expectedRecordCount,'2026-11-30T10:00:00+08:00')",
+                "VALUES ('${ledgerId.value}','$sessionInputRef','$formatId','live_intake',$expectedRecordCount,'2026-11-30T10:00:00+08:00')",
             0,
         )
     }
@@ -2966,11 +2971,12 @@ class D372ImportRouteConfirmDataTest {
         intakeRequestId: String,
         ordinal: Int,
         sourceId: String,
+        sessionInputRef: String = inputRef,
     ) {
         driver.execute(
             null,
             "INSERT INTO import_session_item(ledger_id, input_ref, record_ordinal, intake_request_id, source_id, intake_disposition, selected) " +
-                "VALUES ('${ledgerId.value}','$inputRef',$ordinal,'$intakeRequestId','$sourceId','intaken',1)",
+                "VALUES ('${ledgerId.value}','$sessionInputRef',$ordinal,'$intakeRequestId','$sourceId','intaken',1)",
             0,
         )
     }
@@ -2988,7 +2994,6 @@ class D372ImportRouteConfirmDataTest {
 
     private fun replaceConfirmedImport(
         store: SqlDelightImportRouteReplacementStore,
-        catalog: LedgerCatalog,
         candidateId: com.unifiedledger.application.ImportCandidateId,
         contentHash: String,
         requestId: String,
@@ -3012,7 +3017,6 @@ class D372ImportRouteConfirmDataTest {
                     target = target,
                     createdAt = createdAt,
                 ),
-                catalog,
             ) {
                 allocations += 1
                 ImportRouteReplacementIds(
@@ -3022,6 +3026,47 @@ class D372ImportRouteConfirmDataTest {
                 )
             }
         return result to allocations
+    }
+
+    /**
+     * A typed rejection must leave the claim, the command rows, the appended revision and every
+     * formal write out of the database: the request id stays reusable and the current version is
+     * exactly the one the observed transaction had.
+     */
+    private fun assertRejectedRouteReplacementLeftNothing(
+        driver: JdbcSqliteDriver,
+        requestId: String,
+        transactionId: String,
+        expectedKind: String,
+    ) {
+        assertEquals(
+            0L,
+            queryCount(driver, "SELECT count(*) FROM import_request WHERE request_id='$requestId'"),
+            "a rejected admission rolls the request claim back",
+        )
+        assertEquals(
+            0L,
+            queryCount(driver, "SELECT count(*) FROM import_command_request WHERE request_id='$requestId'"),
+            "no command row survives the rollback",
+        )
+        assertEquals(
+            1L,
+            queryCount(driver, "SELECT count(*) FROM transaction_version WHERE transaction_id='$transactionId'"),
+            "no replacement version is appended",
+        )
+        assertEquals(
+            0L,
+            queryCount(driver, "SELECT count(*) FROM import_candidate_route_revision WHERE request_id='$requestId'"),
+            "no route revision is appended",
+        )
+        assertEquals(
+            1L,
+            queryCount(
+                driver,
+                "SELECT count(*) FROM ledger_transaction WHERE transaction_id='$transactionId' AND kind='$expectedKind'",
+            ),
+            "the kind pair is untouched",
+        )
     }
 
     @Test
@@ -3053,7 +3098,6 @@ class D372ImportRouteConfirmDataTest {
             val (badIds, badAllocations) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-r1-bad-ids",
@@ -3077,7 +3121,6 @@ class D372ImportRouteConfirmDataTest {
             val (wrongLeg, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-r1-wrong-leg",
@@ -3092,7 +3135,6 @@ class D372ImportRouteConfirmDataTest {
             val (first, allocations) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-r1",
@@ -3210,7 +3252,6 @@ class D372ImportRouteConfirmDataTest {
             val (replay, replayAllocations) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-r1",
@@ -3232,7 +3273,6 @@ class D372ImportRouteConfirmDataTest {
             val (retry, retryAllocations) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-r1-retry",
@@ -3253,7 +3293,6 @@ class D372ImportRouteConfirmDataTest {
             val (staleCas, staleAllocations) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-r1-stale-cas",
@@ -3273,7 +3312,6 @@ class D372ImportRouteConfirmDataTest {
             val (wrongHash, wrongHashAllocations) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     "sha256:not-the-source-hash",
                     "req-replace-r1-hash",
@@ -3324,7 +3362,6 @@ class D372ImportRouteConfirmDataTest {
             val (wrongLeg, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-i1-wrong-leg",
@@ -3339,7 +3376,6 @@ class D372ImportRouteConfirmDataTest {
             val (first, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-i1",
@@ -3473,7 +3509,6 @@ class D372ImportRouteConfirmDataTest {
             val (missingOriginal, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     fallbackCandidate,
                     fallbackHash,
                     "req-replace-refund-missing",
@@ -3488,7 +3523,6 @@ class D372ImportRouteConfirmDataTest {
             val (staleRoute, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     fallbackCandidate,
                     fallbackHash,
                     "req-replace-refund-stale-route",
@@ -3503,7 +3537,6 @@ class D372ImportRouteConfirmDataTest {
             val (first, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     fallbackCandidate,
                     fallbackHash,
                     "req-replace-refund",
@@ -3603,7 +3636,6 @@ class D372ImportRouteConfirmDataTest {
             val (replay, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     fallbackCandidate,
                     fallbackHash,
                     "req-replace-refund",
@@ -3621,7 +3653,6 @@ class D372ImportRouteConfirmDataTest {
             val (transferBlocked, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     originalCandidate,
                     originalHash,
                     "req-replace-orig-transfer",
@@ -3671,7 +3702,6 @@ class D372ImportRouteConfirmDataTest {
             val (oversized, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     oversizedCandidate,
                     oversizedHash,
                     "req-replace-refund2",
@@ -3718,6 +3748,10 @@ class D372ImportRouteConfirmDataTest {
             val spine = SqlDelightImportSpineStore(database, driver)
             val replacements = SqlDelightImportRouteReplacementStore(database, driver)
             val catalog = replacementCatalog()
+            // The V-2 catalog admission now reads the persisted rows inside the write transaction;
+            // the session-format vectors below must fail on the format gate, not on a missing
+            // catalog.
+            seedCatalogRows(driver)
 
             val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-scope", 0, 2_000L)
             val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
@@ -3731,7 +3765,6 @@ class D372ImportRouteConfirmDataTest {
             val (unverified, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-scope-unverified",
@@ -3754,7 +3787,6 @@ class D372ImportRouteConfirmDataTest {
             val (cmb, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-scope-cmb",
@@ -3770,7 +3802,6 @@ class D372ImportRouteConfirmDataTest {
             val (ccb, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-scope-ccb",
@@ -3788,7 +3819,6 @@ class D372ImportRouteConfirmDataTest {
             val (accepted, _) =
                 replaceConfirmedImport(
                     replacements,
-                    catalog,
                     candidateId,
                     contentHash,
                     "req-replace-scope-ok",
@@ -3802,6 +3832,502 @@ class D372ImportRouteConfirmDataTest {
             assertEquals(
                 2L,
                 queryCount(driver, "SELECT count(*) FROM transaction_version WHERE transaction_id='$transactionId'"),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * D-143 V-2: the route-replacement claim re-reads the current persisted catalog inside its own
+     * write transaction. The confirmation's preview is not permission: a target or existing leg
+     * that changed to inactive / wrong-kind / non-owned / non-real / missing after confirmation is
+     * a typed rejection with zero allocated ids and zero formal writes, and the same request id
+     * becomes usable again once the current catalog admits the shape.
+     */
+    @Test
+    fun aTransferReplacementAdmitsBothEndsAgainstTheCatalogReadInsideTheClaim() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val replacements = SqlDelightImportRouteReplacementStore(database, driver)
+            val catalog = replacementCatalog()
+            val ledger = ledgerId.value
+            seedCatalogRows(driver)
+
+            val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-adm", 0, 2_500L)
+            seedImportSessionHeader(driver, "wechat-xlsx", 1)
+            seedImportSessionItem(driver, "req-intake-adm", 0, "source-0")
+            val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
+                confirm(spine, catalog, candidateId, contentHash, "req-confirm-adm", null),
+            )
+            val transactionId = confirmed.receipt.transactionId!!.value
+            val currentVersionId = "$transactionId-v1"
+
+            // 1) The chosen destination account is inactive in the CURRENT catalog even though the
+            //    user's confirmation-time preview saw it active. The same request id is retried
+            //    after the catalog admits it again, proving the rejection left it reusable.
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET active=0 WHERE ledger_id='$ledger' AND account_id='${secondAssetAccount.value}'",
+                0,
+            )
+            val (inactiveTarget, inactiveAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-adm-inactive",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val inactiveRejection = assertIs<ImportRouteReplacementResult.Rejected>(inactiveTarget)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", inactiveRejection.diagnostic.code)
+            assertEquals("PaymentAccountInactive", inactiveRejection.detailCode)
+            assertEquals(0, inactiveAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-adm-inactive", transactionId, "EXPENSE")
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET active=1 WHERE ledger_id='$ledger' AND account_id='${secondAssetAccount.value}'",
+                0,
+            )
+
+            // 2) The existing (direction-matched) leg itself became inactive. It is still detected
+            //    as the owned real asset leg, and V-2 admission rejects it instead of writing.
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET active=0 WHERE ledger_id='$ledger' AND account_id='${assetAccount.value}'",
+                0,
+            )
+            val (inactiveLeg, inactiveLegAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-adm-inactive-leg",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val inactiveLegRejection = assertIs<ImportRouteReplacementResult.Rejected>(inactiveLeg)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", inactiveLegRejection.diagnostic.code)
+            assertEquals("PaymentAccountInactive", inactiveLegRejection.detailCode)
+            assertEquals(0, inactiveLegAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-adm-inactive-leg", transactionId, "EXPENSE")
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET active=1 WHERE ledger_id='$ledger' AND account_id='${assetAccount.value}'",
+                0,
+            )
+
+            // 3) A destination that does not exist in the current catalog at all.
+            val (missingTarget, missingAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-adm-missing",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, AccountId("account-asset-missing")),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val missingRejection = assertIs<ImportRouteReplacementResult.Rejected>(missingTarget)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", missingRejection.diagnostic.code)
+            assertEquals("PaymentAccountNotFound", missingRejection.detailCode)
+            assertEquals(0, missingAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-adm-missing", transactionId, "EXPENSE")
+
+            // 4) Wrong kind in the current catalog: a LIABILITY row is not a transfer endpoint.
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET kind='LIABILITY' WHERE ledger_id='$ledger' AND account_id='${secondAssetAccount.value}'",
+                0,
+            )
+            val (wrongKind, wrongKindAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-adm-wrong-kind",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val wrongKindRejection = assertIs<ImportRouteReplacementResult.Rejected>(wrongKind)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", wrongKindRejection.diagnostic.code)
+            assertEquals("PaymentAccountWrongKind", wrongKindRejection.detailCode)
+            assertEquals(0, wrongKindAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-adm-wrong-kind", transactionId, "EXPENSE")
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET kind='ASSET' WHERE ledger_id='$ledger' AND account_id='${secondAssetAccount.value}'",
+                0,
+            )
+
+            // 5) Non-owned and 6) non-real destinations are both refused through the same family.
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET owned_by_user=0 WHERE ledger_id='$ledger' AND account_id='${secondAssetAccount.value}'",
+                0,
+            )
+            val (notOwned, notOwnedAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-adm-not-owned",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val notOwnedRejection = assertIs<ImportRouteReplacementResult.Rejected>(notOwned)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", notOwnedRejection.diagnostic.code)
+            assertEquals("PaymentAccountNotManageableFinancial", notOwnedRejection.detailCode)
+            assertEquals(0, notOwnedAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-adm-not-owned", transactionId, "EXPENSE")
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM catalog_account WHERE account_id='${secondAssetAccount.value}' AND owned_by_user=0",
+                ),
+                "the fresh catalog row, not a caller snapshot, decided the rejection",
+            )
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET owned_by_user=1, real_account=0 WHERE ledger_id='$ledger' AND account_id='${secondAssetAccount.value}'",
+                0,
+            )
+            val (notReal, notRealAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-adm-not-real",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val notRealRejection = assertIs<ImportRouteReplacementResult.Rejected>(notReal)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", notRealRejection.diagnostic.code)
+            assertEquals("PaymentAccountNotManageableFinancial", notRealRejection.detailCode)
+            assertEquals(0, notRealAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-adm-not-real", transactionId, "EXPENSE")
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET owned_by_user=1, real_account=1 WHERE ledger_id='$ledger' AND account_id='${secondAssetAccount.value}'",
+                0,
+            )
+
+            // 7) A ledger whose catalog cannot be loaded at all fails closed: the writer never
+            //    falls back to a zero catalog or a caller snapshot.
+            driver.execute(null, "DELETE FROM catalog_version WHERE ledger_id='$ledger'", 0)
+            val (noCatalog, noCatalogAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-adm-no-catalog",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val noCatalogRejection = assertIs<ImportRouteReplacementResult.Rejected>(noCatalog)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", noCatalogRejection.diagnostic.code)
+            assertEquals("CatalogUnavailable", noCatalogRejection.detailCode)
+            assertEquals(0, noCatalogAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-adm-no-catalog", transactionId, "EXPENSE")
+            driver.execute(null, "INSERT INTO catalog_version VALUES ('$ledger', 1)", 0)
+
+            // None of the rejected admissions allocated an id or appended a version: the reused
+            // request id succeeds once the current catalog admits the same shape again.
+            val (recovered, recoveredAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-adm-inactive",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                    versionId = "$transactionId-v2",
+                    postingSetId = "posting-set-adm-v2",
+                )
+            assertEquals(1, recoveredAllocations)
+            assertEquals(1, assertIs<ImportRouteReplacementResult.Replaced>(recovered).receipt.routeSequence)
+            assertEquals(
+                2L,
+                queryCount(driver, "SELECT count(*) FROM transaction_version WHERE transaction_id='$transactionId'"),
+            )
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM posting WHERE posting_set_id='posting-set-adm-v2' " +
+                        "AND account_id='${secondAssetAccount.value}' AND amount_minor=2500",
+                ),
+                "the transfer still uses the fixture's second self-owned asset account",
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * D-143 V-2 for the linked-refund shape: the income's current arrival account AND the exact
+     * leaf category inherited from the original's current expense leg are revalidated against the
+     * catalog read inside the claim. Either becoming unusable after confirmation rejects the whole
+     * command with zero ids and zero formal writes; the request id stays reusable.
+     */
+    @Test
+    fun aLinkedRefundAdmitsTheArrivalAccountAndInheritedLeafAgainstTheCurrentCatalog() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val replacements = SqlDelightImportRouteReplacementStore(database, driver)
+            val catalog = replacementCatalog()
+            val ledger = ledgerId.value
+            seedRefundCatalogAuthority(driver)
+
+            val (originalCandidate, originalHash) = intakePendingOrdinary(spine, "req-intake-oadm", 0, 10_000L)
+            assertIs<ImportCandidateDecisionResult.Accepted>(
+                confirm(spine, catalog, originalCandidate, originalHash, "req-confirm-oadm", null),
+            )
+            val (fallbackCandidate, fallbackHash) =
+                intake(
+                    spine,
+                    "req-intake-fadm",
+                    1,
+                    3_000L,
+                    ImportRecordKind.ORDINARY_FLOW_SOURCE,
+                    ImportCompleteness.VALID_COMPLETE,
+                    direction = "in",
+                    statusToken = IMPORT_REFUND_SETTLED_STATUS_TOKEN,
+                    fundingRuleId = IMPORT_FUNDING_RULE_REFUND_ALIPAY,
+                )
+            assertIs<ImportRouteRevisionResult.Accepted>(
+                route(
+                    SqlDelightImportRouteStore(database),
+                    fallbackCandidate,
+                    fallbackHash,
+                    "req-route-fadm",
+                    kind = ImportRouteKind.REFUND_FALLBACK_INCOME,
+                    category = incomeCategory,
+                    fundingAccount = assetAccount,
+                ),
+            )
+            val fallbackConfirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
+                confirm(spine, catalog, fallbackCandidate, fallbackHash, "req-confirm-fadm", 1, category = incomeCategory),
+            )
+            val refundTransactionId = fallbackConfirmed.receipt.transactionId!!.value
+            val originalTransactionId = "tx-req-confirm-oadm"
+            seedImportSessionHeader(driver, "alipay-csv", 2)
+            seedImportSessionItem(driver, "req-intake-oadm", 0, "source-0")
+            seedImportSessionItem(driver, "req-intake-fadm", 1, "source-1")
+
+            // The income's own current real asset leg is its arrival account; deactivated in the
+            // current catalog after the preview, it must not be relinked.
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET active=0 WHERE ledger_id='$ledger' AND account_id='${assetAccount.value}'",
+                0,
+            )
+            val (inactiveArrival, inactiveArrivalAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    fallbackCandidate,
+                    fallbackHash,
+                    "req-replace-radm-arrival",
+                    ImportRouteReplacementTarget.LinkedRefund(TransactionId(originalTransactionId), assetAccount),
+                    expectedLatestRouteSequence = 1,
+                    expectedCurrentVersionId = "$refundTransactionId-v1",
+                )
+            val arrivalRejection = assertIs<ImportRouteReplacementResult.Rejected>(inactiveArrival)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", arrivalRejection.diagnostic.code)
+            assertEquals("PaymentAccountInactive", arrivalRejection.detailCode)
+            assertEquals(0, inactiveArrivalAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-radm-arrival", refundTransactionId, "INCOME")
+            driver.execute(
+                null,
+                "UPDATE catalog_account SET active=1 WHERE ledger_id='$ledger' AND account_id='${assetAccount.value}'",
+                0,
+            )
+
+            // The inherited leaf is the ORIGINAL's current category. An inactive leaf is refused
+            // before any write; the original's own refundability read and the admission share the
+            // one fresh catalog, so no stale category can be inherited.
+            driver.execute(
+                null,
+                "UPDATE catalog_category SET active=0 WHERE ledger_id='$ledger' AND category_id='${expenseCategory.value}'",
+                0,
+            )
+            val (inactiveLeaf, inactiveLeafAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    fallbackCandidate,
+                    fallbackHash,
+                    "req-replace-radm-category",
+                    ImportRouteReplacementTarget.LinkedRefund(TransactionId(originalTransactionId), assetAccount),
+                    expectedLatestRouteSequence = 1,
+                    expectedCurrentVersionId = "$refundTransactionId-v1",
+                )
+            val leafRejection = assertIs<ImportRouteReplacementResult.Rejected>(inactiveLeaf)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_ORIGINAL_INVALID", leafRejection.diagnostic.code)
+            assertEquals(0, inactiveLeafAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-radm-category", refundTransactionId, "INCOME")
+            driver.execute(
+                null,
+                "UPDATE catalog_category SET active=1 WHERE ledger_id='$ledger' AND category_id='${expenseCategory.value}'",
+                0,
+            )
+
+            // With the current catalog valid again, the same request id succeeds and the inherited
+            // exact leaf still supplies the negative expense leg.
+            val (recovered, recoveredAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    fallbackCandidate,
+                    fallbackHash,
+                    "req-replace-radm-category",
+                    ImportRouteReplacementTarget.LinkedRefund(TransactionId(originalTransactionId), assetAccount),
+                    expectedLatestRouteSequence = 1,
+                    expectedCurrentVersionId = "$refundTransactionId-v1",
+                    versionId = "$refundTransactionId-v2",
+                    postingSetId = "posting-set-radm-v2",
+                )
+            assertEquals(1, recoveredAllocations)
+            assertEquals(2, assertIs<ImportRouteReplacementResult.Replaced>(recovered).receipt.routeSequence)
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM posting WHERE posting_set_id='posting-set-radm-v2' " +
+                        "AND account_id='expense-account-food' AND amount_minor=-3000",
+                ),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * The provider-format proof is bound to the source's OWN session item triple
+     * (`input_ref` + `record_ordinal` + `source_id`) with `intake_disposition='intaken'`. Another
+     * session may carry a trusted header or replay the same `source_id`, and the same session may
+     * carry the same `source_id` at another ordinal — none of those can prove this source.
+     */
+    @Test
+    fun theProviderFormatProofBindsTheSourcesOwnSessionItemTriple() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            val spine = SqlDelightImportSpineStore(database, driver)
+            val replacements = SqlDelightImportRouteReplacementStore(database, driver)
+            val catalog = replacementCatalog()
+            val ledger = ledgerId.value
+            seedCatalogRows(driver)
+
+            val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-bind", 0, 1_800L)
+            val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
+                confirm(spine, catalog, candidateId, contentHash, "req-confirm-bind", null),
+            )
+            val transactionId = confirmed.receipt.transactionId!!.value
+            val currentVersionId = "$transactionId-v1"
+            val otherInputRef = "pick-d372-other-session"
+
+            // The source's own session proves only a CMB format (not an approved D-372 one), while
+            // a second, unrelated session holds a trusted header AND an intaken item replaying the
+            // same `source_id`. The correct session's item is missing at first.
+            seedImportSessionHeader(driver, "cmb-csv", 1)
+            seedImportSessionHeader(driver, "wechat-xlsx", 1, sessionInputRef = otherInputRef)
+            seedImportSessionItem(driver, "req-intake-bind", 0, "source-0", sessionInputRef = otherInputRef)
+
+            // 1) Header-only own session + another session's replay: UNVERIFIED, no id, no write.
+            val (replayed, replayedAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-bind",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val replayedRejection = assertIs<ImportRouteReplacementResult.Rejected>(replayed)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_NOT_AUTHORIZED", replayedRejection.diagnostic.code)
+            assertEquals("SESSION_FORMAT_UNVERIFIED", replayedRejection.detailCode)
+            assertEquals(0, replayedAllocations)
+            assertRejectedRouteReplacementLeftNothing(driver, "req-replace-bind", transactionId, "EXPENSE")
+
+            // 2) Exact-mapping vector: the own session now holds the same `source_id` at ordinal 7,
+            //    never at the source's ordinal 0, while the other session still replays ordinal 0.
+            //    A `source_id`-only join would borrow that replay; the triple must not.
+            seedImportSessionItem(driver, "req-intake-bind", 7, "source-0")
+            val (wrongOrdinal, wrongOrdinalAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-bind-ordinal",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val wrongOrdinalRejection = assertIs<ImportRouteReplacementResult.Rejected>(wrongOrdinal)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_NOT_AUTHORIZED", wrongOrdinalRejection.diagnostic.code)
+            assertEquals("SESSION_FORMAT_UNVERIFIED", wrongOrdinalRejection.detailCode)
+            assertEquals(0, wrongOrdinalAllocations)
+
+            // 3) The own item now binds exactly, but its session's own format is still unapproved.
+            //    The other session's trusted header must not replace it.
+            seedImportSessionItem(driver, "req-intake-bind", 0, "source-0")
+            val (wrongFormat, wrongFormatAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-bind-format",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                )
+            val wrongFormatRejection = assertIs<ImportRouteReplacementResult.Rejected>(wrongFormat)
+            assertEquals("SPINE_ROUTE_REPLACEMENT_NOT_AUTHORIZED", wrongFormatRejection.diagnostic.code)
+            assertEquals("SESSION_FORMAT_NOT_ALLOWED", wrongFormatRejection.detailCode)
+            assertEquals(0, wrongFormatAllocations)
+
+            // 4) Fixing the OWN session's format admits the command; the exact triple was the only
+            //    evidence that changed, and the two rejected attempts left the request id reusable.
+            updateImportSessionFormat(driver, "wechat-xlsx")
+            val (accepted, acceptedAllocations) =
+                replaceConfirmedImport(
+                    replacements,
+                    candidateId,
+                    contentHash,
+                    "req-replace-bind-format",
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = currentVersionId,
+                    versionId = "$transactionId-v2",
+                    postingSetId = "posting-set-bind-v2",
+                )
+            assertEquals(1, acceptedAllocations)
+            val receipt = assertIs<ImportRouteReplacementResult.Replaced>(accepted).receipt
+            assertEquals(transactionId, receipt.transactionId.value)
+            assertEquals(1, receipt.routeSequence)
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM import_candidate_route_revision WHERE ledger_id='$ledger' " +
+                        "AND candidate_id='${candidateId.value}' AND request_id='req-replace-bind-format' AND sequence=1",
+                ),
             )
         } finally {
             driver.close()

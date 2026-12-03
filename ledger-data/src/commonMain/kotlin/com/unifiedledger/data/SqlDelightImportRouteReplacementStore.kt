@@ -1,6 +1,8 @@
 package com.unifiedledger.data
 
 import app.cash.sqldelight.db.SqlDriver
+import com.unifiedledger.application.CatalogAdmissionReader
+import com.unifiedledger.application.CatalogAdmissionViolation
 import com.unifiedledger.application.ImportRouteReplacementCommitPort
 import com.unifiedledger.application.ImportRouteReplacementIds
 import com.unifiedledger.application.ImportRouteReplacementReceipt
@@ -21,13 +23,18 @@ import com.unifiedledger.application.TransactionCorrectionRequestSnapshot
 import com.unifiedledger.application.importD372SessionFormatAllowed
 import com.unifiedledger.application.importRouteReplacementFingerprint
 import com.unifiedledger.application.normalizeImportSourceMinorForCapacity
+import com.unifiedledger.application.toDomainViolation
+import com.unifiedledger.application.validateManualExpenseAdmission
+import com.unifiedledger.application.validateManualTransferAdmission
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.domain.CatalogAdmissionRejection
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.DomainResult
 import com.unifiedledger.domain.LedgerCatalog
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.OwnAssetPrincipalTransferCommand
 import com.unifiedledger.domain.OwnAssetPrincipalTransferIds
@@ -80,23 +87,31 @@ import kotlin.time.Instant
  * lives in the ONE `selectEffectiveRefundLinks` (Ledger.sq); this writer never reads a second
  * relation definition, and a transaction already backing a route-replacement refund is refused as
  * a transfer through that same read.
+ *
+ * Catalog admission (D-143 V-2) is fail-closed and in-transaction: the caller supplies NO catalog
+ * snapshot, so this writer reads [CatalogAdmissionReader.loadCurrent] inside the claim transaction
+ * and validates the transfer endpoints / the refund destination + inherited leaf category against
+ * that same fresh catalog the domain factories compile against. A missing catalog, or any
+ * inactive/missing/wrong-kind/non-owned/non-real/not-leaf reference, is a typed rejection before
+ * any formal id is allocated, and every write above it (claim, command request) rolls back.
  */
 class SqlDelightImportRouteReplacementStore private constructor(
     private val database: LedgerDatabase,
     private val effectiveRefunds: SqlDelightEffectiveRefunds,
     private val versionReconciliation: SqlDelightVersionCorrectionReconciliation,
+    private val catalogAdmission: CatalogAdmissionReader,
 ) : ImportRouteReplacementCommitPort {
     constructor(database: LedgerDatabase, driver: SqlDriver) : this(
         database,
         SqlDelightEffectiveRefunds(database),
         SqlDelightVersionCorrectionReconciliation.create(database, SqlDelightCorrectionStore(database, driver)),
+        SqlDelightCatalogStore(database, driver),
     ) {
         configureSqliteConnection(driver)
     }
 
     override fun commitOnce(
         request: ImportRouteReplacementRequest,
-        catalog: LedgerCatalog,
         allocateIds: () -> ImportRouteReplacementIds,
     ): ImportRouteReplacementResult =
         try {
@@ -123,7 +138,7 @@ class SqlDelightImportRouteReplacementStore private constructor(
                         ),
                     )
                 }
-                commitClaimed(request, catalog, allocateIds)
+                commitClaimed(request, allocateIds)
             }
         } catch (failure: RouteReplacementTypedRollback) {
             failure.result
@@ -139,12 +154,21 @@ class SqlDelightImportRouteReplacementStore private constructor(
 
     private fun commitClaimed(
         request: ImportRouteReplacementRequest,
-        catalog: LedgerCatalog,
         allocateIds: () -> ImportRouteReplacementIds,
     ): ImportRouteReplacementResult {
         val ledgerId = request.identity.ledgerId.value
         val ledger = request.identity.ledgerId
         val candidateId = request.candidateId
+        // V-2: the ONE fresh catalog this command validates and builds against. Read inside the
+        // claim transaction, before any id allocation; a ledger without a loadable catalog is a
+        // typed rejection (never a zero-value fallback and never the caller's snapshot).
+        val catalog = catalogAdmission.loadCurrent(ledger)
+            ?: abortRouteReplacement(
+                ImportRouteReplacementResult.Rejected(
+                    RouteReplacementDiagnostics.targetInvalid(candidateId),
+                    CatalogAdmissionRejection.CatalogUnavailable.toString(),
+                ),
+            )
         val target =
             database.importRouteReplacementQueries
                 .selectRouteReplacementTarget(ledgerId, candidateId.value)
@@ -187,11 +211,19 @@ class SqlDelightImportRouteReplacementStore private constructor(
             )
         }
         // Server-side provider scope: the ledger-scoped session that actually intook this source
-        // must prove a trusted D-372 format. CMB/CCB sessions and pre-session sources are refused
-        // here, so hiding the UI entry is not what keeps banks untouched.
+        // must prove a trusted D-372 format. The proof is the source's OWN triple (input_ref +
+        // record_ordinal + source_id) matched to one intaken item of that session, so neither a
+        // bare header nor another session's replay of the same source_id can stand in for it.
+        // CMB/CCB sessions and pre-session sources are refused here, so hiding the UI entry is not
+        // what keeps banks untouched.
         val sessionFormat =
             database.importRouteReplacementQueries
-                .selectRouteReplacementSessionFormat(ledgerId, target.source_id)
+                .selectRouteReplacementSessionFormat(
+                    ledger_id = ledgerId,
+                    input_ref = target.input_ref,
+                    record_ordinal = target.record_ordinal,
+                    source_id = target.source_id,
+                )
                 .executeAsOneOrNull()
         if (!importD372SessionFormatAllowed(sessionFormat)) {
             abortRouteReplacement(
@@ -605,20 +637,22 @@ class SqlDelightImportRouteReplacementStore private constructor(
     ): PlannedReplacement {
         val candidateId = request.candidateId
         val replacement = request.target as ImportRouteReplacementTarget.CompleteOwnTransfer
+        // Raw catalog lookups: the admissibility decision belongs to the shared V-2 validator
+        // below, so its typed tokens (not a second private predicate) are what the caller sees.
         val from =
-            account(catalog, request.identity.ledgerId, replacement.fromAccountId)
+            catalogAccount(catalog, request.identity.ledgerId, replacement.fromAccountId)
                 ?: abortRouteReplacement(
                     ImportRouteReplacementResult.Rejected(
                         RouteReplacementDiagnostics.targetInvalid(candidateId),
-                        "FROM_ACCOUNT",
+                        CatalogAdmissionRejection.PaymentAccountNotFound.toString(),
                     ),
                 )
         val to =
-            account(catalog, request.identity.ledgerId, replacement.toAccountId)
+            catalogAccount(catalog, request.identity.ledgerId, replacement.toAccountId)
                 ?: abortRouteReplacement(
                     ImportRouteReplacementResult.Rejected(
                         RouteReplacementDiagnostics.targetInvalid(candidateId),
-                        "TO_ACCOUNT",
+                        CatalogAdmissionRejection.PaymentAccountNotFound.toString(),
                     ),
                 )
         if (from.id == to.id) {
@@ -629,6 +663,17 @@ class SqlDelightImportRouteReplacementStore private constructor(
                 ),
             )
         }
+        // D-143 V-2: both transfer endpoints are revalidated against the fresh catalog this
+        // transaction just read (existence, active, same ledger, ASSET, owned, real), with a
+        // zero-fee shape so no fee category is involved. The same catalog builds the posting set.
+        admitTransferEndpoints(
+            catalog = catalog,
+            ledgerId = request.identity.ledgerId,
+            from = from,
+            to = to,
+            feeCurrency = assetLeg.amount.currency,
+            candidateId = candidateId,
+        )
         val magnitude = legMagnitude(assetLeg)
         if (magnitude == null) {
             abortRouteReplacement(
@@ -833,12 +878,36 @@ class SqlDelightImportRouteReplacementStore private constructor(
                 )
         }
         val inheritedCategoryId = CategoryId(capCategory)
-        if (!hasCategory(catalog, request.identity.ledgerId, inheritedCategoryId)) {
+        // D-143 V-2: the refund's arrival account AND the inherited original expense's exact leaf
+        // category are revalidated against the fresh catalog inside this transaction. The category
+        // is never supplied by the caller and never read from the route revision (it stores none):
+        // it is the original's current leaf, and it must still be an active same-ledger EXPENSE
+        // leaf whose posting account is a hidden same-ledger EXPENSE account.
+        val admission =
+            validateManualExpenseAdmission(
+                catalog = catalog,
+                ledgerId = request.identity.ledgerId,
+                paymentAccountId = destinationAccountId,
+                categoryId = inheritedCategoryId,
+            )
+        if (admission != null) {
+            // Account-shaped violations invalidate the chosen target; category-shaped ones
+            // invalidate the inherited original, which is where the category comes from.
+            val diagnostic =
+                when (admission) {
+                    CatalogAdmissionViolation.PaymentAccountNotFound,
+                    CatalogAdmissionViolation.PaymentAccountInactive,
+                    CatalogAdmissionViolation.PaymentAccountNotManageableFinancial,
+                    CatalogAdmissionViolation.PaymentAccountWrongKind ->
+                        RouteReplacementDiagnostics.targetInvalid(candidateId)
+                    CatalogAdmissionViolation.CategoryNotFound,
+                    CatalogAdmissionViolation.CategoryInactive,
+                    CatalogAdmissionViolation.CategoryNotLeaf,
+                    CatalogAdmissionViolation.CategoryKindMismatch ->
+                        RouteReplacementDiagnostics.originalInvalid(candidateId)
+                }
             abortRouteReplacement(
-                ImportRouteReplacementResult.Rejected(
-                    RouteReplacementDiagnostics.targetInvalid(candidateId),
-                    "INHERITED_CATEGORY",
-                ),
+                ImportRouteReplacementResult.Rejected(diagnostic, admission.toDomainViolation().toString()),
             )
         }
         return PlannedReplacement.LinkedRefund(
@@ -956,11 +1025,42 @@ class SqlDelightImportRouteReplacementStore private constructor(
         return account
     }
 
-    private fun hasCategory(
+    /** Any same-ledger catalog account, unfiltered: V-2 admission owns the admissibility tokens. */
+    private fun catalogAccount(
         catalog: LedgerCatalog,
-        ledgerId: com.unifiedledger.domain.LedgerId,
-        categoryId: CategoryId,
-    ): Boolean = catalog.categories.any { it.id == categoryId && it.ledgerId == ledgerId }
+        ledgerId: LedgerId,
+        accountId: AccountId,
+    ): Account? = catalog.accounts.firstOrNull { it.id == accountId && it.ledgerId == ledgerId }
+
+    /**
+     * D-143 V-2 transfer admission against the fresh catalog: both endpoints must exist, be active,
+     * same-ledger, ASSET, owned and real. A zero fee is passed because a route replacement carries
+     * no fee field; `null` is the only legal fee-category shape at zero fee.
+     */
+    private fun admitTransferEndpoints(
+        catalog: LedgerCatalog,
+        ledgerId: LedgerId,
+        from: Account,
+        to: Account,
+        feeCurrency: com.unifiedledger.domain.CurrencyUnit,
+        candidateId: com.unifiedledger.application.ImportCandidateId,
+    ) {
+        val violation =
+            validateManualTransferAdmission(
+                catalog = catalog,
+                ledgerId = ledgerId,
+                sourceAccountId = from.id,
+                destinationAccountId = to.id,
+                fee = Money.ofMinor(0L, feeCurrency),
+                feeCategoryId = null,
+            ) ?: return
+        abortRouteReplacement(
+            ImportRouteReplacementResult.Rejected(
+                RouteReplacementDiagnostics.targetInvalid(candidateId),
+                violation.toString(),
+            ),
+        )
+    }
 
     private fun legMagnitude(leg: Posting): Long? {
         val minor = leg.amount.minorUnits
@@ -1022,6 +1122,7 @@ class SqlDelightImportRouteReplacementStore private constructor(
                     database,
                     SqlDelightCorrectionStore.forPlatformConfiguredDatabase(database),
                 ),
+                SqlDelightCatalogStore.forPlatformConfiguredDatabase(database),
             )
     }
 }

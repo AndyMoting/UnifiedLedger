@@ -1,7 +1,6 @@
 package com.unifiedledger.application
 
 import com.unifiedledger.domain.AccountId
-import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.PostingSetId
 import com.unifiedledger.domain.TransactionId
@@ -156,31 +155,35 @@ sealed interface ImportRouteReplacementResult {
  * version + posting set and one route revision, pair-update `kind`/`canonical_kind`, run the
  * shared D-113 invalidation/inheritance composition, and write the command item/result/receipt.
  * Any rejection rolls the whole transaction back so the request id stays reusable.
+ *
+ * The caller deliberately supplies no catalog snapshot: D-143 V-2 requires the write transaction
+ * to re-read the current authoritative catalog itself, so a stale preview cannot admit an
+ * inactive/deleted/mismatched account or category. The [ImportRouteReplacementTarget] names only
+ * ids; the port decides admissibility against the database it is writing.
  */
 fun interface ImportRouteReplacementCommitPort {
     fun commitOnce(
         request: ImportRouteReplacementRequest,
-        catalog: LedgerCatalog,
         allocateIds: () -> ImportRouteReplacementIds,
     ): ImportRouteReplacementResult
 }
 
 /**
  * The application entry point. It only rejects malformed requests synchronously; every fact about
- * the stored import is re-read inside the commit transaction by the port.
+ * the stored import AND the account/category admissibility is re-read inside the commit
+ * transaction by the port.
  */
 class ReplaceConfirmedImportRoute(
     private val commitPort: ImportRouteReplacementCommitPort,
 ) {
     fun execute(
         request: ImportRouteReplacementRequest,
-        catalog: LedgerCatalog,
         allocateIds: () -> ImportRouteReplacementIds,
     ): ImportRouteReplacementResult {
         validateImportRouteReplacementRequest(request)?.let {
             return ImportRouteReplacementResult.Rejected(it)
         }
-        return commitPort.commitOnce(request, catalog, allocateIds)
+        return commitPort.commitOnce(request, allocateIds)
     }
 }
 

@@ -115,6 +115,10 @@ SELECT
   candidate.rule AS candidate_rule,
   source.content_hash AS content_hash,
   source.source_id AS source_id,
+  -- The source's OWN session-item coordinates. The writer binds the format proof to this triple;
+  -- a same-`source_id` item replayed under another session can never stand in for it.
+  source.input_ref AS input_ref,
+  source.record_ordinal AS record_ordinal,
   source.amount_minor AS amount_minor,
   source.currency_code AS currency_code,
   source.currency_precision AS currency_precision,
@@ -162,19 +166,26 @@ WHERE confirmation.ledger_id = :ledger_id
 
 -- Server-side provider scope (D-372 batch 4): the format is read from the ledger-scoped session
 -- that actually intook THIS source, never inferred from the parser rule and never from the UI.
--- A pre-v39 source without a session header, or a session whose item does not own this source,
--- returns no row and the writer rejects with SESSION_FORMAT_UNVERIFIED. CMB/CCB sessions return
--- their own non-whitelisted format and are rejected with SESSION_FORMAT_NOT_ALLOWED.
+-- The binding is the source's OWN triple (`input_ref` + `record_ordinal` + `source_id`) against
+-- one intaken session item in the SAME session: another session's replayed item carrying the same
+-- `source_id`, or a bare header with no matching item, proves nothing. A pre-v39 source without a
+-- session header, or a session whose item does not own this source, returns no row and the writer
+-- rejects with SESSION_FORMAT_UNVERIFIED. CMB/CCB sessions return their own non-whitelisted format
+-- and are rejected with SESSION_FORMAT_NOT_ALLOWED.
 selectRouteReplacementSessionFormat:
 SELECT session.format_id AS format_id
-FROM import_session_item AS item
+FROM import_source_record AS source
+JOIN import_session_item AS item
+  ON item.ledger_id = source.ledger_id
+ AND item.input_ref = source.input_ref
+ AND item.record_ordinal = source.record_ordinal
+ AND item.source_id = source.source_id
 JOIN import_session AS session
   ON session.ledger_id = item.ledger_id
  AND session.input_ref = item.input_ref
-JOIN import_source_record AS source
-  ON source.ledger_id = item.ledger_id
- AND source.source_id = item.source_id
 WHERE item.ledger_id = :ledger_id
+  AND item.input_ref = :input_ref
+  AND item.record_ordinal = :record_ordinal
   AND item.source_id = :source_id
   AND item.intake_disposition = 'intaken';
 
