@@ -68,6 +68,7 @@ import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.PostingSetId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -2036,8 +2037,26 @@ class D372ImportRouteConfirmDataTest {
                         originalTransaction = originalTransaction,
                     ),
                 )
-            // The ordinary factory builds a valid INCOME graph; the authorized-original binding
-            // must reject it (a refund relation can never be formalized as plain income).
+            // The ordinary factory builds a complete, valid INCOME graph for the same allocated
+            // ids; the authorized-original binding is a separate, independent store gate that must
+            // reject it (a refund relation can never be formalized as plain income). Copying the
+            // input is the malicious-factory emulation: it clears the store's binding marker and
+            // substitutes the fields a successful ordinary-income graph needs.
+            var factoryCalls = 0
+            var factoryResult: DomainResult<ImportFormalCommit>? = null
+            val bypassFactory =
+                ImportCandidateFormalFactory { input, ids ->
+                    factoryCalls += 1
+                    OrdinaryFlowFormalFactory(catalog)
+                        .create(
+                            input.copy(
+                                authorizedOriginalTransactionId = null,
+                                decisionFields =
+                                    ImportConfirmDecisionFields.OrdinaryFlow(incomeCategory, assetAccount),
+                            ),
+                            ids,
+                        ).also { factoryResult = it }
+                }
             val bypass =
                 confirm(
                     spine,
@@ -2047,10 +2066,18 @@ class D372ImportRouteConfirmDataTest {
                     "req-bypass-confirm",
                     routeAccepted.sequence,
                     category = expenseCategory,
-                    formalFactory = OrdinaryFlowFormalFactory(catalog),
+                    formalFactory = bypassFactory,
                 )
             assertIs<ImportCandidateDecisionResult.Rejected>(bypass)
             assertEquals("SPINE_REFERENCE_INTEGRITY_VIOLATION", bypass.diagnostic.code)
+            // The rejection is the store's binding gate, not the factory: the callback ran exactly
+            // once and returned Success with a complete INCOME transaction bound to the same ids.
+            assertEquals(1, factoryCalls)
+            val builtSuccess = assertIs<DomainResult.Success<*>>(assertNotNull(factoryResult))
+            val builtCommit = assertIs<ImportFormalCommit>(builtSuccess.value)
+            val built = builtCommit.transaction.transaction
+            assertEquals("tx-req-bypass-confirm", built.id.value)
+            assertEquals(TransactionKind.INCOME, built.kind)
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE transaction_id='tx-req-bypass-confirm'"))
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_confirmation WHERE request_id='req-bypass-confirm'"))
             assertEquals(0L, queryCount(driver, "SELECT count(*) FROM import_request WHERE request_id='req-bypass-confirm'"))

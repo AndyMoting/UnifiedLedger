@@ -537,18 +537,75 @@ internal class P705Database private constructor(
     }
 
     /**
-     * The product refund linkage of V-14 (DP-13): the import credit flow's decision snapshot
-     * stores `original_transaction_id` (the refunded transaction) and the confirmation created
-     * by the same request carries the refund transaction. Both are written through the same
-     * named queries the product writer uses, so the vector exercises the product path rather
-     * than the writerless `rgXX_` refund silo.
+     * The product credit-refund linkage of V-14 (DP-13): the import credit flow's decision
+     * snapshot stores `original_transaction_id` (the refunded transaction), the candidate carries
+     * the `credit_expense_refund` payment profile, and the confirmation created by the same
+     * request carries a canonical `REFUND_RECEIPT` whose arrival leg is the positive credit
+     * liability and whose inherited expense category is the negative mirror (D-078). All are
+     * written through the same named queries the product writer uses, so the single
+     * effective-refund read resolves the relation exactly as it does for a real confirmation.
      */
     fun insertProductLinkedRefund(
         originalTransactionId: String,
         refundTransactionId: String,
+        amountMinor: Long,
     ) {
-        insertImportCreationConfirmation(refundTransactionId)
+        require(amountMinor > 0L) { "a refund receipt amount must be positive" }
         val suffix = refundTransactionId.removePrefix("tx-")
+        val postingSetId = "$refundTransactionId-posting-set-1"
+        val versionId = "$refundTransactionId-version-1"
+        val liabilityAccountId = "liability-p705-$suffix"
+        database.ledgerQueries.insertTransaction(
+            refundTransactionId,
+            P705Fixture.ledgerId.value,
+            TransactionKind.REFUND_RECEIPT.name,
+        )
+        database.ledgerQueries.insertPostingSet(postingSetId, P705Fixture.ledgerId.value)
+        database.ledgerQueries.insertTransactionVersion(
+            versionId,
+            refundTransactionId,
+            P705Fixture.ledgerId.value,
+            1L,
+            postingSetId,
+            P705Fixture.marchStatistics.toString(),
+            P705Fixture.marchStatistics.toString(),
+            P705Fixture.marchStatistics.toString(),
+            "refund receipt",
+        )
+        listOf(
+            liabilityAccountId to amountMinor,
+            P705Fixture.expenseAccount.value to -amountMinor,
+        ).forEachIndexed { index, (accountId, amount) ->
+            database.ledgerQueries.insertPosting(
+                "$refundTransactionId-posting-$index",
+                postingSetId,
+                P705Fixture.ledgerId.value,
+                index.toLong(),
+                accountId,
+                amount,
+                P705Fixture.cny.code,
+                P705Fixture.cny.precision.toLong(),
+            )
+        }
+        database.ledgerQueries.insertTransactionCurrentVersion(
+            refundTransactionId,
+            P705Fixture.ledgerId.value,
+            versionId,
+        )
+        insertImportCreationConfirmation(
+            refundTransactionId,
+            inputRef = "input-ref-p705-$suffix",
+            recordKind = "credit_expense_source",
+            contractVersion = 3L,
+            candidateKind = "credit_expense",
+        )
+        database.ledgerQueries.insertImportCandidatePaymentProfile(
+            ledger_id = P705Fixture.ledgerId.value,
+            candidate_id = "candidate-p705-$suffix",
+            variant = "credit_expense_refund",
+            asset_leg_kind_token = null,
+            credit_leg_kind_token = "credit",
+        )
         // The refund decision shape the import spine's CHECK admits: category + credit
         // liability + original transaction, no funding/transfer/mixed fields.
         database.ledgerQueries.insertImportDecisionSnapshot(
@@ -561,7 +618,7 @@ internal class P705Database private constructor(
             funding_account_id = null,
             from_account_id = null,
             to_account_id = null,
-            credit_liability_account_id = "liability-p705-$suffix",
+            credit_liability_account_id = liabilityAccountId,
             asset_account_id = null,
             original_transaction_id = originalTransactionId,
             asset_leg_minor = null,
@@ -586,6 +643,9 @@ internal class P705Database private constructor(
         transactionId: String,
         inputRef: String = "input-ref-p705",
         recordOrdinal: Long = 0L,
+        recordKind: String = "ordinary_flow_source",
+        contractVersion: Long = 1L,
+        candidateKind: String = "ordinary_flow",
     ) {
         val suffix = transactionId.removePrefix("tx-")
         val requestId = "request-p705-$suffix"
@@ -597,9 +657,9 @@ internal class P705Database private constructor(
             requestId,
             inputRef,
             recordOrdinal,
-            "ordinary_flow_source",
+            recordKind,
             "content-hash-p705",
-            1L,
+            contractVersion,
             "valid_incomplete",
             null,
             null,
@@ -623,7 +683,7 @@ internal class P705Database private constructor(
             P705Fixture.ledgerId.value,
             "candidate-p705-$suffix",
             sourceId,
-            "ordinary_flow",
+            candidateKind,
             "exact",
             "rule-p705",
             1L,

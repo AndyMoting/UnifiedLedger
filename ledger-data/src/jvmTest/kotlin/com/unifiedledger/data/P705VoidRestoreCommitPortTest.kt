@@ -279,13 +279,14 @@ class P705VoidRestoreCommitPortTest {
     fun aProductLinkedRefundMakesTheVoidATypedRejectionAndChangesNothingElse() {
         P705Database.create("p705-refund-linked-").use { harness ->
             harness.insertOrdinaryExpense("tx-expense-100", amountMinor = 10_000L)
-            harness.insertOrdinaryExpense("tx-refund-30", amountMinor = 3_000L)
             // The product linkage (DP-13): the import credit flow's decision snapshot carries
-            // `original_transaction_id`, and the confirmation created by the same request
-            // carries the refund transaction. No rgXX_ silo row is involved.
+            // `original_transaction_id`, and the same request's confirmation carries a canonical
+            // REFUND_RECEIPT with the positive credit-liability arrival leg. No rgXX_ silo row and
+            // no ordinary-expense mirror are involved.
             harness.insertProductLinkedRefund(
                 originalTransactionId = "tx-expense-100",
                 refundTransactionId = "tx-refund-30",
+                amountMinor = 3_000L,
             )
             val refundSideBefore = refundSideRows(harness)
             assertEquals(
@@ -326,10 +327,10 @@ class P705VoidRestoreCommitPortTest {
     fun onlyAnEffectiveLinkedRefundBlocksTheVoid() {
         P705Database.create("p705-refund-effective-").use { harness ->
             harness.insertOrdinaryExpense("tx-expense-100", amountMinor = 10_000L)
-            harness.insertOrdinaryExpense("tx-refund-30", amountMinor = 3_000L)
             harness.insertProductLinkedRefund(
                 originalTransactionId = "tx-expense-100",
                 refundTransactionId = "tx-refund-30",
+                amountMinor = 3_000L,
             )
             val ids = P705Ids("p705-refund-effective")
             assertEquals(
