@@ -8,6 +8,7 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * D-372 batches 3 and 4: the ONE effective-refund relation read of the product path, behind the
@@ -93,6 +94,8 @@ class SqlDelightEffectiveRefunds(
             } else {
                 EffectiveRefundPresenceResult.Present
             }
+        } catch (failure: CancellationException) {
+            throw failure
         } catch (failure: Exception) {
             EffectiveRefundPresenceResult.Rejected(EffectiveRefundFailureCode.UNAVAILABLE)
         }
