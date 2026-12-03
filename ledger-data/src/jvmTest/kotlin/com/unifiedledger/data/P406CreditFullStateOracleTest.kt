@@ -1452,11 +1452,19 @@ class P406CreditFullStateOracleTest {
                 assertEquals("SPINE_DOMAIN_VALIDATION_FAILED", rejected.diagnostic.code)
             }
 
-            // Liability account not held / not LIABILITY / cross-ledger / wrong currency.
+            // The pre-factory gates and the factory are separated by the one id allocation, so the
+            // attempts that actually reach the credit factory each consume one commit batch. The
+            // counters below pin that split instead of inferring it from the final receipt alias.
+            val commitIds = run.commitIds as BatchCommitIdSource
+
+            // Liability account not held / not LIABILITY / cross-ledger / wrong currency. Each
+            // decision passes every pre-factory gate and fails inside createCreditExpense, so the
+            // allocation has already happened: four batches consumed, candidate still pending.
             assertDomainFailure(run.confirmCredit(creditExpenseConfirmRequest("req-neg-1", "candidate-neg-expense", hashExpense, liability = "account-credit-unknown")))
             assertDomainFailure(run.confirmCredit(creditExpenseConfirmRequest("req-neg-2", "candidate-neg-expense", hashExpense, liability = "account-asset-a")))
             assertDomainFailure(run.confirmCredit(creditExpenseConfirmRequest("req-neg-3", "candidate-neg-expense", hashExpense, liability = "account-credit-other-ledger")))
             assertDomainFailure(run.confirmCredit(creditExpenseConfirmRequest("req-neg-4", "candidate-neg-expense", hashExpense, liability = "account-credit-usd")))
+            assertEquals(4, commitIds.calls.get())
             assertEquals(
                 "pending_confirmation",
                 database.ledgerQueries
@@ -1516,6 +1524,10 @@ class P406CreditFullStateOracleTest {
                 ),
             )
             assertDomainFailure(run.confirmCredit(creditRefundConfirmRequest("req-neg-7", "candidate-neg-refund", hashRefund, original = "tx-neg-usd")))
+            // The three original-transaction early rejections (missing, non-EXPENSE, and the USD
+            // original that cannot resolve an expense leg under this CNY catalog) all fail the
+            // refund pre-validation before allocateIds(): zero consumption.
+            assertEquals(4, commitIds.calls.get())
 
             // Category-inheritance rule (ii): original expense confirmed under
             // category-clothes, refund decided with category-food -> domain failure.
@@ -1532,6 +1544,9 @@ class P406CreditFullStateOracleTest {
                 ),
             )
             assertDomainFailure(run.confirmCredit(creditRefundConfirmRequest("req-neg-8", "candidate-neg-refund", hashRefund, original = "tx-neg-clothes")))
+            // Wrong category inheritance is the one refund rule the factory enforces after the
+            // store's pre-validation: it reaches allocateIds() and consumes the fifth batch.
+            assertEquals(5, commitIds.calls.get())
 
             // Kind/variant/decision-field mismatches.
             val kindMismatch1 =
@@ -1544,9 +1559,12 @@ class P406CreditFullStateOracleTest {
                     run.confirmCredit(creditRefundConfirmRequest("req-neg-10", "candidate-neg-expense", hashExpense)),
                 )
             assertEquals("SPINE_DECISION_KIND_MISMATCH", kindMismatch2.diagnostic.code)
+            // Kind mismatches are rejected by the candidate-kind gate, before any id allocation.
+            assertEquals(5, commitIds.calls.get())
 
-            // Every negative path left the credit candidates pending and zero residue:
-            // only the two successful confirmations produced formal rows.
+            // Every negative path left the credit candidates pending and zero residue: only the
+            // three successful confirmations above (repayment, USD original, clothes) produced
+            // formal rows.
             assertEquals(
                 "pending_confirmation",
                 database.ledgerQueries
@@ -1565,12 +1583,14 @@ class P406CreditFullStateOracleTest {
             assertEquals(6L, database.ledgerQueries.countPostings().executeAsOne())
 
             // The rolled-back claim stays retryable on the same identity: a corrected
-            // decision now succeeds (claim rollback + zero-residue proof).
+            // decision now succeeds (claim rollback + zero-residue proof). Five batches were
+            // consumed by the typed failures above, so the successful retry takes the sixth.
             val corrected =
                 assertIs<ImportCandidateDecisionResult.Accepted>(
                     run.confirmCredit(creditExpenseConfirmRequest("req-neg-1", "candidate-neg-expense", hashExpense)),
                 )
-            assertEquals("tx-neg-attempt-9", corrected.receipt.transactionId?.value)
+            assertEquals("tx-neg-attempt-6", corrected.receipt.transactionId?.value)
+            assertEquals(6, commitIds.calls.get())
         } finally {
             driver.close()
         }

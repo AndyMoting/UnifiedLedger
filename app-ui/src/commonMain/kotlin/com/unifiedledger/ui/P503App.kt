@@ -3291,17 +3291,37 @@ private fun P503AppContent(
      */
     fun submitImportRoute(kind: com.unifiedledger.application.ImportRouteKind) {
         val detailState = latestState.value as? P503AppState.ImportCandidateDetail ?: return
-        val row =
+        val detailRow =
             (detailState.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
                 ?.detail
-                ?.row
                 ?: return
+        val row = detailRow.row
         if (!ledger.surfaces.importRouteRepair) return
+        // D-372 batch 3 C1: the refund verdict comes from the SAME open detail read the user saw,
+        // so the append can never name an original the preview did not show.
+        val routing = detailRow.refundRouting
         if (!importRouteAppendAllowed(detailState, row)) return
-        // The append only creates the direction-derived ordinary shape; never a second-ended
-        // transfer. A caller asking for another kind is refused before any lease.
-        if (importRouteRepairKind(row) != kind) return
-        val categoryId = detailState.form.categoryId ?: return
+        // The append only creates the shape this row's verdict authorizes now — a first revision,
+        // or (plan L130) the explicit re-save of a stale refund revision. Never a second-ended
+        // transfer and never a refund kind the relation verdict did not name.
+        if (importRouteAuthorizedKind(row, routing) != kind) return
+        val offer = importRefundRouteOffer(row, routing)
+        // A linked refund stores NO category (it inherits the original's at confirmation) and
+        // carries the authorized original; every other shape keeps the detail form's category.
+        val isLinkedRefund = kind == com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT
+        val categoryId: com.unifiedledger.domain.CategoryId? =
+            if (isLinkedRefund) {
+                null
+            } else {
+                detailState.form.categoryId ?: return
+            }
+        val originalTransactionId: com.unifiedledger.domain.TransactionId? =
+            if (isLinkedRefund) {
+                val linked = offer as? ImportRefundRouteOffer.Linked ?: return
+                com.unifiedledger.domain.TransactionId(linked.originalTransactionId)
+            } else {
+                null
+            }
         val fundingAccountId = detailState.form.fundingAccountId ?: return
         val requestId = ledger.importRouteRequestId() ?: return
         // QC-2C: validate EVERYTHING and capture the graph generation BEFORE the start event.
@@ -3316,11 +3336,13 @@ private fun P503AppContent(
                 routeKind = kind,
                 categoryId = categoryId,
                 fundingAccountId = fundingAccountId,
-                reviewFlags = importRouteRepairReviewFlags(row),
-                // The detail only offers the entry for an unrouted row, so the caller observed
-                // sequence 0. The store re-checks it atomically, preventing a stale second append
-                // from creating route #2 under a fresh request id.
-                expectedLatestSequence = 0,
+                originalTransactionId = originalTransactionId,
+                reviewFlags = importRouteRepairReviewFlags(row, routing),
+                // A first revision was authorized against no route (0); an explicit re-save
+                // (plan L130) CASes against the sequence THIS detail observed, so a concurrent
+                // writer still fails typed with SPINE_ROUTE_SEQUENCE_STALE instead of stacking a
+                // stale revision.
+                expectedLatestSequence = importRouteExpectedSequence(row),
                 createdAt = ledger.ledgerClock.now().toString(),
             )
         // One main-scope coroutine owns the whole intent: the slot is acquired INSIDE it (so a
@@ -6306,6 +6328,12 @@ private fun P503AppContent(
                             parseAmount = ledger.parseAmount,
                             defaultCurrency = ledger.currency,
                             onAuthorize = ::authorizeImportBatch,
+                            // D-372 / PRODUCT_REQUIREMENTS L103: exclude ONE item before the
+                            // authorization. It only removes from the selection; the authorization
+                            // snapshot is built afterwards from what remains.
+                            onExcludeItem = { candidateId ->
+                                dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
+                            },
                             // Back = cancel semantics (→ 原 OverviewEmpty， 保留勾选集与清单).
                             onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
                         )

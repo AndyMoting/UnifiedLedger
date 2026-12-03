@@ -207,6 +207,7 @@ class ImportReviewPagedReadEquivalenceTest {
             // columns; the paged read must reproduce them too, or this equivalence fails.
             evidenceId = first.evidence_id,
             usedForReconciliation = first.used_for_reconciliation,
+            fundingRuleId = first.source_funding_rule_id,
         )
     }
 

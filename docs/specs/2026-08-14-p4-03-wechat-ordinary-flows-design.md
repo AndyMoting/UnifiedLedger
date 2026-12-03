@@ -269,6 +269,12 @@ D-372（`docs/DECISIONS.md`）批准导入方向修订后，批 2b 在已批准�
 - **非零钱通转账的退还标记**：`对方已退还` 仅按冻结精确 token 处理；原文保留在 facts 上、不声明 settled，方向为 `out` 的原转账保留 record + 复核标记。带后缀或其他未知形态不猜新 token，保持 raw + unresolved（`valid_incomplete`）。
 - **机构范围**：零钱通 bank 变体只按当前匿名基线的 `转入零钱通-来自招商银行` 前缀识别；其他机构形态不在冻结集合，维持 `SPINE_WEIXIN_UNKNOWN_TOKEN` fail-closed，不因计划中的「机构族」措辞放开。
 
+## 11. D-372 批 3 修订
+
+到账：用 `D-372` 的退款规则取代 W8/P-08 与 §3 的入向退款拒行。只有收入方向、`-退款` 和已核实的成功状态可形成退款来源；状态内若有金额，须与金额列精确一致。此来源尚未确认，必须经关联退款或明示返款路线及批量授权。
+
+普通草稿：用 `D-372` 的已结算方向回退取代 W12 的未知类型拒行；只有可靠事实和明确结算才启用，原样保留红包与未证明的零钱通类型边界。零金额不入账；W6 的 H 处置改为 Z。新 workbook A 的 P-14/E-12 口径为 12 条 accepted、2 条 rejected、4 条诊断；§10 的 10/4/7 计数保留为当时记录。
+
 ## 轮 B 建议文件布局（仅建议，不创建）
 
 - `ledger-application/src/jvmMain/kotlin/com/unifiedledger/application/import/wechat/WeChatXlsxParser.kt`（解析器、ParseResult、诊断类型；jvmMain 源集由轮 B 新建，commonMain 保持 POI 无关）。

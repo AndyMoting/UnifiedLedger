@@ -5,10 +5,14 @@ import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
+import com.unifiedledger.application.importRouteFundingNotAuthorized
+import com.unifiedledger.application.importRouteStatusProvesSettlement
 import java.nio.charset.Charset
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -197,11 +201,15 @@ class AlipayCsvParserYuebaoTransferJvmTest {
 
     // ---- T-08 / P-08: 余额宝-单次转入 (only sample is 交易关闭; not frozen) ----
 
-    @Test // T-08 / P-08
-    fun y08SingleTransferClosedRejectedAsUnknownTokenZeroRecord() {
+    @Test // T-08 / P-08 (D-372 batch 3: closed without a payment method moved no money)
+    fun y08SingleTransferClosedIsNoFundsAndNotATransfer() {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(batchARows()))
-        val y08 = rejected(result.rows, 7)
-        assertDiagnostic(y08.diagnostics.single(), "SPINE_ALIPAY_UNKNOWN_TOKEN", "unsupported", "record", 7)
+        val y08 = accepted(result.rows, 7)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, y08.recordKind)
+        assertEquals(ImportFundingState.NO_FUNDS, y08.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_NO_FUNDS, y08.facts.statusToken)
+        assertEquals((AlipaySourceTokens.FUNDING_RULE_CLOSED_NO_FUNDS), y08.facts.fundingRuleId)
+        assertTrue(importRouteFundingNotAuthorized(y08.facts.fundingState.name))
         assertTrue(AlipaySourceTokens.YUEBAO_TRANSFER_SUBTYPES.none { it == "余额宝-单次转入" })
     }
 
@@ -220,47 +228,59 @@ class AlipayCsvParserYuebaoTransferJvmTest {
         assertEquals(emptyList(), y09.diagnostics)
     }
 
-    // ---- T-10..T-11 / P-10..P-11: fail-closed non-frozen registered families ----
+    // ---- T-10..T-11 / P-10..P-11: registered families stay pending review, never transfers ----
 
-    @Test // T-10 / P-10
-    fun y10TransferToBankCardRejectedAsUnknownTokenMissingLegRegistration() {
+    @Test // T-10 / P-10 (D-372 batch 3: unproven leg stays H)
+    fun y10TransferToBankCardStaysPendingReviewNotTransfer() {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(batchARows()))
-        val y10 = rejected(result.rows, 9)
-        assertDiagnostic(y10.diagnostics.single(), "SPINE_ALIPAY_UNKNOWN_TOKEN", "unsupported", "record", 9)
+        val y10 = accepted(result.rows, 9)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, y10.recordKind)
+        assertEquals(ImportFundingState.UNRESOLVED, y10.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, y10.facts.statusToken)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_INVESTMENT_SUBTYPE, y10.reviewFlags)
+        assertFalse(importRouteStatusProvesSettlement(y10.facts.statusToken))
         assertTrue(AlipaySourceTokens.YUEBAO_TRANSFER_SUBTYPES.none { it == "余额宝-转出到银行卡" })
     }
 
-    @Test // T-11 / P-11
-    fun y11IncomeDistributionRejectedAsUnknownTokenHardIncomeRegistration() {
+    @Test // T-11 / P-11 (D-372 batch 3: 收益发放 is never a transfer)
+    fun y11IncomeDistributionStaysPendingReviewAndNeverTransfer() {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(batchARows()))
-        val y11 = rejected(result.rows, 10)
-        assertDiagnostic(y11.diagnostics.single(), "SPINE_ALIPAY_UNKNOWN_TOKEN", "unsupported", "record", 10)
+        val y11 = accepted(result.rows, 10)
+        assertNotEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, y11.recordKind)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, y11.recordKind)
+        assertEquals(ImportFundingState.UNRESOLVED, y11.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, y11.facts.statusToken)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_INCOME_DISTRIBUTION, y11.reviewFlags)
+        assertNull(y11.paymentProfile)
+        assertFalse(importRouteStatusProvesSettlement(y11.facts.statusToken))
         assertTrue(AlipaySourceTokens.YUEBAO_TRANSFER_SUBTYPES.none { it == "余额宝-收益发放" })
     }
 
     // ---- T-12 / P-12: frozen subtype + non-success status -> valid_incomplete ----
 
-    @Test // T-12 / P-12
-    fun y12AutoTransferClosedStatusStaysRawAndValidIncomplete() {
+    @Test // T-12 / P-12 (D-372 batch 3: a closed auto-transfer without a payment method moved no money)
+    fun y12AutoTransferClosedStatusIsNoFunds() {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(batchARows()))
         val y12 = accepted(result.rows, 11)
         assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, y12.recordKind)
-        assertEquals(
-            transferFacts(11111, "out", "2026-08-08T09:00:00+08:00", "交易关闭"),
-            y12.facts,
-        )
-        assertEquals(ImportCompleteness.VALID_INCOMPLETE, y12.completeness)
-        assertEquals(1, y12.diagnostics.size)
-        assertDiagnostic(y12.diagnostics[0], "REQUIRED_FACT_UNRESOLVED", "incomplete", "field", 11, "status")
+        assertEquals(ImportFundingState.NO_FUNDS, y12.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_NO_FUNDS, y12.facts.statusToken)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, y12.completeness)
+        assertEquals(emptyList(), y12.diagnostics)
+        assertTrue(importRouteFundingNotAuthorized(y12.facts.fundingState.name))
     }
 
-    // ---- T-13 / P-13: unknown non-余额宝 token -> fail-closed ----
+    // ---- T-13 / P-13: unknown non-余额宝 token -> pending review, never a transfer ----
 
-    @Test // T-13 / P-13
-    fun y13UnknownSubtypeTokenRejectedAsUnknownToken() {
+    @Test // T-13 / P-13 (D-372 batch 3: unknown subtype stays H)
+    fun y13UnknownSubtypeTokenStaysPendingReview() {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(batchARows()))
-        val y13 = rejected(result.rows, 12)
-        assertDiagnostic(y13.diagnostics.single(), "SPINE_ALIPAY_UNKNOWN_TOKEN", "unsupported", "record", 12)
+        val y13 = accepted(result.rows, 12)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, y13.recordKind)
+        assertEquals(ImportFundingState.UNRESOLVED, y13.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, y13.facts.statusToken)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_INVESTMENT_SUBTYPE, y13.reviewFlags)
+        assertFalse(importRouteStatusProvesSettlement(y13.facts.statusToken))
     }
 
     // ---- T-14 / P-14: 收/支 column never participates in direction judgement ----
@@ -289,35 +309,33 @@ class AlipayCsvParserYuebaoTransferJvmTest {
 
     // ---- T-16 / P-16: whole batch ----
 
-    @Test // T-16 / P-16
-    fun wholeBatchIsPartialWithTenRecordsAndSixDiagnostics() {
+    @Test // T-16 / P-16 (D-372 batch 3: unknown subtypes are held, not rejected)
+    fun wholeBatchIsPartialWithFourteenRecordsAndFourDiagnostics() {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(batchARows()))
         assertEquals(AlipayBatchOutcome.PARTIAL, result.outcome)
         assertNull(result.diagnostic)
 
         assertEquals(15, result.rows.size)
         val acceptedRows = result.rows.filterIsInstance<AlipayRowResult.Accepted>()
-        assertEquals(10, acceptedRows.size)
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 8, 11, 13), acceptedRows.map { it.recordOrdinal })
-        assertEquals(9, acceptedRows.count { it.completeness == ImportCompleteness.VALID_COMPLETE })
-        assertEquals(1, acceptedRows.count { it.completeness == ImportCompleteness.VALID_INCOMPLETE })
-        assertEquals(5, result.rows.count { it is AlipayRowResult.Rejected })
+        assertEquals(14, acceptedRows.size)
+        assertEquals((0..13).toList(), acceptedRows.map { it.recordOrdinal })
+        assertEquals(11, acceptedRows.count { it.completeness == ImportCompleteness.VALID_COMPLETE })
+        assertEquals(3, acceptedRows.count { it.completeness == ImportCompleteness.VALID_INCOMPLETE })
+        assertEquals(1, result.rows.count { it is AlipayRowResult.Rejected })
         result.rows.filterIsInstance<AlipayRowResult.Rejected>().forEach {
             assertEquals(1, it.diagnostics.size, "rejected row carries exactly one diagnostic")
         }
 
-        // Frozen 6-entry diagnostic multiset (design section 1.3 P-16; message never compared).
+        // Frozen diagnostic multiset (design section 1.3; message never compared).
         val multiset =
             result.rows
                 .flatMap { row -> row.diagnostics.map { Triple(it.code, it.recordOrdinal, it.fieldRole) } }
                 .sortedWith(compareBy({ it.second ?: -1 }, { it.first }))
         assertEquals(
             listOf(
-                Triple("SPINE_ALIPAY_UNKNOWN_TOKEN", 7, null),
-                Triple("SPINE_ALIPAY_UNKNOWN_TOKEN", 9, null),
-                Triple("SPINE_ALIPAY_UNKNOWN_TOKEN", 10, null),
-                Triple("REQUIRED_FACT_UNRESOLVED", 11, "status"),
-                Triple("SPINE_ALIPAY_UNKNOWN_TOKEN", 12, null),
+                Triple("REQUIRED_FACT_UNRESOLVED", 9, "direction"),
+                Triple("REQUIRED_FACT_UNRESOLVED", 10, "direction"),
+                Triple("REQUIRED_FACT_UNRESOLVED", 12, "direction"),
                 Triple("SPINE_ALIPAY_REFUND_UNSUPPORTED", 14, null),
             ),
             multiset,
@@ -343,6 +361,7 @@ class AlipayCsvParserYuebaoTransferJvmTest {
                 "SYN-MASK-METHOD",
                 "不计收支",
                 "支出",
+                "收入",
             )
         columnValueSecrets.forEach { secret ->
             assertTrue(
@@ -350,10 +369,9 @@ class AlipayCsvParserYuebaoTransferJvmTest {
                 "non-routed column value leaked: $secret",
             )
         }
-        // The empty method shape (空) carries no token content of its own: the absence of the
-        // content-bearing method/收支/subtype values above is the full privacy contract. A bare
-        // empty string is also used as the null-fieldRole placeholder in the diagnostic
-        // flattening, so no empty-string leak assertion is applicable here.
+        // The 收/支 column never persists its raw value on an investment row: a mapped token
+        // becomes in/out and a neutral cell becomes the safe unresolved token, so the legal
+        // direction column is verified separately from the content-bearing column values above.
     }
 
     // ---- T-18 / P-18 + R-01: judgment-order defense and ordinary-route invariance ----
@@ -405,23 +423,23 @@ class AlipayCsvParserYuebaoTransferJvmTest {
 
     // ---- T-21: status-gate vector - 余额宝-转出到余额 + 交易关闭 ----
 
-    @Test // T-21
-    fun transferBackToBalanceWithClosedStatusStaysValidIncomplete() {
+    @Test // T-21 (D-372 batch 3: a closed transfer WITH a payment method stays pending review)
+    fun transferBackToBalanceWithClosedStatusStaysPendingReview() {
         val rows =
             listOf(
                 yuebaoRow("余额宝-转出到余额", "不计收支", "55.55", "交易关闭", "2026-08-11 09:00:00", "余额"),
             )
         val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
-        assertEquals(AlipayBatchOutcome.PARTIAL, result.outcome)
+        // COMPLETE is structural (no diagnostics); it does not mean the row is postable.
+        assertEquals(AlipayBatchOutcome.COMPLETE, result.outcome)
         val row = accepted(result.rows, 0)
         assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, row.recordKind)
-        assertEquals(
-            transferFacts(5555, "in", "2026-08-11T09:00:00+08:00", "交易关闭"),
-            row.facts,
-        )
-        assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
-        assertEquals(1, row.diagnostics.size)
-        assertDiagnostic(row.diagnostics[0], "REQUIRED_FACT_UNRESOLVED", "incomplete", "field", 0, "status")
+        assertEquals(ImportFundingState.UNRESOLVED, row.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, row.facts.statusToken)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT, row.reviewFlags)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, row.completeness)
+        assertEquals(emptyList(), row.diagnostics)
+        assertFalse(importRouteStatusProvesSettlement(row.facts.statusToken))
     }
 
     // ---- T-22: 收/付款方式 tokens (账户余额/余额/空) are behavior evidence only ----

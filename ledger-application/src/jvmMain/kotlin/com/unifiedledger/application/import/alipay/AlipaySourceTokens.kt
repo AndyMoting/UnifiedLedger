@@ -14,7 +14,8 @@ package com.unifiedledger.application.import.alipay
  * RL-04 negative registrations (frozen in the design matrix, section 3; deliberately
  * NOT part of [YUEBAO_TRANSFER_SUBTYPES]): the parser routes a 投资理财 row to the
  * transfer flow only when its 商品说明 exactly matches a frozen subtype AND its status
- * is 交易成功. Registered non-routed families fail closed to SPINE_ALIPAY_UNKNOWN_TOKEN:
+ * is 交易成功. Under D-372 batch 3 a registered non-routed family stays pending review
+ * (never a transfer, never a typed rejection):
  *   - 余额宝-单次转入  — not frozen (the only real sample is 交易关闭; awaiting a real
  *     success sample; if its 收/付款方式 proves bank-card it would be a missing-leg case).
  *   - 余额宝-转出到银行卡 — not frozen (missing-leg registration: the destination is an
@@ -55,13 +56,21 @@ object AlipaySourceTokens {
      */
     const val FIELD_COUNT: Int = 13
 
-    /** Frozen ordinary-flow category domain (spec section 3.2); expansion only via explicit contract amendment. */
-    val ACCEPTED_TX_TYPES: Set<String> = setOf("网上支付", "扫码支付", "其他")
+    /**
+     * D-372 batch 3 supersedes the P4-05 accepted/rejected category whitelists: ordinary
+     * commercial categories are open (every category not handled by the special branches below
+     * is an ordinary flow), and the two business families that need a user decision stay
+     * pending review. A category token is therefore never a whole-row admission condition.
+     */
+    val PENDING_REVIEW_TX_TYPES: Set<String> = setOf("账户存取", "亲友代付")
 
-    /** Frozen out-of-scope category set: typed rejection, registered per family for later batches (spec section 3.2).
-     *  P4-06 slice 1 (D-107 section 2.3): 信用借还 moved out of this set into its own
-     *  dedicated judgment-order-3 branch (credit repayment routing). */
-    val REJECTED_TX_TYPES: Set<String> = setOf("账户存取", "转账红包", "亲友代付")
+    /** D-372 batch 3: the 账户存取 family token (kept distinct only for its review marker). */
+    const val ACCOUNT_ACCESS_TX_TYPE: String = "账户存取"
+
+    // Categories with an established ordinary route; all others can still use the settled
+    // direction fallback. This set controls the review marker, not admission.
+    val ORDINARY_CATEGORY_WITH_KNOWN_ROUTE: Set<String> = setOf("网上支付", "扫码支付", "其他", "转账红包")
+    const val REVIEW_FLAG_UNRECOGNIZED_TYPE: String = "unrecognized-settled-type"
 
     /** P4-06 slice 1 (D-107 section 2.3): the 信用借还 family category token. */
     const val CREDIT_TX_TYPE: String = "信用借还"
@@ -75,9 +84,72 @@ object AlipaySourceTokens {
     /** The frozen neutral direction token (P4-05 section 3.1; the refund and credit-family gates read it). */
     const val NEUTRAL_DIRECTION_TOKEN: String = "不计收支"
 
-    /** Frozen settled-status mapping subset (spec section 2.4); every other status token stays raw + unresolved. */
+    /** Frozen settled-status value (D-372 batch 3: the status gate maps source tokens directly). */
     const val STATUS_SETTLED: String = "settled"
-    val STATUS_TOKEN_MAP: Map<String, String> = mapOf("交易成功" to STATUS_SETTLED)
+
+    // ---- D-372 batch 3 status/funding-state gate (支付宝状态后置门) ----
+    //
+    // The observed status tokens route by funding effect, not by category: a successful status
+    // is settled, a closed row without a payment method and a failed repayment move no money
+    // (no funds / skip), and a closed-but-funded or third-party-paid row keeps its facts but
+    // stays pending review. A pending-review row ALWAYS persists the safe non-settlement token
+    // below — never the raw column text — so the global route-repair settlement guard cannot
+    // mistake it for proof of settlement.
+
+    const val STATUS_PAID: String = "支付成功"
+
+    /** The frozen source token that maps to [STATUS_SETTLED]; never the internal value itself. */
+    const val STATUS_TRANSACTION_SUCCESS: String = "交易成功"
+    const val STATUS_AWAITING_RECEIPT: String = "等待确认收货"
+    const val STATUS_REPAYMENT_SUCCESS: String = "还款成功"
+    const val STATUS_REPAYMENT_FAILED: String = "还款失败"
+    const val STATUS_CLOSED: String = "交易关闭"
+    const val STATUS_PROXY_PAID: String = "代付成功"
+
+    /** Safe non-settlement status token persisted for every pending-review (H) row. */
+    const val STATUS_PENDING_REVIEW: String = "pending_review"
+
+    /** Safe non-settlement status token persisted for every no-funds (Z) row. */
+    const val STATUS_NO_FUNDS: String = "no_funds"
+
+    /**
+     * D-372 batch 3: safe direction token for a row whose 收/支 value is not one of the frozen
+     * in/out tokens. It replaces any raw value that could collide with the internal `in`/`out`
+     * vocabulary, so a source column can never prove a ledger direction on its own.
+     */
+    const val DIRECTION_UNRESOLVED: String = "unresolved_direction"
+
+    /** D-372 batch 3 funding-rule ids (persisted facts: which rule decided the funding state). */
+    const val FUNDING_RULE_PENDING_REVIEW: String = "alipay-pending-review-v1"
+    const val FUNDING_RULE_CLOSED_NO_FUNDS: String = "alipay-closed-no-funds-v1"
+    const val FUNDING_RULE_REPAYMENT_FAILED: String = "alipay-repayment-failed-v1"
+    const val FUNDING_RULE_ZERO_AMOUNT: String = "alipay-zero-amount-v1"
+
+    /** D-372 batch 3 safe review markers (never raw column text, never identity). */
+    const val REVIEW_FLAG_THIRD_PARTY_PAYMENT: String = "third-party-payment"
+    const val REVIEW_FLAG_CLOSED_WITH_PAYMENT: String = "closed-with-payment"
+    const val REVIEW_FLAG_ACCOUNT_ACCESS_UNVERIFIED: String = "account-access-unverified"
+    const val REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD: String = "unknown-payment-method"
+    const val REVIEW_FLAG_MULTIPLE_FUNDING_LEGS: String = "multiple-funding-legs"
+    const val REVIEW_FLAG_UNKNOWN_INVESTMENT_SUBTYPE: String = "unknown-investment-subtype"
+    const val REVIEW_FLAG_INCOME_DISTRIBUTION: String = "income-distribution-not-transfer"
+
+    /** A known credit leg whose 收/支 is missing or neutral: held credit composition. */
+    const val REVIEW_FLAG_CREDIT_LEG_UNPROVEN: String = "credit-leg-direction-unproven"
+
+    /** D-372 batch 3: an asset-only inbound refund source (refund route required). */
+    const val REVIEW_FLAG_REFUND_INBOUND: String = "refund-inbound"
+
+    /** Fixed funding-rule provenance of a parser-produced Alipay asset-refund income source. */
+    const val FUNDING_RULE_REFUND_INCOME: String = "alipay-asset-refund-income-v1"
+
+    /**
+     * D-372 batch 3: a well-formed but non-whitelisted payment-leg token whose text names a
+     * credit instrument can never be posted as an ordinary asset flow (that would fabricate a
+     * funding leg), and no frozen credit shape exists for it. Such a leg is a typed rejection,
+     * exactly like a known credit leg with an unknown sibling.
+     */
+    val SUSPECTED_CREDIT_LEG_MARKERS: List<String> = listOf("花呗", "信用卡", "信用")
 
     /**
      * RL-04 frozen route category (design section 2.3, evidence 9/9 real samples): every
@@ -89,9 +161,16 @@ object AlipaySourceTokens {
     /**
      * RL-04 frozen transfer subtype collection (design sections 2.2/3). Exact-match only,
      * and only for 交易分类=投资理财 rows; any other 商品说明 value (empty, unknown, or one of
-     * the registered non-frozen families above) stays fail-closed SPINE_ALIPAY_UNKNOWN_TOKEN.
+     * the registered non-frozen families above) stays pending review (D-372 batch 3) and is
+     * never routed as a transfer.
      */
     val YUEBAO_TRANSFER_SUBTYPES: Set<String> = setOf("余额宝-自动转入", "余额宝-转出到余额")
+
+    /**
+     * D-372 batch 3: the registered 收益发放 family. It is never a transfer; an unknown/收益发放
+     * subtype stays pending review and is never routed through the transfer branch.
+     */
+    const val INCOME_DISTRIBUTION_SUBTYPE: String = "余额宝-收益发放"
 
     /**
      * RL-04 frozen subtype -> direction mapping (design section 2.2). 余额宝-自动转入 =
@@ -150,19 +229,26 @@ object AlipaySourceTokens {
      * D-107 section 2.2 frozen bracket stripping: exactly one tail annotation of the
      * three frozen forms is removed (a 4-digit numeric mask, the (个人余额) qualifier, or
      * the 花呗分期(N期) installment form which folds onto the 花呗 credit-leg token); an
-     * unbracketed token stays as-is. The stripped result must literally equal a
-     * whitelist member (any other bracket shape, any inner bracket, or any other token
-     * text fails). Returns the normalized whitelist token, or null for a non-whitelist
-     * leg. Never returns or leaks the raw leg text.
+     * unbracketed token stays as-is. Returns the stripped text (which may be a non-whitelist
+     * bank name, e.g. a valid mask on an unknown institution), or null for a malformed shape.
+     */
+    fun strippedPaymentLegToken(rawLeg: String): String? =
+        when {
+            LEG_TAIL_INSTALLMENT_FORM.matches(rawLeg) -> "花呗"
+            LEG_TAIL_4_DIGIT_MASK.containsMatchIn(rawLeg) -> rawLeg.dropLast(6).takeIf { it.isNotEmpty() }
+            rawLeg.endsWith(LEG_TAIL_PERSONAL_QUALIFIER) -> rawLeg.dropLast(LEG_TAIL_PERSONAL_QUALIFIER.length).takeIf { it.isNotEmpty() }
+            rawLeg.contains('(') || rawLeg.contains(')') -> null
+            else -> rawLeg
+        }
+
+    /**
+     * D-107 section 2.2 frozen bracket stripping, satisfying only a whitelist member. An
+     * unknown-bank mask is NOT a structure failure: [strippedPaymentLegToken] returns its bank
+     * text and the composition gate counts it as an unknown leg (review), never a rejection.
+     * Never returns or leaks the raw leg text.
      */
     fun normalizePaymentLegToken(rawLeg: String): String? {
-        val stripped =
-            when {
-                LEG_TAIL_INSTALLMENT_FORM.matches(rawLeg) -> "花呗"
-                LEG_TAIL_4_DIGIT_MASK.containsMatchIn(rawLeg) -> rawLeg.dropLast(6)
-                rawLeg.endsWith(LEG_TAIL_PERSONAL_QUALIFIER) -> rawLeg.dropLast(LEG_TAIL_PERSONAL_QUALIFIER.length)
-                else -> rawLeg
-            }
+        val stripped = strippedPaymentLegToken(rawLeg) ?: return null
         return if (stripped in CREDIT_LEG_TOKENS || stripped in ASSET_LEG_TOKENS) stripped else null
     }
 

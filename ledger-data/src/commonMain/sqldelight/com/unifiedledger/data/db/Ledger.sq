@@ -8909,7 +8909,17 @@ SELECT source_id FROM import_source_record WHERE ledger_id = ? AND source_id != 
  AND amount_minor = ? AND currency_code = ? AND currency_precision = ? AND occurred_at = ? AND direction_token = ?
  AND (status_token = ? OR (status_token IS NULL AND ? = 1))
  AND funding_state = 'SETTLED'
- AND completeness = 'valid_complete' AND (status_token IS NULL OR status_token != 'unresolved') ORDER BY source_id;
+ -- D-372 batch 3: a parser-proven generic refund income is VALID_INCOMPLETE by design (it must
+ -- still be authorized through an explicit refund route). Its complete source facts therefore join
+ -- the exact-tuple family on the FIXED refund funding rules only; legacy, bank and every other
+ -- incomplete row stay excluded.
+ AND (
+   (completeness = 'valid_complete' AND (status_token IS NULL OR status_token != 'unresolved'))
+   OR (completeness = 'valid_incomplete'
+       AND status_token = 'refund_settled'
+       AND funding_rule_id IN ('wechat-refund-income-v1', 'alipay-asset-refund-income-v1'))
+ )
+ ORDER BY source_id;
 selectDuplicateReviewRequest:
 SELECT input_fingerprint, outcome FROM import_duplicate_review_request WHERE ledger_id = ? AND request_id = ?;
 claimDuplicateReviewRequest:
@@ -8968,22 +8978,21 @@ insertImportDecisionSnapshot:
 INSERT INTO import_candidate_decision_snapshot(ledger_id, request_id, decision, candidate_id, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, route_sequence)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
--- D-372 route revision owners. The revision is append-only; `original_transaction_id` stays NULL
--- here because a refund_receipt route is not confirmable in this build (D-372 boundary), and the
--- table's CHECK keeps that shape honest for later slices.
+-- D-372 route revision owners. The revision is append-only; `original_transaction_id` is written
+-- only by a `refund_receipt` route and the confirmation derives the authoritative relation again.
 insertImportRouteRevision:
 INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id, review_flags, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 selectImportLatestRouteRevision:
-SELECT sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id
+SELECT sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id
 FROM import_candidate_route_revision
 WHERE ledger_id = ? AND candidate_id = ?
 ORDER BY sequence DESC
 LIMIT 1;
 
 selectImportRouteRevisionByRequest:
-SELECT candidate_id, sequence, previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, review_flags
+SELECT candidate_id, sequence, previous_sequence, route_kind, expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id, review_flags
 FROM import_candidate_route_revision
 WHERE ledger_id = ? AND request_id = ?;
 
@@ -9046,11 +9055,71 @@ WHERE source.ledger_id = ? AND source.owner_request_id = ?;
 selectImportSourceForCandidate:
 SELECT source.source_id, source.content_hash, source.completeness, source.amount_minor,
   source.currency_code, source.currency_precision, source.occurred_at, source.direction_token,
-  source.status_token, source.funding_state
+  source.status_token, source.funding_state, source.funding_rule_id
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
 WHERE candidate.ledger_id = ? AND candidate.candidate_id = ?;
+
+-- D-372 batch 3 C1: the trusted-relation derivation of a generic refund source's original
+-- expense. Only a same-ledger, same reference kind+digest, same WeChat/Alipay session format and
+-- an already-confirmed EFFECTIVE canonical EXPENSE qualify; the caller's route id is never used
+-- as proof. Zero or multiple distinct results fail closed in the confirm gate.
+selectImportRefundOriginalTransactions:
+SELECT DISTINCT confirmation.transaction_id AS original_transaction_id
+FROM import_source_business_reference AS refund_ref
+JOIN import_source_business_reference AS original_ref
+  ON original_ref.ledger_id = refund_ref.ledger_id
+ AND original_ref.reference_kind = refund_ref.reference_kind
+ AND original_ref.normalized_reference_hash = refund_ref.normalized_reference_hash
+ AND original_ref.source_id <> refund_ref.source_id
+JOIN import_source_record AS refund_source
+  ON refund_source.ledger_id = refund_ref.ledger_id
+ AND refund_source.source_id = refund_ref.source_id
+JOIN import_session_item AS refund_item
+  ON refund_item.ledger_id = refund_ref.ledger_id
+ AND refund_item.source_id = refund_ref.source_id
+ -- The item must be the item OF THIS SOURCE ROW (the FK only proves the source exists).
+ AND refund_item.input_ref = refund_source.input_ref
+ AND refund_item.record_ordinal = refund_source.record_ordinal
+JOIN import_session AS refund_session
+  ON refund_session.ledger_id = refund_item.ledger_id
+ AND refund_session.input_ref = refund_item.input_ref
+JOIN import_source_record AS original_source
+  ON original_source.ledger_id = original_ref.ledger_id
+ AND original_source.source_id = original_ref.source_id
+JOIN import_session_item AS original_item
+  ON original_item.ledger_id = original_ref.ledger_id
+ AND original_item.source_id = original_ref.source_id
+ AND original_item.input_ref = original_source.input_ref
+ AND original_item.record_ordinal = original_source.record_ordinal
+JOIN import_session AS original_session
+  ON original_session.ledger_id = original_item.ledger_id
+ AND original_session.input_ref = original_item.input_ref
+JOIN import_candidate AS original_candidate
+  ON original_candidate.ledger_id = original_ref.ledger_id
+ AND original_candidate.source_id = original_ref.source_id
+JOIN import_confirmation AS confirmation
+  ON confirmation.ledger_id = original_candidate.ledger_id
+ AND confirmation.candidate_id = original_candidate.candidate_id
+ AND confirmation.operation_class = 'creation'
+JOIN ledger_transaction AS tx
+  ON tx.ledger_id = confirmation.ledger_id
+ AND tx.transaction_id = confirmation.transaction_id
+JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = tx.ledger_id
+ AND effective.transaction_id = tx.transaction_id
+ AND effective.is_effective = 1
+WHERE refund_ref.ledger_id = ?
+  AND refund_ref.source_id = ?
+  AND refund_session.format_id = original_session.format_id
+  -- The refund source's own fixed funding rule decides the allowed provider format; a WeChat
+  -- refund can only connect through a WeChat session and an Alipay refund only through Alipay.
+  AND (
+    (refund_source.funding_rule_id = 'wechat-refund-income-v1' AND refund_session.format_id = 'wechat-xlsx')
+    OR (refund_source.funding_rule_id = 'alipay-asset-refund-income-v1' AND refund_session.format_id = 'alipay-csv')
+  )
+  AND COALESCE(tx.canonical_kind, tx.kind) = 'EXPENSE';
 
 selectImportEvidenceForSource:
 SELECT evidence_id FROM import_evidence WHERE ledger_id = ? AND source_id = ?;
@@ -9772,7 +9841,15 @@ WHERE ledger_id = ? AND record_kind = ? AND contract_version = ?
  AND amount_minor = ? AND currency_code = ? AND currency_precision = ? AND occurred_at = ? AND direction_token = ?
  AND (status_token = ? OR (status_token IS NULL AND ? = 1))
  AND funding_state = 'SETTLED'
- AND completeness = 'valid_complete' AND (status_token IS NULL OR status_token != 'unresolved');
+ -- The D-372 generic refund source joins the exact-tuple family by its fixed funding rule even
+ -- though it stays valid_incomplete; both sides of the intake use this same predicate so the
+ -- demand count and the stored duplicate rows cannot disagree.
+ AND (
+   (completeness = 'valid_complete' AND (status_token IS NULL OR status_token != 'unresolved'))
+   OR (completeness = 'valid_incomplete'
+       AND status_token = 'refund_settled'
+       AND funding_rule_id IN ('wechat-refund-income-v1', 'alipay-asset-refund-income-v1'))
+ );
 
 importReviewRowsForLedger:
 -- Ledger-scoped candidate review list (spec 4.5.2). One row per (candidate, duplicate
@@ -9838,9 +9915,74 @@ SELECT
   route.from_account_id AS route_from_account_id,
   route.to_account_id AS route_to_account_id,
   route.review_flags AS route_review_flags,
+  -- D-372 batch 3 C1: the stored refund route keeps `category_id` NULL; this correlated projection
+  -- derives the inherited exact expense category from the authorised original under the same
+  -- uniqueness conditions selectManualRefundableOriginal uses, and only for a `refund_receipt`
+  -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
+  -- and an ambiguous derivation stays NULL instead of guessing.
+  route.original_transaction_id AS route_original_transaction_id,
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
+    WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
+    THEN (
+      SELECT refund_category.category_id
+      FROM ledger_transaction AS refund_tx
+      JOIN transaction_effective_state AS refund_effective
+        ON refund_effective.ledger_id = refund_tx.ledger_id
+       AND refund_effective.transaction_id = refund_tx.transaction_id
+       AND refund_effective.is_effective = 1
+      JOIN ledger_transaction_current_version AS refund_current_version
+        ON refund_current_version.ledger_id = refund_tx.ledger_id
+       AND refund_current_version.transaction_id = refund_tx.transaction_id
+      JOIN transaction_version AS refund_version
+        ON refund_version.ledger_id = refund_tx.ledger_id
+       AND refund_version.transaction_id = refund_tx.transaction_id
+       AND refund_version.version_id = refund_current_version.current_version_id
+      JOIN posting AS refund_leg
+        ON refund_leg.ledger_id = refund_version.ledger_id
+       AND refund_leg.posting_set_id = refund_version.posting_set_id
+       AND refund_leg.amount_minor > 0
+      JOIN catalog_account AS refund_expense_account
+        ON refund_expense_account.ledger_id = refund_tx.ledger_id
+       AND refund_expense_account.account_id = refund_leg.account_id
+       AND refund_expense_account.kind = 'EXPENSE'
+      JOIN catalog_category AS refund_category
+        ON refund_category.ledger_id = refund_tx.ledger_id
+       AND refund_category.posting_account_id = refund_leg.account_id
+       AND refund_category.kind = 'EXPENSE'
+       AND refund_category.parent_id IS NOT NULL
+       AND refund_category.active = 1
+      WHERE refund_tx.ledger_id = route.ledger_id
+        AND refund_tx.transaction_id = route.original_transaction_id
+        AND COALESCE(refund_tx.canonical_kind, refund_tx.kind) = 'EXPENSE'
+        AND (
+          SELECT count(*)
+          FROM posting AS refund_positive_leg
+          JOIN catalog_account AS refund_leg_account
+            ON refund_leg_account.ledger_id = refund_positive_leg.ledger_id
+           AND refund_leg_account.account_id = refund_positive_leg.account_id
+           AND refund_leg_account.kind = 'EXPENSE'
+          WHERE refund_positive_leg.ledger_id = refund_version.ledger_id
+            AND refund_positive_leg.posting_set_id = refund_version.posting_set_id
+            AND refund_positive_leg.amount_minor > 0
+        ) = 1
+        AND (
+          SELECT count(*)
+          FROM catalog_category AS refund_peer
+          WHERE refund_peer.ledger_id = refund_category.ledger_id
+            AND refund_peer.posting_account_id = refund_category.posting_account_id
+            AND refund_peer.kind = 'EXPENSE'
+            AND refund_peer.parent_id IS NOT NULL
+            AND refund_peer.active = 1
+        ) = 1
+      LIMIT 1
+    )
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -9947,9 +10089,74 @@ SELECT
   route.from_account_id AS route_from_account_id,
   route.to_account_id AS route_to_account_id,
   route.review_flags AS route_review_flags,
+  -- D-372 batch 3 C1: the stored refund route keeps `category_id` NULL; this correlated projection
+  -- derives the inherited exact expense category from the authorised original under the same
+  -- uniqueness conditions selectManualRefundableOriginal uses, and only for a `refund_receipt`
+  -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
+  -- and an ambiguous derivation stays NULL instead of guessing.
+  route.original_transaction_id AS route_original_transaction_id,
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
+    WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
+    THEN (
+      SELECT refund_category.category_id
+      FROM ledger_transaction AS refund_tx
+      JOIN transaction_effective_state AS refund_effective
+        ON refund_effective.ledger_id = refund_tx.ledger_id
+       AND refund_effective.transaction_id = refund_tx.transaction_id
+       AND refund_effective.is_effective = 1
+      JOIN ledger_transaction_current_version AS refund_current_version
+        ON refund_current_version.ledger_id = refund_tx.ledger_id
+       AND refund_current_version.transaction_id = refund_tx.transaction_id
+      JOIN transaction_version AS refund_version
+        ON refund_version.ledger_id = refund_tx.ledger_id
+       AND refund_version.transaction_id = refund_tx.transaction_id
+       AND refund_version.version_id = refund_current_version.current_version_id
+      JOIN posting AS refund_leg
+        ON refund_leg.ledger_id = refund_version.ledger_id
+       AND refund_leg.posting_set_id = refund_version.posting_set_id
+       AND refund_leg.amount_minor > 0
+      JOIN catalog_account AS refund_expense_account
+        ON refund_expense_account.ledger_id = refund_tx.ledger_id
+       AND refund_expense_account.account_id = refund_leg.account_id
+       AND refund_expense_account.kind = 'EXPENSE'
+      JOIN catalog_category AS refund_category
+        ON refund_category.ledger_id = refund_tx.ledger_id
+       AND refund_category.posting_account_id = refund_leg.account_id
+       AND refund_category.kind = 'EXPENSE'
+       AND refund_category.parent_id IS NOT NULL
+       AND refund_category.active = 1
+      WHERE refund_tx.ledger_id = route.ledger_id
+        AND refund_tx.transaction_id = route.original_transaction_id
+        AND COALESCE(refund_tx.canonical_kind, refund_tx.kind) = 'EXPENSE'
+        AND (
+          SELECT count(*)
+          FROM posting AS refund_positive_leg
+          JOIN catalog_account AS refund_leg_account
+            ON refund_leg_account.ledger_id = refund_positive_leg.ledger_id
+           AND refund_leg_account.account_id = refund_positive_leg.account_id
+           AND refund_leg_account.kind = 'EXPENSE'
+          WHERE refund_positive_leg.ledger_id = refund_version.ledger_id
+            AND refund_positive_leg.posting_set_id = refund_version.posting_set_id
+            AND refund_positive_leg.amount_minor > 0
+        ) = 1
+        AND (
+          SELECT count(*)
+          FROM catalog_category AS refund_peer
+          WHERE refund_peer.ledger_id = refund_category.ledger_id
+            AND refund_peer.posting_account_id = refund_category.posting_account_id
+            AND refund_peer.kind = 'EXPENSE'
+            AND refund_peer.parent_id IS NOT NULL
+            AND refund_peer.active = 1
+        ) = 1
+      LIMIT 1
+    )
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10076,9 +10283,74 @@ SELECT
   route.from_account_id AS route_from_account_id,
   route.to_account_id AS route_to_account_id,
   route.review_flags AS route_review_flags,
+  -- D-372 batch 3 C1: the stored refund route keeps `category_id` NULL; this correlated projection
+  -- derives the inherited exact expense category from the authorised original under the same
+  -- uniqueness conditions selectManualRefundableOriginal uses, and only for a `refund_receipt`
+  -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
+  -- and an ambiguous derivation stays NULL instead of guessing.
+  route.original_transaction_id AS route_original_transaction_id,
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
+    WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
+    THEN (
+      SELECT refund_category.category_id
+      FROM ledger_transaction AS refund_tx
+      JOIN transaction_effective_state AS refund_effective
+        ON refund_effective.ledger_id = refund_tx.ledger_id
+       AND refund_effective.transaction_id = refund_tx.transaction_id
+       AND refund_effective.is_effective = 1
+      JOIN ledger_transaction_current_version AS refund_current_version
+        ON refund_current_version.ledger_id = refund_tx.ledger_id
+       AND refund_current_version.transaction_id = refund_tx.transaction_id
+      JOIN transaction_version AS refund_version
+        ON refund_version.ledger_id = refund_tx.ledger_id
+       AND refund_version.transaction_id = refund_tx.transaction_id
+       AND refund_version.version_id = refund_current_version.current_version_id
+      JOIN posting AS refund_leg
+        ON refund_leg.ledger_id = refund_version.ledger_id
+       AND refund_leg.posting_set_id = refund_version.posting_set_id
+       AND refund_leg.amount_minor > 0
+      JOIN catalog_account AS refund_expense_account
+        ON refund_expense_account.ledger_id = refund_tx.ledger_id
+       AND refund_expense_account.account_id = refund_leg.account_id
+       AND refund_expense_account.kind = 'EXPENSE'
+      JOIN catalog_category AS refund_category
+        ON refund_category.ledger_id = refund_tx.ledger_id
+       AND refund_category.posting_account_id = refund_leg.account_id
+       AND refund_category.kind = 'EXPENSE'
+       AND refund_category.parent_id IS NOT NULL
+       AND refund_category.active = 1
+      WHERE refund_tx.ledger_id = route.ledger_id
+        AND refund_tx.transaction_id = route.original_transaction_id
+        AND COALESCE(refund_tx.canonical_kind, refund_tx.kind) = 'EXPENSE'
+        AND (
+          SELECT count(*)
+          FROM posting AS refund_positive_leg
+          JOIN catalog_account AS refund_leg_account
+            ON refund_leg_account.ledger_id = refund_positive_leg.ledger_id
+           AND refund_leg_account.account_id = refund_positive_leg.account_id
+           AND refund_leg_account.kind = 'EXPENSE'
+          WHERE refund_positive_leg.ledger_id = refund_version.ledger_id
+            AND refund_positive_leg.posting_set_id = refund_version.posting_set_id
+            AND refund_positive_leg.amount_minor > 0
+        ) = 1
+        AND (
+          SELECT count(*)
+          FROM catalog_category AS refund_peer
+          WHERE refund_peer.ledger_id = refund_category.ledger_id
+            AND refund_peer.posting_account_id = refund_category.posting_account_id
+            AND refund_peer.kind = 'EXPENSE'
+            AND refund_peer.parent_id IS NOT NULL
+            AND refund_peer.active = 1
+        ) = 1
+      LIMIT 1
+    )
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10191,9 +10463,74 @@ SELECT
   route.from_account_id AS route_from_account_id,
   route.to_account_id AS route_to_account_id,
   route.review_flags AS route_review_flags,
+  -- D-372 batch 3 C1: the stored refund route keeps `category_id` NULL; this correlated projection
+  -- derives the inherited exact expense category from the authorised original under the same
+  -- uniqueness conditions selectManualRefundableOriginal uses, and only for a `refund_receipt`
+  -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
+  -- and an ambiguous derivation stays NULL instead of guessing.
+  route.original_transaction_id AS route_original_transaction_id,
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
+    WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
+    THEN (
+      SELECT refund_category.category_id
+      FROM ledger_transaction AS refund_tx
+      JOIN transaction_effective_state AS refund_effective
+        ON refund_effective.ledger_id = refund_tx.ledger_id
+       AND refund_effective.transaction_id = refund_tx.transaction_id
+       AND refund_effective.is_effective = 1
+      JOIN ledger_transaction_current_version AS refund_current_version
+        ON refund_current_version.ledger_id = refund_tx.ledger_id
+       AND refund_current_version.transaction_id = refund_tx.transaction_id
+      JOIN transaction_version AS refund_version
+        ON refund_version.ledger_id = refund_tx.ledger_id
+       AND refund_version.transaction_id = refund_tx.transaction_id
+       AND refund_version.version_id = refund_current_version.current_version_id
+      JOIN posting AS refund_leg
+        ON refund_leg.ledger_id = refund_version.ledger_id
+       AND refund_leg.posting_set_id = refund_version.posting_set_id
+       AND refund_leg.amount_minor > 0
+      JOIN catalog_account AS refund_expense_account
+        ON refund_expense_account.ledger_id = refund_tx.ledger_id
+       AND refund_expense_account.account_id = refund_leg.account_id
+       AND refund_expense_account.kind = 'EXPENSE'
+      JOIN catalog_category AS refund_category
+        ON refund_category.ledger_id = refund_tx.ledger_id
+       AND refund_category.posting_account_id = refund_leg.account_id
+       AND refund_category.kind = 'EXPENSE'
+       AND refund_category.parent_id IS NOT NULL
+       AND refund_category.active = 1
+      WHERE refund_tx.ledger_id = route.ledger_id
+        AND refund_tx.transaction_id = route.original_transaction_id
+        AND COALESCE(refund_tx.canonical_kind, refund_tx.kind) = 'EXPENSE'
+        AND (
+          SELECT count(*)
+          FROM posting AS refund_positive_leg
+          JOIN catalog_account AS refund_leg_account
+            ON refund_leg_account.ledger_id = refund_positive_leg.ledger_id
+           AND refund_leg_account.account_id = refund_positive_leg.account_id
+           AND refund_leg_account.kind = 'EXPENSE'
+          WHERE refund_positive_leg.ledger_id = refund_version.ledger_id
+            AND refund_positive_leg.posting_set_id = refund_version.posting_set_id
+            AND refund_positive_leg.amount_minor > 0
+        ) = 1
+        AND (
+          SELECT count(*)
+          FROM catalog_category AS refund_peer
+          WHERE refund_peer.ledger_id = refund_category.ledger_id
+            AND refund_peer.posting_account_id = refund_category.posting_account_id
+            AND refund_peer.kind = 'EXPENSE'
+            AND refund_peer.parent_id IS NOT NULL
+            AND refund_peer.active = 1
+        ) = 1
+      LIMIT 1
+    )
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10307,9 +10644,74 @@ SELECT
   route.from_account_id AS route_from_account_id,
   route.to_account_id AS route_to_account_id,
   route.review_flags AS route_review_flags,
+  -- D-372 batch 3 C1: the stored refund route keeps `category_id` NULL; this correlated projection
+  -- derives the inherited exact expense category from the authorised original under the same
+  -- uniqueness conditions selectManualRefundableOriginal uses, and only for a `refund_receipt`
+  -- route. It is a bounded per-row lookup keyed by the revision's original id (no page-wide scan),
+  -- and an ambiguous derivation stays NULL instead of guessing.
+  route.original_transaction_id AS route_original_transaction_id,
+  -- NULLIF(COALESCE(CASE ... END, ''), '') keeps a missing derivation a real SQL NULL and makes
+  -- SQLDelight infer a nullable column: a bare CASE is typed from its THEN branch and reads non-null.
+  NULLIF(COALESCE(CASE
+    WHEN route.route_kind = 'refund_receipt' AND route.original_transaction_id IS NOT NULL
+    THEN (
+      SELECT refund_category.category_id
+      FROM ledger_transaction AS refund_tx
+      JOIN transaction_effective_state AS refund_effective
+        ON refund_effective.ledger_id = refund_tx.ledger_id
+       AND refund_effective.transaction_id = refund_tx.transaction_id
+       AND refund_effective.is_effective = 1
+      JOIN ledger_transaction_current_version AS refund_current_version
+        ON refund_current_version.ledger_id = refund_tx.ledger_id
+       AND refund_current_version.transaction_id = refund_tx.transaction_id
+      JOIN transaction_version AS refund_version
+        ON refund_version.ledger_id = refund_tx.ledger_id
+       AND refund_version.transaction_id = refund_tx.transaction_id
+       AND refund_version.version_id = refund_current_version.current_version_id
+      JOIN posting AS refund_leg
+        ON refund_leg.ledger_id = refund_version.ledger_id
+       AND refund_leg.posting_set_id = refund_version.posting_set_id
+       AND refund_leg.amount_minor > 0
+      JOIN catalog_account AS refund_expense_account
+        ON refund_expense_account.ledger_id = refund_tx.ledger_id
+       AND refund_expense_account.account_id = refund_leg.account_id
+       AND refund_expense_account.kind = 'EXPENSE'
+      JOIN catalog_category AS refund_category
+        ON refund_category.ledger_id = refund_tx.ledger_id
+       AND refund_category.posting_account_id = refund_leg.account_id
+       AND refund_category.kind = 'EXPENSE'
+       AND refund_category.parent_id IS NOT NULL
+       AND refund_category.active = 1
+      WHERE refund_tx.ledger_id = route.ledger_id
+        AND refund_tx.transaction_id = route.original_transaction_id
+        AND COALESCE(refund_tx.canonical_kind, refund_tx.kind) = 'EXPENSE'
+        AND (
+          SELECT count(*)
+          FROM posting AS refund_positive_leg
+          JOIN catalog_account AS refund_leg_account
+            ON refund_leg_account.ledger_id = refund_positive_leg.ledger_id
+           AND refund_leg_account.account_id = refund_positive_leg.account_id
+           AND refund_leg_account.kind = 'EXPENSE'
+          WHERE refund_positive_leg.ledger_id = refund_version.ledger_id
+            AND refund_positive_leg.posting_set_id = refund_version.posting_set_id
+            AND refund_positive_leg.amount_minor > 0
+        ) = 1
+        AND (
+          SELECT count(*)
+          FROM catalog_category AS refund_peer
+          WHERE refund_peer.ledger_id = refund_category.ledger_id
+            AND refund_peer.posting_account_id = refund_category.posting_account_id
+            AND refund_peer.kind = 'EXPENSE'
+            AND refund_peer.parent_id IS NOT NULL
+            AND refund_peer.active = 1
+        ) = 1
+      LIMIT 1
+    )
+  END, ''), '') AS route_inherited_category_id,
   candidate.rule AS candidate_rule,
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
+  source.funding_rule_id AS source_funding_rule_id,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10842,6 +11244,27 @@ SELECT count(*) FROM catalog_category WHERE ledger_id = ?;
 selectCatalogAccount:
 SELECT account_id, name, kind, currency_code, currency_precision, owned_by_user, real_account, system_role, hidden, active
 FROM catalog_account WHERE ledger_id = ? AND account_id = ?;
+
+-- D-372 batch 3 admission (D-143 current-catalog recheck): the source's own session header. The
+-- item is bound to the source row's input_ref + record ordinal + source id (never by source alone),
+-- matching the review projection's join, so a route/confirm gate never guesses a provider.
+selectImportSourceSessionFormat:
+SELECT session_row.format_id
+FROM import_source_record AS source
+JOIN import_session_item AS item
+  ON item.ledger_id = source.ledger_id
+ AND item.input_ref = source.input_ref
+ AND item.record_ordinal = source.record_ordinal
+ AND item.source_id = source.source_id
+JOIN import_session AS session_row
+  ON session_row.ledger_id = item.ledger_id
+ AND session_row.input_ref = item.input_ref
+WHERE source.ledger_id = ? AND source.source_id = ?;
+
+-- A pre-session legacy row has no session header; the candidate rule can still prove that the row
+-- is a self-entry import, which keeps the old admission.
+selectImportCandidateRule:
+SELECT rule FROM import_candidate WHERE ledger_id = ? AND candidate_id = ?;
 
 selectCatalogAccounts:
 SELECT account_id, name, kind, currency_code, currency_precision, owned_by_user, real_account, system_role, hidden, active
@@ -11551,32 +11974,128 @@ importCreationConfirmationCountForTransaction:
 SELECT count(*) FROM import_confirmation
 WHERE ledger_id = ? AND transaction_id = ? AND operation_class = 'creation';
 
--- P7-05 (D-156, DP-13): the effective linked-refund probe of the product path. Two product
--- writers own a refund relationship: the import credit flow (its decision snapshot stores
+-- P7-05 (D-156, DP-13) / D-372 batch 3: the ONE effective-refund relation read of the product
+-- path. Three product owners write a refund link: the manual refund receipt (its immutable row
+-- carries both ids); the legacy import credit confirmation (its decision snapshot stores
 -- `original_transaction_id` and the confirmation created by the same request carries the refund
--- transaction) and, since P8-03 (D-312), the manual refund entry (its proven relationship row
--- carries both ids). Both arms join the single effective-predicate view on the REFUND
--- transaction, so a refund that is itself voided no longer blocks the original (DP-13 asks for
--- an *effective* linked refund). The rgXX_ refund silo is deliberately not read: it has no
--- product writer, and DP-13's precondition is about product facts.
-productLinkedRefundCountForTransaction:
-SELECT count(*)
-FROM (
-  SELECT decision.ledger_id AS ledger_id, confirmation.transaction_id AS refund_transaction_id
+-- transaction); and the D-372 C1 route confirmation (the route revision the confirmation
+-- snapshot's `route_sequence` actually points at, bound to the same confirmation request). The
+-- link is deduplicated by (ledger, original, refund transaction) and follows the single
+-- effective-predicate view on the REFUND transaction, so a voided refund drops out and releases
+-- its capacity again (DP-13 asks for an *effective* linked refund). The current version's
+-- positive posting is the arrival leg. A link whose refund is effective but malformed (wrong
+-- canonical kind, no unique positive leg, or a manual receipt whose stored account/amount/
+-- currency/precision disagrees with the leg) is still returned, so the Kotlin layer fails closed
+-- instead of reading an abnormal relation as zero capacity. The rgXX_ refund silo is deliberately
+-- not read: it has no product writer, and DP-13's precondition is about product facts.
+--
+-- The optional `:original_id` narrows EACH union arm before the dedupe, so a known-original
+-- confirmation/void read is a point read; the bounded manual-candidate page passes NULL and keeps
+-- the ledger-wide relation read. Same columns, same Kotlin mapper either way.
+selectEffectiveRefundLinks:
+WITH links AS (
+  SELECT receipt.ledger_id AS ledger_id,
+    receipt.original_transaction_id AS original_transaction_id,
+    receipt.refund_transaction_id AS refund_transaction_id,
+    'manual_receipt' AS source_kind,
+    receipt.destination_account_id AS expected_destination_account_id,
+    receipt.amount_minor AS expected_amount_minor,
+    receipt.currency_code AS expected_currency_code,
+    receipt.currency_precision AS expected_currency_precision
+  FROM manual_refund_receipt AS receipt
+  WHERE receipt.ledger_id = :ledger_id
+    AND (:original_id IS NULL OR receipt.original_transaction_id = :original_id)
+  UNION ALL
+  SELECT decision.ledger_id,
+    decision.original_transaction_id,
+    confirmation.transaction_id,
+    'credit_confirmation',
+    NULL, NULL, NULL, NULL
   FROM import_candidate_decision_snapshot AS decision
+  JOIN import_candidate_payment_profile AS profile
+    ON profile.ledger_id = decision.ledger_id
+   AND profile.candidate_id = decision.candidate_id
+   AND profile.variant = 'credit_expense_refund'
   JOIN import_confirmation AS confirmation
     ON confirmation.ledger_id = decision.ledger_id
    AND confirmation.request_id = decision.request_id
-  WHERE decision.ledger_id = ? AND decision.original_transaction_id = ?
+   AND confirmation.candidate_id = decision.candidate_id
+  WHERE decision.ledger_id = :ledger_id
+    AND (:original_id IS NULL OR decision.original_transaction_id = :original_id)
+    AND decision.decision = 'confirm'
+    AND decision.original_transaction_id IS NOT NULL
+    AND COALESCE(decision.route_sequence, 0) = 0
   UNION ALL
-  SELECT receipt.ledger_id AS ledger_id, receipt.refund_transaction_id AS refund_transaction_id
-  FROM manual_refund_receipt AS receipt
-  WHERE receipt.ledger_id = ? AND receipt.original_transaction_id = ?
-) AS linked
+  SELECT route.ledger_id,
+    route.original_transaction_id,
+    confirmation.transaction_id,
+    'route_confirmation',
+    NULL, NULL, NULL, NULL
+  FROM import_candidate_route_revision AS route
+  JOIN import_candidate_decision_snapshot AS decision
+    ON decision.ledger_id = route.ledger_id
+   AND decision.candidate_id = route.candidate_id
+   -- The revision is bound through the sequence the creation snapshot points at. The append
+   -- request that wrote the revision is DELIBERATELY not compared with the confirmation request:
+   -- the product appends the route under its own request and confirms later under a different
+   -- one. Only the decision snapshot and the creation confirmation must share one request.
+   AND decision.route_sequence = route.sequence
+  JOIN import_confirmation AS confirmation
+    ON confirmation.ledger_id = route.ledger_id
+   AND confirmation.request_id = decision.request_id
+   AND confirmation.candidate_id = route.candidate_id
+  WHERE route.ledger_id = :ledger_id
+    AND (:original_id IS NULL OR route.original_transaction_id = :original_id)
+    AND route.route_kind = 'refund_receipt'
+    AND route.original_transaction_id IS NOT NULL
+    AND decision.decision = 'confirm'
+),
+deduped AS (
+  SELECT ledger_id,
+    original_transaction_id,
+    refund_transaction_id,
+    min(source_kind) AS source_kind,
+    min(expected_destination_account_id) AS expected_destination_account_id,
+    min(expected_amount_minor) AS expected_amount_minor,
+    min(expected_currency_code) AS expected_currency_code,
+    min(expected_currency_precision) AS expected_currency_precision
+  FROM links
+  GROUP BY ledger_id, original_transaction_id, refund_transaction_id
+)
+SELECT deduped.ledger_id,
+  deduped.original_transaction_id,
+  deduped.refund_transaction_id,
+  deduped.source_kind,
+  COALESCE(tx.canonical_kind, tx.kind) AS canonical_kind,
+  posting.posting_id,
+  posting.account_id,
+  posting.amount_minor,
+  posting.currency_code,
+  posting.currency_precision,
+  deduped.expected_destination_account_id,
+  deduped.expected_amount_minor,
+  deduped.expected_currency_code,
+  deduped.expected_currency_precision
+FROM deduped
 JOIN transaction_effective_state AS effective
-  ON effective.ledger_id = linked.ledger_id
- AND effective.transaction_id = linked.refund_transaction_id
- AND effective.is_effective = 1;
+  ON effective.ledger_id = deduped.ledger_id
+ AND effective.transaction_id = deduped.refund_transaction_id
+ AND effective.is_effective = 1
+LEFT JOIN ledger_transaction AS tx
+  ON tx.ledger_id = deduped.ledger_id
+ AND tx.transaction_id = deduped.refund_transaction_id
+LEFT JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = deduped.ledger_id
+ AND current_version.transaction_id = deduped.refund_transaction_id
+LEFT JOIN transaction_version AS version
+  ON version.ledger_id = deduped.ledger_id
+ AND version.transaction_id = deduped.refund_transaction_id
+ AND version.version_id = current_version.current_version_id
+LEFT JOIN posting AS posting
+  ON posting.ledger_id = version.ledger_id
+ AND posting.posting_set_id = version.posting_set_id
+ AND posting.amount_minor > 0
+ORDER BY deduped.original_transaction_id, deduped.refund_transaction_id, posting.posting_id;
 
 currentVersionPostingsForTransaction:
 SELECT posting.posting_id, posting.posting_index, posting.account_id, posting.amount_minor,
@@ -13203,31 +13722,19 @@ INSERT INTO manual_refund_receipt(
 countManualRefundReceipts:
 SELECT count(*) FROM manual_refund_receipt WHERE ledger_id = ?;
 
--- Spec section 2.5 (M4): the REFUNDED TOTAL of one original transaction, not its remaining
--- capacity: remaining = the structural cap (the expense-leg amount) minus this sum. The SUM joins
--- transaction_effective_state on the REFUND transaction (the single effective predicate point),
--- so a voided refund releases its capacity again; same ledger, same original transaction and same
--- currency only. It is driven by manual_refund_receipt_original_idx.
-selectManualRefundRefundedTotal:
-SELECT COALESCE(sum(receipt.amount_minor), 0)
-FROM manual_refund_receipt AS receipt
-JOIN transaction_effective_state AS refund_effective
-  ON refund_effective.ledger_id = receipt.ledger_id
- AND refund_effective.transaction_id = receipt.refund_transaction_id
- AND refund_effective.is_effective = 1
-WHERE receipt.ledger_id = :ledger_id
-  AND receipt.original_transaction_id = :original_transaction_id
-  AND receipt.currency_code = :currency_code;
-
--- Spec section 2.3 (M3): the seven candidate conditions of one ledger, bounded by a page.
--- 1 same ledger (`tx.ledger_id` predicate); 2 effective original; 3 canonical kind — NEVER the
--- five-value legacy `kind`, which stores refunds, LEND, COLLECT and balance adjustments as
+-- Spec section 2.3 (M3): the SIX structural candidate conditions of one ledger, bounded by a
+-- page. 1 same ledger (`tx.ledger_id` predicate); 2 effective original; 3 canonical kind — NEVER
+-- the five-value legacy `kind`, which stores refunds, LEND, COLLECT and balance adjustments as
 -- 'EXPENSE'; 4 exactly one positive expense leg on the current version and that leg is the
 -- category's expense account; 5 exactly one active secondary expense category for that account;
--- 6 the original expense leg is CNY (the frozen v1 currency); 7 the remaining amount is positive.
--- The remaining sum uses the same effective-refund predicate as selectManualRefundRefundedTotal.
+-- 6 the original expense leg is CNY (the frozen v1 currency). Candidate condition 7 (remaining
+-- amount positive) is NOT computed here: the refund relation and its capacity live in the single
+-- `selectEffectiveRefundLinks` read, and the adapter applies it with the same Kotlin API so a
+-- malformed relation can never be read as zero refunds. This query stays a bounded structural
+-- page (LIMIT/OFFSET) that the adapter scans in fixed-size batches to apply its logical page over
+-- the qualified rows.
 -- `category_name` is a DISPLAY projection only: it adds no candidate condition and takes no part in
--- the seven above. The scalar subquery is single-valued by construction (ORDER BY version_number
+-- the conditions above. The scalar subquery is single-valued by construction (ORDER BY version_number
 -- DESC LIMIT 1), so a malformed catalog holding two CURRENT name rows for one category can never
 -- duplicate a candidate row; a category without a CURRENT name row still stays selectable, with the
 -- raw category id as its display name.
@@ -13239,7 +13746,6 @@ SELECT
   candidate.structural_cap_minor,
   candidate.currency_code,
   candidate.currency_precision,
-  candidate.remaining_minor,
   candidate.category_name
 FROM (
   SELECT
@@ -13258,18 +13764,7 @@ FROM (
     ), category.category_id) AS category_name,
     expense_leg.amount_minor AS structural_cap_minor,
     expense_leg.currency_code AS currency_code,
-    expense_leg.currency_precision AS currency_precision,
-    expense_leg.amount_minor - COALESCE((
-      SELECT sum(receipt.amount_minor)
-      FROM manual_refund_receipt AS receipt
-      JOIN transaction_effective_state AS refund_effective
-        ON refund_effective.ledger_id = receipt.ledger_id
-       AND refund_effective.transaction_id = receipt.refund_transaction_id
-       AND refund_effective.is_effective = 1
-      WHERE receipt.ledger_id = tx.ledger_id
-        AND receipt.original_transaction_id = tx.transaction_id
-        AND receipt.currency_code = expense_leg.currency_code
-    ), 0) AS remaining_minor
+    expense_leg.currency_precision AS currency_precision
   FROM ledger_transaction AS tx
   JOIN transaction_effective_state AS effective
     ON effective.ledger_id = tx.ledger_id
@@ -13320,7 +13815,6 @@ FROM (
         AND peer.active = 1
     ) = 1
 ) AS candidate
-WHERE candidate.remaining_minor > 0
 ORDER BY candidate.occurred_at DESC, candidate.transaction_id
 LIMIT :page_size OFFSET :page_offset;
 

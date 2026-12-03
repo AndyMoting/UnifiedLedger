@@ -6,6 +6,7 @@ import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.TransactionId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -167,9 +168,14 @@ class P803ManualRefundCandidateReadTest {
 
             val refundedStart = System.nanoTime()
             val refunded =
-                harness.database.ledgerQueries
-                    .selectManualRefundRefundedTotal(ledger.value, harness.bulkTransactionId(0), P705Fixture.cny.code)
-                    .executeAsOne()
+                when (
+                    val total =
+                        SqlDelightEffectiveRefunds(harness.database)
+                            .refundedTotal(ledger, TransactionId(harness.bulkTransactionId(0)), P705Fixture.cny)
+                ) {
+                    is EffectiveRefundTotalResult.Total -> total.refundedMinorUnits
+                    is EffectiveRefundTotalResult.Rejected -> error("refunded total must be provable: ${total.code}")
+                }
             val refundedTotalMs = (System.nanoTime() - refundedStart) / 1_000_000.0
 
             // The frozen page size as a literal (house rule: never compare a constant against itself).
@@ -196,16 +202,61 @@ class P803ManualRefundCandidateReadTest {
         }
     }
 
-    /** Five effective refund rows of 100 minor units on bulk transaction 0, the V-15 read's subject. */
+    /** Five effective REFUND_RECEIPT refunds of 100 minor units on bulk transaction 0. */
     private fun seedEffectiveRefunds(harness: P705Database) {
         repeat(5) { index ->
+            val refundTransactionId = "v15-refund-tx-$index"
+            val postingSetId = "v15-refund-ps-$index"
+            val versionId = "v15-refund-version-$index"
+            harness.database.ledgerQueries.insertPostingSet(posting_set_id = postingSetId, ledger_id = P705Fixture.ledgerId.value)
+            harness.database.ledgerQueries.insertTransaction(
+                transaction_id = refundTransactionId,
+                ledger_id = P705Fixture.ledgerId.value,
+                kind = "REFUND_RECEIPT",
+            )
+            harness.database.ledgerQueries.insertTransactionVersion(
+                version_id = versionId,
+                transaction_id = refundTransactionId,
+                ledger_id = P705Fixture.ledgerId.value,
+                version_number = 1L,
+                posting_set_id = postingSetId,
+                occurred_at = "2026-03-06T02:00:00Z",
+                statistics_at = "2026-03-06T02:00:00Z",
+                effective_at = "2026-03-06T02:00:00Z",
+                note = null,
+            )
+            harness.database.ledgerQueries.insertTransactionCurrentVersion(
+                transaction_id = refundTransactionId,
+                ledger_id = P705Fixture.ledgerId.value,
+                current_version_id = versionId,
+            )
+            harness.database.ledgerQueries.insertPosting(
+                posting_id = "v15-refund-posting-$index-0",
+                posting_set_id = postingSetId,
+                ledger_id = P705Fixture.ledgerId.value,
+                posting_index = 0L,
+                account_id = P705Fixture.bankA.value,
+                amount_minor = 100L,
+                currency_code = P705Fixture.cny.code,
+                currency_precision = P705Fixture.cny.precision.toLong(),
+            )
+            harness.database.ledgerQueries.insertPosting(
+                posting_id = "v15-refund-posting-$index-1",
+                posting_set_id = postingSetId,
+                ledger_id = P705Fixture.ledgerId.value,
+                posting_index = 1L,
+                account_id = P705Fixture.expenseAccount.value,
+                amount_minor = -100L,
+                currency_code = P705Fixture.cny.code,
+                currency_precision = P705Fixture.cny.precision.toLong(),
+            )
             harness.database.ledgerQueries.insertManualRefundReceipt(
                 ledger_id = P705Fixture.ledgerId.value,
                 relationship_id = "v15-relationship-$index",
                 request_id = "v15-request-$index",
                 request_fingerprint = "v15-fingerprint-$index",
                 original_transaction_id = harness.bulkTransactionId(0),
-                refund_transaction_id = harness.bulkTransactionId(index * 2 + 1),
+                refund_transaction_id = refundTransactionId,
                 amount_minor = 100L,
                 currency_code = P705Fixture.cny.code,
                 currency_precision = P705Fixture.cny.precision.toLong(),

@@ -14,6 +14,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,6 +105,18 @@ data class ImportBatchRouteSnapshot(
     val fromAccountId: AccountId?,
     val toAccountId: AccountId?,
     val reviewFlags: String?,
+    /**
+     * D-372 batch 3 C1: the original transaction a stored `refund_receipt` route was authorized
+     * against. Frozen here with the inherited category so the confirmation preview, the dispatch
+     * and an Unknown replay all read the same authorization, never a later route or a fresh read.
+     */
+    val originalTransactionId: String? = null,
+    /**
+     * D-372 batch 3 C1: the exact expense category a linked refund inherits from that original.
+     * The persisted route carries a null category by design, so the snapshot must freeze the
+     * derived value the authorization previewed.
+     */
+    val inheritedCategoryId: String? = null,
 )
 
 /** The per-item dispatch outcome (spec section 3.3.2 / table 6.2a `ImportItemResult(item, outcome)`). */
@@ -195,6 +208,12 @@ class ImportConfirmUseCaseSet(
     val creditExpense: ConfirmImportCandidate?,
     val creditRepayment: ConfirmImportCandidate?,
     val mixedPayment: ConfirmImportCandidate?,
+    /**
+     * D-372 batch 3 C1: the linked asset-refund confirmation (`RefundReceiptFormalFactory` over the
+     * same spine store and the two-posting id mint). Optional so every pre-C1 construction stays
+     * valid; an unwired set skips a stored `refund_receipt` route typed instead of confirming it.
+     */
+    val refundReceipt: ConfirmImportCandidate? = null,
 )
 
 /**
@@ -275,6 +294,7 @@ internal fun P503ImportBatchConfirmScreen(
     parseAmount: com.unifiedledger.application.ParseManualExpenseAmount,
     defaultCurrency: com.unifiedledger.domain.CurrencyUnit,
     onAuthorize: () -> Unit,
+    onExcludeItem: (ImportCandidateId) -> Unit,
     onCancel: () -> Unit,
 ) {
     Column(
@@ -305,6 +325,17 @@ internal fun P503ImportBatchConfirmScreen(
                 Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Text(importBatchConfirmItemTitle(entry), style = MaterialTheme.typography.bodyMedium)
                     Text(importBatchConfirmItemSummary(entry, parseAmount, defaultCurrency), style = MaterialTheme.typography.bodySmall)
+                    // D-372 / PRODUCT_REQUIREMENTS L103: every presented item stays individually
+                    // visible and can be excluded BEFORE authorization. The entry exists only
+                    // while the page is open — an authorized (in-flight) batch has no such action.
+                    if (entry.row != null) {
+                        TextButton(
+                            onClick = { onExcludeItem(entry.candidateId) },
+                            modifier = Modifier.semantics { contentDescription = importBatchExcludeItemText() },
+                        ) {
+                            Text(importBatchExcludeItemText())
+                        }
+                    }
                 }
             }
         }

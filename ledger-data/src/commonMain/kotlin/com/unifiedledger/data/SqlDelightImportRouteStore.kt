@@ -1,15 +1,18 @@
 package com.unifiedledger.data
 
 import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
+import com.unifiedledger.application.ImportRefundRouting
+import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteRevisionCommitPort
 import com.unifiedledger.application.ImportRouteRevisionRequest
 import com.unifiedledger.application.ImportRouteRevisionResult
 import com.unifiedledger.application.SPINE_ROUTE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
+import com.unifiedledger.application.importRefundRouteGateViolated
 import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.application.importRouteFactsValid
 import com.unifiedledger.application.importRouteFundingNotAuthorized
-import com.unifiedledger.application.importRouteStatusProvesSettlement
+import com.unifiedledger.application.importRouteSettlementProven
 import com.unifiedledger.data.db.LedgerDatabase
 
 /**
@@ -28,6 +31,9 @@ import com.unifiedledger.data.db.LedgerDatabase
 class SqlDelightImportRouteStore(
     private val database: LedgerDatabase,
 ) : ImportRouteRevisionCommitPort {
+    private val refundRouting = SqlDelightImportRefundRouting(database)
+    private val ordinaryAdmission = SqlDelightImportOrdinaryAdmission(database)
+
     override fun commitRouteOnce(request: ImportRouteRevisionRequest): ImportRouteRevisionResult =
         try {
             database.transactionWithResult {
@@ -77,6 +83,7 @@ class SqlDelightImportRouteStore(
                 existing.funding_account_id == request.fundingAccountId?.value &&
                 existing.from_account_id == request.fromAccountId?.value &&
                 existing.to_account_id == request.toAccountId?.value &&
+                existing.original_transaction_id == request.originalTransactionId?.value &&
                 existing.review_flags == request.reviewFlags &&
                 // D-372 batch 2c: an observed-sequence expectation is part of the replayed shape.
                 // A request without the expectation keeps the pre-2c replay compatibility.
@@ -169,6 +176,23 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
+        // D-372 batch 3 bidirectional refund gate: only a parser-proven generic refund income
+        // source may use a refund route, and only through its own fixed funding-rule provenance;
+        // every other source (including the credit-refund variant and a legacy row whose raw
+        // status happens to be `refund_settled`) may never use one.
+        if (importRefundRouteGateViolated(
+                request.routeKind,
+                state.candidate_kind,
+                source.status_token,
+                source.funding_rule_id,
+            )
+        ) {
+            throw RouteFailure(
+                ImportRouteRevisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                ),
+            )
+        }
         // A repair route only formalizes a row whose amount is a positive magnitude, whose
         // currency parses through the domain rules, whose occurrence time parses as an Instant,
         // and whose direction is an explicit in/out. Null is not the same as valid.
@@ -186,14 +210,90 @@ class SqlDelightImportRouteStore(
                 ),
             )
         }
-        // The funding state relay alone is never settlement evidence; only a positive status
-        // token proves the row settled. A closed or unknown token fails closed.
-        if (!importRouteStatusProvesSettlement(source.status_token)) {
+        // The funding state relay alone is never settlement evidence; a generic refund source
+        // proves settlement through its authorized refund route, every other row through a
+        // positive provider status token. A closed or unknown token fails closed.
+        if (!importRouteSettlementProven(
+                request.routeKind,
+                state.candidate_kind,
+                source.status_token,
+                source.funding_rule_id,
+            )
+        ) {
             throw RouteFailure(
                 ImportRouteRevisionResult.Rejected(
                     SpineDiagnostics.routeNotAuthorized(request.candidateId),
                 ),
             )
+        }
+        // D-372 batch 3 C1: a refund route is bound to the SAME transaction-derived relation the
+        // confirmation will re-derive. The revision table is append-only, so a wrong original must
+        // never be persisted as a route the user would then have to "repair" with a second
+        // revision. The same preview also stops the explicit fallback route from bypassing a
+        // unique valid original (fallback is authorized only for zero/multiple trusted originals;
+        // a unique-but-invalid original stays blocked for review instead of degrading).
+        if (request.routeKind == ImportRouteKind.REFUND_RECEIPT ||
+            request.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME
+        ) {
+            when (val preview = refundRouting.readForCandidate(request.identity.ledgerId, request.candidateId)) {
+                is ImportRefundRouting.Linked -> {
+                    val destination = request.fundingAccountId?.value
+                    if (request.routeKind != ImportRouteKind.REFUND_RECEIPT ||
+                        request.originalTransactionId?.value != preview.originalTransactionId ||
+                        destination == null ||
+                        refundRouting.linkedRefundDestinationCurrency(request.identity.ledgerId, preview.originalTransactionId, destination) == null
+                    ) {
+                        throw RouteFailure(
+                            ImportRouteRevisionResult.Rejected(
+                                SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                            ),
+                        )
+                    }
+                }
+                is ImportRefundRouting.Unlinked ->
+                    if (request.routeKind != ImportRouteKind.REFUND_FALLBACK_INCOME) {
+                        throw RouteFailure(
+                            ImportRouteRevisionResult.Rejected(
+                                SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                            ),
+                        )
+                    }
+                is ImportRefundRouting.Blocked,
+                null,
+                ->
+                    throw RouteFailure(
+                        ImportRouteRevisionResult.Rejected(
+                            SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                        ),
+                    )
+            }
+        }
+        // D-143 / D-372: an explicit ordinary route (and the explicit refund fallback) may only
+        // select an account the CURRENT persisted catalog still admits — active, owned, real
+        // ASSET. The injected catalog is never proof. The same shared decision runs inside the
+        // confirmation transaction; a rejection here rolls the claim back with no revision.
+        if (request.routeKind == ImportRouteKind.ORDINARY_EXPENSE ||
+            request.routeKind == ImportRouteKind.ORDINARY_INCOME ||
+            request.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME
+        ) {
+            val fundingAccount = request.fundingAccountId?.value
+            if (fundingAccount == null ||
+                ordinaryAdmission.decide(
+                    request.identity.ledgerId,
+                    request.candidateId,
+                    source.source_id,
+                    state.candidate_kind,
+                    source.status_token,
+                    fundingAccount,
+                    fallback = request.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME,
+                ) == SqlDelightImportOrdinaryAdmission.Decision.REJECTED
+            ) {
+                throw RouteFailure(
+                    ImportRouteRevisionResult.Rejected(
+                        SpineDiagnostics.routeNotAuthorized(request.candidateId),
+                    ),
+                )
+            }
         }
         val latest =
             database.ledgerQueries
@@ -228,6 +328,7 @@ class SqlDelightImportRouteStore(
             request.fundingAccountId?.value,
             request.fromAccountId?.value,
             request.toAccountId?.value,
+            request.originalTransactionId?.value,
             request.reviewFlags,
             request.createdAt,
         )

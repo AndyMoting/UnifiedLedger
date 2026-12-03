@@ -505,7 +505,14 @@ class JvmImportFileIntake(
         toParsedBatch(AlipayCsvParser.parse(inputRef, bytes)) { row ->
             when (row) {
                 is AlipayRowResult.Accepted ->
-                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, row.paymentProfile)
+                    ParsedRecord.Accepted(
+                        row.recordOrdinal,
+                        row.recordKind,
+                        row.facts,
+                        row.completeness,
+                        row.paymentProfile,
+                        reviewFlags = row.reviewFlags,
+                    )
                 is AlipayRowResult.Rejected -> ParsedRecord.Rejected(row.recordOrdinal, row.diagnostics.first().toDigest())
             }
         }

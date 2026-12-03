@@ -128,7 +128,7 @@ class AlipayCsvParserCreditJvmTest {
     }
 
     @Test
-    fun creditExpenseNonSuccessStatusStaysValidIncompleteWithRawStatus() {
+    fun creditExpenseClosedWithFundingLegStaysPendingReview() {
         val rows =
             listOf(
                 creditRow("网上支付", "支出", "100.00", "交易关闭", "2026-08-01 12:30:45", "花呗分期(3期)"),
@@ -136,11 +136,11 @@ class AlipayCsvParserCreditJvmTest {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
         val row = accepted(result.rows, 0)
         assertEquals(ImportRecordKind.CREDIT_EXPENSE_SOURCE, row.recordKind)
-        assertEquals(v3Facts(10000, "2026-08-01T12:30:45+08:00", "out", "交易关闭"), row.facts)
-        assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
-        assertEquals(1, row.diagnostics.size)
-        assertEquals("REQUIRED_FACT_UNRESOLVED", row.diagnostics[0].code)
-        assertEquals("status", row.diagnostics[0].fieldRole)
+        assertEquals(ImportFundingState.UNRESOLVED, row.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, row.facts.statusToken)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, row.completeness)
+        assertEquals(emptyList(), row.diagnostics)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT, row.reviewFlags)
         assertEquals(directProfile, row.paymentProfile)
     }
 
@@ -173,21 +173,57 @@ class AlipayCsvParserCreditJvmTest {
     }
 
     @Test
-    fun creditRepaymentNonSuccessStatusStaysValidIncompleteWithRawStatus() {
+    fun creditRepaymentUnknownStatusIsHeldAndClosedWithoutLegIsNoFunds() {
         val rows =
             listOf(
                 creditRow("信用借还", "不计收支", "56.20", "交易成功", "2026-08-11 12:00:00", ""),
                 creditRow("信用借还", "不计收支", "56.20", "交易关闭", "2026-08-11 12:01:00", ""),
             )
         val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
-        listOf("交易成功", "交易关闭").forEachIndexed { index, raw ->
-            val row = accepted(result.rows, index)
-            assertEquals(ImportRecordKind.CREDIT_REPAYMENT_SOURCE, row.recordKind)
-            assertEquals(v3Facts(5620, "2026-08-11T12:0$index:00+08:00", "out", raw), row.facts)
-            assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
-            assertEquals("REQUIRED_FACT_UNRESOLVED", row.diagnostics.single().code)
-            assertEquals("status", row.diagnostics.single().fieldRole)
+        val held = accepted(result.rows, 0)
+        assertEquals(ImportRecordKind.CREDIT_REPAYMENT_SOURCE, held.recordKind)
+        assertEquals(ImportFundingState.UNRESOLVED, held.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, held.facts.statusToken)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, held.completeness)
+        assertEquals("status", held.diagnostics.single().fieldRole)
+
+        val closed = accepted(result.rows, 1)
+        assertEquals(ImportRecordKind.CREDIT_REPAYMENT_SOURCE, closed.recordKind)
+        assertEquals(ImportFundingState.NO_FUNDS, closed.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_NO_FUNDS, closed.facts.statusToken)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, closed.completeness)
+        assertEquals(emptyList(), closed.diagnostics)
+    }
+
+    @Test // D-372 batch 3 B3-02: zero amount is no-funds in every v3 family, variant preserved
+    fun zeroAmountIsNoFundsAcrossCreditMixedRefundAndRepayment() {
+        val rows =
+            listOf(
+                creditRow("网上支付", "支出", "0.00", "交易成功", "2026-08-11 13:00:00", "花呗"),
+                creditRow("网上支付", "支出", "0.00", "交易成功", "2026-08-11 13:01:00", "余额宝&花呗"),
+                creditRow("网上支付", "不计收支", "0.00", "退款成功", "2026-08-11 13:02:00", "花呗"),
+                creditRow("信用借还", "不计收支", "0.00", "还款", "2026-08-11 13:03:00", ""),
+            )
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        assertEquals(
+            listOf(
+                ImportRecordKind.CREDIT_EXPENSE_SOURCE,
+                ImportRecordKind.MIXED_PAYMENT_SOURCE,
+                ImportRecordKind.CREDIT_EXPENSE_SOURCE,
+                ImportRecordKind.CREDIT_REPAYMENT_SOURCE,
+            ),
+            result.rows.map { assertIs<AlipayRowResult.Accepted>(it).recordKind },
+        )
+        result.rows.forEach { row ->
+            val value = assertIs<AlipayRowResult.Accepted>(row)
+            assertEquals(ImportFundingState.NO_FUNDS, value.facts.fundingState)
+            assertEquals(AlipaySourceTokens.STATUS_NO_FUNDS, value.facts.statusToken)
+            assertEquals(AlipaySourceTokens.FUNDING_RULE_ZERO_AMOUNT, value.facts.fundingRuleId)
         }
+        assertEquals(ImportPaymentProfile(ImportPaymentVariant.CREDIT_EXPENSE_DIRECT, null, "花呗"), accepted(result.rows, 0).paymentProfile)
+        assertEquals(ImportPaymentProfile(ImportPaymentVariant.MIXED_PAYMENT, "余额宝", "花呗"), accepted(result.rows, 1).paymentProfile)
+        assertEquals(ImportPaymentProfile(ImportPaymentVariant.CREDIT_EXPENSE_REFUND, null, "花呗"), accepted(result.rows, 2).paymentProfile)
+        assertEquals(ImportPaymentProfile(ImportPaymentVariant.CREDIT_REPAYMENT, null, null), accepted(result.rows, 3).paymentProfile)
     }
 
     // ---- Matrix 1: credit refund variant (judgment order 1c) ----
@@ -217,7 +253,18 @@ class AlipayCsvParserCreditJvmTest {
     }
 
     @Test
-    fun creditRefundNonSuccessStatusStaysValidIncompleteAndOtherRefundShapesStayRejected() {
+    fun aProxyRefundStatusDoesNotProveAnArrivalInTheUsersAccount() {
+        val row = creditRow("亲友代付", "不计收支", "15.35", "退款成功", "2026-08-12 09:00:00", "余额宝")
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(listOf(row)))
+        val held = accepted(result.rows, 0)
+        assertEquals(ImportFundingState.UNRESOLVED, held.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, held.facts.statusToken)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_THIRD_PARTY_PAYMENT, held.reviewFlags)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, held.completeness)
+    }
+
+    @Test
+    fun creditRefundNonSuccessIsHeldAndAssetOnlyRefundIsGenericSource() {
         val rows =
             listOf(
                 creditRow("网上支付", "不计收支", "15.35", "退款关闭", "2026-08-12 09:00:00", "花呗"),
@@ -225,55 +272,56 @@ class AlipayCsvParserCreditJvmTest {
                 creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-12 09:02:00", ""),
                 creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-12 09:03:00", "余额宝"),
                 creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-12 09:04:00", "余额宝&花呗"),
+                // An explicit outbound direction contradicts an asset refund arriving here.
+                creditRow("网上支付", "支出", "15.35", "退款成功", "2026-08-12 09:05:00", "余额宝"),
             )
         val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
 
-        // 1c negative: raw status preserved, zero rejection upgrade.
+        // 1c negative: held with the safe token, variant preserved.
         val pending = accepted(result.rows, 0)
         assertEquals(ImportRecordKind.CREDIT_EXPENSE_SOURCE, pending.recordKind)
-        assertEquals(v3Facts(1535, "2026-08-12T09:00:00+08:00", "in", "退款关闭"), pending.facts)
+        assertEquals(ImportFundingState.UNRESOLVED, pending.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, pending.facts.statusToken)
         assertEquals(ImportCompleteness.VALID_INCOMPLETE, pending.completeness)
         assertEquals(refundProfile, pending.paymentProfile)
 
         // 1b: 支出 direction refund keeps the P4-05 rejection.
         assertEquals("SPINE_ALIPAY_REFUND_UNSUPPORTED", rejected(result.rows, 1).diagnostics.single().code)
-        // 1d: asset-only / empty / mixed refund shapes keep the P4-05 rejection.
-        listOf(2, 3, 4).forEach { ordinal ->
+        // 1d: empty and mixed refund shapes keep the P4-05 rejection.
+        listOf(2, 4, 5).forEach { ordinal ->
             assertEquals(
                 "SPINE_ALIPAY_REFUND_UNSUPPORTED",
                 rejected(result.rows, ordinal).diagnostics.single().code,
             )
         }
+        // An asset-only refund becomes the generic refund income source with its fixed rule.
+        val assetRefund = accepted(result.rows, 3)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, assetRefund.recordKind)
+        assertEquals(AlipaySourceTokens.STATUS_REFUND_SETTLED_VALUE, assetRefund.facts.statusToken)
+        assertEquals(ImportFundingState.SETTLED, assetRefund.facts.fundingState)
+        assertEquals(AlipaySourceTokens.FUNDING_RULE_REFUND_INCOME, assetRefund.facts.fundingRuleId)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_REFUND_INBOUND, assetRefund.reviewFlags)
     }
 
-    // ---- Matrix 3: non-whitelist legs (SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG) ----
+    // ---- Matrix 3: non-whitelist legs (D-372 batch 3 split) ----
 
     @Test
-    fun nonWhitelistLegsRejectTypedWithZeroRecords() {
+    fun creditAndMalformedLegsRejectTypedWithZeroRecords() {
         val vectors =
             listOf(
-                "红包",
-                "优惠",
-                "花呗立减",
-                "闪购支付红包",
-                "网上消费红包",
-                "支付宝随机立减",
-                "到店支付立减券",
-                "他人代付账户",
-                "零钱",
-                "零钱通",
-                "数字人民币钱包",
+                // Suspected credit instruments (a raw credit-family name, never a frozen leg).
                 "信用卡",
-                "(0123)",
                 "花呗(abc)",
+                "花呗分期",
+                "花呗立减",
+                "花呗&支付宝随机立减",
+                // Malformed bracket/leg shapes stay structure failures.
+                "(0123)",
                 "招商银行储蓄卡(123)",
                 "招商银行储蓄卡(01234)",
-                "花呗分期",
                 "账户余额(个人余额x)",
                 "余额宝(1234",
-                "花呗&支付宝随机立减",
                 "余额宝&",
-                "SYN-SECRET-METHOD",
             )
         val rows =
             vectors.mapIndexed { index, method ->
@@ -291,6 +339,69 @@ class AlipayCsvParserCreditJvmTest {
             assertEquals(ordinal, diagnostic.recordOrdinal)
             assertNull(diagnostic.fieldRole)
         }
+    }
+
+    @Test
+    fun unknownOrdinaryPaymentLegsKeepTheRowWithSafeReviewMarkers() {
+        val vectors =
+            listOf(
+                "红包",
+                "优惠",
+                "闪购支付红包",
+                "网上消费红包",
+                "支付宝随机立减",
+                "到店支付立减券",
+                "他人代付账户",
+                "零钱",
+                "零钱通",
+                // A well-formed 4-digit mask on an unknown institution is NOT a malformed leg: it
+                // is an unknown leg (review), covered by the accepted-unknown test below.
+                "数字人民币钱包",
+                "SYN-SECRET-METHOD",
+                "示例银行储蓄卡(0123)",
+            )
+        val rows =
+            vectors.mapIndexed { index, method ->
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-13 %02d:00:00".format(index), method)
+            }
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        assertEquals(AlipayBatchOutcome.COMPLETE, result.outcome)
+        vectors.indices.forEach { ordinal ->
+            val row = accepted(result.rows, ordinal)
+            // An unknown token never persists its raw text, never becomes a funding leg, and
+            // only yields the fixed safe review marker.
+            assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, row.recordKind)
+            assertEquals(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD, row.reviewFlags)
+            assertNull(row.paymentProfile)
+            assertEquals(ImportFundingState.SETTLED, row.facts.fundingState)
+            assertEquals("settled", row.facts.statusToken)
+        }
+        val outputs = result.rows.filterIsInstance<AlipayRowResult.Accepted>().flatMap { listOfNotNull(it.reviewFlags, it.facts.statusToken, it.facts.directionToken) }
+        vectors.forEach { secret ->
+            assertTrue(outputs.none { it.contains(secret) }, "unknown payment token leaked: $secret")
+        }
+    }
+
+    @Test
+    fun unknownLegAlongsideARecognizedAssetLegStaysPendingReview() {
+        val rows =
+            listOf(
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-13 01:00:00", "余额宝&红包"),
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-13 02:00:00", "红包&优惠"),
+                creditRow("网上支付", "支出", "10.00", "交易关闭", "2026-08-13 03:00:00", ""),
+            )
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        val oneAssetOneUnknown = accepted(result.rows, 0)
+        assertEquals(ImportFundingState.UNRESOLVED, oneAssetOneUnknown.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, oneAssetOneUnknown.facts.statusToken)
+        assertTrue(oneAssetOneUnknown.reviewFlags!!.contains(AlipaySourceTokens.REVIEW_FLAG_MULTIPLE_FUNDING_LEGS))
+        val twoUnknown = accepted(result.rows, 1)
+        assertEquals(ImportFundingState.UNRESOLVED, twoUnknown.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, twoUnknown.facts.statusToken)
+        // A no-funds decision wins over the composition ambiguity.
+        val closed = accepted(result.rows, 2)
+        assertEquals(ImportFundingState.NO_FUNDS, closed.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_NO_FUNDS, closed.facts.statusToken)
     }
 
     // ---- Matrix 4: mixed legs activate (6d, D-108); directionality ----
@@ -368,7 +479,7 @@ class AlipayCsvParserCreditJvmTest {
     }
 
     @Test
-    fun mixedLegNonSuccessStatusStaysValidIncompleteWithRawStatus() {
+    fun mixedLegClosedWithFundingStaysPendingReview() {
         val rows =
             listOf(
                 creditRow("网上支付", "支出", "120.00", "交易关闭", "2026-08-14 11:00:00", "余额宝&花呗"),
@@ -376,11 +487,11 @@ class AlipayCsvParserCreditJvmTest {
         val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
         val row = accepted(result.rows, 0)
         assertEquals(ImportRecordKind.MIXED_PAYMENT_SOURCE, row.recordKind)
-        assertEquals(v3Facts(12000, "2026-08-14T11:00:00+08:00", "out", "交易关闭"), row.facts)
-        assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
-        assertEquals(1, row.diagnostics.size)
-        assertEquals("REQUIRED_FACT_UNRESOLVED", row.diagnostics[0].code)
-        assertEquals("status", row.diagnostics[0].fieldRole)
+        assertEquals(ImportFundingState.UNRESOLVED, row.facts.fundingState)
+        assertEquals(AlipaySourceTokens.STATUS_PENDING_REVIEW, row.facts.statusToken)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, row.completeness)
+        assertEquals(emptyList(), row.diagnostics)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT, row.reviewFlags)
         assertEquals(mixedProfile, row.paymentProfile)
     }
 
@@ -427,7 +538,7 @@ class AlipayCsvParserCreditJvmTest {
             assertEquals(ImportCompleteness.VALID_COMPLETE, row.completeness)
             assertNull(row.paymentProfile, "ordinary rows never persist a leg profile")
         }
-        // Ordinary STATUS_TOKEN_MAP is not extended by the family mappings: a 还款
+        // The ordinary status gate is not extended by the family mappings: a 还款
         // status on an ordinary row stays raw + unresolved (P4-05 A-05 shape).
         val raw = accepted(result.rows, 4)
         assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, raw.recordKind)

@@ -1087,6 +1087,10 @@ internal fun P503ImportCandidateDetailScreen(
                     }
                 }
                 // D-372 batch 2c: the stored route is shown read-only; confirmation uses it.
+                // D-372 batch 3 C1: the detail read's relation verdict is computed from the SAME
+                // payload, so a stored linked refund can be checked against the fresh derivation.
+                val detailRow = (state.detail as? ImportCandidateDetailResult.Found)?.detail
+                val refundOffer = importRefundRouteOffer(row, detailRow?.refundRouting)
                 row.route?.let { storedRoute ->
                     Spacer(Modifier.height(8.dp))
                     Text("已存路线 #${storedRoute.sequence}", style = MaterialTheme.typography.titleMedium)
@@ -1095,13 +1099,18 @@ internal fun P503ImportCandidateDetailScreen(
                             com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE -> "普通支出"
                             com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME -> "普通收入"
                             com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
+                            com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT -> "关联退款"
                             com.unifiedledger.application.ImportRouteKind.ACCOUNT_TRANSFER -> "账户转账"
                         }
                     val storedLegs =
-                        if (storedRoute.kind == com.unifiedledger.application.ImportRouteKind.ACCOUNT_TRANSFER) {
-                            "转出账户 ${storedRoute.fromAccountId ?: "未解"}；转入账户 ${storedRoute.toAccountId ?: "未解"}"
-                        } else {
-                            "分类 ${storedRoute.categoryId ?: "未解"}；资金账户 ${storedRoute.fundingAccountId ?: "未解"}"
+                        when (storedRoute.kind) {
+                            com.unifiedledger.application.ImportRouteKind.ACCOUNT_TRANSFER ->
+                                "转出账户 ${storedRoute.fromAccountId ?: "未解"}；转入账户 ${storedRoute.toAccountId ?: "未解"}"
+                            com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT ->
+                                "原交易 ${storedRoute.originalTransactionId ?: "未解"}；" +
+                                    "继承分类 ${storedRoute.inheritedCategoryId?.let { importRefundInheritedCategoryLabel(it, expenseCategories) } ?: "未解"}（随原支出，不记普通收入）；" +
+                                    "到账账户 ${storedRoute.fundingAccountId ?: "未解"}"
+                            else -> "分类 ${storedRoute.categoryId ?: "未解"}；资金账户 ${storedRoute.fundingAccountId ?: "未解"}"
                         }
                     Text("$storedKind；$storedLegs", style = MaterialTheme.typography.bodySmall)
                     importRouteReviewFlagText(storedRoute.reviewFlags)?.let { flagText ->
@@ -1109,49 +1118,111 @@ internal fun P503ImportCandidateDetailScreen(
                     }
                     Text("确认将按该已存路线入账。", style = MaterialTheme.typography.bodySmall)
                 }
+                // D-372 batch 3 C1: a stored linked refund whose relation the fresh read no longer
+                // proves is NEVER silently downgraded to the fallback income. The detail explains
+                // it and offers a targeted re-review; the stale revision stays untouched until the
+                // user decides again.
+                if (importRefundStoredRouteNeedsReview(row, refundOffer)) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        importRefundOfferText(refundOffer)
+                            ?.let { "已存关联退款路线与当前读取不一致：$it" }
+                            ?: "已存关联退款路线与当前读取不一致，请重新复核后再决定。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text("不会自动改为返款收入，也不会自动切换旧路线。", style = MaterialTheme.typography.bodySmall)
+                    if (state.routeReloadPending) {
+                        Text("正在重新读取详情……", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Button(
+                            onClick = onReloadImportRouteDetail,
+                            modifier = Modifier.semantics { contentDescription = "重新复核原交易关联" },
+                        ) {
+                            Text("重新复核原交易关联")
+                        }
+                    }
+                }
+                // D-372 batch 3 C1: an unrouted refund row whose verdict authorizes no route still
+                // shows WHY — the reason is visible while no confirmation action is offered.
+                if (row.route == null &&
+                    (refundOffer is ImportRefundRouteOffer.Blocked || refundOffer is ImportRefundRouteOffer.RoutingUnread)
+                ) {
+                    Spacer(Modifier.height(8.dp))
+                    importRefundOfferText(refundOffer)?.let { text ->
+                        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
                 // D-372 batch 2c: the explicit repair-route action. It reuses the SAME catalog
                 // selectors the decision form uses (real asset accounts, direction-matched
                 // categories) and writes an append-only revision; the confirmation page then
                 // presents the stored route instead of the candidate's original kind.
-                val repairKind = importRouteRepairKind(row)
+                // D-372 batch 3 C1: a generic refund source is decided by the detail read's
+                // relation verdict — linked (inherited category, read-only) or explicit fallback.
+                // D-372 plan L130: a stored refund revision the fresh read contradicts can be
+                // replaced by ONE explicit new decision (never automatically); every other stored
+                // route keeps its single-revision rule.
+                val repairKind = importRouteAuthorizedKind(row, detailRow?.refundRouting)
                 if (routeRepairWired && repairKind != null && importRouteAppendAllowed(state, row)) {
                     Spacer(Modifier.height(8.dp))
-                    Text("修正入账路线", style = MaterialTheme.typography.titleMedium)
-                    val kindLabel =
-                        if (repairKind == com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME) "普通收入" else "普通支出"
-                    Text(
-                        "将按实际方向记为$kindLabel（追加一条只读决定，不改写来源事实）。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (row.candidateKind == "transfer_flow_missing_leg") {
+                    if (refundOffer is ImportRefundRouteOffer.Linked || refundOffer is ImportRefundRouteOffer.Fallback) {
+                        ImportRefundRouteSection(
+                            offer = refundOffer,
+                            form = state.form,
+                            catalogAccounts = catalogAccounts,
+                            expenseCategories = expenseCategories,
+                            incomeCategories = incomeCategories,
+                            routeSubmitting = state.routeSubmitting,
+                            isResave = row.route != null,
+                            onUpdateDecisionField = onUpdateDecisionField,
+                            onSubmitImportRoute = onSubmitImportRoute,
+                        )
+                    } else {
+                        Text("修正入账路线", style = MaterialTheme.typography.titleMedium)
+                        val kindLabel =
+                            when (repairKind) {
+                                com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME -> "普通收入"
+                                com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
+                                else -> "普通支出"
+                            }
                         Text(
-                            "确认预览会显示复核标记：由缺腿转账修正为普通收支。",
+                            if (repairKind == com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME) {
+                                "未唯一关联原支出：将按普通收入「退款返款」入账，原交易不改写，并保留复核标记。"
+                            } else {
+                                "将按实际方向记为$kindLabel（追加一条只读决定，不改写来源事实）。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                         )
-                    }
-                    Text("分类", style = MaterialTheme.typography.titleSmall)
-                    importDecisionCategoryOptions("ordinary_flow", row.directionToken, incomeCategories, expenseCategories).forEach { option ->
-                        TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.Category(option.categoryId)) }) {
-                            Text(if (option.categoryId == state.form.categoryId) "● ${option.label}" else "○ ${option.label}")
+                        if (row.candidateKind == "transfer_flow_missing_leg") {
+                            Text(
+                                "确认预览会显示复核标记：由缺腿转账修正为普通收支。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
-                    }
-                    Text("资金账户", style = MaterialTheme.typography.titleSmall)
-                    catalogAccounts
-                        .filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
-                        .forEach { option ->
-                            TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.FundingAccount(option.accountId)) }) {
-                                Text(if (option.accountId == state.form.fundingAccountId) "● ${option.name}" else "○ ${option.name}")
+                        Text("分类", style = MaterialTheme.typography.titleSmall)
+                        importDecisionCategoryOptions("ordinary_flow", row.directionToken, incomeCategories, expenseCategories).forEach { option ->
+                            TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.Category(option.categoryId)) }) {
+                                Text(if (option.categoryId == state.form.categoryId) "● ${option.label}" else "○ ${option.label}")
                             }
                         }
-                    if (state.routeSubmitting) {
-                        Text("路线保存中……", style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        Button(
-                            onClick = { onSubmitImportRoute(repairKind) },
-                            enabled = state.form.categoryId != null && state.form.fundingAccountId != null,
-                            modifier = Modifier.semantics { contentDescription = "保存修正路线" },
-                        ) {
-                            Text("保存修正路线")
+                        Text("资金账户", style = MaterialTheme.typography.titleSmall)
+                        catalogAccounts
+                            .filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
+                            .forEach { option ->
+                                TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.FundingAccount(option.accountId)) }) {
+                                    Text(if (option.accountId == state.form.fundingAccountId) "● ${option.name}" else "○ ${option.name}")
+                                }
+                            }
+                        if (state.routeSubmitting) {
+                            Text("路线保存中……", style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            Button(
+                                onClick = { onSubmitImportRoute(repairKind) },
+                                enabled = state.form.categoryId != null && state.form.fundingAccountId != null,
+                                modifier = Modifier.semantics { contentDescription = "保存修正路线" },
+                            ) {
+                                Text("保存修正路线")
+                            }
                         }
                     }
                 }
@@ -1202,6 +1273,97 @@ private fun ImportDetailSelectionRow(
             Text("勾选进入批量确认（须先补齐决策）", style = MaterialTheme.typography.bodySmall)
         } else {
             Text("该候选当前不可勾选${if (rowClass == ImportCandidateClass.SUSPECTED_DUPLICATE_PENDING_REVIEW) "（疑似重复须先完成人工处置）" else ""}。", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/**
+ * D-372 batch 3 C1: the one refund-route section of the candidate detail. It renders EXACTLY the
+ * action the detail read authorizes:
+ *
+ * - linked: the original is shown read-only, the inherited exact expense category is shown
+ *   read-only (the user never picks a category for a linked refund), and the user picks the real
+ *   own receiving account;
+ * - unlinked: the fallback reason is stated and the user picks the income category plus the
+ *   receiving account (the route keeps the unlinked review marker).
+ *
+ * A blocked or unread verdict never reaches this composable: the caller renders the explanation
+ * without an action, so no confirmation entry exists for it.
+ */
+@Composable
+private fun ImportRefundRouteSection(
+    offer: ImportRefundRouteOffer,
+    form: ImportDecisionDraft,
+    catalogAccounts: List<ManageableAccountView>,
+    expenseCategories: List<ExpenseCategoryOption>,
+    incomeCategories: List<IncomeCategoryOption>,
+    routeSubmitting: Boolean,
+    isResave: Boolean,
+    onUpdateDecisionField: (ImportDecisionFieldUpdate) -> Unit,
+    onSubmitImportRoute: (com.unifiedledger.application.ImportRouteKind) -> Unit,
+) {
+    Text(
+        if (offer is ImportRefundRouteOffer.Linked) "关联退款" else "退款返款（未关联原支出）",
+        style = MaterialTheme.typography.titleMedium,
+    )
+    if (isResave) {
+        // D-372 plan L130: an explicit re-decision over a stored revision. The stored revision is
+        // append-only history and is never rewritten; the new one becomes the confirmation input.
+        Text(
+            "已存路线保留在历史，不会被改写；下面的决定将作为一条新修订追加，确认时以最新修订为准。",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    importRefundOfferText(offer)?.let { text ->
+        Text(text, style = MaterialTheme.typography.bodySmall)
+    }
+    if (offer is ImportRefundRouteOffer.Linked) {
+        // The original and the inherited category are FACTS of the link: display-only. The user
+        // picks the receiving account, which is the one field a link does not determine.
+        Text("原交易 ${offer.originalTransactionId}", style = MaterialTheme.typography.bodySmall)
+        Text(
+            "继承分类 ${importRefundInheritedCategoryLabel(offer.inheritedCategoryId, expenseCategories)}（只读，随原支出）",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    } else {
+        Text("收款分类（普通收入）", style = MaterialTheme.typography.titleSmall)
+        importDecisionCategoryOptions("ordinary_flow", "in", incomeCategories, expenseCategories).forEach { option ->
+            TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.Category(option.categoryId)) }) {
+                Text(if (option.categoryId == form.categoryId) "● ${option.label}" else "○ ${option.label}")
+            }
+        }
+    }
+    Text("到账账户", style = MaterialTheme.typography.titleSmall)
+    catalogAccounts
+        .filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
+        .forEach { option ->
+            TextButton(onClick = { onUpdateDecisionField(ImportDecisionFieldUpdate.FundingAccount(option.accountId)) }) {
+                Text(if (option.accountId == form.fundingAccountId) "● ${option.name}" else "○ ${option.name}")
+            }
+        }
+    if (routeSubmitting) {
+        Text("路线保存中……", style = MaterialTheme.typography.bodyMedium)
+    } else {
+        val enabled =
+            if (offer is ImportRefundRouteOffer.Linked) {
+                form.fundingAccountId != null
+            } else {
+                form.categoryId != null && form.fundingAccountId != null
+            }
+        val kind = importRefundOfferKind(offer) ?: return
+        Button(
+            onClick = { onSubmitImportRoute(kind) },
+            enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = "保存退款路线" },
+        ) {
+            Text(
+                when {
+                    isResave && offer is ImportRefundRouteOffer.Linked -> "另存关联退款路线"
+                    isResave -> "另存返款路线"
+                    offer is ImportRefundRouteOffer.Linked -> "保存关联退款路线"
+                    else -> "保存返款路线"
+                },
+            )
         }
     }
 }

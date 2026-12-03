@@ -448,10 +448,10 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
             // Liveness positive control: the same probe DOES answer true for a real
             // product-linked refund, so a broken join would red here.
             harness.insertOrdinaryExpense("tx-expense-refunded", amountMinor = 1_000L)
-            harness.insertOrdinaryExpense("tx-refund-linked", amountMinor = 400L)
             harness.insertProductLinkedRefund(
                 originalTransactionId = "tx-expense-refunded",
                 refundTransactionId = "tx-refund-linked",
+                amountMinor = 400L,
             )
             assertEquals(true, harness.readAdapter.hasEffectiveRefundLink(ledgerId, TransactionId("tx-expense-refunded")))
             // A correction of the voided transfer is a typed zero-write rejection.

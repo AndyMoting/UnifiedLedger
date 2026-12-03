@@ -15,6 +15,7 @@ import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportConfirmDecisionFields
 import com.unifiedledger.application.ImportConfirmationId
 import com.unifiedledger.application.ImportContentFingerprint
+import com.unifiedledger.application.ImportDuplicateCandidateId
 import com.unifiedledger.application.ImportEvidenceId
 import com.unifiedledger.application.ImportFormalCommit
 import com.unifiedledger.application.ImportFormalIds
@@ -402,7 +403,20 @@ class ImportSpineAlipayEndToEndTest {
             val a01 = accepted(rows, 0)
             val a02 = accepted(rows, 1)
             val a03 = accepted(rows, 2)
-            val a06 = accepted(rows, 5)
+            // D-372 batch 3: the parser now classifies a zero-amount row as no-funds (Z), so
+            // the domain positive-amount vector uses the equivalent settled facts directly.
+            val a06 =
+                com.unifiedledger.application.ImportSourceFacts(
+                    0,
+                    "CNY",
+                    2,
+                    "2026-08-10T08:00:20+08:00",
+                    "out",
+                    "settled",
+                    ImportFundingState.SETTLED,
+                    IMPORT_FUNDING_RULE_LEGACY_SETTLED,
+                    1,
+                )
             val catalog = catalog(ledgerId)
             val intakeIds =
                 BatchIntakeIdSource(
@@ -531,7 +545,7 @@ class ImportSpineAlipayEndToEndTest {
             // E-06: setup intakes for A-02 (C2), A-03 (C3), A-06 (C4).
             assertIs<ImportIntakeResult.Accepted>(executor.intake(intakeRequest(ledgerId, "req-b-intake", 1, a02.facts, a02.completeness)))
             assertIs<ImportIntakeResult.Accepted>(executor.intake(intakeRequest(ledgerId, "req-c-intake", 2, a03.facts, a03.completeness)))
-            assertIs<ImportIntakeResult.Accepted>(executor.intake(intakeRequest(ledgerId, "req-d-intake", 5, a06.facts, a06.completeness)))
+            assertIs<ImportIntakeResult.Accepted>(executor.intake(intakeRequest(ledgerId, "req-d-intake", 5, a06, ImportCompleteness.VALID_COMPLETE)))
             assertEquals(listOf(5L, 4L, 4L, 4L, 5L, 1L, 1L, 5L), spineCounts(database))
 
             // E-07: reject C2 (manual disposition; no confirmation, formal 0/0/0).
@@ -620,7 +634,7 @@ class ImportSpineAlipayEndToEndTest {
                         confirmRequest(
                             requestId = "req-d-confirm",
                             candidate = "candidate-d",
-                            hash = fingerprint.digest(ImportRecordKind.ORDINARY_FLOW_SOURCE, a06.facts),
+                            hash = fingerprint.digest(ImportRecordKind.ORDINARY_FLOW_SOURCE, a06),
                             category = "category-food",
                             confirmedAt = "2026-08-17T11:30:00+08:00",
                         ),
@@ -722,7 +736,7 @@ class ImportSpineAlipayEndToEndTest {
     // ---- E-12 batch ledger ----
 
     @Test
-    fun e12BatchLedgerIntakesSevenRecordsAndRejectsNineRowsWithZeroWrites() {
+    fun e12BatchLedgerIntakesElevenRecordsAndRejectsFiveRowsWithZeroWrites() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
@@ -731,12 +745,12 @@ class ImportSpineAlipayEndToEndTest {
             assertEquals(AlipayBatchOutcome.PARTIAL, result.outcome)
             val acceptedRows = result.rows.filterIsInstance<AlipayRowResult.Accepted>()
             val rejectedRows = result.rows.filterIsInstance<AlipayRowResult.Rejected>()
-            assertEquals(7, acceptedRows.size)
-            assertEquals(9, rejectedRows.size)
+            assertEquals(11, acceptedRows.size)
+            assertEquals(5, rejectedRows.size)
             rejectedRows.forEach { assertEquals(1, it.diagnostics.size, "rejected row carries exactly one diagnostic") }
 
-            // The parse diagnostic multiset is the frozen P-17 11-entry set (message is
-            // never compared, D-097:1459); diagnostics never reach any persistence.
+            // The parse diagnostic multiset is the batch-3 7-entry set (message is never
+            // compared, D-097:1459); diagnostics never reach any persistence.
             val multiset =
                 result.rows
                     .flatMap { row -> row.diagnostics.map { Triple(it.code, it.recordOrdinal, it.fieldRole) } }
@@ -744,12 +758,8 @@ class ImportSpineAlipayEndToEndTest {
             assertEquals(
                 listOf(
                     Triple("REQUIRED_FACT_UNRESOLVED", 3, "direction"),
-                    Triple("REQUIRED_FACT_UNRESOLVED", 4, "status"),
-                    Triple("SPINE_ALIPAY_UNSUPPORTED_TX_TYPE", 6, null),
-                    Triple("SPINE_ALIPAY_UNSUPPORTED_TX_TYPE", 7, null),
+                    Triple("REQUIRED_FACT_UNRESOLVED", 6, "direction"),
                     Triple("SPINE_ALIPAY_REFUND_UNSUPPORTED", 8, null),
-                    Triple("SPINE_ALIPAY_UNSUPPORTED_TX_TYPE", 10, null),
-                    Triple("SPINE_ALIPAY_UNKNOWN_TOKEN", 11, null),
                     Triple("FIELD_AMOUNT_INVALID", 12, "amount"),
                     Triple("FIELD_TIME_INVALID", 13, "occurred_at"),
                     Triple("FIELD_AMOUNT_INVALID", 14, "amount"),
@@ -758,9 +768,26 @@ class ImportSpineAlipayEndToEndTest {
                 multiset,
             )
 
-            // Seven intakes in workbook order under the D-series naming; the ID source holds
-            // exactly seven batches, so any rejected-row intake would exhaust it and fail.
-            val batches = acceptedRows.mapIndexed { index, _ -> intakeIds("d${index + 1}", "status-d${index + 1}-1") }
+            // Eleven intakes in workbook order under the D-series naming; the ID source holds
+            // exactly eleven batches, so any rejected-row intake would exhaust it and fail.
+            // The two no-funds rows each demand exactly one closed/failed duplicate id group.
+            val batches =
+                acceptedRows.mapIndexed { index, row ->
+                    val base = intakeIds("d${index + 1}", "status-d${index + 1}-1")
+                    if (row.facts.fundingState == ImportFundingState.NO_FUNDS) {
+                        base.copy(
+                            duplicateIds =
+                                listOf(
+                                    com.unifiedledger.application.ImportDuplicateIntakeIds(
+                                        ImportDuplicateCandidateId("duplicate-d${index + 1}"),
+                                        ImportStatusHistoryId("duplicate-status-d${index + 1}"),
+                                    ),
+                                ),
+                        )
+                    } else {
+                        base
+                    }
+                }
             val executor =
                 Executor(
                     database,
@@ -786,25 +813,27 @@ class ImportSpineAlipayEndToEndTest {
                     ),
                 )
             }
-            // Rejected rows (A-07..A-16 except A-10) produced no intake call and no write:
-            // only seven owners exist.
-            assertEquals(listOf(7L, 7L, 7L, 7L, 7L, 0L, 0L, 7L), spineCounts(database))
+            // Rejected rows produced no intake call and no write: only eleven owners exist.
+            assertEquals(listOf(11L, 11L, 11L, 11L, 11L, 0L, 0L, 11L), spineCounts(database))
             assertEquals(listOf(0L, 0L, 0L), formalCounts(database))
+            // The two no-funds (Z) rows each write exactly one closed/failed duplicate group.
+            assertEquals(2L, scalarText(driver, "SELECT COUNT(*) FROM import_duplicate_candidate WHERE kind = 'CLOSED_OR_FAILED_NO_FUNDS'").toLong())
 
-            // D1/A-01, D2/A-02, D3/A-03, D6/A-06, D7/A-10 pending_confirmation; D4/A-04 and
-            // D5/A-05 are the two incomplete candidates.
-            listOf(1, 2, 3, 6, 7).forEach { index ->
+            // Pending rows: A-01, A-02, A-03, A-08 (转账红包), A-10 (credit repayment) and
+            // A-12 (unknown category). Incomplete: A-04/A-07 (unresolved direction), A-05/A-06
+            // (no funds) and A-11 (third-party payment, unresolved funding).
+            listOf(1, 2, 3, 8, 9, 11).forEach { index ->
                 val history = database.ledgerQueries.selectImportStatusHistoryByCandidate(batchLedgerId.value, "candidate-d$index").executeAsList()
                 assertEquals(1, history.size)
                 assertEquals("pending_confirmation", history[0].status)
             }
-            listOf(4, 5).forEach { index ->
+            listOf(4, 5, 6, 7, 10).forEach { index ->
                 val history = database.ledgerQueries.selectImportStatusHistoryByCandidate(batchLedgerId.value, "candidate-d$index").executeAsList()
                 assertEquals(1, history.size)
                 assertEquals("incomplete", history[0].status)
             }
 
-            // D7/A-10 carries the v3 credit repayment kind + profile (exactly one profile
+            // D9/A-10 carries the v3 credit repayment kind + profile (exactly one profile
             // row per v3 candidate; both profile leg tokens stay null for an empty column 7).
             assertEquals(
                 "credit_repayment_source|3|credit_repayment",
@@ -821,7 +850,7 @@ class ImportSpineAlipayEndToEndTest {
                 scalarText(
                     driver,
                     "SELECT variant || '|' || COALESCE(asset_leg_kind_token, '') || '|' || COALESCE(credit_leg_kind_token, '') " +
-                        "FROM import_candidate_payment_profile WHERE ledger_id = '${batchLedgerId.value}' AND candidate_id = 'candidate-d7'",
+                        "FROM import_candidate_payment_profile WHERE ledger_id = '${batchLedgerId.value}' AND candidate_id = 'candidate-d9'",
                 ),
             )
             assertEquals(1L, database.ledgerQueries.countImportCandidatePaymentProfiles().executeAsOne())

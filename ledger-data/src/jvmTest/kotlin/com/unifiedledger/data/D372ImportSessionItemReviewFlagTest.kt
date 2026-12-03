@@ -340,7 +340,7 @@ class D372ImportSessionItemReviewFlagTest {
                 workbook(
                     listOf(
                         dataRow(LocalDate.of(2026, 8, 21), 9, 0, "商户消费", "支出", "40.00", "已退款(40.00)"),
-                        dataRow(LocalDate.of(2026, 8, 21), 10, 0, "SYN-UNKNOWN-TYPE", "支出", "5.00", "支付成功"),
+                        dataRow(LocalDate.of(2026, 8, 21), 10, 0, "SYN-UNKNOWN-TYPE", "支出", "5.00", "未证明"),
                         dataRow(LocalDate.of(2026, 8, 21), 11, 0, "商户消费", "支出", "6.00", "支付成功"),
                     ),
                 )

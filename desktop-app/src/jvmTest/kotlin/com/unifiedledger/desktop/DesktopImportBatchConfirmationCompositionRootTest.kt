@@ -33,8 +33,10 @@ import java.security.SecureRandom
 import kotlin.io.path.absolutePathString
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -468,6 +470,158 @@ class DesktopImportBatchConfirmationCompositionRootTest {
             assertIs<TransactionDetailResult.Success>(
                 graph.facade.queryTransactionDetail!!.query(confirmed.receipt.transactionId!!),
             )
+        }
+    }
+
+    /**
+     * D-372 batch 3 C1 desktop root vector: the refund confirmation is wired in this composition
+     * root, the review read derives the row's relation verdict (a refund source with no trusted
+     * relation reads as NOT linked), and a stored `refund_receipt` route naming a real transaction
+     * that is not the derived original fails CLOSED — zero formal transaction, zero downgrade to
+     * the fallback income.
+     */
+    @Test
+    fun theWiredRefundSurfaceReadsTheRelationAndRefusesAnUnprovenLinkThroughTheRealGraph() {
+        withGraph { graph, driver ->
+            val ledgerId = graph.ledgerId.value
+            val ledgerClock = graph.facade.ledgerClock
+            // A real original expense exists (the same wired intake + confirm path as above), so
+            // the append's foreign key is satisfied by a genuine transaction — the refusal below
+            // is about the missing trusted RELATION, not about a dangling id.
+            val rows = intakeTwoRows(graph)
+            val originConfirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    graph.facade.importConfirmUseCases
+                        ?.invoke()!!
+                        .ordinaryFlow!!
+                        .execute(
+                            ordinaryConfirmRequest(
+                                graph,
+                                mintRequestId(graph),
+                                rows[0],
+                                ledgerClock.now().toString(),
+                            ),
+                        ),
+                )
+            val originalTransactionId = originConfirmed.receipt.transactionId!!.value
+
+            // The desktop root wires the refund use case and the route appender side by side.
+            val useCases = graph.facade.importConfirmUseCases!!.invoke()!!
+            val refundUseCase = useCases.refundReceipt
+            assertTrue(refundUseCase != null, "the desktop root must wire the linked-refund use case")
+
+            // A parser-proven generic refund income source with NO relation evidence.
+            val hash = "sha256:synthetic-refund-route"
+            driver.execute(null, "INSERT INTO import_request VALUES ('$ledgerId','req-intake-refund','intake')", 0)
+            driver.execute(
+                null,
+                "INSERT INTO import_source_record(ledger_id, source_id, owner_request_id, input_ref, record_ordinal, " +
+                    "record_kind, content_hash, contract_version, completeness, amount_minor, currency_code, " +
+                    "currency_precision, occurred_at, direction_token, status_token, funding_state, funding_rule_id, " +
+                    "funding_rule_version, candidate_generated_at) VALUES ('$ledgerId','source-refund-1','req-intake-refund'," +
+                    "'pick-refund-graph',0,'ordinary_flow_source','$hash',1,'valid_incomplete',500,'CNY',2," +
+                    "'2026-11-02T09:00:00+08:00','in','refund_settled','SETTLED','alipay-asset-refund-income-v1',1,'2026-11-30T10:00:00+08:00')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_evidence(ledger_id, evidence_id, source_id, evidence_kind) " +
+                    "VALUES ('$ledgerId','evidence-refund-1','source-refund-1','source_observation')",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate(ledger_id, candidate_id, source_id, candidate_kind, confidence, rule, " +
+                    "rule_version) VALUES ('$ledgerId','candidate-refund-1','source-refund-1'," +
+                    "'ordinary_flow','0.80','alipay-asset-refund-income-v1',1)",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate_status_history(ledger_id, candidate_id, sequence, status_id, status, " +
+                    "request_id, operation_class) VALUES ('$ledgerId','candidate-refund-1',1,'status-refund-intake'," +
+                    "'incomplete','req-intake-refund','creation')",
+                0,
+            )
+            val refundCandidateId = com.unifiedledger.application.ImportCandidateId("candidate-refund-1")
+
+            // The detail read derives a verdict for the refund source, and it is NOT linked: with
+            // no trusted relation the row may only take the explicit fallback route, so the linked
+            // refund entry never appears. (The exact non-linked reason is the backend's read
+            // detail; the UI guarantee pinned here is "never Linked without a proven relation".)
+            val detail =
+                assertIs<com.unifiedledger.application.ImportCandidateDetailResult.Found>(
+                    graph.facade.queryImportCandidateDetail!!.query(graph.ledgerId, refundCandidateId),
+                ).detail
+            val verdict = detail.refundRouting
+            assertTrue(verdict != null, "the detail read must derive a refund verdict for a generic refund source")
+            assertFalse(verdict is com.unifiedledger.application.ImportRefundRouting.Linked)
+            if (verdict is com.unifiedledger.application.ImportRefundRouting.Unlinked) {
+                assertEquals(
+                    com.unifiedledger.application.ImportRefundUnlinkedReason.NO_TRUSTED_ORIGINAL,
+                    verdict.reason,
+                )
+            }
+
+            val refusedAppend =
+                assertIs<com.unifiedledger.application.ImportRouteRevisionResult.Rejected>(
+                    graph.facade.replaceImportCandidateRoute!!.execute(
+                        com.unifiedledger.application.ImportRouteRevisionRequest(
+                            identity =
+                                ImportRequestIdentity(
+                                    graph.ledgerId,
+                                    ImportRequestId(graph.facade.importRouteRequestIdSource!!()),
+                                ),
+                            candidateId = refundCandidateId,
+                            expectedContentHash = hash,
+                            routeKind = com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT,
+                            categoryId = null,
+                            fundingAccountId = graph.paymentAccountId,
+                            originalTransactionId = com.unifiedledger.domain.TransactionId(originalTransactionId),
+                            createdAt = ledgerClock.now().toString(),
+                        ),
+                    ),
+                )
+            assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", refusedAppend.diagnostic.code)
+            val storedRoute =
+                graph.database.ledgerQueries
+                    .selectImportLatestRouteRevision(ledgerId, refundCandidateId.value)
+                    .executeAsOneOrNull()
+            assertNull(storedRoute)
+
+            // Even a stored revision that bypassed the append path must be independently refused.
+            driver.execute(null, "INSERT INTO import_request VALUES ('$ledgerId','seed-refund-route','confirm_candidate')", 0)
+            driver.execute(
+                null,
+                "INSERT INTO import_candidate_route_revision(ledger_id,candidate_id,sequence,request_id,route_kind," +
+                    "expected_content_hash,funding_account_id,original_transaction_id,created_at) " +
+                    "VALUES ('$ledgerId','${refundCandidateId.value}',1,'seed-refund-route','refund_receipt'," +
+                    "'$hash','${graph.paymentAccountId.value}','$originalTransactionId','2026-11-30T10:00:00Z')",
+                0,
+            )
+            val refused =
+                assertIs<ImportCandidateDecisionResult.Rejected>(
+                    refundUseCase!!.execute(
+                        ImportCandidateConfirmRequest(
+                            identity = ImportRequestIdentity(graph.ledgerId, ImportRequestId(mintRequestId(graph))),
+                            candidateId = refundCandidateId,
+                            expectedContentHash = hash,
+                            explicitConfirmedAt = ledgerClock.now().toString(),
+                            decisionFields =
+                                ImportConfirmDecisionFields.OrdinaryFlow(
+                                    categoryId = graph.categoryId,
+                                    fundingAccountId = graph.paymentAccountId,
+                                ),
+                            routeSequence = 1,
+                        ),
+                    ),
+                )
+            assertEquals("SPINE_ROUTE_NOT_AUTHORIZED", refused.diagnostic.code)
+            // Zero formal effect: the candidate keeps its incompleteness and no transaction exists.
+            val afterRows =
+                assertIs<ImportReviewRowsResult.Rows>(graph.facade.queryImportReviewRows!!.query(graph.ledgerId)).rows
+            assertEquals("incomplete", afterRows.first { it.candidateId == refundCandidateId }.candidateStatus)
+            assertEquals(3, afterRows.size)
         }
     }
 }

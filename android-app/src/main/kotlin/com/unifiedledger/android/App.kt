@@ -94,6 +94,7 @@ import com.unifiedledger.application.QueryMerchantMonthlyAccumulation
 import com.unifiedledger.application.QuerySearchPage
 import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
+import com.unifiedledger.application.RefundReceiptFormalFactory
 import com.unifiedledger.application.ReplaceImportCandidateRoute
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.ResolveManualIncomeCommitStatus
@@ -1504,6 +1505,11 @@ private fun buildLedgerGraph(
             creditExpense = ConfirmImportCandidate(handle.importSpineStore, twoPostingIds, creditFormalFactory, currentCatalog),
             creditRepayment = ConfirmImportCandidate(handle.importSpineStore, twoPostingIds, creditFormalFactory, currentCatalog),
             mixedPayment = ConfirmImportCandidate(handle.importSpineStore, threePostingIds, MixedPaymentFlowFormalFactory(currentCatalog), currentCatalog),
+            // D-372 batch 3 C1: the linked asset-refund confirmation. Same store, the two-posting
+            // mint (destination asset leg + inherited expense leg) and the refund factory, which
+            // re-reads the original and inherits its exact category; the store derives and
+            // verifies the original inside its own transaction before this factory runs.
+            refundReceipt = ConfirmImportCandidate(handle.importSpineStore, twoPostingIds, RefundReceiptFormalFactory(currentCatalog), currentCatalog),
         )
     }
     // P7-05.B/C (D-156/D-158 slice 1b): the correction and void/restore product surface. The

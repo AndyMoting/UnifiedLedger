@@ -77,6 +77,8 @@ class SqlDelightLedgerCurrentStateReadAdapter(
      */
     private val p806Reader: SqlDelightP806SnapshotReader = SqlDelightP806SnapshotReader(database)
 
+    private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
+
     override fun readReportSnapshot(request: P806ReportRequest): P806SnapshotResult<P806ReportSnapshot> = p806Reader.report(request)
 
     override fun readCalendarSnapshot(request: P806CalendarRequest): P806SnapshotResult<P806CalendarSnapshot> = p806Reader.calendar(request)
@@ -702,19 +704,21 @@ class SqlDelightLedgerCurrentStateReadAdapter(
     }
 
     /**
-     * P7-05.C (D-156, DP-13) / P8-03 (D-312): read-only effective-refund-linkage probe of the
-     * *product* path. It covers both product refund writers — the import credit flow's decision
-     * snapshot joined to the confirmation that created the refund transaction, and the manual
-     * refund relationship row — filtered by the single effective-predicate view. The rgXX_
-     * refund silo has no product writer and is not read (see the query comment in `Ledger.sq`).
+     * P7-05.C (D-156, DP-13) / P8-03 (D-312) / D-372 batch 3: read-only effective-refund-linkage
+     * probe of the *product* path. It delegates to the single shared relation read covering the
+     * manual refund relationship, the legacy credit confirmation and the C1 route confirmation,
+     * filtered by the single effective-predicate view. Any evidence anomaly — malformed link or a
+     * failed relation read — answers `true` (fail closed): a detail surface must never claim "no
+     * linked refund" when the relation cannot be proven. The rgXX_ refund silo is not read.
      */
     override fun hasEffectiveRefundLink(
         ledgerId: LedgerId,
         transactionId: TransactionId,
     ): Boolean =
-        database.ledgerQueries
-            .productLinkedRefundCountForTransaction(ledgerId.value, transactionId.value, ledgerId.value, transactionId.value)
-            .executeAsOne() > 0L
+        when (val links = effectiveRefunds.linkedRefunds(ledgerId, transactionId)) {
+            is EffectiveRefundLinksResult.Links -> links.links.isNotEmpty()
+            is EffectiveRefundLinksResult.Rejected -> true
+        }
 
     /** P7-05.B: persisted correction request/receipt pair for the unknown-commit resolver. */
     override fun findTransactionCorrectionByRequest(
