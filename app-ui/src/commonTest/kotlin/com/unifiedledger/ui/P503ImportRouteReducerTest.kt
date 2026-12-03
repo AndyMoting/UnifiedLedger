@@ -193,11 +193,9 @@ class P503ImportRouteReducerTest {
         assertEquals(ImportRouteWriteState.NONE, confirmed.routeWriteState)
         assertNull(confirmed.routeWriteSequence)
         assertNull(confirmed.notice)
-        assertEquals(
-            1,
-            confirmed.detail
-                .let { (it as ImportCandidateDetailResult.Found).detail.row.route?.sequence },
-        )
+        val detail = assertIs<ImportCandidateDetailResult.Found>(confirmed.detail)
+        val route = detail.detail.row.route
+        assertEquals(1, route?.sequence)
     }
 
     @Test
