@@ -9737,9 +9737,15 @@ FROM transaction_version WHERE ledger_id = ? AND transaction_id = ? ORDER BY ver
 importCreationConfirmationByTransaction:
 -- Reverse creation lineage: transaction -> import_confirmation. operation_class is
 -- CHECK-constrained to 'creation' (:7774); the predicate restates it per Appendix A.
+-- D-372 batch 4 preview bound: schema does not impose transaction-level uniqueness here, so LIMIT 2
+-- is the smallest bound that lets the caller distinguish "no lineage" / "one lineage" / "ambiguous
+-- fanout" without materializing an unbounded row set. A single row answers exactly as before; two
+-- rows are enough for the preview to return its typed ambiguous-lineage result; the existing
+-- single-row current-state reader still rejects multiple rows via executeAsOneOrNull.
 SELECT confirmation_id, request_id, candidate_id, status_id, transaction_id, operation_class, confirmed_at
 FROM import_confirmation
-WHERE ledger_id = ? AND transaction_id = ? AND operation_class = 'creation';
+WHERE ledger_id = ? AND transaction_id = ? AND operation_class = 'creation'
+LIMIT 2;
 
 manualCreationReceiptByTransaction:
 -- Reverse creation lineage: transaction -> manual four-chain receipt (transaction_id
@@ -11999,6 +12005,13 @@ WHERE ledger_id = ? AND transaction_id = ? AND operation_class = 'creation';
 -- The optional `:original_id` narrows EACH union arm before the dedupe, so a known-original
 -- confirmation/void read is a point read; the bounded manual-candidate page passes NULL and keeps
 -- the ledger-wide relation read. Same columns, same Kotlin mapper either way.
+--
+-- The optional `:row_limit` is the ONLY bound: callers that need the whole relation (capacity,
+-- candidate page) pass -1 (SQLite: no upper bound), while a dependency EXISTENCE probe passes 1 and
+-- reads at most one row. Existence is all the relation guard needs — a single row already proves the
+-- original backs a (well-formed or malformed) effective link, so the probe can fold both into the
+-- same fail-closed "dependency present" answer without materializing the fanout. The bound never
+-- filters effective state or the four owner joins; it only stops row materialization.
 selectEffectiveRefundLinks:
 WITH links AS (
   SELECT receipt.ledger_id AS ledger_id,
@@ -12140,7 +12153,8 @@ LEFT JOIN posting AS posting
   ON posting.ledger_id = version.ledger_id
  AND posting.posting_set_id = version.posting_set_id
  AND posting.amount_minor > 0
-ORDER BY deduped.original_transaction_id, deduped.refund_transaction_id, posting.posting_id;
+ORDER BY deduped.original_transaction_id, deduped.refund_transaction_id, posting.posting_id
+LIMIT :row_limit;
 
 currentVersionPostingsForTransaction:
 SELECT posting.posting_id, posting.posting_index, posting.account_id, posting.amount_minor,
@@ -12155,6 +12169,27 @@ JOIN posting AS posting
  AND posting.posting_set_id = version.posting_set_id
 WHERE current_version.ledger_id = ? AND current_version.transaction_id = ?
 ORDER BY posting.posting_index;
+
+-- D-372 batch 4 preview-only bound (SELECT-only, no DDL): the shared query above must stay
+-- unbounded because the correction/void and credit-refund readers legitimately consume the whole
+-- current leg set. The preview only ever accepts the ordinary two-leg shape, so its own point read
+-- stops at LIMIT 3 — the product maximum (two-leg ordinary/refund/principal transfer, three-leg
+-- transfer-with-fee, credit or mixed payment). Any fanout beyond that is answered as a typed
+-- CURRENT_LEG_COUNT rejection without materializing an unbounded row set.
+previewCurrentVersionPostingsForTransaction:
+SELECT posting.posting_id, posting.posting_index, posting.account_id, posting.amount_minor,
+  posting.currency_code, posting.currency_precision
+FROM ledger_transaction_current_version AS current_version
+JOIN transaction_version AS version
+  ON version.ledger_id = current_version.ledger_id
+ AND version.transaction_id = current_version.transaction_id
+ AND version.version_id = current_version.current_version_id
+JOIN posting AS posting
+  ON posting.ledger_id = version.ledger_id
+ AND posting.posting_set_id = version.posting_set_id
+WHERE current_version.ledger_id = ? AND current_version.transaction_id = ?
+ORDER BY posting.posting_index
+LIMIT 3;
 
 -- DP-10 defensive probe: the number of reconciliation rows on the current version's postings.
 -- The first slice has none (manual EXPENSE/INCOME never carry reconciliation rows), so an

@@ -52,6 +52,15 @@ import com.unifiedledger.domain.createRefundReceipt
 import kotlin.time.Instant
 
 /**
+ * D-372 batch 4: the largest exact currency scale the domain accepts — `CurrencyUnit` enforces
+ * `precision in 0..18`. Stored source/leg precisions are `Long` columns, so every narrowing to
+ * `Int` must range-check against this bound first; a malformed Long (negative or beyond Int) fails
+ * closed instead of wrapping through `toInt()`. Shared by the write store and the read-only preview
+ * adapter so both gates accept and refuse exactly the same currency shapes.
+ */
+internal const val MAX_CURRENCY_PRECISION: Long = 18L
+
+/**
  * D-372 batch 4: the atomic one-way route replacement (`route_replace`) writer.
  *
  * One transaction performs, in this order: claim the request identity (`import_request`, the same
@@ -179,6 +188,28 @@ class SqlDelightImportRouteReplacementStore private constructor(
                         "IMPORT_CREATION_LINEAGE_MISSING",
                     ),
                 )
+        // Reverse creation lineage (D-372 batch 4, extension of D-143 V-2): the candidate-joined
+        // target proves ONE confirmation for THIS candidate, but nothing yet proves the transaction
+        // has exactly one CREATION confirmation. The transaction-keyed read is SQL-bounded to two
+        // rows, so a second confirmation naming the same transaction (another candidate confirmed
+        // into the same transaction) is a typed rejection, never resolved by picking a row. Zero
+        // rows is equally impossible-but-refused: the target join already required one.
+        val creationLineage =
+            database.ledgerQueries
+                .importCreationConfirmationByTransaction(ledgerId, target.transaction_id)
+                .executeAsList()
+        if (creationLineage.size != 1 || creationLineage.single().candidate_id != candidateId.value) {
+            abortRouteReplacement(
+                ImportRouteReplacementResult.Rejected(
+                    RouteReplacementDiagnostics.notAuthorized(candidateId),
+                    if (creationLineage.size != 1) {
+                        "CREATION_LINEAGE_AMBIGUOUS"
+                    } else {
+                        "CREATION_CANDIDATE_MISMATCH"
+                    },
+                ),
+            )
+        }
         val status =
             database.ledgerQueries
                 .selectImportCandidateCurrentStatus(ledgerId, candidateId.value)
@@ -274,7 +305,7 @@ class SqlDelightImportRouteReplacementStore private constructor(
                 ),
             )
         }
-        val postings = currentVersionPostings(ledgerId, target.transaction_id)
+        val postings = currentVersionPostings(ledgerId, target.transaction_id, candidateId)
         if (postings.size != 2) {
             abortRouteReplacement(
                 ImportRouteReplacementResult.Rejected(
@@ -715,8 +746,9 @@ class SqlDelightImportRouteReplacementStore private constructor(
         }
         // A transaction that already backs an effective refund — manual, credit-import, C1 route
         // confirmation or a previous batch-4 route replacement — can never be converted into a
-        // transfer: the refund relation would lose the expense it depends on. The single relation
-        // read covers all four owners, so this guard needs no second query.
+        // transfer: the refund relation would lose the expense it depends on. The write gate keeps
+        // the FULL relation validation so a malformed link is diagnosable (not just "present"); the
+        // bounded single-row existence probe is a preview-side optimization only.
         when (val links = effectiveRefunds.linkedRefunds(request.identity.ledgerId, TransactionId(target.transaction_id))) {
             is EffectiveRefundLinksResult.Links ->
                 if (links.links.isNotEmpty()) {
@@ -810,7 +842,8 @@ class SqlDelightImportRouteReplacementStore private constructor(
             )
         }
         val currency = assetLeg.amount.currency
-        if (capCurrency != currency.code || capPrecision.toInt() != currency.precision) {
+        // Long-vs-Long equality: never narrow the stored precision to compare it.
+        if (capCurrency != currency.code || capPrecision != currency.precision.toLong()) {
             abortRouteReplacement(
                 ImportRouteReplacementResult.Rejected(
                     RouteReplacementDiagnostics.originalInvalid(candidateId),
@@ -819,12 +852,36 @@ class SqlDelightImportRouteReplacementStore private constructor(
             )
         }
         val sourceAmount = target.amount_minor
+        val sourceCurrency = target.currency_code
         val sourcePrecision = target.currency_precision
-        if (sourceAmount == null || sourcePrecision == null) {
+        if (sourceAmount == null || sourceCurrency == null || sourcePrecision == null) {
             abortRouteReplacement(
                 ImportRouteReplacementResult.Rejected(
                     RouteReplacementDiagnostics.notAuthorized(candidateId),
                     "SOURCE_AMOUNT",
+                ),
+            )
+        }
+        // The stored source precision is a Long, while every exact-scale helper takes an Int. Range
+        // it BEFORE narrowing: a negative or out-of-Int-range Long must be a typed rejection, never
+        // a wrapped `toInt()` that happens to look like a valid scale.
+        if (sourcePrecision !in 0L..MAX_CURRENCY_PRECISION) {
+            abortRouteReplacement(
+                ImportRouteReplacementResult.Rejected(
+                    RouteReplacementDiagnostics.targetInvalid(candidateId),
+                    "SOURCE_PRECISION_OUT_OF_RANGE",
+                ),
+            )
+        }
+        // The source currency CODE must be the actual arrival leg's currency code. Matching numeric
+        // minor units and precision alone are not proof of the same money: two ISO currencies can
+        // share a scale, and relinking under another code would silently change the refund's
+        // currency. The preview applies the same code+precision rule.
+        if (sourceCurrency != currency.code) {
+            abortRouteReplacement(
+                ImportRouteReplacementResult.Rejected(
+                    RouteReplacementDiagnostics.targetInvalid(candidateId),
+                    "SOURCE_CURRENCY_NOT_EXACT",
                 ),
             )
         }
@@ -989,9 +1046,21 @@ class SqlDelightImportRouteReplacementStore private constructor(
     private fun currentVersionPostings(
         ledgerId: String,
         transactionId: String,
+        candidateId: com.unifiedledger.application.ImportCandidateId,
     ): List<Posting> =
         database.ledgerQueries
             .currentVersionPostingsForTransaction(ledgerId, transactionId) { postingId, _, accountId, amountMinor, currencyCode, currencyPrecision ->
+                // The stored precision is a Long. Range it before narrowing: a wrapped `toInt()`
+                // would fabricate a valid-looking currency (e.g. 2^32+2 -> 2) and let the transfer
+                // compare/commit against the wrong scale.
+                if (currencyPrecision !in 0L..MAX_CURRENCY_PRECISION) {
+                    abortRouteReplacement(
+                        ImportRouteReplacementResult.Rejected(
+                            RouteReplacementDiagnostics.targetInvalid(candidateId),
+                            "CURRENT_POSTING_PRECISION",
+                        ),
+                    )
+                }
                 Posting(
                     id = PostingId(postingId),
                     accountId = AccountId(accountId),

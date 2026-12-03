@@ -42,6 +42,7 @@ import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteProjection
+import com.unifiedledger.application.ImportRouteReplacementCommitResolution
 import com.unifiedledger.application.ImportRouteReplacementIds
 import com.unifiedledger.application.ImportRouteReplacementRequest
 import com.unifiedledger.application.ImportRouteReplacementResult
@@ -57,7 +58,9 @@ import com.unifiedledger.application.RefundReceiptFormalFactory
 import com.unifiedledger.application.RejectImportCandidate
 import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
+import com.unifiedledger.application.ResolveImportRouteReplacementCommitStatus
 import com.unifiedledger.application.ReviewImportDuplicateCandidate
+import com.unifiedledger.application.importRouteReplacementBindingIsEquivalent
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
@@ -77,6 +80,7 @@ import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -3177,6 +3181,37 @@ class D372ImportRouteConfirmDataTest {
                 )
             val receipt = assertIs<ImportRouteReplacementResult.Replaced>(first).receipt
             assertEquals(1, allocations)
+            val frozen = ImportRouteReplacementRequest(
+                identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-replace-r1")),
+                candidateId = candidateId,
+                expectedContentHash = contentHash,
+                expectedLatestRouteSequence = 0,
+                expectedCurrentVersionId = TransactionVersionId(currentVersionId),
+                target = ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                createdAt = "2026-12-01T09:31:00+08:00",
+            )
+            val statusReader = SqlDelightImportRouteReplacementCommitStatusAdapter(database)
+            val resolver = ResolveImportRouteReplacementCommitStatus(statusReader)
+            fun withKey(key: String) = frozen.copy(identity = ImportRequestIdentity(ledgerId, ImportRequestId(key)))
+            driver.execute(
+                null,
+                "INSERT INTO import_command_request(ledger_id,request_id,kind,scope_id,request_fingerprint,created_at) " +
+                    "VALUES ('$ledger','other-command','session_confirm','session','snapshot','2026-12-01')," +
+                    "('$ledger','missing-binding','route_replace','candidate','snapshot','2026-12-01')",
+                0,
+            )
+            val changesBeforeLookup = queryCount(driver, "SELECT total_changes()")
+            assertEquals(ImportRouteReplacementCommitResolution.Absent, resolver.resolve(withKey("unused-command")))
+            assertEquals(ImportRouteReplacementCommitResolution.SnapshotConflict, resolver.resolve(withKey("other-command")))
+            assertEquals(ImportRouteReplacementCommitResolution.SnapshotConflict, resolver.resolve(withKey("missing-binding")))
+            assertEquals(ImportRouteReplacementCommitResolution.MatchingReceipt(receipt), resolver.resolve(frozen))
+            assertEquals(
+                ImportRouteReplacementCommitResolution.SnapshotConflict,
+                resolver.resolve(frozen.copy(expectedContentHash = "other")),
+            )
+            val binding = assertNotNull(statusReader.find(ledgerId, frozen.identity.requestId)?.binding)
+            assertFalse(importRouteReplacementBindingIsEquivalent(frozen, binding.copy(transactionId = null, createdTransactionId = null)))
+            assertEquals(changesBeforeLookup, queryCount(driver, "SELECT total_changes()"))
             assertEquals(transactionId, receipt.transactionId.value, "the replacement keeps the same transaction id")
             assertEquals("$transactionId-v2", receipt.versionId.value)
             assertEquals(1, receipt.routeSequence)

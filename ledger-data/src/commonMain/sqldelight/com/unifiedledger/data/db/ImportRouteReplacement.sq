@@ -189,12 +189,17 @@ WHERE item.ledger_id = :ledger_id
   AND item.source_id = :source_id
   AND item.intake_disposition = 'intaken';
 
+-- Check ownership before interpreting a missing route replacement binding.
+selectImportCommandKind:
+SELECT kind FROM import_command_request WHERE ledger_id = ? AND request_id = ?;
+
 -- The verifiable binding of ONE route_replace command: the accepted receipt, the single frozen
 -- item, the accepted item result, the revision the command appended (matched by its request id),
 -- the confirmation of the SAME candidate and the SAME transaction, and the version appended after
 -- the expected current version (version_number + 1 is unique per transaction). Every join is
--- INNER: an incomplete command (a rolled-back attempt) returns no row, so the resolver answers the
--- typed identity conflict instead of replaying a half snapshot.
+-- INNER: a route_replace key whose binding is incomplete returns no row, so the resolver answers
+-- typed identity conflict instead of replaying a half snapshot. A fully rolled-back attempt has no
+-- shared command key and is distinguished by `selectImportCommandKind` as `Absent`.
 selectRouteReplacementBinding:
 SELECT
   command.kind AS command_kind,

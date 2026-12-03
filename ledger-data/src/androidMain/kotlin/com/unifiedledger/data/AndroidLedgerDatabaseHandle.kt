@@ -63,6 +63,12 @@ fun createAndroidLedgerDatabase(
         // connection; the driver stays private to this handle, so the store comes from the
         // platform-configured factory exactly like the four manual commit ports above.
         importSpineStore = SqlDelightImportSpineStore.forPlatformConfiguredDatabase(database),
+        // D-372 batch 4: the atomic route-replacement writer on the same platform-configured
+        // connection. The driver stays private to this handle, so the store comes from the
+        // platform-configured factory exactly like the import spine store above; the composition
+        // root reaches the typed store through this handle and never touches the driver.
+        importRouteReplacementStore =
+            SqlDelightImportRouteReplacementStore.forPlatformConfiguredDatabase(database),
         // P7-05.B/C (D-156/D-158 slice 1b): the correction and void/restore commit ports on the
         // same platform-configured connection, for the same reason as the four manual ports —
         // the driver stays private to this handle, so the composition root reaches them through
@@ -95,6 +101,8 @@ class AndroidLedgerDatabaseHandle internal constructor(
     val entryPreferenceStore: SqlDelightEntryPreferenceStore,
     val catalogStore: SqlDelightCatalogStore,
     val importSpineStore: SqlDelightImportSpineStore,
+    // D-372 batch 4: the route-replacement writer (`ReplaceConfirmedImportRoute`'s commit port).
+    val importRouteReplacementStore: SqlDelightImportRouteReplacementStore,
     // P7-05.B/C (D-156/D-158 slice 1b): the correction and void/restore commit ports.
     val correctionCommitPort: SqlDelightTransactionCorrectionCommitPort,
     val voidCommitPort: SqlDelightTransactionVoidCommitPort,
