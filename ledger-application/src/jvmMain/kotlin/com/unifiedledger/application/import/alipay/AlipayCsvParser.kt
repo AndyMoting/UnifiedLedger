@@ -303,7 +303,10 @@ object AlipayCsvParser {
         }
 
     /** The only direction token a parser branch may persist for a non-internal direction. */
-    private fun persistedDirectionToken(directionMapped: String?, directionRaw: String): String =
+    private fun persistedDirectionToken(
+        directionMapped: String?,
+        directionRaw: String,
+    ): String =
         when {
             directionMapped != null -> directionMapped
             directionRaw.isBlank() ||
@@ -422,7 +425,8 @@ object AlipayCsvParser {
             reviewFlags += AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD
         }
         if (decision.fundingState == ImportFundingState.SETTLED &&
-            directionMapped != null && fields[1] !in AlipaySourceTokens.ORDINARY_CATEGORY_WITH_KNOWN_ROUTE
+            directionMapped != null &&
+            fields[1] !in AlipaySourceTokens.ORDINARY_CATEGORY_WITH_KNOWN_ROUTE
         ) {
             reviewFlags += AlipaySourceTokens.REVIEW_FLAG_UNRECOGNIZED_TYPE
         }

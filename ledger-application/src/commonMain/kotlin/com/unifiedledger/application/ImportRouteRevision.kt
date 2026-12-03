@@ -227,8 +227,11 @@ fun importRouteShapeValid(
         // A linked refund inherits the category at confirmation; the route stores only the
         // destination asset account and the original transaction the relation was proven on.
         ImportRouteKind.REFUND_RECEIPT ->
-            categoryId == null && fundingAccountId != null &&
-                fromAccountId == null && toAccountId == null && originalTransactionId != null
+            categoryId == null &&
+                fundingAccountId != null &&
+                fromAccountId == null &&
+                toAccountId == null &&
+                originalTransactionId != null
 
         ImportRouteKind.ACCOUNT_TRANSFER ->
             categoryId == null && fundingAccountId == null && fromAccountId != null && toAccountId != null && originalTransactionId == null

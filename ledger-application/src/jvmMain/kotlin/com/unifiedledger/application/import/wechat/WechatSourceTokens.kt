@@ -97,7 +97,10 @@ object WechatSourceTokens {
     // The amount cell owns money; a second amount in the status can disprove it, never replace it.
     fun refundStatusAmount(token: String): String? {
         val match = PARTIAL_REFUND_SUCCESS.matchEntire(token) ?: return null
-        return match.value.removePrefix("已退款").removeSurrounding("(", ")").trimStart('¥', '￥')
+        return match.value
+            .removePrefix("已退款")
+            .removeSurrounding("(", ")")
+            .trimStart('¥', '￥')
     }
 
     fun isSuccessfulRefundStatus(token: String): Boolean = token == "已全额退款" || token == "已退款" || PARTIAL_REFUND_SUCCESS.matches(token)

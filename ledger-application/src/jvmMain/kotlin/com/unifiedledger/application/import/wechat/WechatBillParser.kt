@@ -241,7 +241,8 @@ object WechatBillParser {
             typeToken.isNotBlank() &&
                 typeToken !in WechatSourceTokens.ACCEPTED_TX_TYPES &&
                 !typeToken.startsWith("转入零钱通-来自") &&
-                statusMapped && directionMapped != null
+                statusMapped &&
+                directionMapped != null
         val recordKind =
             when {
                 originalExpenseWithRefund -> ImportRecordKind.ORDINARY_FLOW_SOURCE

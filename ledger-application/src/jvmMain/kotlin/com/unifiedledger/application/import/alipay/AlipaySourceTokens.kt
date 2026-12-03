@@ -97,6 +97,7 @@ object AlipaySourceTokens {
     // mistake it for proof of settlement.
 
     const val STATUS_PAID: String = "支付成功"
+
     /** The frozen source token that maps to [STATUS_SETTLED]; never the internal value itself. */
     const val STATUS_TRANSACTION_SUCCESS: String = "交易成功"
     const val STATUS_AWAITING_RECEIPT: String = "等待确认收货"

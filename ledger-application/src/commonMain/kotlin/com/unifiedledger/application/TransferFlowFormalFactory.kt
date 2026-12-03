@@ -276,8 +276,9 @@ fun validateImportFormalBinding(
     // exact expense category negative). Rejecting every other graph here is what stops the generic
     // ordinary factory from formalizing a refund relation as plain INCOME.
     if (input.authorizedOriginalTransactionId != null) {
-        val refundFields = input.decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow
-            ?: return invalid()
+        val refundFields =
+            input.decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow
+                ?: return invalid()
         if (input.resolved.directionToken != "in" ||
             tx.transaction.kind != TransactionKind.REFUND_RECEIPT ||
             version.note != null ||
