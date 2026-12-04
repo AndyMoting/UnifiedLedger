@@ -80,8 +80,7 @@ const val IMPORT_ROUTE_REPLACEMENT_NO_CHANGE_REASON_CODE: String = "equivalent_r
 val IMPORT_D372_SESSION_FORMATS: Set<String> = setOf("wechat-xlsx", "alipay-csv")
 
 /** True only for a trusted, session-proven D-372 provider format. A null format fails closed. */
-fun importD372SessionFormatAllowed(formatId: String?): Boolean =
-    formatId != null && formatId in IMPORT_D372_SESSION_FORMATS
+fun importD372SessionFormatAllowed(formatId: String?): Boolean = formatId != null && formatId in IMPORT_D372_SESSION_FORMATS
 
 /**
  * One authorized route replacement. Everything the replay must compare is frozen here: the source
@@ -190,7 +189,14 @@ class ReplaceConfirmedImportRoute(
 /** Synchronous shape validation; the stored facts are validated again inside the transaction. */
 fun validateImportRouteReplacementRequest(request: ImportRouteReplacementRequest): ImportDiagnostic? {
     fun invalid(): ImportDiagnostic = RouteReplacementDiagnostics.shapeInvalid(request.candidateId)
-    if (request.identity.ledgerId.value.isEmpty() || request.identity.requestId.value.isEmpty()) return invalid()
+    if (
+        request.identity.ledgerId.value
+            .isEmpty() ||
+        request.identity.requestId.value
+            .isEmpty()
+    ) {
+        return invalid()
+    }
     if (request.candidateId.value.isEmpty()) return invalid()
     if (request.expectedContentHash.isEmpty()) return invalid()
     if (request.expectedLatestRouteSequence < 0) return invalid()
@@ -229,40 +235,31 @@ object RouteReplacementDiagnostics {
         )
 
     /** The request itself is malformed (missing/blank ids, negative or saturated route sequence). */
-    fun shapeInvalid(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_SHAPE_INVALID", "invalid", candidateId)
+    fun shapeInvalid(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_SHAPE_INVALID", "invalid", candidateId)
 
     /** The transaction is not an import-created ordinary/fallback entry, or carries a dependency. */
-    fun notAuthorized(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_NOT_AUTHORIZED", "invalid", candidateId)
+    fun notAuthorized(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_NOT_AUTHORIZED", "invalid", candidateId)
 
     /** The user's chosen target shape cannot be realized (accounts, direction, category, amount). */
-    fun targetInvalid(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", "invalid", candidateId)
+    fun targetInvalid(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_TARGET_INVALID", "invalid", candidateId)
 
     /** The selected original expense is not currently effective/structurally refundable. */
-    fun originalInvalid(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_ORIGINAL_INVALID", "invalid", candidateId)
+    fun originalInvalid(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_ORIGINAL_INVALID", "invalid", candidateId)
 
     /** The linked refund would exceed the original's remaining refundable capacity. */
-    fun capacityExceeded(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_CAPACITY_EXCEEDED", "invalid", candidateId)
+    fun capacityExceeded(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_CAPACITY_EXCEEDED", "invalid", candidateId)
 
     /** The frozen expected current version already lost the race; the whole command wrote nothing. */
-    fun currentVersionStale(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_STALE_CURRENT_VERSION", "stale", candidateId)
+    fun currentVersionStale(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_STALE_CURRENT_VERSION", "stale", candidateId)
 
     /** The caller observed a different latest route revision than the stored one. */
-    fun routeStale(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_ROUTE_STALE", "stale", candidateId)
+    fun routeStale(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_ROUTE_STALE", "stale", candidateId)
 
     /** A database constraint or guard aborted the write; the transaction rolled back in full. */
-    fun constraintViolation(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_CONSTRAINT_VIOLATION", "conflict", candidateId)
+    fun constraintViolation(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_CONSTRAINT_VIOLATION", "conflict", candidateId)
 
     /** The shared D-113 invalidation/inheritance pass rejected the leg rewrite; zero writes. */
-    fun reconciliationRejected(candidateId: ImportCandidateId): ImportDiagnostic =
-        record("SPINE_ROUTE_REPLACEMENT_RECONCILIATION_REJECTED", "conflict", candidateId)
+    fun reconciliationRejected(candidateId: ImportCandidateId): ImportDiagnostic = record("SPINE_ROUTE_REPLACEMENT_RECONCILIATION_REJECTED", "conflict", candidateId)
 }
 
 /**

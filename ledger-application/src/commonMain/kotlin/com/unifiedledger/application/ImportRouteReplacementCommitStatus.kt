@@ -83,7 +83,9 @@ data class ImportRouteReplacementCommitBinding(
 )
 
 /** A shared command key exists. Its binding is null when it cannot prove a route replacement. */
-data class OccupiedImportCommand(val binding: ImportRouteReplacementCommitBinding?)
+data class OccupiedImportCommand(
+    val binding: ImportRouteReplacementCommitBinding?,
+)
 
 /** Returns null only for an unoccupied command key. Storage failures propagate to the resolver. */
 fun interface ImportRouteReplacementCommitStatusReadPort {
@@ -121,8 +123,9 @@ class ResolveImportRouteReplacementCommitStatus(
         if (!importRouteReplacementBindingIsEquivalent(retainedRequest, binding)) {
             return ImportRouteReplacementCommitResolution.SnapshotConflict
         }
-        val receipt = importRouteReplacementReceiptFromBinding(retainedRequest, binding)
-            ?: return ImportRouteReplacementCommitResolution.SnapshotConflict
+        val receipt =
+            importRouteReplacementReceiptFromBinding(retainedRequest, binding)
+                ?: return ImportRouteReplacementCommitResolution.SnapshotConflict
         return ImportRouteReplacementCommitResolution.MatchingReceipt(receipt)
     }
 }
