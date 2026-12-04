@@ -168,8 +168,9 @@ internal class SqlDelightVersionCorrectionReconciliation private constructor(
             }
             if (expectedResponsibility == null) return InvalidationPass.Rejected(CODE_LINK_RESPONSIBILITY_MISMATCH)
             for (link in activeLinks) {
-                val audit = activeAudits.firstOrNull { it.link_id == link.link_id }
-                    ?: return InvalidationPass.Rejected(CODE_LINK_CURRENT_RECORD_AMBIGUOUS)
+                val audit =
+                    activeAudits.firstOrNull { it.link_id == link.link_id }
+                        ?: return InvalidationPass.Rejected(CODE_LINK_CURRENT_RECORD_AMBIGUOUS)
                 if (audit.evidence_id != link.evidence_id ||
                     audit.candidate_id != link.candidate_id ||
                     audit.request_id != link.request_id ||

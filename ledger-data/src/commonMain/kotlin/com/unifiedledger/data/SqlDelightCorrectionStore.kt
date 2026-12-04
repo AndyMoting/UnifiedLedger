@@ -33,8 +33,7 @@ class SqlDelightCorrectionStore private constructor(
     /** Projection authority used by the re-expression gate; shares the database. */
     private val projections = SqlDelightEvidenceProjectionStore.createShared(database)
 
-    override fun correct(request: P408CorrectLinkRequest): P408ReconciliationResult =
-        reconcile(request, PostingIntegrityGate.P408_TRANSFER)
+    override fun correct(request: P408CorrectLinkRequest): P408ReconciliationResult = reconcile(request, PostingIntegrityGate.P408_TRANSFER)
 
     /**
      * Internal entry for the batch-4 version-switch composition: the SAME D-113 correction
@@ -44,8 +43,7 @@ class SqlDelightCorrectionStore private constructor(
      * existing P408 callers observe no behavioural change; field corrections and route_replace
      * reach this entry through `SqlDelightVersionCorrectionReconciliation`.
      */
-    internal fun reconcileVersionLink(request: P408CorrectLinkRequest): P408ReconciliationResult =
-        reconcile(request, PostingIntegrityGate.P801_ELIGIBLE_REAL)
+    internal fun reconcileVersionLink(request: P408CorrectLinkRequest): P408ReconciliationResult = reconcile(request, PostingIntegrityGate.P801_ELIGIBLE_REAL)
 
     private fun reconcile(
         request: P408CorrectLinkRequest,

@@ -730,8 +730,7 @@ class SqlDelightLedgerCurrentStateReadAdapter(
     override fun isImportFieldCorrectionEligible(
         ledgerId: LedgerId,
         transactionId: TransactionId,
-    ): Boolean =
-        importCorrectionAdmission(database, ledgerId.value, transactionId.value) is ImportCorrectionAdmission.Eligible
+    ): Boolean = importCorrectionAdmission(database, ledgerId.value, transactionId.value) is ImportCorrectionAdmission.Eligible
 
     /** P7-05.B: persisted correction request/receipt pair for the unknown-commit resolver. */
     override fun findTransactionCorrectionByRequest(

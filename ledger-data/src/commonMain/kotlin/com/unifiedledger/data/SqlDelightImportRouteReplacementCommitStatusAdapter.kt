@@ -32,11 +32,14 @@ class SqlDelightImportRouteReplacementCommitStatusAdapter(
     override fun find(
         ledgerId: LedgerId,
         requestId: ImportRequestId,
-    ): OccupiedImportCommand? = database.transactionWithResult {
-        val kind = database.importRouteReplacementQueries.selectImportCommandKind(ledgerId.value, requestId.value)
-            .executeAsOneOrNull() ?: return@transactionWithResult null
-        OccupiedImportCommand(if (kind == "route_replace") findBinding(ledgerId, requestId) else null)
-    }
+    ): OccupiedImportCommand? =
+        database.transactionWithResult {
+            val kind =
+                database.importRouteReplacementQueries
+                    .selectImportCommandKind(ledgerId.value, requestId.value)
+                    .executeAsOneOrNull() ?: return@transactionWithResult null
+            OccupiedImportCommand(if (kind == "route_replace") findBinding(ledgerId, requestId) else null)
+        }
 
     private fun findBinding(
         ledgerId: LedgerId,
@@ -74,5 +77,4 @@ class SqlDelightImportRouteReplacementCommitStatusAdapter(
  * (and the equivalence rule then rejects the binding) instead of silently wrapping into a plausible
  * route sequence.
  */
-private fun Long?.narrowToInt(): Int? =
-    this?.takeIf { it >= Int.MIN_VALUE.toLong() && it <= Int.MAX_VALUE.toLong() }?.toInt()
+private fun Long?.narrowToInt(): Int? = this?.takeIf { it >= Int.MIN_VALUE.toLong() && it <= Int.MAX_VALUE.toLong() }?.toInt()

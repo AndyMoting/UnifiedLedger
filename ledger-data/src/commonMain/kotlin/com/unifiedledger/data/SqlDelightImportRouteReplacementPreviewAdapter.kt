@@ -172,8 +172,7 @@ class SqlDelightImportRouteReplacementPreviewAdapter private constructor(
                     input_ref = target.input_ref,
                     record_ordinal = target.record_ordinal,
                     source_id = target.source_id,
-                )
-                .executeAsOneOrNull()
+                ).executeAsOneOrNull()
         if (format == null) return notOffered(ImportRouteReplacementPreviewReason.SESSION_FORMAT_UNVERIFIED)
         if (!importD372SessionFormatAllowed(format)) {
             return notOffered(ImportRouteReplacementPreviewReason.SESSION_FORMAT_NOT_ALLOWED)
@@ -258,7 +257,8 @@ class SqlDelightImportRouteReplacementPreviewAdapter private constructor(
                 // legal target is the complete own transfer, whose fixed side is the existing leg.
                 null,
                 ImportRouteKind.ORDINARY_EXPENSE.storageValue,
-                ImportRouteKind.ORDINARY_INCOME.storageValue -> {
+                ImportRouteKind.ORDINARY_INCOME.storageValue,
+                -> {
                     val directionAllowed =
                         when (sourceRouteKind) {
                             null -> true
@@ -321,10 +321,12 @@ class SqlDelightImportRouteReplacementPreviewAdapter private constructor(
                     // The immutable source amount is the amount the linked refund must carry, and
                     // the current arrival leg must still hold it; the same exact-scale helper the
                     // commit uses normalizes the stored source precision.
-                    val sourceAmount = target.amount_minor
-                        ?: return notOffered(ImportRouteReplacementPreviewReason.SOURCE_AMOUNT_UNPROVABLE)
-                    val sourcePrecision = target.currency_precision
-                        ?: return notOffered(ImportRouteReplacementPreviewReason.SOURCE_AMOUNT_UNPROVABLE)
+                    val sourceAmount =
+                        target.amount_minor
+                            ?: return notOffered(ImportRouteReplacementPreviewReason.SOURCE_AMOUNT_UNPROVABLE)
+                    val sourcePrecision =
+                        target.currency_precision
+                            ?: return notOffered(ImportRouteReplacementPreviewReason.SOURCE_AMOUNT_UNPROVABLE)
                     if (sourcePrecision !in 0L..MAX_CURRENCY_PRECISION) {
                         // A malformed stored precision is an unprovable CURRENCY, not a proven
                         // amount mismatch: keep it in the typed InvalidRead taxonomy.
@@ -333,8 +335,9 @@ class SqlDelightImportRouteReplacementPreviewAdapter private constructor(
                     // The source currency CODE must equal the actual arrival leg's code: fine
                     // scales and equal minor units are not proof of the same money. The commit
                     // gate applies the identical rule before it accepts the replacement.
-                    val sourceCurrencyCode = target.currency_code
-                        ?: return notProven(ImportRouteReplacementPreviewFailure.CURRENCY_INVALID)
+                    val sourceCurrencyCode =
+                        target.currency_code
+                            ?: return notProven(ImportRouteReplacementPreviewFailure.CURRENCY_INVALID)
                     if (sourceCurrencyCode != assetCurrency.code) {
                         return notOffered(ImportRouteReplacementPreviewReason.SOURCE_AMOUNT_UNPROVABLE)
                     }
@@ -409,11 +412,9 @@ class SqlDelightImportRouteReplacementPreviewAdapter private constructor(
         }
     }
 
-    private fun notOffered(reason: ImportRouteReplacementPreviewReason): ImportRouteReplacementPreviewResult =
-        ImportRouteReplacementPreviewResult.NotOffered(reason)
+    private fun notOffered(reason: ImportRouteReplacementPreviewReason): ImportRouteReplacementPreviewResult = ImportRouteReplacementPreviewResult.NotOffered(reason)
 
-    private fun notProven(reason: ImportRouteReplacementPreviewFailure): ImportRouteReplacementPreviewResult =
-        ImportRouteReplacementPreviewResult.InvalidRead(reason)
+    private fun notProven(reason: ImportRouteReplacementPreviewFailure): ImportRouteReplacementPreviewResult = ImportRouteReplacementPreviewResult.InvalidRead(reason)
 
     /** One current-version posting plus the persisted catalog row of its account. */
     private data class PreviewLegRow(

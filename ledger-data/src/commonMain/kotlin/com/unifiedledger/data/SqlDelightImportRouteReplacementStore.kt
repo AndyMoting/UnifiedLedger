@@ -3,18 +3,17 @@ package com.unifiedledger.data
 import app.cash.sqldelight.db.SqlDriver
 import com.unifiedledger.application.CatalogAdmissionReader
 import com.unifiedledger.application.CatalogAdmissionViolation
+import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
+import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_FALLBACK_SOURCE_ROUTE_KIND
+import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_NO_CHANGE_REASON_CODE
+import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_REFUND_ROUTE_KIND
+import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_TRANSFER_ROUTE_KIND
 import com.unifiedledger.application.ImportRouteReplacementCommitPort
 import com.unifiedledger.application.ImportRouteReplacementIds
 import com.unifiedledger.application.ImportRouteReplacementReceipt
 import com.unifiedledger.application.ImportRouteReplacementRequest
 import com.unifiedledger.application.ImportRouteReplacementResult
 import com.unifiedledger.application.ImportRouteReplacementTarget
-import com.unifiedledger.application.IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS
-import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_FALLBACK_SOURCE_ROUTE_KIND
-import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_NO_CHANGE_REASON_CODE
-import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_REFUND_ROUTE_KIND
-import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_TRANSFER_ROUTE_KIND
-import com.unifiedledger.application.ImportDiagnostic
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.RouteReplacementDiagnostics
 import com.unifiedledger.application.SpineDiagnostics
@@ -40,7 +39,6 @@ import com.unifiedledger.domain.OwnAssetPrincipalTransferCommand
 import com.unifiedledger.domain.OwnAssetPrincipalTransferIds
 import com.unifiedledger.domain.Posting
 import com.unifiedledger.domain.PostingId
-import com.unifiedledger.domain.PostingSet
 import com.unifiedledger.domain.RefundReceiptCommand
 import com.unifiedledger.domain.RefundReceiptIds
 import com.unifiedledger.domain.TransactionId
@@ -171,13 +169,14 @@ class SqlDelightImportRouteReplacementStore private constructor(
         // V-2: the ONE fresh catalog this command validates and builds against. Read inside the
         // claim transaction, before any id allocation; a ledger without a loadable catalog is a
         // typed rejection (never a zero-value fallback and never the caller's snapshot).
-        val catalog = catalogAdmission.loadCurrent(ledger)
-            ?: abortRouteReplacement(
-                ImportRouteReplacementResult.Rejected(
-                    RouteReplacementDiagnostics.targetInvalid(candidateId),
-                    CatalogAdmissionRejection.CatalogUnavailable.toString(),
-                ),
-            )
+        val catalog =
+            catalogAdmission.loadCurrent(ledger)
+                ?: abortRouteReplacement(
+                    ImportRouteReplacementResult.Rejected(
+                        RouteReplacementDiagnostics.targetInvalid(candidateId),
+                        CatalogAdmissionRejection.CatalogUnavailable.toString(),
+                    ),
+                )
         val target =
             database.importRouteReplacementQueries
                 .selectRouteReplacementTarget(ledgerId, candidateId.value)
@@ -254,8 +253,7 @@ class SqlDelightImportRouteReplacementStore private constructor(
                     input_ref = target.input_ref,
                     record_ordinal = target.record_ordinal,
                     source_id = target.source_id,
-                )
-                .executeAsOneOrNull()
+                ).executeAsOneOrNull()
         if (!importD372SessionFormatAllowed(sessionFormat)) {
             abortRouteReplacement(
                 ImportRouteReplacementResult.Rejected(
@@ -450,7 +448,8 @@ class SqlDelightImportRouteReplacementStore private constructor(
                             ),
                         )
                     when (created) {
-                        is DomainResult.Success -> created.value.formalTransaction.postingSets.single()
+                        is DomainResult.Success -> created.value.formalTransaction.postingSets
+                            .single()
                         is DomainResult.Failure ->
                             abortRouteReplacement(
                                 ImportRouteReplacementResult.Rejected(
@@ -481,7 +480,8 @@ class SqlDelightImportRouteReplacementStore private constructor(
                             ),
                         )
                     when (created) {
-                        is DomainResult.Success -> created.value.formalTransaction.postingSets.single()
+                        is DomainResult.Success -> created.value.formalTransaction.postingSets
+                            .single()
                         is DomainResult.Failure ->
                             abortRouteReplacement(
                                 ImportRouteReplacementResult.Rejected(
@@ -570,7 +570,9 @@ class SqlDelightImportRouteReplacementStore private constructor(
                 account_id = posting.accountId.value,
                 amount_minor = posting.amount.minorUnits,
                 currency_code = posting.amount.currency.code,
-                currency_precision = posting.amount.currency.precision.toLong(),
+                currency_precision =
+                    posting.amount.currency.precision
+                        .toLong(),
             )
         }
         database.ledgerQueries.compareAndSetCurrentVersion(
@@ -955,12 +957,14 @@ class SqlDelightImportRouteReplacementStore private constructor(
                     CatalogAdmissionViolation.PaymentAccountNotFound,
                     CatalogAdmissionViolation.PaymentAccountInactive,
                     CatalogAdmissionViolation.PaymentAccountNotManageableFinancial,
-                    CatalogAdmissionViolation.PaymentAccountWrongKind ->
+                    CatalogAdmissionViolation.PaymentAccountWrongKind,
+                    ->
                         RouteReplacementDiagnostics.targetInvalid(candidateId)
                     CatalogAdmissionViolation.CategoryNotFound,
                     CatalogAdmissionViolation.CategoryInactive,
                     CatalogAdmissionViolation.CategoryNotLeaf,
-                    CatalogAdmissionViolation.CategoryKindMismatch ->
+                    CatalogAdmissionViolation.CategoryKindMismatch,
+                    ->
                         RouteReplacementDiagnostics.originalInvalid(candidateId)
                 }
             abortRouteReplacement(
@@ -1200,5 +1204,4 @@ private class RouteReplacementTypedRollback(
     val result: ImportRouteReplacementResult,
 ) : RuntimeException()
 
-private fun abortRouteReplacement(result: ImportRouteReplacementResult): Nothing =
-    throw RouteReplacementTypedRollback(result)
+private fun abortRouteReplacement(result: ImportRouteReplacementResult): Nothing = throw RouteReplacementTypedRollback(result)
