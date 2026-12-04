@@ -448,8 +448,9 @@ class SqlDelightImportRouteReplacementStore private constructor(
                             ),
                         )
                     when (created) {
-                        is DomainResult.Success -> created.value.formalTransaction.postingSets
-                            .single()
+                        is DomainResult.Success ->
+                            created.value.formalTransaction.postingSets
+                                .single()
                         is DomainResult.Failure ->
                             abortRouteReplacement(
                                 ImportRouteReplacementResult.Rejected(
@@ -480,8 +481,9 @@ class SqlDelightImportRouteReplacementStore private constructor(
                             ),
                         )
                     when (created) {
-                        is DomainResult.Success -> created.value.formalTransaction.postingSets
-                            .single()
+                        is DomainResult.Success ->
+                            created.value.formalTransaction.postingSets
+                                .single()
                         is DomainResult.Failure ->
                             abortRouteReplacement(
                                 ImportRouteReplacementResult.Rejected(
