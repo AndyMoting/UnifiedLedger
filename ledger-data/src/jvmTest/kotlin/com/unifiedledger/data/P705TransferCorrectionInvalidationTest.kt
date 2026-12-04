@@ -631,8 +631,7 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
                     .ledgerQueryRows(
                         "SELECT target_account_id, normalized_amount_minor FROM evidence_projection ORDER BY target_account_id",
                         2,
-                    )
-                    .map { row -> row[0] to row[1]!!.toLong() },
+                    ).map { row -> row[0] to row[1]!!.toLong() },
             )
             assertEquals(
                 0L,
