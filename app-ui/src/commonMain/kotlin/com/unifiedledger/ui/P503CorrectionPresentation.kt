@@ -44,9 +44,13 @@ import kotlin.time.Instant
  * host's shape decision ([transactionEditEntrance]), so a transfer whose origin does not resolve
  * renders no entry instead of a dead one.
  *
- * The VOID entry needs no shape resolution: its use case takes only the transaction id, and a void
- * is transaction-granular for every supported kind - a transfer's three legs move together
- * (D-228 J1) - so the wired command alone decides it.
+ * Batch 4 (D-372) splits the two entries instead of opening them with one switch: the EDIT half may
+ * additionally open for an import-created transaction whose detail payload carries the single
+ * eligibility fact (`importFieldCorrectionEligible`, read from the data layer's one admission), so
+ * the UI never restates provider fields; the VOID half stays on the manual lineage —
+ * single-transaction void of an imported record is batch 5's scope. The eligibility defaults false,
+ * so a pre-batch call site and every unqualified import row keep rendering no entry (a dead
+ * entrance the commit port would reject is never offered).
  */
 internal fun detailCorrectionAffordancesVisible(
     kind: TransactionKind,
@@ -54,23 +58,30 @@ internal fun detailCorrectionAffordancesVisible(
     isEffective: Boolean,
     hasCorrectionOrigin: Boolean,
     hasVoidTarget: Boolean,
+    importFieldCorrectionEligible: Boolean = false,
 ): DetailCorrectionAffordances {
-    val supported = isP705CorrectionSupportedKind(kind) && isP705CreationLineageSupported(creationEntry) && isEffective
+    val kindSupported = isP705CorrectionSupportedKind(kind) && isEffective
+    val manualLineage = isP705CreationLineageSupported(creationEntry)
+    val importEdit =
+        creationEntry == CreationEntry.IMPORT_CREATED && importFieldCorrectionEligible
     return DetailCorrectionAffordances(
-        edit = supported && hasCorrectionOrigin,
-        void = supported && hasVoidTarget,
+        edit = kindSupported && hasCorrectionOrigin && (manualLineage || importEdit),
+        // Void is deliberately NOT derived from `edit`: an imported record's edit is open, its
+        // single-transaction void stays closed until batch 5.
+        void = kindSupported && hasVoidTarget && manualLineage,
     )
 }
 
 /**
  * The creation-lineage half of the frozen first-slice support matrix (spec sections 2.2/3.1, V-13):
- * only manually created transactions are in this slice — the scope is `MANUAL_CREATED` or
- * `UNMARKED` ([com.unifiedledger.application.CreationEntry]), and an import-created transaction is
- * explicitly a later slice (DP-5). This mirrors the commit ports' own gate
- * (`importCreationConfirmationCount > 0 → P705_CREATION_LINEAGE_NOT_SUPPORTED`), so the detail page
- * never offers an entry the commit would type-reject. The authoritative lineage already rides the
- * detail payload ([com.unifiedledger.application.TransactionDetail.creationEntry]); the screen must
- * pass it in rather than gate on the kind alone.
+ * this predicate is now the MANUAL half — `MANUAL_CREATED` or `UNMARKED`
+ * ([com.unifiedledger.application.CreationEntry]). Batch 4 (D-372) opens the correction port for
+ * qualified import-created records, so the edit entry no longer uses this predicate alone: it ANDs
+ * the detail payload's single eligibility fact in as the import half
+ * ([detailCorrectionAffordancesVisible]). The void entry keeps this manual half unchanged
+ * (imported single-transaction void is batch 5). Keeping the predicate's meaning manual-only means
+ * the two entries still cannot be opened by one switch, and the presentation still never offers a
+ * void the commit would type-reject.
  */
 internal fun isP705CreationLineageSupported(creationEntry: CreationEntry): Boolean = creationEntry != CreationEntry.IMPORT_CREATED
 

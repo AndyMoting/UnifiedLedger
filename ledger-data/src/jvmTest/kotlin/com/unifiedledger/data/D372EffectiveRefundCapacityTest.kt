@@ -13,20 +13,23 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * D-372 batch 3 refund-capacity vectors, against the real JVM SQLite driver and the shipped schema.
+ * D-372 batch 3/4 refund-capacity vectors, against the real JVM SQLite driver and the shipped
+ * schema.
  *
  * The single relation read `selectEffectiveRefundLinks` is exercised through every product owner:
  * the manual refund receipt, the legacy credit confirmation (decision snapshot original +
- * confirmation of the same request) and the C1 route confirmation (the route revision the
- * snapshot's `route_sequence` actually points at). Coverage: the three sources summing into one
- * capacity, a voided refund releasing its share, a route revision that the confirmation did not
- * point at being ignored, currency/precision disagreement and `Long` overflow failing closed, and
- * a malformed (non-REFUND_RECEIPT) linked refund never being read as zero — neither by the
- * read API nor by the manual candidate page, which drops that original instead.
+ * confirmation of the same request), the C1 route confirmation (the route revision the
+ * snapshot's `route_sequence` actually points at) and the batch-4 route replacement (the accepted
+ * `route_replace` command chain). Coverage: the four sources summing into one capacity, a voided
+ * refund releasing its share, an unsuccessful replacement command contributing nothing, a route
+ * revision that the confirmation did not point at being ignored, currency/precision disagreement
+ * and `Long` overflow failing closed, and a malformed (non-REFUND_RECEIPT) linked refund never
+ * being read as zero — neither by the read API nor by the manual candidate page, which drops that
+ * original instead.
  */
 class D372EffectiveRefundCapacityTest {
     @Test
-    fun theThreeProductSourcesSumIntoOneCapacity() {
+    fun theFourProductSourcesSumIntoOneCapacity() {
         RefundCapacityWorld.inMemory().use { world ->
             world.seedCatalog()
             world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
@@ -41,6 +44,7 @@ class D372EffectiveRefundCapacityTest {
                 refund = "refund-route",
                 amountMinor = 25L,
             )
+            world.seedRouteReplacementRefund(refund = "refund-replacement", amountMinor = 25L)
 
             val linked = world.refunds.linkedRefunds(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(REFUND_CAPACITY_ORIGINAL))
             val links = assertIs<EffectiveRefundLinksResult.Links>(linked).links
@@ -49,13 +53,14 @@ class D372EffectiveRefundCapacityTest {
                     EffectiveRefundSource.MANUAL_RECEIPT,
                     EffectiveRefundSource.CREDIT_CONFIRMATION,
                     EffectiveRefundSource.ROUTE_CONFIRMATION,
+                    EffectiveRefundSource.ROUTE_REPLACEMENT,
                 ),
                 links.map { it.source }.toSet(),
             )
-            assertEquals(3, links.size)
-            assertEquals(175L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
+            assertEquals(4, links.size)
+            assertEquals(200L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
             assertEquals(
-                100_00L - 175L,
+                100_00L - 200L,
                 assertIs<EffectiveRefundCapacityResult.Available>(
                     world.refunds.remainingCapacity(
                         LedgerId(REFUND_CAPACITY_LEDGER),
@@ -72,7 +77,115 @@ class D372EffectiveRefundCapacityTest {
                         Money.ofMinor(150L, REFUND_CAPACITY_CNY),
                     ),
                 )
-            assertEquals(25L, exceeded.overage.minorUnits)
+            assertEquals(50L, exceeded.overage.minorUnits)
+        }
+    }
+
+    @Test
+    fun aRouteReplacementRefundCountsAndItsVoidReleasesCapacity() {
+        RefundCapacityWorld.inMemory().use { world ->
+            world.seedCatalog()
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
+            world.seedRouteReplacementRefund(refund = "refund-replacement", amountMinor = 3_000L)
+
+            val links =
+                assertIs<EffectiveRefundLinksResult.Links>(
+                    world.refunds.linkedRefunds(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(REFUND_CAPACITY_ORIGINAL)),
+                ).links
+            assertEquals(
+                listOf(EffectiveRefundSource.ROUTE_REPLACEMENT to "refund-replacement"),
+                links.map { it.source to it.refundTransactionId.value },
+            )
+            assertEquals(3_000L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
+            assertEquals(
+                100_00L - 3_000L,
+                assertIs<EffectiveRefundCapacityResult.Available>(
+                    world.refunds.remainingCapacity(
+                        LedgerId(REFUND_CAPACITY_LEDGER),
+                        TransactionId(REFUND_CAPACITY_ORIGINAL),
+                        Money.ofMinor(100_00L, REFUND_CAPACITY_CNY),
+                    ),
+                ).remaining.minorUnits,
+            )
+
+            // Logical void: the refund transaction stops being effective, so the replacement
+            // relation drops out and its share returns to the original.
+            world.seedVoid("refund-replacement")
+            assertEquals(
+                emptyList(),
+                assertIs<EffectiveRefundLinksResult.Links>(
+                    world.refunds.linkedRefunds(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(REFUND_CAPACITY_ORIGINAL)),
+                ).links,
+            )
+            assertEquals(0L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
+            assertEquals(
+                100_00L,
+                assertIs<EffectiveRefundCapacityResult.Available>(
+                    world.refunds.remainingCapacity(
+                        LedgerId(REFUND_CAPACITY_LEDGER),
+                        TransactionId(REFUND_CAPACITY_ORIGINAL),
+                        Money.ofMinor(100_00L, REFUND_CAPACITY_CNY),
+                    ),
+                ).remaining.minorUnits,
+            )
+        }
+    }
+
+    @Test
+    fun anUnsuccessfulRouteReplacementCountsNothing() {
+        RefundCapacityWorld.inMemory().use { world ->
+            world.seedCatalog()
+            world.seedOriginal(REFUND_CAPACITY_ORIGINAL, 100_00L)
+            // Each variant breaks exactly one link of the successful command chain: an attempt
+            // whose writes rolled back leaves no receipt; a rejected item result never passes the
+            // accepted predicate; a revision written under another request cannot be claimed by
+            // the command; a non-route_replace command kind, and a creation confirmation naming a
+            // different transaction, both fail their identity joins.
+            world.seedRouteReplacementRefund(
+                refund = "refund-rolled-back",
+                amountMinor = 1_000L,
+                commandRequest = "request-replace-rolled-back",
+                insertReceipt = false,
+            )
+            world.seedRouteReplacementRefund(
+                refund = "refund-rejected",
+                amountMinor = 1_000L,
+                commandRequest = "request-replace-rejected",
+                resultKind = "rejected",
+            )
+            world.seedRouteReplacementRefund(
+                refund = "refund-other-request",
+                amountMinor = 1_000L,
+                commandRequest = "request-replace-committed",
+                routeRequest = "request-later-unconfirmed-revision",
+            )
+            world.seedRouteReplacementRefund(
+                refund = "refund-undo-command",
+                amountMinor = 1_000L,
+                commandRequest = "request-undo",
+                commandKind = "session_undo",
+            )
+            world.seedRouteReplacementRefund(
+                refund = "refund-wrong-confirmation",
+                amountMinor = 1_000L,
+                commandRequest = "request-replace-wrong-confirmation",
+                confirmationTransaction = "tx-some-other-transaction",
+            )
+            assertEquals(
+                emptyList(),
+                assertIs<EffectiveRefundLinksResult.Links>(
+                    world.refunds.linkedRefunds(LedgerId(REFUND_CAPACITY_LEDGER), TransactionId(REFUND_CAPACITY_ORIGINAL)),
+                ).links,
+            )
+            assertEquals(0L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
+
+            // The same rows count only after the chain is complete and successful.
+            world.seedRouteReplacementRefund(
+                refund = "refund-success",
+                amountMinor = 2_500L,
+                commandRequest = "request-replace-success",
+            )
+            assertEquals(2_500L, world.refundedTotal(REFUND_CAPACITY_ORIGINAL, REFUND_CAPACITY_CNY))
         }
     }
 
@@ -346,6 +459,67 @@ private class RefundCapacityWorld(
                 "$previousSequenceSql, " +
                 "'refund_receipt', 'hash-$candidate', NULL, '$ASSET_ACCOUNT', NULL, NULL, '$original', NULL, '2026-02-03T02:00:00Z')",
         )
+    }
+
+    /**
+     * One batch-4 `route_replace` command chain, exactly as the product writer materializes it:
+     * command request -> accepted receipt -> frozen item -> accepted item result -> the revision
+     * appended under the command's own request -> the creation confirmation of the same candidate
+     * naming the same transaction. A vector can break one default to prove that an unfinished,
+     * rejected or unrelated attempt contributes nothing to the relation.
+     */
+    fun seedRouteReplacementRefund(
+        refund: String,
+        amountMinor: Long,
+        candidate: String = "candidate-replacement-$refund",
+        commandRequest: String = "request-replace-$refund",
+        original: String = REFUND_CAPACITY_ORIGINAL,
+        routeSequence: Long = 2L,
+        previousRouteSequence: Long = 1L,
+        resultKind: String = "accepted",
+        commandKind: String = "route_replace",
+        insertReceipt: Boolean = true,
+        routeRequest: String = commandRequest,
+        confirmationTransaction: String? = refund,
+    ) {
+        ensureRefundTransaction(refund, amountMinor, ASSET_ACCOUNT, REFUND_CAPACITY_CNY.code, REFUND_CAPACITY_CNY.precision, "REFUND_RECEIPT")
+        executeSql(
+            "INSERT INTO import_command_request(ledger_id, request_id, kind, scope_id, request_fingerprint, created_at) " +
+                "VALUES ('$REFUND_CAPACITY_LEDGER', '$commandRequest', '$commandKind', '$candidate', " +
+                "'fingerprint-$commandRequest', '2026-02-04T02:00:00Z')",
+        )
+        if (insertReceipt) {
+            executeSql(
+                "INSERT INTO import_command_receipt(ledger_id, request_id, outcome, created_at) " +
+                    "VALUES ('$REFUND_CAPACITY_LEDGER', '$commandRequest', 'accepted', '2026-02-04T02:00:01Z')",
+            )
+        }
+        executeSql(
+            "INSERT INTO import_command_item(ledger_id, request_id, item_index, member_request_id, candidate_id, transaction_id, " +
+                "expected_route_sequence, expected_content_hash, expected_current_version_id, expected_void_sequence) " +
+                "VALUES ('$REFUND_CAPACITY_LEDGER', '$commandRequest', 0, 'request-creation-$candidate', '$candidate', " +
+                "'$refund', $previousRouteSequence, 'hash-$candidate', 'version-$refund', NULL)",
+        )
+        executeSql(
+            "INSERT INTO import_command_item_result(ledger_id, request_id, item_index, result_kind, diagnostic_code, " +
+                "member_receipt_request_id, transaction_id) VALUES ('$REFUND_CAPACITY_LEDGER', '$commandRequest', 0, " +
+                "'$resultKind', NULL, 'request-creation-$candidate', '$refund')",
+        )
+        executeSql(
+            "INSERT INTO import_candidate_route_revision(ledger_id, candidate_id, sequence, request_id, previous_sequence, route_kind, " +
+                "expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id, original_transaction_id, " +
+                "review_flags, created_at) VALUES ('$REFUND_CAPACITY_LEDGER', '$candidate', $routeSequence, '$routeRequest', " +
+                "$previousRouteSequence, 'refund_receipt', 'hash-$candidate', NULL, '$ASSET_ACCOUNT', NULL, NULL, '$original', " +
+                "NULL, '2026-02-04T02:00:00Z')",
+        )
+        if (confirmationTransaction != null) {
+            executeSql(
+                "INSERT INTO import_confirmation(ledger_id, confirmation_id, request_id, candidate_id, status_id, transaction_id, " +
+                    "operation_class, confirmed_at) VALUES ('$REFUND_CAPACITY_LEDGER', 'confirmation-$candidate', " +
+                    "'request-creation-$candidate', '$candidate', 'status-$candidate', '$confirmationTransaction', 'creation', " +
+                    "'2026-02-04T02:00:05Z')",
+            )
+        }
     }
 
     /** A route-confirmed refund whose own leg shape is what the vector needs. */

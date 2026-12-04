@@ -6,12 +6,17 @@ import com.unifiedledger.application.EntryExpressionCode
 import com.unifiedledger.application.EntryPinTarget
 import com.unifiedledger.application.EntryType
 import com.unifiedledger.application.ExpenseDraft
+import com.unifiedledger.application.ImportRequestId
+import com.unifiedledger.application.ImportRouteReplacementPreview
+import com.unifiedledger.application.ImportRouteReplacementReceipt
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.LedgerEntryRow
+import com.unifiedledger.application.ManualRefundCandidate
 import com.unifiedledger.application.P806CalendarView
 import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.P806TransactionCursor
 import com.unifiedledger.application.P806Window
+import com.unifiedledger.application.PaymentAccountOption
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.SearchFailureCode
 import com.unifiedledger.application.TagMerchantFilterCursor
@@ -499,6 +504,33 @@ sealed interface P503AppState {
          * 不是返回目的地，也不携带任何语义；返回目的地由 [returnTo] 独自承载。
          */
         val returnTo: TransactionDetailReturnTo? = null,
+        /**
+         * D-372 batch 4 (recovery §14-15): the READ-ONLY route-replacement preview of this
+         * transaction, read by the host under the SAME operation lease as the detail and ONLY for a
+         * HOME-entered detail (`returnTo == null`). A secondary-surface detail never reads it, so
+         * this field stays `null` there by construction.
+         *
+         * `null` = no approved replacement is offered (not import-created, not one of the two
+         * approved shapes, or the preview could not PROVE eligibility) and the detail renders no
+         * replacement entry. A non-null preview is DISPLAY DATA ONLY — it never authorizes the
+         * commit, which re-reads the complete stored snapshot inside its own claim transaction.
+         */
+        val routeReplacementPreview: ImportRouteReplacementPreview? = null,
+        /**
+         * D-372 batch 4: the owned/real/active ASSET accounts the transfer shape may offer as the
+         * OTHER leg (the same projection the manual transfer entry uses), read in the same lease as
+         * the preview and never during recomposition. Display options only — the commit revalidates
+         * the chosen account against the fresh catalog. [RouteReplacementTargetOptions.Unavailable]
+         * is the honest "not read" state; it is never an empty-but-authoritative list.
+         */
+        val routeReplacementTargetOptions: RouteReplacementTargetOptions = RouteReplacementTargetOptions.Unavailable,
+        /**
+         * D-372 batch 4: the ledger GENERATION the route-replacement preview/options were read on
+         * (null = no preview read / unwired). The surface the entry opens carries it, and the
+         * explicit confirm submits on exactly this graph, so a submit can never run against a
+         * different graph than the preview the user saw.
+         */
+        val routeReplacementGraphGeneration: Generation? = null,
     ) : P503AppState
 
     /**
@@ -997,6 +1029,79 @@ sealed interface P503AppState {
     ) : P503AppState
 
     /**
+     * D-372 batch 4 (recovery §14-15): the route-replacement surface — the ONE page that completes
+     * an import-created ordinary asset entry into a self-owned asset transfer, or relinks an
+     * explicit refund-fallback income to the original expense the user picks.
+     *
+     * Reached ONLY from a HOME-entered transaction detail (`returnTo == null`), whose entry gate is
+     * `detailSubSurfaceEntriesVisible(returnTo).edit` AND the wired surface AND the preview being
+     * available. The frozen `DetailSubSurfaceEntries` triple gains no field, and a secondary
+     * read-only detail renders no entry at all.
+     *
+     * [preview] is the READ-ONLY preview the surface was opened with; `null` after an explicit
+     * "re-read preview" that no longer proves eligibility (the surface then says so and disables
+     * confirm instead of pretending). [targetOptions] is display data. [target] is the user's
+     * choice of the MISSING side only — the fixed side comes from [preview] and is never editable.
+     *
+     * [requestId] is minted by the HOST on an explicit confirm and is frozen for that one intent:
+     * the request body and `createdAt` never change afterwards, a duplicate confirm is absorbed by
+     * [submitting], and an Unknown outcome keeps this same request (no swap, no auto-retry, no
+     * replay). [receipt] records a determinate landing; [readbackFailed] keeps the surface after a
+     * successful commit whose success re-read failed — the confirm stays disabled so a second
+     * commit can never be issued.
+     *
+     * [stale] marks a typed STALE rejection (the observed current version / route revision lost the
+     * race): the surface offers an explicit preview re-read and a NEW confirmation; it never reuses
+     * the old request.
+     */
+    data class RouteReplacement(
+        val overview: OverviewEmpty,
+        /** The ledger transaction being replaced; the read-back landing's id guard. */
+        val transactionId: TransactionId,
+        /**
+         * The host-minted monotonic identity of THIS page instance. Every asynchronous result (page
+         * landing, preview re-read, commit result, read-back) carries it, and the reducer refuses
+         * anything minted for another token — a late refresh/page from replacement A can never
+         * mutate replacement B.
+         */
+        val surfaceToken: Long,
+        /**
+         * The ledger generation the preview/targets were read on (null only for a legacy/absent
+         * read). Every read, the submit and the success re-read are bound to it.
+         */
+        val graphGeneration: Generation? = null,
+        val preview: ImportRouteReplacementPreview?,
+        val targetOptions: RouteReplacementTargetOptions,
+        val refundCandidates: RouteReplacementRefundCandidatePage = RouteReplacementRefundCandidatePage(),
+        val target: RouteReplacementTargetDraft = RouteReplacementTargetDraft.None,
+        val requestId: ImportRequestId? = null,
+        /**
+         * True from the accepted confirm until a determinate result (or a read-back failure) lands:
+         * a second commit is impossible while it is set.
+         */
+        val submitting: Boolean = false,
+        /**
+         * True ONLY when the submit's outcome could not be proven (`Absent`/`Unavailable` after a
+         * lost commit). This is what the manual re-check is conditioned on — a still-pending submit
+         * (`submitting && !submitUnknown`) is NOT checkable, because the command may simply not have
+         * finished yet.
+         */
+        val submitUnknown: Boolean = false,
+        val receipt: ImportRouteReplacementReceipt? = null,
+        val notice: RouteReplacementNotice? = null,
+        val stale: Boolean = false,
+        val readbackFailed: Boolean = false,
+        val checkOutcome: RouteReplacementCheckOutcome = RouteReplacementCheckOutcome.NONE,
+        /**
+         * D-372 batch 4 (review): the newest asynchronous READ epoch whose landing this surface has
+         * applied. Options/candidate/refresh landings carry a strictly newer epoch and are dropped
+         * when older, so an older read that finishes last can never overwrite a newer one and a stale
+         * candidate page can never append to a refreshed surface.
+         */
+        val acceptedReadEpoch: Long = 0L,
+    ) : P503AppState
+
+    /**
      * P7-05.C (D-156; spec sections 3.3/4.4): the void confirmation page. Reached only from the
      * read-only transaction detail (DP-12). [reason] is the mandatory typed reason form (DP-11);
      * [requestId] is host-minted on the explicit confirm; [submitting] is the per-operation
@@ -1490,6 +1595,133 @@ enum class P705CommitCheckOutcome {
     UNAVAILABLE,
 }
 
+// ---------------------------------------------------------------------------------------------
+// D-372 batch 4 (recovery §14-15): route-replacement support types. Pure values only — the reducer
+// stays IO-free and randomness-free, so the request id, the preview and the candidate pages all
+// arrive from the host.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * D-372 batch 4: the transfer target options the route-replacement surface may offer. [Loaded] is
+ * the current projection of the owned/real/active ASSET accounts (the manual transfer entry's own
+ * projection), read in the same operation lease as the preview. The surface filters it down to the
+ * SAME currency and excludes the fixed (observed) account; an empty [Loaded] list honestly means
+ * "no eligible other account right now", while [Unavailable] means the read did not happen or could
+ * not be trusted and MUST NOT be presented as an empty list.
+ */
+sealed interface RouteReplacementTargetOptions {
+    data class Loaded(
+        val accounts: List<PaymentAccountOption>,
+    ) : RouteReplacementTargetOptions
+
+    /**
+     * The transfer surface has opened and the account projection is being read: the picker is
+     * LOADING, not failed. A failed read is [Unavailable]; an empty [Loaded] list is a successful
+     * answer with no eligible account. The initial HOME detail never reads this projection.
+     */
+    data object NotLoaded : RouteReplacementTargetOptions
+
+    /** The read ran and could not produce a trustworthy projection; the surface says so. */
+    data object Unavailable : RouteReplacementTargetOptions
+}
+
+/**
+ * D-372 batch 4: the user's choice of the MISSING side of the replacement. The fixed side always
+ * comes from the preview and is never a field here, so no draft can contradict the observed leg.
+ * No ids are minted by a draft; the request is built by the host at explicit confirm time.
+ */
+sealed interface RouteReplacementTargetDraft {
+    data object None : RouteReplacementTargetDraft
+
+    /** The transfer shape's other endpoint (the observed leg is fixed by the preview). */
+    data class Transfer(
+        val destinationAccountId: AccountId,
+    ) : RouteReplacementTargetDraft
+
+    /** The linked-refund shape's original expense (the arrival leg is fixed by the preview). */
+    data class LinkedRefund(
+        val originalTransactionId: TransactionId,
+    ) : RouteReplacementTargetDraft
+}
+
+/**
+ * D-372 batch 4: the accumulated bounded page of the manual-refund candidate read behind a linked
+ * refund. The read is the existing offset-paged, MIXED-currency projection (page size 50, one-row
+ * lookahead for `hasMore`), so:
+ * - [rows] are the RAW read rows; the same-currency / remaining-capacity filter is a display rule
+ *   ([routeReplacementRefundCandidates]) applied at render time against the fixed arrival leg, never
+ *   a second SQL read and never an unbounded read;
+ * - [pageOffset] is the RAW rows already consumed (= the next read's `pageOffset`), NOT the number
+ *   of displayed rows: a filtered page can display zero rows while still making progress;
+ * - [hasMore] is the read's own lookahead answer, so "加载更多" stays available until it is false;
+ * - [unavailable] keeps the already-loaded [rows] visible beside a retryable failure and is NEVER
+ *   rendered as an empty page.
+ */
+data class RouteReplacementRefundCandidatePage(
+    val rows: List<ManualRefundCandidate> = emptyList(),
+    val pageOffset: Int = 0,
+    val hasMore: Boolean = false,
+    val loading: Boolean = false,
+    val unavailable: Boolean = false,
+)
+
+/**
+ * D-372 batch 4: the route-replacement surface's stable notice. Every variant carries a UI-safe
+ * literal or an opaque id — never SQL text, an exception message, an account/merchant name or any
+ * personal data.
+ */
+sealed interface RouteReplacementNotice {
+    /** A typed rejection with zero writes; `code` is the diagnostic code, `detailCode` an optional
+     * shared-owner code (both are frozen, UI-safe literals). */
+    data class Rejected(
+        val code: String,
+        val detailCode: String?,
+    ) : RouteReplacementNotice
+
+    /** A typed STALE rejection: the observed snapshot lost the race. Re-read the preview, then
+     * explicitly confirm again; the old request is never reused. */
+    data class Stale(
+        val code: String,
+    ) : RouteReplacementNotice
+
+    /** The request id was consumed by a DIFFERENT frozen request: a stable, terminal conflict. */
+    data class RequestIdentityConflict(
+        val requestId: ImportRequestId,
+    ) : RouteReplacementNotice
+
+    /** The commit landed but the success re-read failed: the surface keeps the request and the
+     * receipt, disables a second commit, and shows this read-only check state. */
+    data object ReadbackFailed : RouteReplacementNotice
+
+    /** The explicit preview re-read no longer proves an approved replacement is offered. */
+    data object PreviewUnavailable : RouteReplacementNotice
+
+    /**
+     * The ledger generation captured at the explicit confirm was no longer the active one: nothing
+     * was submitted (no request was ever sent), the stale preview must be re-read and re-confirmed.
+     */
+    data object GraphChanged : RouteReplacementNotice
+
+    /**
+     * A typed, PROVEN no-write outcome: the runtime refused the lease before the command ran, so
+     * nothing was sent and the outcome is NOT unknown. The surface exits its submitting marker,
+     * releases the frozen request and permits a new explicit confirmation.
+     */
+    data object NotSent : RouteReplacementNotice
+}
+
+/**
+ * D-372 batch 4: the outcome of a manual lost-commit re-check. Mirrors [P705CommitCheckOutcome]
+ * (NONE = not resolved yet / a check may be in flight; ABSENT and UNAVAILABLE stay unknown and
+ * re-checkable) but is its OWN enumeration, so the route-replacement surface never borrows the
+ * P7-05 result family and its single-flight marker stays independent.
+ */
+enum class RouteReplacementCheckOutcome {
+    NONE,
+    ABSENT,
+    UNAVAILABLE,
+}
+
 /**
  * P7-02.A E-2: retained intent for "record again". The host holds this in memory across
  * Submitting/UnknownCommit/Recovered; it is injected into [P503AppState.OverviewEmpty] through
@@ -1562,6 +1794,8 @@ internal fun P503AppState.carriedBudgetMonthOverview(): P503AppState.OverviewEmp
         is P503AppState.OverviewEmpty -> this
         is P503AppState.BudgetConfig -> overview
         is P503AppState.TransactionDetail -> overview
+        // D-372 batch 4: the route-replacement surface returns to the same preserved overview.
+        is P503AppState.RouteReplacement -> overview
         is P503AppState.RecycleBin -> overview
         is P503AppState.BackupExport -> overview
         is P503AppState.BackupRestore -> overview
@@ -1666,6 +1900,12 @@ internal fun P503AppState.carriedReportCarrier(): ReportCarrier? =
             ReportCarrier(carrier.overview) { overview -> carrier.copy(overview = overview) }
         }
         is P503AppState.TransferEdit -> {
+            val carrier = this
+            ReportCarrier(carrier.overview) { overview -> carrier.copy(overview = overview) }
+        }
+        // D-372 batch 4: the route-replacement surface carries the HOME overview, so a background
+        // report/budget landing converges the slot its close returns instead of leaving it loading.
+        is P503AppState.RouteReplacement -> {
             val carrier = this
             ReportCarrier(carrier.overview) { overview -> carrier.copy(overview = overview) }
         }

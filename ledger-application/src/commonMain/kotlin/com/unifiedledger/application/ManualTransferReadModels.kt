@@ -111,6 +111,15 @@ data class ManualTransferOptions(
 
 fun interface ManualTransferOptionsProvider {
     fun queryOptions(): ManualTransferOptions
+
+    /**
+     * D-372 batch 4: the same projection WITH the availability distinction the route-replacement
+     * surface needs. `null` means the catalog authority was missing, so the projection cannot be
+     * trusted — never "an empty directory". An implementation that can never be unavailable keeps
+     * this default, which answers the plain projection (so every existing provider, incl. the
+     * lambda-shaped test fakes, is source-compatible and unchanged).
+     */
+    fun queryOptionsOrNull(): ManualTransferOptions? = queryOptions()
 }
 
 class QueryManualTransferOptions(
@@ -132,6 +141,16 @@ class QueryAuthoritativeManualTransferOptions(
 ) : ManualTransferOptionsProvider {
     override fun queryOptions(): ManualTransferOptions {
         val catalog = reader.load(ledgerId)?.catalog ?: return ManualTransferOptions(emptyList(), emptyList())
+        return QueryManualTransferOptions(ledgerId, catalog).queryOptions()
+    }
+
+    /**
+     * D-372 batch 4: the authoritative answer with the unavailable case kept distinct. A missing
+     * catalog authority answers `null` (unavailable), while a present catalog that genuinely holds
+     * no eligible owned/real/active ASSET account answers a REAL empty projection.
+     */
+    override fun queryOptionsOrNull(): ManualTransferOptions? {
+        val catalog = reader.load(ledgerId)?.catalog ?: return null
         return QueryManualTransferOptions(ledgerId, catalog).queryOptions()
     }
 }

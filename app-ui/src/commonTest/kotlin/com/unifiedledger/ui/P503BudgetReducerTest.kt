@@ -242,6 +242,20 @@ class P503BudgetReducerTest {
         val export = P503AppState.BackupExport(overview = overviewWithMonth)
         val appliedToExport = assertIs<P503AppState.BackupExport>(reducer.reduce(export, P503UiEvent.BudgetMonthLanded(payload)))
         assertEquals(payload, appliedToExport.overview.budgetView)
+        // D-372 batch 4 (R4): the route-replacement surface ALSO carries the overview, so the same
+        // landing is APPLIED to it (it must not reach the unhandled ISE fallback).
+        val routeReplacement =
+            P503AppState.RouteReplacement(
+                overview = overviewWithMonth,
+                transactionId = com.unifiedledger.domain.TransactionId("tx-1"),
+                surfaceToken = 1L,
+                graphGeneration = 1,
+                preview = null,
+                targetOptions = RouteReplacementTargetOptions.Unavailable,
+            )
+        val appliedToRouteReplacement =
+            assertIs<P503AppState.RouteReplacement>(reducer.reduce(routeReplacement, P503UiEvent.BudgetMonthLanded(payload)))
+        assertEquals(payload, appliedToRouteReplacement.overview.budgetView)
     }
 
     @Test

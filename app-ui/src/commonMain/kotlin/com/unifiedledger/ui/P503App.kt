@@ -62,6 +62,10 @@ import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRowsPageResult
 import com.unifiedledger.application.ImportReviewRowsResult
+import com.unifiedledger.application.ImportRouteReplacementPreview
+import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
+import com.unifiedledger.application.ImportRouteReplacementRequest
+import com.unifiedledger.application.ImportRouteReplacementResult
 import com.unifiedledger.application.IncomeDraft
 import com.unifiedledger.application.LedgerCurrentStateResult
 import com.unifiedledger.application.LedgerFlowPageResult
@@ -116,6 +120,7 @@ import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.RecycleBinResult
 import com.unifiedledger.application.RefundReceiptDraft
 import com.unifiedledger.application.RequestId
+import com.unifiedledger.application.RouteReplacementDiagnostics
 import com.unifiedledger.application.SearchFailureCode
 import com.unifiedledger.application.SearchReadResult
 import com.unifiedledger.application.SummarizeLedgerActivity
@@ -149,6 +154,7 @@ import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.P705FailureCode
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.ui.theme.LocalP8Palette
 import com.unifiedledger.ui.theme.p8DarkPalette
@@ -628,6 +634,31 @@ private fun P503AppContent(
     // rather than a re-derivation from the live draft — otherwise a mutated draft would produce a
     // FALSE SnapshotConflict. Cleared when the surface leaves or a result lands.
     var retainedP705Request by remember { mutableStateOf<RetainedP705Request?>(null) }
+    // D-372 batch 4: the route-replacement request frozen at its explicit confirm (the
+    // `retainedP705Request` twin, deliberately a SEPARATE slot so neither family can read or clear
+    // the other's snapshot). It carries the surface token and the ledger generation captured at
+    // confirm; it survives a receipt and a read-back failure and is released only when the surface
+    // is left (or replaced by a different instance).
+    var retainedRouteReplacementRequest by remember { mutableStateOf<RouteReplacementFrozenRequest?>(null) }
+    // D-372 batch 4: the monotonic surface-token mint — one token per explicit open, carried by every
+    // asynchronous result of that instance so a stale result never mutates another replacement.
+    val routeReplacementSurfaceSequence = remember { RouteReplacementSurfaceSequence() }
+    // D-372 batch 4: the monotonic DETAIL-OPEN token. The HOME detail's preview read is asynchronous,
+    // so a preview from an earlier open of the SAME transaction (same generation) must not overwrite a
+    // newer detail instance; every preview landing must still match the latest open token.
+    var routeReplacementDetailToken by remember { mutableStateOf(0L) }
+    // D-372 batch 4 (review): the read-epoch mint shared by this surface's overlapping asynchronous
+    // reads (options / candidate page / preview refresh). The reducer applies a landing only when it
+    // is not older than the newest applied epoch, so "latest request wins" holds even when an older
+    // read finishes last. One in-flight guard per read kind drops duplicate flights.
+    val routeReplacementReadEpochs = remember { RouteReplacementReadEpochSequence() }
+    var routeReplacementOptionsFlight by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var routeReplacementRefreshReadToken by remember { mutableStateOf<Long?>(null) }
+    // D-372 batch 4: the manual lost-commit re-check single flight of THIS surface. Deliberately
+    // independent of the P7-05 marker (`recheckP705CommitOnce`), so a long correction re-check can
+    // never block the replacement surface and a duplicate tap is still dropped. It is a plain
+    // volatile slot, not snapshot state: composition never renders it.
+    val routeReplacementRecheckFlight = remember { RouteReplacementRecheckFlight() }
     // P7-03.C/D (D-145): host mirrors of the ledger-view read surface. The trend and the sorted
     // flow rows are presentation data refreshed with the unified monthly cycle (frozen trigger
     // set, spec 6.2); the month payload and the SelectMonth domain live in the reducer state.
@@ -753,6 +784,7 @@ private fun P503AppContent(
         val previousFallback = hostHeldNavigation
         var landed = reducer.reduce(state, event)
         retainedP705Request = retainedP705RequestAfterLanding(retainedP705Request, landed)
+        retainedRouteReplacementRequest = retainedRouteReplacementRequestAfterLanding(retainedRouteReplacementRequest, landed)
         when {
             clearsExternalNavigation(event) -> hostHeldNavigation = null
             // The retain/replace actions are absorbed by the reducer on a non-slot surface; the host
@@ -1368,6 +1400,57 @@ private fun P503AppContent(
     }
 
     /**
+     * D-372 batch 4: the HOME-entered detail's READ-ONLY route-replacement preview plus the transfer
+     * target options, read OFF the UI thread (the reviewer's ruling: the click handler keeps only the
+     * long-standing synchronous detail/history read) and landed only when the transaction id AND the
+     * generation captured for the read still match the open HOME detail. A late read for another
+     * transaction, a secondary detail, a closed page or a superseded graph is discarded whole.
+     */
+    fun requestRouteReplacementPreview(
+        transactionId: TransactionId,
+        detailGeneration: Generation,
+        detailToken: Long,
+    ) {
+        if (!ledger.surfaces.importRouteReplacementPreview) return
+        scope.launch(Dispatchers.Default) {
+            // Acquire-first, and REQUIRED to run on the very generation the synchronous detail read
+            // used: if the graph is switched between the detail read and this read, the block answers
+            // null and the preview is rejected — a graph-A detail is never paired with a graph-B
+            // preview. The landing then re-checks that the generation is still current.
+            val outcome =
+                ledger.leasedCurrentGraphRead { facade, generation ->
+                    if (generation != detailGeneration) {
+                        null
+                    } else {
+                        readRouteReplacementPreview(facade, transactionId)
+                    }
+                }
+            scope.launch {
+                if (outcome !is LeaseOutcome.Completed) return@launch
+                val preview = outcome.value ?: return@launch
+                if (!routeReplacementPreviewReadAccepted(detailGeneration, outcome.generation, ledger.isCurrentGeneration(outcome.generation))) {
+                    return@launch
+                }
+                // Still the SAME detail instance: a delayed preview from a previous open of this very
+                // transaction (same graph) must never overwrite the newer detail.
+                if (detailToken != routeReplacementDetailToken) return@launch
+                val current = latestState.value as? P503AppState.TransactionDetail ?: return@launch
+                if (current.transactionId != transactionId || current.returnTo != null) return@launch
+                dispatch(
+                    P503UiEvent.RouteReplacementPreviewLanded(
+                        transactionId = transactionId,
+                        preview = preview,
+                        // The target options are NOT read here: they are fetched only when the user
+                        // opens the transfer surface.
+                        targetOptions = RouteReplacementTargetOptions.Unavailable,
+                        graphGeneration = outcome.generation,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
      * P7-03.C: opens the read-only detail with the host-resolved typed payload (C03).
      * P8-00 b3 (V-5 返回保滚动位): [homeFlowScroll] is the HOME list position the screen sampled
      * synchronously at click time — it rides the event, so no async write-back hop exists and a
@@ -1379,6 +1462,14 @@ private fun P503AppContent(
      * `TransactionDetailReturnTo.AccountsFlow(carriedFlow)` (the account-flow entry) and
      * `TransactionDetailReturnTo.Search(carriedSearch)` (the search-result entry) carry the sampled
      * surface whole, so close returns the same surface with pages/count/scroll preserved.
+     *
+     * D-372 batch 4 — TWO same-generation leases are deliberate: the detail payload (+histories) is
+     * read synchronously under one acquire-first lease, and the route-replacement preview/options
+     * under a SECOND acquire-first lease OFF the UI thread. Same-generation equality is REQUIRED
+     * ([routeReplacementPreviewReadAccepted]), so the two reads provably describe one graph; the
+     * single-lease alternative was rejected because the frozen `SelectTransaction` payload cannot
+     * carry a preview and the preview must never run on the click handler (A-PERF). A generation
+     * switch between the two reads is rejected, not reconciled.
      */
     fun selectTransaction(
         transactionId: TransactionId,
@@ -1389,21 +1480,37 @@ private fun P503AppContent(
         // P7-08 08.D (spec section 3.5): the SAME lease reads the annotation history (the R-222-8
         // read-discipline — no facade read outside a lease); a null (unwired/unreadable) renders no
         // history block, an empty list is the honest "never annotated".
-        val read =
-            ledger.probe { facade ->
-                facade.queryTransactionDetail?.query(transactionId)?.let { detail ->
-                    Triple(
-                        detail,
-                        facade.transactionAnnotationHistory(transactionId),
-                        facade.queryTransactionVersionHistory?.query(transactionId),
-                    )
-                }
-            } ?: return
-        val (detail, history, versions) = read
-        dispatch(P503UiEvent.SelectTransaction(transactionId, detail, homeFlowScroll, returnTo))
-        if (detail is TransactionDetailResult.Success) {
-            history?.let { history -> dispatch(P503UiEvent.TransactionAnnotationHistoryLanded(transactionId, history)) }
-            versions?.let { versions -> dispatch(P503UiEvent.TransactionVersionHistoryLanded(transactionId, versions)) }
+        // D-372 batch 4: the READ-ONLY route-replacement preview is NOT read here — it runs off the
+        // UI thread in [requestRouteReplacementPreview] and is bound to THIS detail read's generation.
+        // The detail read itself is acquire-first, so the generation it reports is the graph the
+        // facade it used actually belongs to (no facade-before-lease mismatch).
+        val outcome =
+            ledger.leasedCurrentGraphRead { facade, _ ->
+                readTransactionDetail(
+                    facade = facade,
+                    transactionId = transactionId,
+                    includeRouteReplacementPreview = false,
+                )
+            }
+        if (outcome !is LeaseOutcome.Completed) return
+        val read = outcome.value ?: return
+        val detailGeneration = outcome.generation
+        // ONE detail-open token per HOME open: a delayed preview from a previous open of the same
+        // transaction (same generation) must not overwrite the newer detail.
+        val detailToken =
+            if (returnTo == null) {
+                routeReplacementDetailToken += 1L
+                routeReplacementDetailToken
+            } else {
+                routeReplacementDetailToken
+            }
+        dispatch(P503UiEvent.SelectTransaction(transactionId, read.detail, homeFlowScroll, returnTo))
+        if (read.detail is TransactionDetailResult.Success) {
+            read.annotationHistory?.let { history -> dispatch(P503UiEvent.TransactionAnnotationHistoryLanded(transactionId, history)) }
+            read.versionHistory?.let { versions -> dispatch(P503UiEvent.TransactionVersionHistoryLanded(transactionId, versions)) }
+            // The HOME entry's preview is read afterwards, on a background thread, on EXACTLY this
+            // detail generation; a secondary read-only detail never reads it at all.
+            if (returnTo == null) requestRouteReplacementPreview(transactionId, detailGeneration, detailToken)
         }
     }
 
@@ -4942,6 +5049,580 @@ private fun P503AppContent(
      */
     fun annotationEditResolvable(detail: TransactionDetail): Boolean = annotationEditWired
 
+    // ---------------------------------------------------------------- D-372 batch 4 route replacement
+
+    /**
+     * D-372 batch 4: reads ONE bounded page of the refundable-original candidates through the
+     * existing offset read (page size 50, mixed currency, one-row lookahead) and lands it. The
+     * `pageOffset` is the RAW rows consumed: a filtered page may display nothing while still making
+     * progress, so "加载更多" keeps its own offset and stays available until `hasMore` is false. A
+     * failed/unwired read lands the typed unavailable page, which the screen shows beside the
+     * already-loaded rows (never as an empty list).
+     */
+    fun requestRouteReplacementRefundCandidatesMore() {
+        val state = latestState.value as? P503AppState.RouteReplacement ?: return
+        if (state.refundCandidates.loading) return
+        if (state.refundCandidates.pageOffset > 0 && !state.refundCandidates.hasMore) return
+        if (state.preview?.offer !is ImportRouteReplacementPreviewOffer.LinkedRefund) return
+        val pageOffset = state.refundCandidates.pageOffset
+        val previousHasMore = state.refundCandidates.hasMore
+        val transactionId = state.transactionId
+        val surfaceToken = state.surfaceToken
+        val graphGeneration = state.graphGeneration
+        // The read epoch of THIS page request: a page started before a newer refresh is dropped on
+        // landing even if it finishes later.
+        val readEpoch = routeReplacementReadEpochs.next()
+        dispatch(P503UiEvent.RequestRouteReplacementRefundCandidatesMore)
+        val requested = latestState.value as? P503AppState.RouteReplacement ?: return
+        // The reducer's own gate refused the request (already loading / no more pages): no read.
+        if (!requested.refundCandidates.loading) return
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                routeReplacementReadAttempt {
+                    ledger.leasedCurrentGraphRead { facade, generation ->
+                        generation to
+                            facade.readManualRefundCandidates?.readPage(
+                                ledger.ledgerId,
+                                ROUTE_REPLACEMENT_CANDIDATE_PAGE_SIZE,
+                                pageOffset,
+                            )
+                    }
+                }
+            scope.launch {
+                // Every non-reading outcome lands the typed UNAVAILABLE page (token/tx-guarded by the
+                // reducer): that clears `loading`, keeps the rows/offset/hasMore it already had, and
+                // never leaves the footer spinning or silently drops the request.
+                val unavailable =
+                    P503UiEvent.RouteReplacementRefundCandidatesLanded(
+                        transactionId = transactionId,
+                        surfaceToken = surfaceToken,
+                        rows = emptyList(),
+                        hasMore = previousHasMore,
+                        unavailable = true,
+                        readEpoch = readEpoch,
+                        pageOffset = pageOffset,
+                    )
+                val completed = outcome
+                if (completed !is LeaseOutcome.Completed) {
+                    dispatch(unavailable)
+                    return@launch
+                }
+                if (!ledger.isCurrentGeneration(completed.generation) ||
+                    (graphGeneration != null && completed.generation != graphGeneration)
+                ) {
+                    dispatch(unavailable)
+                    return@launch
+                }
+                val result = completed.value.second
+                val event =
+                    when (result) {
+                        null,
+                        com.unifiedledger.application.ManualRefundCandidatesResult.Unavailable,
+                        ->
+                            P503UiEvent.RouteReplacementRefundCandidatesLanded(
+                                transactionId = transactionId,
+                                surfaceToken = surfaceToken,
+                                readEpoch = readEpoch,
+                                rows = emptyList(),
+                                pageOffset = pageOffset,
+                                hasMore = previousHasMore,
+                                unavailable = true,
+                            )
+                        is com.unifiedledger.application.ManualRefundCandidatesResult.Loaded ->
+                            P503UiEvent.RouteReplacementRefundCandidatesLanded(
+                                transactionId = transactionId,
+                                surfaceToken = surfaceToken,
+                                readEpoch = readEpoch,
+                                rows = result.candidates,
+                                pageOffset = routeReplacementNextPageOffset(pageOffset),
+                                hasMore = result.hasMore,
+                            )
+                    }
+                dispatch(event)
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 4: the success re-read — the current detail, annotation history, version history
+     * and (HOME-only) preview under ONE new lease on the SAME captured generation. EVERY required
+     * read is verified ([routeReplacementReadbackVerified]) before anything lands: any null/error/
+     * malformed/unavailable answer, a stale current version, another transaction's payload or a
+     * superseded graph keeps the replacement surface with its request + receipt, disables a second
+     * commit and shows the read-only check state.
+     */
+    fun readBackAfterRouteReplacement(
+        transactionId: TransactionId,
+        surfaceToken: Long,
+        expectedGeneration: Generation,
+        expectedVersionId: TransactionVersionId,
+    ) {
+        scope.launch(Dispatchers.Default) {
+            // An exception from the lease machinery or from the read itself is a FAILED landing, not
+            // a hung surface: the seam answers null and the child job below always dispatches.
+            // Cancellation is rethrown by the seam and keeps propagating.
+            val read =
+                routeReplacementReadAttempt {
+                    ledger.leasedCurrentGraphRead { facade, generation ->
+                        if (generation != expectedGeneration) {
+                            null
+                        } else {
+                            readTransactionDetail(
+                                facade = facade,
+                                transactionId = transactionId,
+                                includeRouteReplacementPreview = true,
+                            )
+                        }
+                    }
+                }
+            scope.launch {
+                if (read !is LeaseOutcome.Completed || !ledger.isCurrentGeneration(read.generation)) {
+                    dispatch(P503UiEvent.RouteReplacementReadbackFailed(transactionId, surfaceToken))
+                    return@launch
+                }
+                val payload = read.value
+                if (payload == null ||
+                    !routeReplacementReadbackVerified(
+                        transactionId = transactionId,
+                        expectedVersionId = expectedVersionId,
+                        detail = payload.detail,
+                        annotationHistory = payload.annotationHistory,
+                        versionHistory = payload.versionHistory,
+                    )
+                ) {
+                    dispatch(P503UiEvent.RouteReplacementReadbackFailed(transactionId, surfaceToken))
+                    return@launch
+                }
+                dispatch(
+                    P503UiEvent.RouteReplacementReadbackLanded(
+                        transactionId = transactionId,
+                        surfaceToken = surfaceToken,
+                        detail = payload.detail,
+                        annotationHistory = payload.annotationHistory,
+                        versionHistory = payload.versionHistory,
+                        preview = payload.routeReplacementPreview,
+                        targetOptions = payload.routeReplacementTargetOptions,
+                        // The verified read-back's own generation: a preview it carries stays
+                        // confirmable on the graph it was read on (no null-generation entry).
+                        graphGeneration = expectedGeneration,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 4: the explicit READ-BACK retry after a failed read-back.
+     *
+     * The commit already landed — the receipt is authoritative — so this re-runs the SAME
+     * completeness-verified read on the frozen request's captured generation. It deliberately does
+     * NOT offer a commit-status re-check here: the standalone resolver can only answer the receipt it
+     * already has (a repeated determinate result is absorbed by the reducer's first-receipt dedupe),
+     * so a resolver button would be a control that cannot repair anything. The retry is a read-only,
+     * idempotent re-read; duplicate taps are harmless because the landing is token-guarded and a
+     * repeat landing on an already-left surface is absorbed.
+     */
+    fun retryRouteReplacementReadback() {
+        val state = latestState.value as? P503AppState.RouteReplacement ?: return
+        if (!routeReplacementReadbackRetryAllowed(state)) return
+        val receipt = state.receipt ?: return
+        // Fail-closed: the retry runs on the SAME retained, same-token frozen request's generation.
+        // There is NO active-generation fallback (a retry on another graph would verify nothing).
+        val retained = retainedRouteReplacementRequest?.takeIf { it.surfaceToken == state.surfaceToken } ?: return
+        readBackAfterRouteReplacement(state.transactionId, state.surfaceToken, retained.expectedGeneration, receipt.versionId)
+    }
+
+    /**
+     * D-372 batch 4: lands a commit/re-check result and arms the success side effects EXACTLY ONCE.
+     * Only the FIRST accepted receipt transition of THIS surface instance (same token, no receipt
+     * yet) fires the shared effective refresh and the success re-read; a duplicate or late hit —
+     * including a second manual re-check of the same request — is a pure state no-op.
+     */
+    fun landRouteReplacement(
+        transactionId: TransactionId,
+        surfaceToken: Long,
+        expectedGeneration: Generation,
+        result: ImportRouteReplacementResult,
+    ) {
+        val before = latestState.value as? P503AppState.RouteReplacement
+        val firstLanding =
+            before != null &&
+                before.surfaceToken == surfaceToken &&
+                before.submitting &&
+                before.receipt == null
+        dispatch(P503UiEvent.RouteReplacementResult(transactionId, surfaceToken, result))
+        if (!firstLanding) return
+        val receipt = importRouteReplacementReceiptOf(result) ?: return
+        val landed = latestState.value as? P503AppState.RouteReplacement
+        if (landed == null || landed.surfaceToken != surfaceToken || landed.receipt != receipt) return
+        coordinator.onP705EffectiveSurfaceChanged()
+        readBackAfterRouteReplacement(transactionId, surfaceToken, expectedGeneration, receipt.versionId)
+    }
+
+    /**
+     * D-372 batch 4: runs the `route_replace` commit off the UI thread under one lease, on the
+     * generation captured at the explicit confirmation. A generation mismatch means NOTHING was
+     * sent. A lost commit is resolved by the STANDALONE read-only resolver against the SAME frozen
+     * request: a matching receipt is the original success, a snapshot conflict is the stable identity
+     * conflict, and `Absent`/`Unavailable` stay unknown — the surface keeps its submitting marker, its
+     * request and the manual re-check, with no automatic retry, no replay and no request-id swap.
+     *
+     * CANCELLATION IS NOT A LOST WRITE: a `CancellationException` from the use case is rethrown
+     * before the ordinary handler, so it keeps propagating and never becomes an Unknown marker.
+     */
+    fun commitRouteReplacement(
+        request: ImportRouteReplacementRequest,
+        transactionId: TransactionId,
+        surfaceToken: Long,
+        expectedGeneration: Generation,
+    ) {
+        if (!ledger.surfaces.routeReplacement) return
+        scope.launch(Dispatchers.Default) {
+            // A throw from the lease machinery (before or outside the use case) leaves the outcome
+            // genuinely unproven: it is the UNKNOWN branch, never a silent hang and never an assumed
+            // rejection. Cancellation is rethrown by the seam and keeps propagating.
+            val outcome =
+                routeReplacementReadAttempt {
+                    ledger.leasedCurrentGraphRead { facade, generation ->
+                        if (generation != expectedGeneration) {
+                            RouteReplacementCommitOutcome.GenerationChanged
+                        } else {
+                            try {
+                                val idSource = facade.importRouteReplacementIdSource!!
+                                RouteReplacementCommitOutcome.Landed(facade.replaceImportRoute!!.execute(request) { idSource.next() })
+                            } catch (failure: kotlinx.coroutines.CancellationException) {
+                                // Cancellation is NOT a lost write: it must keep propagating instead of
+                                // being handed to the status resolver (which would turn it into an
+                                // Unknown marker and swallow the cancellation).
+                                throw failure
+                            } catch (failure: Exception) {
+                                val resolver = facade.resolveRouteReplacementCommitStatus
+                                if (resolver == null) {
+                                    RouteReplacementCommitOutcome.Unresolved
+                                } else {
+                                    when (val recovered = routeReplacementResultFromResolution(request, resolver.resolve(request))) {
+                                        null -> RouteReplacementCommitOutcome.Unresolved
+                                        else -> RouteReplacementCommitOutcome.Landed(recovered)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            scope.launch {
+                // The outcome is one of three distinct facts:
+                // - null → the attempt THREW before a result: ambiguous, may have run → UNKNOWN.
+                // - NotReady → the lease never ran: PROVEN no-write → typed NotSent.
+                // - Completed → a determinate result (or a generation-wise stale attempt).
+                when (outcome) {
+                    null ->
+                        dispatch(P503UiEvent.RouteReplacementCommitUnresolved(transactionId, surfaceToken))
+                    LeaseOutcome.NotReady ->
+                        dispatch(P503UiEvent.RouteReplacementCommitNotSent(transactionId, surfaceToken))
+                    is LeaseOutcome.Completed -> {
+                        // An old-generation outcome is discarded whole: it must never mutate a newer graph.
+                        if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
+                        when (val value = outcome.value) {
+                            RouteReplacementCommitOutcome.GenerationChanged ->
+                                dispatch(P503UiEvent.RouteReplacementLostGeneration(transactionId, surfaceToken))
+                            RouteReplacementCommitOutcome.Unresolved ->
+                                dispatch(P503UiEvent.RouteReplacementCommitUnresolved(transactionId, surfaceToken))
+                            is RouteReplacementCommitOutcome.Landed ->
+                                landRouteReplacement(transactionId, surfaceToken, expectedGeneration, value.result)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 4 (review): the transfer picker's account projection, read ONLY after the explicit
+     * transfer surface open — the HOME detail landing never queries the catalog. It runs on the
+     * surface token + the captured generation and lands the TYPED answer (Loaded with a possibly
+     * empty list, or Unavailable); every non-reading outcome lands Unavailable, so the picker can
+     * never spin forever.
+     */
+    fun requestRouteReplacementTargetOptions() {
+        val state = latestState.value as? P503AppState.RouteReplacement ?: return
+        if (state.targetOptions is RouteReplacementTargetOptions.Loaded) return
+        if (state.preview?.offer !is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer) return
+        val graphGeneration = state.graphGeneration ?: return
+        val transactionId = state.transactionId
+        val surfaceToken = state.surfaceToken
+        // ONE options flight per surface instance: a duplicate request while the first is in flight is
+        // dropped. The flight is keyed by (surface, epoch) so a REFRESH can supersede it (it clears
+        // the marker and starts a newer read) and a stale flight can never clear the newer marker.
+        if (routeReplacementOptionsFlight?.first == surfaceToken) return
+        val readEpoch = routeReplacementReadEpochs.next()
+        routeReplacementOptionsFlight = surfaceToken to readEpoch
+        // ONE main-scope coroutine: the heavy read runs in withContext(Default), the landing runs
+        // inline on the same coroutine (no nested launch to lose the token/generation context).
+        scope.launch {
+            try {
+                val outcome =
+                    withContext(Dispatchers.Default) {
+                        routeReplacementReadAttempt {
+                            ledger.leasedCurrentGraphRead { facade, generation ->
+                                if (generation != graphGeneration) null else readRouteReplacementTargetOptions(facade)
+                            }
+                        }
+                    }
+                val options =
+                    if (outcome is LeaseOutcome.Completed && ledger.isCurrentGeneration(outcome.generation)) {
+                        outcome.value ?: RouteReplacementTargetOptions.Unavailable
+                    } else {
+                        RouteReplacementTargetOptions.Unavailable
+                    }
+                dispatch(P503UiEvent.RouteReplacementTargetOptionsLanded(transactionId, surfaceToken, options, readEpoch))
+            } finally {
+                if (routeReplacementOptionsFlight == (surfaceToken to readEpoch)) routeReplacementOptionsFlight = null
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 4: opens the route-replacement surface from the HOME-entered detail. The guard
+     * repeats the render gate, so a stale callback can never open the surface; the first
+     * refundable-original page is requested only for the linked-refund shape (the transfer shape
+     * reads no candidate page at all).
+     */
+    fun openRouteReplacement(detail: TransactionDetail) {
+        if (!ledger.surfaces.routeReplacement) return
+        val current = latestState.value as? P503AppState.TransactionDetail ?: return
+        if (current.transactionId != detail.transactionId) return
+        // Fail-closed: without the captured preview generation there is no graph to submit on.
+        val graphGeneration = current.routeReplacementGraphGeneration ?: return
+        if (!routeReplacementEntryVisible(current.returnTo, wired = true, preview = current.routeReplacementPreview, graphGeneration = graphGeneration)) return
+        // ONE monotonic token per explicit open: every asynchronous result of this instance carries
+        // it, so a late page/refresh/result from a previous replacement can never mutate this one.
+        val surfaceToken = routeReplacementSurfaceSequence.next()
+        dispatch(P503UiEvent.OpenRouteReplacement(surfaceToken, graphGeneration))
+        val opened = latestState.value as? P503AppState.RouteReplacement ?: return
+        if (opened.surfaceToken != surfaceToken) return
+        when (opened.preview?.offer) {
+            is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer ->
+                // The transfer picker's catalog projection is read NOW — on this explicit open, on
+                // this surface token and this captured generation — never on the detail landing.
+                requestRouteReplacementTargetOptions()
+            is ImportRouteReplacementPreviewOffer.LinkedRefund -> requestRouteReplacementRefundCandidatesMore()
+            null -> Unit
+        }
+    }
+
+    /**
+     * D-372 batch 4: the explicit confirmation. The request id is minted ONCE for this intent (a
+     * single UUIDv7 string) and the whole request is frozen before the commit: nothing recomputes it
+     * afterwards, and a duplicate confirm is absorbed by the reducer's submitting marker. The ledger
+     * GENERATION is captured here and rides the submit + the success re-read, so neither can run on a
+     * different graph than the one the user confirmed on.
+     */
+    fun confirmRouteReplacement(current: P503AppState.RouteReplacement) {
+        if (!ledger.surfaces.routeReplacement) return
+        val preview = current.preview ?: return
+        // Fail-closed: the generation the preview was read on IS the expected one; there is no
+        // active-generation fallback (a preview without a captured graph is never confirmable).
+        val expectedGeneration = current.graphGeneration ?: return
+        // The SAME membership authorization the confirm gate uses: the request may only name an
+        // account/original from the eligible set the user was actually shown.
+        val eligibleTransferAccountIds = routeReplacementEligibleTransferAccountIds(preview, current.targetOptions)
+        val eligibleRefundOriginalIds = routeReplacementEligibleOriginalIds(preview, current.refundCandidates.rows)
+        var request: ImportRouteReplacementRequest? = null
+        dispatchCurrentP503Action(
+            current,
+            latestState.value,
+            {
+                val requestId =
+                    ledger.importRouteReplacementRequestId()?.let { raw -> com.unifiedledger.application.ImportRequestId(raw) }
+                val built =
+                    requestId?.let { id ->
+                        importRouteReplacementRequest(
+                            ledgerId = ledger.ledgerId,
+                            requestId = id,
+                            preview = preview,
+                            target = current.target,
+                            createdAt = ledger.ledgerClock.now().toString(),
+                            eligibleTransferAccountIds = eligibleTransferAccountIds,
+                            eligibleRefundOriginalIds = eligibleRefundOriginalIds,
+                        )
+                    }
+                if (built == null) {
+                    P503UiEvent.RouteReplacementResult(
+                        transactionId = current.transactionId,
+                        surfaceToken = current.surfaceToken,
+                        result = ImportRouteReplacementResult.Rejected(RouteReplacementDiagnostics.targetInvalid(preview.candidateId)),
+                    )
+                } else {
+                    request = built
+                    P503UiEvent.ConfirmRouteReplacement(built.identity.requestId)
+                }
+            },
+            ::dispatch,
+        ) {
+            request?.let { built ->
+                // The reducer is the ONE authority on whether this confirm was accepted: if the
+                // landed state is not "submitting THIS request id on THIS surface", nothing is
+                // committed and nothing is retained.
+                val landed = latestState.value as? P503AppState.RouteReplacement
+                if (landed == null ||
+                    !landed.submitting ||
+                    landed.requestId != built.identity.requestId ||
+                    landed.surfaceToken != current.surfaceToken
+                ) {
+                    return@dispatchCurrentP503Action
+                }
+                // Freeze the whole request for the manual re-check: the surface never re-derives it,
+                // and the very same request (id included) is what the resolver compares against.
+                retainedRouteReplacementRequest = RouteReplacementFrozenRequest(built, landed.surfaceToken, expectedGeneration)
+                commitRouteReplacement(built, landed.transactionId, landed.surfaceToken, expectedGeneration)
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 4: the manual lost-commit re-check. It resolves the RETAINED request through the
+     * standalone read-only resolver and dispatches this surface's own still-unknown marker; it never
+     * calls the commit port, never replays, never mints a new id and never reuses the old one for a
+     * new attempt. Its single-flight marker is independent of the P7-05 one (a long correction
+     * re-check can never block this surface, and vice versa).
+     */
+    fun recheckRouteReplacementStatus() {
+        val retained = retainedRouteReplacementRequest ?: return
+        if (!ledger.surfaces.routeReplacement) return
+        // ONE main-scope coroutine owns the whole re-check: the single-flight slot is acquired INSIDE
+        // it (so a cancelled launch owns nothing), the read runs in withContext(Default) and the
+        // landing runs INLINE on the same coroutine, with ONE `finally` releasing the slot on every
+        // exit path — normal completion, throw, and cancellation before/inside the read.
+        scope.launch {
+            val state = latestState.value as? P503AppState.RouteReplacement ?: return@launch
+            // Checkable ONLY while the submit's outcome is UNKNOWN, and only for the instance that
+            // confirmed it. A still-pending submit is not checkable (the command may not have finished).
+            if (!state.submitUnknown ||
+                state.surfaceToken != retained.surfaceToken ||
+                retained.request.identity.ledgerId != ledger.ledgerId
+            ) {
+                return@launch
+            }
+            if (!routeReplacementRecheckFlight.tryAcquire()) return@launch
+            val transactionId = state.transactionId
+            val surfaceToken = state.surfaceToken
+            val expectedGeneration = retained.expectedGeneration
+            try {
+                val outcome: LeaseOutcome<P503UiEvent?>? =
+                    withContext(Dispatchers.Default) {
+                        // A throwing/lost check must NOT be reported as "graph changed" or "not sent":
+                        // the prior write may have landed. The seam answers null (ambiguous) and the
+                        // landing below keeps the still-UNKNOWN marker; cancellation rethrows and the
+                        // finally still releases the slot.
+                        routeReplacementReadAttempt {
+                            ledger.leasedCurrentGraphRead { facade, generation ->
+                                if (generation != expectedGeneration) {
+                                    null
+                                } else {
+                                    facade.resolveRouteReplacementCommitStatus?.let { resolver ->
+                                        routeReplacementRecheckEvent(transactionId, surfaceToken, retained.request) { attempted ->
+                                            resolver.resolve(attempted)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                // A completed read resolves on its own generation; anything else (refused lease, throw,
+                // superseded graph, unwired resolver) is the typed UNAVAILABLE marker that PRESERVES
+                // the request and the Unknown state — never a "not sent"/lost-graph claim.
+                val event: P503UiEvent =
+                    if (outcome is LeaseOutcome.Completed && ledger.isCurrentGeneration(outcome.generation)) {
+                        outcome.value ?: routeReplacementUncheckableEvent(transactionId, surfaceToken)
+                    } else {
+                        routeReplacementUncheckableEvent(transactionId, surfaceToken)
+                    }
+                when (event) {
+                    is P503UiEvent.RouteReplacementResult ->
+                        landRouteReplacement(transactionId, surfaceToken, expectedGeneration, event.result)
+                    else -> dispatch(event)
+                }
+            } finally {
+                routeReplacementRecheckFlight.release()
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 4: the explicit preview re-read (the stale exit). ONE main-scope coroutine reads
+     * the preview in withContext(Default) on the captured generation and lands it inline; the
+     * target options / refund candidates are then fetched on demand for the refreshed shape (the
+     * preview read itself never touches the catalog projection). The reducer DISCARDS the old frozen
+     * request and target. It never writes.
+     */
+    fun refreshRouteReplacementPreview(current: P503AppState.RouteReplacement) {
+        if (!ledger.surfaces.routeReplacement) return
+        if (current.submitting || current.submitUnknown || current.receipt != null) return
+        // Fail-closed: a surface without a captured generation can neither refresh nor re-confirm.
+        val graphGeneration = current.graphGeneration ?: return
+        val transactionId = current.transactionId
+        val surfaceToken = current.surfaceToken
+        // ONE refresh flight per surface instance: a second explicit re-read is dropped while the
+        // first is in flight, and the epoch still orders an older read that lands later.
+        if (routeReplacementRefreshReadToken == surfaceToken) return
+        routeReplacementRefreshReadToken = surfaceToken
+        scope.launch {
+            try {
+                val outcome =
+                    withContext(Dispatchers.Default) {
+                        routeReplacementReadAttempt {
+                            ledger.leasedCurrentGraphRead { facade, generation ->
+                                if (generation != graphGeneration) null else readRouteReplacementPreview(facade, transactionId)
+                            }
+                        }
+                    }
+                if (outcome !is LeaseOutcome.Completed || !ledger.isCurrentGeneration(outcome.generation)) return@launch
+                if (outcome.generation != graphGeneration) return@launch
+                val preview = outcome.value
+                val open = latestState.value as? P503AppState.RouteReplacement ?: return@launch
+                if (open.surfaceToken != surfaceToken || open.transactionId != transactionId) return@launch
+                // The BARRIER epoch is minted at LANDING time: every options/candidate read started
+                // before this landing gets a smaller epoch and is dropped, while the reads this
+                // refresh triggers below get larger ones and apply.
+                val barrierEpoch = routeReplacementReadEpochs.next()
+                dispatch(
+                    P503UiEvent.RouteReplacementPreviewRefreshed(
+                        transactionId = transactionId,
+                        surfaceToken = surfaceToken,
+                        preview = preview,
+                        targetOptions =
+                            if (preview?.offer is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer) {
+                                RouteReplacementTargetOptions.NotLoaded
+                            } else {
+                                RouteReplacementTargetOptions.Unavailable
+                            },
+                        readEpoch = barrierEpoch,
+                    ),
+                )
+                val refreshed = latestState.value as? P503AppState.RouteReplacement ?: return@launch
+                if (refreshed.surfaceToken != surfaceToken || refreshed.transactionId != transactionId) return@launch
+                // The reducer may have ABSORBED the refreshed landing (a commit started or landed
+                // while the re-read was in flight). Its barrier was NOT applied, so nothing may be
+                // reset or re-read: clearing the options flight here would let a new read start on a
+                // submitted surface.
+                if (refreshed.acceptedReadEpoch != barrierEpoch) return@launch
+                if (refreshed.preview != preview) return@launch
+                if (refreshed.submitting || refreshed.submitUnknown || refreshed.receipt != null) return@launch
+                // Adoption verified: release any options flight that began BEFORE this refresh (its
+                // epoch is older, so its landing is dropped anyway) so the on-demand read below can
+                // actually start.
+                routeReplacementOptionsFlight = null
+                when (refreshed.preview?.offer) {
+                    is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer -> requestRouteReplacementTargetOptions()
+                    is ImportRouteReplacementPreviewOffer.LinkedRefund -> requestRouteReplacementRefundCandidatesMore()
+                    null -> Unit
+                }
+            } finally {
+                if (routeReplacementRefreshReadToken == surfaceToken) routeReplacementRefreshReadToken = null
+            }
+        }
+    }
+
     /**
      * P7-05.B: runs the correction commit off the UI thread. A lost commit is resolved
      * snapshot-aware (spec section 4.2): a matching receipt is the original success, a mismatched
@@ -6127,8 +6808,45 @@ private fun P503AppContent(
                             // P8-00 b3 (V-6): the read-only version history read under the same lease
                             // (the annotation-history twin); null renders no block.
                             versionHistory = current.versionHistory,
+                            // D-372 batch 4 (recovery §15): the route-replacement entry. It is
+                            // rendered only when the HOME-only edit gate, the five wiring probes and
+                            // an AVAILABLE preview all pass (the ONE predicate lives in the
+                            // presentation layer), so a secondary read-only detail and an unproven
+                            // preview both render no button; the host repeats the gate on click.
+                            onReplaceRoute =
+                                if (routeReplacementEntryVisible(
+                                        returnTo = current.returnTo,
+                                        wired = ledger.surfaces.routeReplacement,
+                                        preview = current.routeReplacementPreview,
+                                        graphGeneration = current.routeReplacementGraphGeneration,
+                                    )
+                                ) {
+                                    { target -> openRouteReplacement(target) }
+                                } else {
+                                    null
+                                },
+                            routeReplacementEntryLabel = current.routeReplacementPreview?.let(::routeReplacementOfferTitle),
                         )
                     }
+                    // D-372 batch 4 (recovery §14-15): the route-replacement surface. Its own
+                    // top-level state; every action is a host callback and the screen reads no
+                    // ledger, so the account-name resolver is a value taken from the cached
+                    // catalog projection (never a read during recomposition).
+                    is P503AppState.RouteReplacement ->
+                        P503RouteReplacementScreen(
+                            state = current,
+                            accountNameOf = { id ->
+                                cachedCatalogSnapshot?.manageableAccounts?.firstOrNull { it.accountId == id }?.name ?: id.value
+                            },
+                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseRouteReplacement) },
+                            onSelectDestinationAccount = { accountId -> dispatch(P503UiEvent.SelectRouteReplacementDestinationAccount(accountId)) },
+                            onSelectOriginal = { original -> dispatch(P503UiEvent.SelectRouteReplacementOriginal(original)) },
+                            onLoadMoreCandidates = ::requestRouteReplacementRefundCandidatesMore,
+                            onConfirm = { confirmRouteReplacement(current) },
+                            onRefreshPreview = { refreshRouteReplacementPreview(current) },
+                            onRecheckStatus = ::recheckRouteReplacementStatus,
+                            onRetryReadback = ::retryRouteReplacementReadback,
+                        )
                     // P8-00 b3 (V-5): the read-only account-flow secondary surface (the asset row
                     // route). Zero write entries; the exits are the 返回 button, the footer's
                     // read-only page reads and — P8-06 typed returnTo 批 1 (D-360/D-361) — the
@@ -6946,6 +7664,10 @@ private fun isBackEnabled(state: P503AppState): Boolean =
         // keeps `Back` from ever reaching the reducer).
         is P503AppState.TransactionEdit -> true
         is P503AppState.TransferEdit -> true
+        // D-372 batch 4: the route-replacement surface returns to its preserved overview; while a
+        // commit is in flight it keeps its marker and must not leave (提交中不得离开), so the back
+        // channel is intercepted and swallowed exactly like the P7-05 submitting surfaces.
+        is P503AppState.RouteReplacement -> true
         is P503AppState.VoidConfirm -> true
         is P503AppState.RecycleBin -> true
         // P7-07 07.D (D-184): the budget config surface returns to its preserved overview; while
@@ -7036,7 +7758,11 @@ private fun isBackDispatchSafe(state: P503AppState): Boolean =
         !(state is P503AppState.BackupRestore && (state.runningPreflight || state.runningConfirm)) &&
         // P8-01a i3a: a bind or confirm in flight keeps the candidate surface (提交中不得离开; the
         // outcome must land on the surface that started it).
-        !(state is P503AppState.ReconciliationDetail && (state.binding || state.confirming))
+        !(state is P503AppState.ReconciliationDetail && (state.binding || state.confirming)) &&
+        // D-372 batch 4: a route-replacement commit in flight keeps the surface (提交中不得离开); a
+        // non-submitting replacement surface dispatches `Back` (its reducer returns the preserved
+        // overview).
+        !(state is P503AppState.RouteReplacement && state.submitting)
 
 /** P7-02.A E-2: origin tab of the in-flight entry flow, for the retained intent. */
 private fun currentOriginTab(state: P503AppState): P503Tab =
@@ -7424,6 +8150,75 @@ private data class BudgetCommitPlan(
     val limitMinorUnits: Long?,
     val expectedRevision: Long,
     val close: Boolean,
+)
+
+/**
+ * D-372 batch 4: the ONE read composition of a transaction detail. The host keeps it in a single
+ * function because a SECOND copy is how the detail and its optional blocks drift apart:
+ * - the detail payload itself (the only required read);
+ * - the read-only annotation history and version history (unavailable → `null` → no block);
+ * - for the HOME entry ONLY, the READ-ONLY route-replacement preview and — only when that preview
+ *   offers the transfer shape — the owned/real/active ASSET projection it may offer as the other
+ *   leg. A secondary read-only detail passes `false` and performs NONE of these reads.
+ *
+ * `null` means the required detail read is not wired at all; every other optional block is
+ * nullable on its own. The whole composition runs inside the caller's operation lease.
+ */
+private fun readTransactionDetail(
+    facade: P503LedgerFacade,
+    transactionId: TransactionId,
+    includeRouteReplacementPreview: Boolean,
+): TransactionDetailRead? {
+    val detail = facade.queryTransactionDetail?.query(transactionId) ?: return null
+    val preview =
+        if (includeRouteReplacementPreview && detail is TransactionDetailResult.Success) {
+            facade.importRouteReplacementPreview?.preview(facade.ledgerId, transactionId)?.availablePreview()
+        } else {
+            null
+        }
+    return TransactionDetailRead(
+        detail = detail,
+        annotationHistory = facade.transactionAnnotationHistory(transactionId),
+        versionHistory = facade.queryTransactionVersionHistory?.query(transactionId),
+        routeReplacementPreview = preview,
+        // D-372 batch 4 (review): the HOME detail read never queries the transfer target catalog —
+        // the options are read only when the user explicitly opens the transfer surface, so the
+        // detail open stays one bounded preview read.
+        routeReplacementTargetOptions = RouteReplacementTargetOptions.Unavailable,
+    )
+}
+
+/**
+ * D-372 batch 4: the preview of ONE ledger transaction, read on the caller's lease. The transfer
+ * target options are deliberately NOT read here (they are fetched on the explicit surface open, see
+ * [requestRouteReplacementTargetOptions]).
+ */
+private fun readRouteReplacementPreview(
+    facade: P503LedgerFacade,
+    transactionId: TransactionId,
+): ImportRouteReplacementPreview? = facade.importRouteReplacementPreview?.preview(facade.ledgerId, transactionId)?.availablePreview()
+
+/**
+ * D-372 batch 4: the owned/real/active ASSET projection the transfer shape may offer.
+ *
+ * The reviewer's availability rule is applied here in ONE place: an UNWIRED facade, a provider that
+ * answers `null` (missing catalog authority) and a throwing read are all
+ * [RouteReplacementTargetOptions.Unavailable]; only a really produced projection becomes
+ * `Loaded(...)`, even when its account list is empty (a genuinely empty directory).
+ */
+private fun readRouteReplacementTargetOptions(facade: P503LedgerFacade): RouteReplacementTargetOptions =
+    routeReplacementTargetOptionsFrom(
+        wired = facade.transferOptionsWired,
+        query = { facade.transferOptionsProvider.queryOptionsOrNull() },
+    )
+
+/** D-372 batch 4: the complete payload of one transaction-detail read (see [readTransactionDetail]). */
+private data class TransactionDetailRead(
+    val detail: TransactionDetailResult,
+    val annotationHistory: List<com.unifiedledger.application.TransactionAnnotationHistoryEntry>?,
+    val versionHistory: com.unifiedledger.application.TransactionVersionHistoryResult?,
+    val routeReplacementPreview: ImportRouteReplacementPreview?,
+    val routeReplacementTargetOptions: RouteReplacementTargetOptions,
 )
 
 // -------------------------------------------------------------------------------------------
