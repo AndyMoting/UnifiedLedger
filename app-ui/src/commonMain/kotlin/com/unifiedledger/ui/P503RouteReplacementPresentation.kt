@@ -146,8 +146,7 @@ internal fun routeReplacementEntryVisible(
 ): Boolean = detailSubSurfaceEntriesVisible(returnTo).edit && wired && preview != null && graphGeneration != null
 
 /** The observed owned/real ASSET leg of the preview (the fixed side of both approved shapes). */
-internal fun ImportRouteReplacementPreview.observedAssetLeg() =
-    legs.firstOrNull { leg -> leg.role == com.unifiedledger.application.ImportRouteReplacementPreviewLegRole.OWNED_REAL_ASSET }
+internal fun ImportRouteReplacementPreview.observedAssetLeg() = legs.firstOrNull { leg -> leg.role == com.unifiedledger.application.ImportRouteReplacementPreviewLegRole.OWNED_REAL_ASSET }
 
 /**
  * Whether the user's draft completes the preview's offer: a transfer needs exactly the missing
@@ -217,8 +216,7 @@ internal fun <T> routeReplacementReadAttempt(block: () -> T): T? =
  *   version) run again explicitly. This predicate is that retry's gate; the frozen request stays
  *   retained so its captured generation can bind the retry.
  */
-internal fun routeReplacementReadbackRetryAllowed(state: P503AppState.RouteReplacement): Boolean =
-    state.readbackFailed && state.receipt != null && !state.submitting && !state.submitUnknown
+internal fun routeReplacementReadbackRetryAllowed(state: P503AppState.RouteReplacement): Boolean = state.readbackFailed && state.receipt != null && !state.submitting && !state.submitUnknown
 
 /**
  * D-372 batch 4: the monotonic READ-EPOCH mint for the asynchronous reads of ONE replacement
@@ -513,8 +511,7 @@ internal fun routeReplacementRecheckEvent(
 internal fun routeReplacementUncheckableEvent(
     transactionId: TransactionId,
     surfaceToken: Long,
-): P503UiEvent =
-    P503UiEvent.RetryRouteReplacementStatusCheck(transactionId, surfaceToken, RouteReplacementCheckOutcome.UNAVAILABLE)
+): P503UiEvent = P503UiEvent.RetryRouteReplacementStatusCheck(transactionId, surfaceToken, RouteReplacementCheckOutcome.UNAVAILABLE)
 
 /**
  * The receipt of a determinate landing, `null` for every non-landing result. A helper so the host's
@@ -574,6 +571,7 @@ internal const val ROUTE_REPLACEMENT_READBACK_TEXT: String = "已提交，正在
 internal const val ROUTE_REPLACEMENT_READBACK_FAILED_TEXT: String = "提交已受理，但回读失败；请手动核对当前详情，勿重复提交"
 internal const val ROUTE_REPLACEMENT_PREVIEW_UNAVAILABLE_TEXT: String = "当前已不满足替换条件"
 internal const val ROUTE_REPLACEMENT_GRAPH_CHANGED_TEXT: String = "账本运行代已切换，本次提交未发出；请重新读取预览后再确认"
+
 /** A typed, PROVEN no-write outcome (the runtime refused the lease before anything was sent). */
 internal const val ROUTE_REPLACEMENT_NOT_SENT_TEXT: String = "本次提交未发出（账本尚未就绪），可重新读取预览后再确认"
 internal const val ROUTE_REPLACEMENT_REFRESH_PREVIEW_TEXT: String = "重新读取预览"
@@ -686,8 +684,7 @@ internal fun RouteReplacementNotice?.clearedForNewChoice(): RouteReplacementNoti
 internal fun routeReplacementOriginalLabel(candidate: ManualRefundCandidate): String = refundCandidateRowText(candidate)
 
 /** The available preview of a typed read, or null for every non-`Available` answer. */
-internal fun ImportRouteReplacementPreviewResult.availablePreview(): ImportRouteReplacementPreview? =
-    (this as? ImportRouteReplacementPreviewResult.Available)?.preview
+internal fun ImportRouteReplacementPreviewResult.availablePreview(): ImportRouteReplacementPreview? = (this as? ImportRouteReplacementPreviewResult.Available)?.preview
 
 /**
  * D-372 batch 4: the route-replacement manual re-check's own single-flight slot.

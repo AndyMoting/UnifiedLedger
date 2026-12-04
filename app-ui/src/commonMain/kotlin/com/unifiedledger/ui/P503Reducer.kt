@@ -4813,25 +4813,26 @@ class P503ReducerImpl(
                 } else if (event.pageOffset < state.refundCandidates.pageOffset) {
                     state
                 } else {
-                    state.copy(
-                        refundCandidates =
-                            RouteReplacementRefundCandidatePage(
-                                // A failed read keeps every already-loaded row; a retry of the SAME
-                                // offset replaces its own page; a newer offset appends.
-                                rows =
-                                    when {
-                                        event.unavailable -> state.refundCandidates.rows
-                                        event.pageOffset == state.refundCandidates.pageOffset -> event.rows
-                                        else -> state.refundCandidates.rows + event.rows
-                                    },
-                                pageOffset = event.pageOffset,
-                                hasMore = event.hasMore,
-                                loading = false,
-                                unavailable = event.unavailable,
-                            ),
-                        acceptedReadEpoch = event.readEpoch,
-                    )
-                        .withEligibleTargetOrNone()
+                    val landed =
+                        state.copy(
+                            refundCandidates =
+                                RouteReplacementRefundCandidatePage(
+                                    // A failed read keeps every already-loaded row; a retry of the SAME
+                                    // offset replaces its own page; a newer offset appends.
+                                    rows =
+                                        when {
+                                            event.unavailable -> state.refundCandidates.rows
+                                            event.pageOffset == state.refundCandidates.pageOffset -> event.rows
+                                            else -> state.refundCandidates.rows + event.rows
+                                        },
+                                    pageOffset = event.pageOffset,
+                                    hasMore = event.hasMore,
+                                    loading = false,
+                                    unavailable = event.unavailable,
+                                ),
+                            acceptedReadEpoch = event.readEpoch,
+                        )
+                    landed.withEligibleTargetOrNone()
                 }
             // The transfer options projection landed (read AFTER the explicit surface open). The token
             // guard already matched; the EPOCH decides which overlapping read wins (an older answer is
@@ -4840,11 +4841,12 @@ class P503ReducerImpl(
                 if (event.readEpoch < state.acceptedReadEpoch) {
                     state
                 } else {
-                    state.copy(
-                        targetOptions = event.options,
-                        acceptedReadEpoch = event.readEpoch,
-                    )
-                        .withEligibleTargetOrNone()
+                    val landed =
+                        state.copy(
+                            targetOptions = event.options,
+                            acceptedReadEpoch = event.readEpoch,
+                        )
+                    landed.withEligibleTargetOrNone()
                 }
             is P503UiEvent.ConfirmRouteReplacement ->
                 // 提交中不重入; a surface that already landed, went stale, failed its read-back or has

@@ -377,6 +377,7 @@ class P503LedgerFacade(
         baseIncomeOptionsProvider ?: ManualIncomeOptionsProvider { ManualIncomeOptions(emptyList(), emptyList()) }
     private val fallbackTransferOptionsProvider =
         baseTransferOptionsProvider ?: ManualTransferOptionsProvider { ManualTransferOptions(emptyList(), emptyList()) }
+
     /** D-372 batch 4: the constructor's own base provider presence (the fallback is not wiring). */
     private val transferOptionsBaseProviderWired = baseTransferOptionsProvider != null
     private val fallbackLendingOptionsProvider =

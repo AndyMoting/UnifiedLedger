@@ -8196,8 +8196,7 @@ private fun readTransactionDetail(
 private fun readRouteReplacementPreview(
     facade: P503LedgerFacade,
     transactionId: TransactionId,
-): ImportRouteReplacementPreview? =
-    facade.importRouteReplacementPreview?.preview(facade.ledgerId, transactionId)?.availablePreview()
+): ImportRouteReplacementPreview? = facade.importRouteReplacementPreview?.preview(facade.ledgerId, transactionId)?.availablePreview()
 
 /**
  * D-372 batch 4: the owned/real/active ASSET projection the transfer shape may offer.
