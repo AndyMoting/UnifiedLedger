@@ -4890,9 +4890,11 @@ class P503ReducerImpl(
                     )
                 }
             // A PROVEN no-write refusal (the lease never ran): exit the submitting marker WITHOUT
-            // claiming Unknown, release the frozen request and allow a new explicit confirmation.
+            // claiming Unknown, release the frozen request and allow a new explicit confirmation. A
+            // submit that is already UNKNOWN must NEVER be cleared this way: the same attempt may have
+            // landed, so only the status re-check may resolve it.
             is P503UiEvent.RouteReplacementCommitNotSent ->
-                if (state.receipt != null) {
+                if (state.receipt != null || state.submitUnknown) {
                     state
                 } else {
                     state.copy(
@@ -5046,9 +5048,13 @@ class P503ReducerImpl(
                         checkOutcome = RouteReplacementCheckOutcome.NONE,
                     )
                 } else if (code == ROUTE_REPLACEMENT_IDENTITY_CONFLICT_CODE) {
+                    // The conflicting identity is shown, but the frozen route basis can never be
+                    // re-confirmed: mark the preview stale so ONLY an explicit preview re-read can
+                    // start the next authorization flow.
                     state.copy(
                         submitting = false,
                         submitUnknown = false,
+                        stale = true,
                         requestId = null,
                         notice =
                             RouteReplacementNotice.RequestIdentityConflict(
