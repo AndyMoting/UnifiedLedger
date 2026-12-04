@@ -426,7 +426,8 @@ class P503RouteReplacementReducerTest {
                 reducer.reduce(
                     state,
                     P503UiEvent.RouteReplacementTargetOptionsLanded(
-                        transactionId, token,
+                        transactionId,
+                        token,
                         RouteReplacementTargetOptions.Loaded(listOf(PaymentAccountOption(otherAccount, cny, "储蓄卡"))),
                         readEpoch = 2L,
                     ),
@@ -456,7 +457,12 @@ class P503RouteReplacementReducerTest {
                 reducer.reduce(
                     surface(),
                     P503UiEvent.RouteReplacementRefundCandidatesLanded(
-                        transactionId, token, listOf(candidate("tx-a")), pageOffset = 50, hasMore = true, readEpoch = 2L,
+                        transactionId,
+                        token,
+                        listOf(candidate("tx-a")),
+                        pageOffset = 50,
+                        hasMore = true,
+                        readEpoch = 2L,
                     ),
                 ),
             )
@@ -465,7 +471,12 @@ class P503RouteReplacementReducerTest {
             reducer.reduce(
                 page,
                 P503UiEvent.RouteReplacementRefundCandidatesLanded(
-                    transactionId, token, listOf(candidate("tx-old")), pageOffset = 100, hasMore = false, readEpoch = 1L,
+                    transactionId,
+                    token,
+                    listOf(candidate("tx-old")),
+                    pageOffset = 100,
+                    hasMore = false,
+                    readEpoch = 1L,
                 ),
             ),
         )
@@ -488,7 +499,12 @@ class P503RouteReplacementReducerTest {
             reducer.reduce(
                 refreshed,
                 P503UiEvent.RouteReplacementRefundCandidatesLanded(
-                    transactionId, token, listOf(candidate("tx-stale")), pageOffset = 50, hasMore = true, readEpoch = 4L,
+                    transactionId,
+                    token,
+                    listOf(candidate("tx-stale")),
+                    pageOffset = 50,
+                    hasMore = true,
+                    readEpoch = 4L,
                 ),
             ),
         )
@@ -506,7 +522,12 @@ class P503RouteReplacementReducerTest {
                 reducer.reduce(
                     refreshed,
                     P503UiEvent.RouteReplacementRefundCandidatesLanded(
-                        transactionId, token, listOf(candidate("tx-fresh")), pageOffset = 50, hasMore = false, readEpoch = 6L,
+                        transactionId,
+                        token,
+                        listOf(candidate("tx-fresh")),
+                        pageOffset = 50,
+                        hasMore = false,
+                        readEpoch = 6L,
                     ),
                 ),
             )

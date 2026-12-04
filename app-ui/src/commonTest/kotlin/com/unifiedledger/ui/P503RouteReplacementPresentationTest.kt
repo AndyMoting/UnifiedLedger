@@ -103,8 +103,7 @@ class P503RouteReplacementPresentationTest {
         )
     }
 
-    private fun transferOut(): ImportRouteReplacementPreview =
-        preview(ImportRouteReplacementPreviewOffer.CompleteOwnTransfer(fixedFromAccountId = observedAccount, fixedToAccountId = null))
+    private fun transferOut(): ImportRouteReplacementPreview = preview(ImportRouteReplacementPreviewOffer.CompleteOwnTransfer(fixedFromAccountId = observedAccount, fixedToAccountId = null))
 
     private fun transferIn(): ImportRouteReplacementPreview =
         preview(
@@ -134,8 +133,7 @@ class P503RouteReplacementPresentationTest {
             reconciliation = com.unifiedledger.application.TransactionReconciliationProjection(emptyList(), null),
         )
 
-    private fun detailSuccess(currentVersionId: TransactionVersionId = versionId): TransactionDetailResult.Success =
-        TransactionDetailResult.Success(detail(currentVersionId))
+    private fun detailSuccess(currentVersionId: TransactionVersionId = versionId): TransactionDetailResult.Success = TransactionDetailResult.Success(detail(currentVersionId))
 
     private fun versionHistory(
         currentVersionId: TransactionVersionId = replacementVersionId,
@@ -237,11 +235,13 @@ class P503RouteReplacementPresentationTest {
         val available = transferOut()
         assertEquals(available, ImportRouteReplacementPreviewResult.Available(available).availablePreview())
         assertNull(
-            ImportRouteReplacementPreviewResult.NotOffered(ImportRouteReplacementPreviewReason.NOT_IMPORT_CREATED)
+            ImportRouteReplacementPreviewResult
+                .NotOffered(ImportRouteReplacementPreviewReason.NOT_IMPORT_CREATED)
                 .availablePreview(),
         )
         assertNull(
-            ImportRouteReplacementPreviewResult.InvalidRead(ImportRouteReplacementPreviewFailure.CATALOG_UNAVAILABLE)
+            ImportRouteReplacementPreviewResult
+                .InvalidRead(ImportRouteReplacementPreviewFailure.CATALOG_UNAVAILABLE)
                 .availablePreview(),
         )
     }
@@ -454,8 +454,8 @@ class P503RouteReplacementPresentationTest {
                 preview = transferOut(),
                 target = RouteReplacementTargetDraft.None,
                 createdAt = "2026-03-15T02:00:01Z",
-                    eligibleTransferAccountIds = eligibleTargets,
-                    eligibleRefundOriginalIds = eligibleOriginals,
+                eligibleTransferAccountIds = eligibleTargets,
+                eligibleRefundOriginalIds = eligibleOriginals,
             ),
         )
         // A transfer offer whose draft names the observed account again is refused (no self transfer).
@@ -466,8 +466,8 @@ class P503RouteReplacementPresentationTest {
                 preview = transferOut(),
                 target = RouteReplacementTargetDraft.Transfer(destinationAccountId = observedAccount),
                 createdAt = "2026-03-15T02:00:01Z",
-                    eligibleTransferAccountIds = eligibleTargets,
-                    eligibleRefundOriginalIds = eligibleOriginals,
+                eligibleTransferAccountIds = eligibleTargets,
+                eligibleRefundOriginalIds = eligibleOriginals,
             ),
         )
         // A draft of the other shape never becomes a request.
@@ -478,8 +478,8 @@ class P503RouteReplacementPresentationTest {
                 preview = linkedRefund(),
                 target = RouteReplacementTargetDraft.Transfer(destinationAccountId = otherAccount),
                 createdAt = "2026-03-15T02:00:01Z",
-                    eligibleTransferAccountIds = eligibleTargets,
-                    eligibleRefundOriginalIds = eligibleOriginals,
+                eligibleTransferAccountIds = eligibleTargets,
+                eligibleRefundOriginalIds = eligibleOriginals,
             ),
         )
     }
@@ -547,8 +547,8 @@ class P503RouteReplacementPresentationTest {
                 preview = transferOut(),
                 target = RouteReplacementTargetDraft.Transfer(destinationAccountId = otherAccount),
                 createdAt = "2026-03-15T02:00:01Z",
-                    eligibleTransferAccountIds = eligibleTargets,
-                    eligibleRefundOriginalIds = eligibleOriginals,
+                eligibleTransferAccountIds = eligibleTargets,
+                eligibleRefundOriginalIds = eligibleOriginals,
             ),
         )
 
@@ -619,7 +619,10 @@ class P503RouteReplacementPresentationTest {
         assertEquals(receipt(), importRouteReplacementReceiptOf(ImportRouteReplacementResult.NoChange(receipt(), "equivalent_replay")))
         assertNull(
             importRouteReplacementReceiptOf(
-                ImportRouteReplacementResult.Rejected(com.unifiedledger.application.RouteReplacementDiagnostics.targetInvalid(candidateId)),
+                ImportRouteReplacementResult.Rejected(
+                    com.unifiedledger.application.RouteReplacementDiagnostics
+                        .targetInvalid(candidateId),
+                ),
             ),
         )
     }

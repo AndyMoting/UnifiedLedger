@@ -47,8 +47,7 @@ class P503RouteReplacementHostTest {
     private val otherAccount = AccountId("asset-other")
     private val requestId = ImportRequestId("request-route-1")
 
-    private fun overview(): P503AppState.OverviewEmpty =
-        P503AppState.OverviewEmpty(LedgerCurrentState(ledgerId, transactions = emptyList(), balances = emptyList()))
+    private fun overview(): P503AppState.OverviewEmpty = P503AppState.OverviewEmpty(LedgerCurrentState(ledgerId, transactions = emptyList(), balances = emptyList()))
 
     private fun preview(): ImportRouteReplacementPreview =
         ImportRouteReplacementPreview(
@@ -90,7 +89,9 @@ class P503RouteReplacementHostTest {
             expectedContentHash = "content-hash-1",
             expectedLatestRouteSequence = 1,
             expectedCurrentVersionId = versionId,
-            target = com.unifiedledger.application.ImportRouteReplacementTarget.CompleteOwnTransfer(observedAccount, otherAccount),
+            target =
+                com.unifiedledger.application.ImportRouteReplacementTarget
+                    .CompleteOwnTransfer(observedAccount, otherAccount),
             createdAt = "2026-03-15T02:00:01Z",
         )
 
@@ -133,8 +134,7 @@ class P503RouteReplacementHostTest {
             receipt = receipt,
         )
 
-    private fun frozen(surfaceToken: Long = 7L): RouteReplacementFrozenRequest =
-        RouteReplacementFrozenRequest(request(), surfaceToken, expectedGeneration = 3)
+    private fun frozen(surfaceToken: Long = 7L): RouteReplacementFrozenRequest = RouteReplacementFrozenRequest(request(), surfaceToken, expectedGeneration = 3)
 
     @Test
     fun theSurfaceIsOfferedOnlyWhenAllFiveWiringProbesArePresent() {
