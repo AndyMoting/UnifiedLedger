@@ -627,10 +627,12 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
             // Same-evidence projection authority, no supersede: one READY row per evidence.
             assertEquals(
                 listOf(P705Fixture.bankA.value to 10_200L, P705Fixture.bankB.value to 10_000L),
-                harness.ledgerQueryRows(
-                    "SELECT target_account_id, normalized_amount_minor FROM evidence_projection ORDER BY target_account_id",
-                    2,
-                ).map { row -> row[0] to row[1]!!.toLong() },
+                harness
+                    .ledgerQueryRows(
+                        "SELECT target_account_id, normalized_amount_minor FROM evidence_projection ORDER BY target_account_id",
+                        2,
+                    )
+                    .map { row -> row[0] to row[1]!!.toLong() },
             )
             assertEquals(
                 0L,

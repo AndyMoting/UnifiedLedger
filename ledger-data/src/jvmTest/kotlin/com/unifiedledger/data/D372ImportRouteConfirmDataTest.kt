@@ -3121,9 +3121,10 @@ class D372ImportRouteConfirmDataTest {
             val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-r1", 0, 1_234L)
             seedImportSessionHeader(driver, "wechat-xlsx", 1)
             seedImportSessionItem(driver, "req-intake-r1", 0, "source-0")
-            val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, candidateId, contentHash, "req-confirm-r1", null),
-            )
+            val confirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, candidateId, contentHash, "req-confirm-r1", null),
+                )
             val transactionId = confirmed.receipt.transactionId!!.value
             val currentVersionId = "$transactionId-v1"
             assertEquals("tx-req-confirm-r1", transactionId)
@@ -3181,17 +3182,19 @@ class D372ImportRouteConfirmDataTest {
                 )
             val receipt = assertIs<ImportRouteReplacementResult.Replaced>(first).receipt
             assertEquals(1, allocations)
-            val frozen = ImportRouteReplacementRequest(
-                identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-replace-r1")),
-                candidateId = candidateId,
-                expectedContentHash = contentHash,
-                expectedLatestRouteSequence = 0,
-                expectedCurrentVersionId = TransactionVersionId(currentVersionId),
-                target = ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
-                createdAt = "2026-12-01T09:31:00+08:00",
-            )
+            val frozen =
+                ImportRouteReplacementRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-replace-r1")),
+                    candidateId = candidateId,
+                    expectedContentHash = contentHash,
+                    expectedLatestRouteSequence = 0,
+                    expectedCurrentVersionId = TransactionVersionId(currentVersionId),
+                    target = ImportRouteReplacementTarget.CompleteOwnTransfer(assetAccount, secondAssetAccount),
+                    createdAt = "2026-12-01T09:31:00+08:00",
+                )
             val statusReader = SqlDelightImportRouteReplacementCommitStatusAdapter(database)
             val resolver = ResolveImportRouteReplacementCommitStatus(statusReader)
+
             fun withKey(key: String) = frozen.copy(identity = ImportRequestIdentity(ledgerId, ImportRequestId(key)))
             driver.execute(
                 null,
@@ -3417,9 +3420,10 @@ class D372ImportRouteConfirmDataTest {
                 )
             seedImportSessionHeader(driver, "alipay-csv", 1)
             seedImportSessionItem(driver, "req-intake-i1", 0, "source-0")
-            val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, candidateId, contentHash, "req-confirm-i1", null, category = incomeCategory),
-            )
+            val confirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, candidateId, contentHash, "req-confirm-i1", null, category = incomeCategory),
+                )
             val transactionId = confirmed.receipt.transactionId!!.value
             val currentVersionId = "$transactionId-v1"
 
@@ -3526,9 +3530,10 @@ class D372ImportRouteConfirmDataTest {
 
             // One effective original EXPENSE the user may pick: a normal settled import row.
             val (originalCandidate, originalHash) = intakePendingOrdinary(spine, "req-intake-orig", 0, 10_000L)
-            val originalConfirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, originalCandidate, originalHash, "req-confirm-orig", null),
-            )
+            val originalConfirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, originalCandidate, originalHash, "req-confirm-orig", null),
+                )
             val originalTransactionId = originalConfirmed.receipt.transactionId!!.value
             assertEquals("tx-req-confirm-orig", originalTransactionId)
 
@@ -3557,9 +3562,10 @@ class D372ImportRouteConfirmDataTest {
                     fundingAccount = assetAccount,
                 ),
             )
-            val fallbackConfirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, fallbackCandidate, fallbackHash, "req-confirm-fb", 1, category = incomeCategory),
-            )
+            val fallbackConfirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, fallbackCandidate, fallbackHash, "req-confirm-fb", 1, category = incomeCategory),
+                )
             val refundTransactionId = fallbackConfirmed.receipt.transactionId!!.value
             assertEquals("tx-req-confirm-fb", refundTransactionId)
 
@@ -3761,9 +3767,10 @@ class D372ImportRouteConfirmDataTest {
                     fundingAccount = assetAccount,
                 ),
             )
-            val oversizedConfirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, oversizedCandidate, oversizedHash, "req-confirm-fb2", 1, category = incomeCategory),
-            )
+            val oversizedConfirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, oversizedCandidate, oversizedHash, "req-confirm-fb2", 1, category = incomeCategory),
+                )
             val oversizedTransactionId = oversizedConfirmed.receipt.transactionId!!.value
             val (oversized, _) =
                 replaceConfirmedImport(
@@ -3820,9 +3827,10 @@ class D372ImportRouteConfirmDataTest {
             seedCatalogRows(driver)
 
             val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-scope", 0, 2_000L)
-            val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, candidateId, contentHash, "req-confirm-scope", null),
-            )
+            val confirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, candidateId, contentHash, "req-confirm-scope", null),
+                )
             val transactionId = confirmed.receipt.transactionId!!.value
             val currentVersionId = "$transactionId-v1"
 
@@ -3926,9 +3934,10 @@ class D372ImportRouteConfirmDataTest {
             val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-adm", 0, 2_500L)
             seedImportSessionHeader(driver, "wechat-xlsx", 1)
             seedImportSessionItem(driver, "req-intake-adm", 0, "source-0")
-            val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, candidateId, contentHash, "req-confirm-adm", null),
-            )
+            val confirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, candidateId, contentHash, "req-confirm-adm", null),
+                )
             val transactionId = confirmed.receipt.transactionId!!.value
             val currentVersionId = "$transactionId-v1"
 
@@ -4187,9 +4196,10 @@ class D372ImportRouteConfirmDataTest {
                     fundingAccount = assetAccount,
                 ),
             )
-            val fallbackConfirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, fallbackCandidate, fallbackHash, "req-confirm-fadm", 1, category = incomeCategory),
-            )
+            val fallbackConfirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, fallbackCandidate, fallbackHash, "req-confirm-fadm", 1, category = incomeCategory),
+                )
             val refundTransactionId = fallbackConfirmed.receipt.transactionId!!.value
             val originalTransactionId = "tx-req-confirm-oadm"
             seedImportSessionHeader(driver, "alipay-csv", 2)
@@ -4323,9 +4333,10 @@ class D372ImportRouteConfirmDataTest {
             seedCatalogRows(driver)
 
             val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-bind", 0, 1_800L)
-            val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, candidateId, contentHash, "req-confirm-bind", null),
-            )
+            val confirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, candidateId, contentHash, "req-confirm-bind", null),
+                )
             val transactionId = confirmed.receipt.transactionId!!.value
             val currentVersionId = "$transactionId-v1"
             val otherInputRef = "pick-d372-other-session"
@@ -4479,9 +4490,10 @@ class D372ImportRouteConfirmDataTest {
             seedCatalogRows(driver)
 
             val (candidateId, contentHash) = intakePendingOrdinary(spine, "req-intake-skip", 0, 2_100L)
-            val confirmed = assertIs<ImportCandidateDecisionResult.Accepted>(
-                confirm(spine, catalog, candidateId, contentHash, "req-confirm-skip", null),
-            )
+            val confirmed =
+                assertIs<ImportCandidateDecisionResult.Accepted>(
+                    confirm(spine, catalog, candidateId, contentHash, "req-confirm-skip", null),
+                )
             val transactionId = confirmed.receipt.transactionId!!.value
             val currentVersionId = "$transactionId-v1"
 

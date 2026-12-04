@@ -67,8 +67,7 @@ class D372ImportRouteReplacementPreviewDataTest {
     private fun previewAdapter(
         driver: JdbcSqliteDriver,
         database: LedgerDatabase,
-    ): SqlDelightImportRouteReplacementPreviewAdapter =
-        SqlDelightImportRouteReplacementPreviewAdapter(database, driver)
+    ): SqlDelightImportRouteReplacementPreviewAdapter = SqlDelightImportRouteReplacementPreviewAdapter(database, driver)
 
     // ------------------------------------------------------------------ seeding
 
@@ -456,14 +455,12 @@ class D372ImportRouteReplacementPreviewDataTest {
     private fun notOffered(
         adapter: SqlDelightImportRouteReplacementPreviewAdapter,
         transactionId: String,
-    ): ImportRouteReplacementPreviewReason =
-        assertIs<ImportRouteReplacementPreviewResult.NotOffered>(preview(adapter, transactionId)).reason
+    ): ImportRouteReplacementPreviewReason = assertIs<ImportRouteReplacementPreviewResult.NotOffered>(preview(adapter, transactionId)).reason
 
     private fun invalidRead(
         adapter: SqlDelightImportRouteReplacementPreviewAdapter,
         transactionId: String,
-    ): ImportRouteReplacementPreviewFailure =
-        assertIs<ImportRouteReplacementPreviewResult.InvalidRead>(preview(adapter, transactionId)).reason
+    ): ImportRouteReplacementPreviewFailure = assertIs<ImportRouteReplacementPreviewResult.InvalidRead>(preview(adapter, transactionId)).reason
 
     // ------------------------------------------------------------------ positives
 
