@@ -8,7 +8,6 @@ import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.QueryRecycleBin
 import com.unifiedledger.application.RecycleBinResult
 import com.unifiedledger.application.RecycleBinRow
-import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.VoidTransactionRequest
 import com.unifiedledger.application.VoidTransactionResult
 import com.unifiedledger.domain.Account

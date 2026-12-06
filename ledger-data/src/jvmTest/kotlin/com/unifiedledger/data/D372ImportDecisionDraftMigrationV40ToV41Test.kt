@@ -255,11 +255,12 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     store.saveDraft(
                         ledger = "ledger-a",
                         candidate = "candidate-a-ordinary",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.ORDINARY_FLOW,
-                            categoryId = CategoryId("category-a"),
-                            fundingAccountId = AccountId("account-a"),
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.ORDINARY_FLOW,
+                                categoryId = CategoryId("category-a"),
+                                fundingAccountId = AccountId("account-a"),
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -269,11 +270,12 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     store.saveDraft(
                         ledger = "ledger-a",
                         candidate = "candidate-a-transfer",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.TRANSFER_FLOW,
-                            fromAccountId = AccountId("account-a"),
-                            toAccountId = AccountId("account-b"),
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.TRANSFER_FLOW,
+                                fromAccountId = AccountId("account-a"),
+                                toAccountId = AccountId("account-b"),
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -283,11 +285,12 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     store.saveDraft(
                         ledger = "ledger-a",
                         candidate = "candidate-a-credit",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.CREDIT_EXPENSE,
-                            categoryId = CategoryId("category-a"),
-                            creditLiabilityAccountId = AccountId("liability-a"),
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.CREDIT_EXPENSE,
+                                categoryId = CategoryId("category-a"),
+                                creditLiabilityAccountId = AccountId("liability-a"),
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -297,12 +300,13 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     store.saveDraft(
                         ledger = "ledger-a",
                         candidate = "candidate-a-credit-refund",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.CREDIT_EXPENSE_REFUND,
-                            categoryId = CategoryId("category-a"),
-                            creditLiabilityAccountId = AccountId("liability-a"),
-                            originalTransactionId = TransactionId("tx-a-refund"),
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.CREDIT_EXPENSE_REFUND,
+                                categoryId = CategoryId("category-a"),
+                                creditLiabilityAccountId = AccountId("liability-a"),
+                                originalTransactionId = TransactionId("tx-a-refund"),
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -312,11 +316,12 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     store.saveDraft(
                         ledger = "ledger-a",
                         candidate = "candidate-a-repayment",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.CREDIT_REPAYMENT,
-                            assetAccountId = AccountId("account-a"),
-                            creditLiabilityAccountId = AccountId("liability-a"),
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.CREDIT_REPAYMENT,
+                                assetAccountId = AccountId("account-a"),
+                                creditLiabilityAccountId = AccountId("liability-a"),
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -327,11 +332,12 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     store.saveDraft(
                         ledger = "ledger-b",
                         candidate = "candidate-b-ordinary",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.ORDINARY_FLOW,
-                            categoryId = CategoryId("category-b"),
-                            fundingAccountId = AccountId("account-b"),
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.ORDINARY_FLOW,
+                                categoryId = CategoryId("category-b"),
+                                fundingAccountId = AccountId("account-b"),
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -380,11 +386,12 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                 val store = draftStore(driver)
 
                 // A shape that does not own a filled column is refused before the database is touched.
-                val mixedWithFunding = ImportDecisionDraftInput(
-                    ImportDecisionDraftShape.MIXED_PAYMENT,
-                    categoryId = CategoryId("category-a"),
-                    fundingAccountId = AccountId("account-a"),
-                )
+                val mixedWithFunding =
+                    ImportDecisionDraftInput(
+                        ImportDecisionDraftShape.MIXED_PAYMENT,
+                        categoryId = CategoryId("category-a"),
+                        fundingAccountId = AccountId("account-a"),
+                    )
                 assertEquals(listOf(ImportDecisionDraftField.FUNDING_ACCOUNT), importDecisionDraftStrayFields(mixedWithFunding))
                 assertEquals(
                     ImportDecisionDraftWriteResult.StrayField,
@@ -397,13 +404,14 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     store.saveDraft(
                         ledger = "ledger-a",
                         candidate = "candidate-a-mixed",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.MIXED_PAYMENT,
-                            categoryId = CategoryId("category-a"),
-                            assetAccountId = AccountId("account-a"),
-                            creditLiabilityAccountId = AccountId("liability-a"),
-                            assetLegMinor = -1L,
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.MIXED_PAYMENT,
+                                categoryId = CategoryId("category-a"),
+                                assetAccountId = AccountId("account-a"),
+                                creditLiabilityAccountId = AccountId("liability-a"),
+                                assetLegMinor = -1L,
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -424,15 +432,16 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
 
                 // Revision CAS: a create refuses to replace, a stale update writes nothing, and the
                 // mixed draft's partial state can still be completed by the revision it just read.
-                val completeMixed = ImportDecisionDraftInput(
-                    ImportDecisionDraftShape.MIXED_PAYMENT,
-                    categoryId = CategoryId("category-a"),
-                    assetAccountId = AccountId("account-a"),
-                    creditLiabilityAccountId = AccountId("liability-a"),
-                    assetLegMinor = 300L,
-                    creditLegMinor = 700L,
-                    explicitConfirmedAt = "2026-12-03T09:05:00+08:00",
-                )
+                val completeMixed =
+                    ImportDecisionDraftInput(
+                        ImportDecisionDraftShape.MIXED_PAYMENT,
+                        categoryId = CategoryId("category-a"),
+                        assetAccountId = AccountId("account-a"),
+                        creditLiabilityAccountId = AccountId("liability-a"),
+                        assetLegMinor = 300L,
+                        creditLegMinor = 700L,
+                        explicitConfirmedAt = "2026-12-03T09:05:00+08:00",
+                    )
                 assertEquals(
                     ImportDecisionDraftWriteResult.Saved(1L),
                     store.saveDraft(ledger = "ledger-a", candidate = "candidate-a-mixed", input = ImportDecisionDraftInput(ImportDecisionDraftShape.MIXED_PAYMENT, categoryId = CategoryId("category-a")), expectedRevision = null, updatedAt = UPDATED_AT),
@@ -867,12 +876,13 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     ImportMappingWriteResult.Recorded,
                     mappings.storeMapping(
                         ledger = "ledger-a",
-                        record = ImportMappingRecord(
-                            ImportMappingDimension.EXPENSE_CATEGORY,
-                            semanticKey,
-                            categoryId = CategoryId("category-a"),
-                            updatedAt = UPDATED_AT,
-                        ),
+                        record =
+                            ImportMappingRecord(
+                                ImportMappingDimension.EXPENSE_CATEGORY,
+                                semanticKey,
+                                categoryId = CategoryId("category-a"),
+                                updatedAt = UPDATED_AT,
+                            ),
                     ),
                 )
                 assertEquals(
@@ -880,11 +890,12 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     drafts.saveDraft(
                         ledger = "ledger-a",
                         candidate = "candidate-a-ordinary",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.ORDINARY_FLOW,
-                            categoryId = CategoryId("category-a"),
-                            fundingAccountId = AccountId("account-a"),
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.ORDINARY_FLOW,
+                                categoryId = CategoryId("category-a"),
+                                fundingAccountId = AccountId("account-a"),
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -917,15 +928,16 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     draftStore(driver).saveDraft(
                         ledger = "ledger-a",
                         candidate = "candidate-a-mixed",
-                        input = ImportDecisionDraftInput(
-                            ImportDecisionDraftShape.MIXED_PAYMENT,
-                            categoryId = CategoryId("category-a"),
-                            assetAccountId = AccountId("account-a"),
-                            creditLiabilityAccountId = AccountId("liability-a"),
-                            assetLegMinor = 300L,
-                            creditLegMinor = 700L,
-                            explicitConfirmedAt = "2026-12-03T09:05:00+08:00",
-                        ),
+                        input =
+                            ImportDecisionDraftInput(
+                                ImportDecisionDraftShape.MIXED_PAYMENT,
+                                categoryId = CategoryId("category-a"),
+                                assetAccountId = AccountId("account-a"),
+                                creditLiabilityAccountId = AccountId("liability-a"),
+                                assetLegMinor = 300L,
+                                creditLegMinor = 700L,
+                                explicitConfirmedAt = "2026-12-03T09:05:00+08:00",
+                            ),
                         expectedRevision = null,
                         updatedAt = UPDATED_AT,
                     ),
@@ -1173,6 +1185,7 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
             0,
         )
     }
+
     /**
      * The CONTRIBUTING rule-3 contract: name/type/notnull/pk by declaration order. An ALTER-added
      * column appends its definition onto the same physical row, so a raw `sqlite_master` text

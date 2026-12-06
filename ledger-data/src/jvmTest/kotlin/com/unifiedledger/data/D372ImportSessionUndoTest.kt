@@ -49,11 +49,9 @@ class D372ImportSessionUndoTest {
     private fun store(
         database: LedgerDatabase,
         refundDependencyReader: ImportSessionUndoRefundDependencyReader = knownRefundReader(),
-    ): SqlDelightImportSessionUndoStore =
-        SqlDelightImportSessionUndoStore(database, refundDependencyReader, clock)
+    ): SqlDelightImportSessionUndoStore = SqlDelightImportSessionUndoStore(database, refundDependencyReader, clock)
 
-    private fun failClosedRefundReader(): ImportSessionUndoRefundDependencyReader =
-        ImportSessionUndoRefundDependencyReader { _, _ -> ImportSessionUndoRefundDependency.Unavailable }
+    private fun failClosedRefundReader(): ImportSessionUndoRefundDependencyReader = ImportSessionUndoRefundDependencyReader { _, _ -> ImportSessionUndoRefundDependency.Unavailable }
 
     private fun knownRefundReader(
         vararg links: Pair<String, String>,
@@ -546,9 +544,10 @@ class D372ImportSessionUndoTest {
         seedMember(database, 1, MemberSeed("pending", confirmed = false))
         seedParserRejectedRow(database, 2)
 
-        val preview = assertIs<ImportSessionUndoPreviewResult.Available>(
-            store(database).preview(ledgerId, inputRef),
-        )
+        val preview =
+            assertIs<ImportSessionUndoPreviewResult.Available>(
+                store(database).preview(ledgerId, inputRef),
+            )
 
         assertEquals(listOf("candidate-confirmed"), preview.members.map { it.candidateId })
         assertEquals(emptyList<ImportSessionUndoBlock>(), preview.blocks)
@@ -623,7 +622,13 @@ class D372ImportSessionUndoTest {
                 .selectImportSourceForCandidate(ledgerId.value, "candidate-confirmed")
                 .executeAsOne()
         assertEquals("hash-confirmed", source.content_hash)
-        assertEquals(2, database.ledgerQueries.selectImportStatusHistoryByCandidate(ledgerId.value, "candidate-confirmed").executeAsList().size)
+        assertEquals(
+            2,
+            database.ledgerQueries
+                .selectImportStatusHistoryByCandidate(ledgerId.value, "candidate-confirmed")
+                .executeAsList()
+                .size,
+        )
 
         val command =
             database.importSessionUndoQueries
