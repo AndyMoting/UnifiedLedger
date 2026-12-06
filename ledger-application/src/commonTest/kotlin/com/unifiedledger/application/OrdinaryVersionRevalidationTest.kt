@@ -21,15 +21,18 @@ import kotlin.test.assertIs
 
 /**
  * Unit evidence of the P7-05 restore revalidation (spec sections 3.3/8.2; D-156 DP-9; the
- * transfer-aware branch is D-228 slice 3): the `ACCOUNT_TRANSFER` branch admits what the
- * creation factories would admit at the same catalog state (two-leg without a category,
- * three-leg with an active leaf expense category, rename-but-active endpoints), rejects
- * deactivated/inadmissible references with the frozen catalog code while keeping the
- * transaction voided, and fail-closes on a stored shape no factory could have produced.
+ * transfer-aware branch is D-228 slice 3; D-372 batch 5 C2-2 adds the restore shape rows): the
+ * `ACCOUNT_TRANSFER` branch admits what the creation factories would admit at the same catalog
+ * state (two-leg without a category, three-leg with an active leaf expense category,
+ * rename-but-active endpoints), rejects deactivated/inadmissible references with the frozen
+ * catalog code while keeping the transaction voided, and fail-closes on a stored shape no factory
+ * could have produced.
  *
- * The `EXPENSE`/`INCOME` vectors pin the first slice's judgments verbatim against the
- * pre-replacement behavior (base 919146e51 of `OrdinaryVersionRevalidation.kt`): same checks,
- * same order, same codes, so the kind dispatch is a pure dispatch. Values are synthetic.
+ * The restore matrix is wider than the correction matrix: an `EXPENSE` also admits an owned real
+ * `LIABILITY` leg (the mixed and pure-credit import shapes), and `CREDIT_REPAYMENT` is checked by
+ * the account baseline alone (it has no category leg). `INCOME` keeps the first slice's
+ * asset-only rule, and `REFUND_RECEIPT`/`LEND` stay typed kind rejections. The baseline
+ * (in-ledger, active, same currency) is shared by every supported kind. Values are synthetic.
  */
 class OrdinaryVersionRevalidationTest {
     private val ledgerId = LedgerId("ledger-revalidation")
@@ -109,7 +112,7 @@ class OrdinaryVersionRevalidationTest {
         postings: List<Posting>,
         catalog: LedgerCatalog = catalog(),
     ): P705FailureCode? =
-        revalidateOrdinaryVersionReferences(
+        revalidateRestoreVersionReferences(
             catalog = catalog,
             ledgerId = ledgerId,
             kind = kind,
@@ -336,12 +339,105 @@ class OrdinaryVersionRevalidationTest {
                 deactivatedCategory,
             ),
         )
-        // A funding leg that is not an owned real asset.
+        // A funding leg that is an asset the user does not own (the `ownedByUser` conjunct of the
+        // non-category-leg rule; a `LIABILITY` leg is no longer a rejection for an expense, see
+        // `expenseAdmitsAMixedOrPureCreditLiabilityLeg`).
+        val unownedAsset =
+            Account(
+                AccountId("asset-unowned"),
+                ledgerId,
+                AccountKind.ASSET,
+                cny,
+                ownedByUser = false,
+                realAccount = true,
+            )
         assertEquals(
             catalogCode,
             revalidate(
                 TransactionKind.EXPENSE,
-                listOf(posting("p-cat", expensePosting, 10_000L), posting("p-fund", liabilityAccount, -10_000L)),
+                listOf(posting("p-cat", expensePosting, 10_000L), posting("p-fund", unownedAsset.id, -10_000L)),
+                catalog(accounts = defaultAccounts() + unownedAsset),
+            ),
+        )
+    }
+
+    @Test
+    fun expenseAdmitsAMixedOrPureCreditLiabilityLeg() {
+        // The mixed import shape: category leg plus an asset leg plus a borrowed credit leg.
+        assertEquals(
+            null,
+            revalidate(
+                TransactionKind.EXPENSE,
+                listOf(
+                    posting("p-cat", expensePosting, 10_000L),
+                    posting("p-asset", bankA, -6_000L),
+                    posting("p-credit", liabilityAccount, -4_000L),
+                ),
+            ),
+        )
+        // The pure-credit import shape: category leg plus the borrowed credit leg only.
+        assertEquals(
+            null,
+            revalidate(
+                TransactionKind.EXPENSE,
+                listOf(posting("p-cat", expensePosting, 10_000L), posting("p-credit", liabilityAccount, -10_000L)),
+            ),
+        )
+    }
+
+    @Test
+    fun incomeStillRejectsALiabilityLeg() {
+        assertEquals(
+            P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
+            revalidate(
+                TransactionKind.INCOME,
+                listOf(posting("p-fund", liabilityAccount, 10_000L), posting("p-cat", incomePosting, -10_000L)),
+            ),
+        )
+    }
+
+    @Test
+    fun creditRepaymentAdmitsItsTwoLegShape() {
+        assertEquals(
+            null,
+            revalidate(
+                TransactionKind.CREDIT_REPAYMENT,
+                listOf(posting("p-out", bankA, -10_000L), posting("p-credit", liabilityAccount, 10_000L)),
+            ),
+        )
+    }
+
+    @Test
+    fun creditRepaymentStillChecksTheAccountBaseline() {
+        val catalogCode = P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE
+        val legs = listOf(posting("p-out", bankA, -10_000L), posting("p-credit", liabilityAccount, 10_000L))
+        // A deactivated leg.
+        assertEquals(
+            catalogCode,
+            revalidate(
+                TransactionKind.CREDIT_REPAYMENT,
+                legs,
+                catalog(accounts = defaultAccounts().map { if (it.id == liabilityAccount) it.copy(active = false) else it }),
+            ),
+        )
+        // A cross-ledger leg.
+        assertEquals(
+            catalogCode,
+            revalidate(
+                TransactionKind.CREDIT_REPAYMENT,
+                listOf(posting("p-out", otherLedgerBank, -10_000L), posting("p-credit", liabilityAccount, 10_000L)),
+            ),
+        )
+        // A leg whose account currency differs from the leg's own amount currency.
+        val usd = CurrencyUnit("USD", 2)
+        val usdLiability =
+            Account(AccountId("liability-usd"), ledgerId, AccountKind.LIABILITY, usd, ownedByUser = true, realAccount = true)
+        assertEquals(
+            catalogCode,
+            revalidate(
+                TransactionKind.CREDIT_REPAYMENT,
+                listOf(posting("p-out", bankA, -10_000L), posting("p-credit", usdLiability.id, 10_000L)),
+                catalog(accounts = defaultAccounts() + usdLiability),
             ),
         )
     }
@@ -351,6 +447,15 @@ class OrdinaryVersionRevalidationTest {
         assertEquals(
             P705FailureCode.P705_KIND_NOT_SUPPORTED,
             revalidate(TransactionKind.REFUND_RECEIPT, twoLegTransferPostings()),
+        )
+        // The restore matrix stops at CREDIT_REPAYMENT: later-slice kinds stay typed rejections.
+        assertEquals(
+            P705FailureCode.P705_KIND_NOT_SUPPORTED,
+            revalidate(TransactionKind.LEND, twoLegTransferPostings()),
+        )
+        assertEquals(
+            P705FailureCode.P705_KIND_NOT_SUPPORTED,
+            revalidate(TransactionKind.STORED_VALUE_SPEND, twoLegTransferPostings()),
         )
     }
 }

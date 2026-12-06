@@ -48,8 +48,12 @@ data class RecycleBinDependencyLeg(
 
 /**
  * One recycle-bin line. [restoreRejectionCode] is `null` exactly when the restore would be
- * admissible right now; otherwise it carries the frozen rejection the restore would produce
- * (a deactivated/inadmissible reference, or an effective linked refund).
+ * admissible right now; otherwise it carries the frozen rejection the shared restore judgment
+ * ([revalidateRestoreVersionReferences]) reports — a deactivated/inadmissible reference or an
+ * unsupported kind. It is the same function the restore use case calls, so the read face never
+ * restates the predicate. [hasEffectiveRefundLink] stays an independent dependency field: the
+ * void-only `P705_REFUND_LINKED_VOID_NOT_SUPPORTED` code belongs to VOID and never reaches this
+ * field, because a restore does not check refund linkage.
  */
 data class RecycleBinRow(
     val voided: VoidedTransactionRow,
@@ -122,18 +126,13 @@ class QueryRecycleBin(
                 )
             }
         val refundLinked = readPort.hasEffectiveRefundLink(ledgerId, row.transactionId)
-        val revalidation =
-            revalidateOrdinaryVersionReferences(
+        val rejection =
+            revalidateRestoreVersionReferences(
                 catalog = catalog,
                 ledgerId = ledgerId,
                 kind = row.kind,
                 postings = row.postings,
             )
-        val rejection =
-            when {
-                refundLinked -> P705FailureCode.P705_REFUND_LINKED_VOID_NOT_SUPPORTED
-                else -> revalidation
-            }
         return RecycleBinRow(
             voided = row,
             creationEntry =

@@ -388,10 +388,11 @@ class P503CorrectionPresentationTest {
 
     @Test
     fun restoreVerdictNeverPresentsTheVoidOnlyRefundCode() {
-        // F2 / D-158 section 4: QueryRecycleBin folds the void-only
-        // P705_REFUND_LINKED_VOID_NOT_SUPPORTED into restoreRejectionCode, but restore never checks
-        // it. The presentation layer must not show it as a restore verdict; the row falls back to
-        // the admissible presentation and offers the restore affordance.
+        // C2-2: QueryRecycleBin now reports the shared restore judgment directly, so it no longer
+        // produces the void-only P705_REFUND_LINKED_VOID_NOT_SUPPORTED on this field. The
+        // presentation discipline still holds if such a row ever reaches it: the void-only refund
+        // code is never shown as a restore verdict, the row falls back to the admissible
+        // presentation and offers the restore affordance.
         val row = binRow(restoreRejectionCode = P705FailureCode.P705_REFUND_LINKED_VOID_NOT_SUPPORTED)
         assertNull(recycleBinRestoreVerdict(row))
         assertTrue(recycleBinRestoreAdmissible(row))

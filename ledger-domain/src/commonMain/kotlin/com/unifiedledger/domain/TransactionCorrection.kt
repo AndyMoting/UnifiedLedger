@@ -45,11 +45,12 @@ data class OrdinaryCorrectionPostingIds(
 /**
  * The P7-05 correction support matrix: the first-slice `EXPENSE`/`INCOME` rows (spec section
  * 3.1) plus the transfer slice's `ACCOUNT_TRANSFER` row (transfer spec section 2.1; D-228 J1).
- * This is the single shared definition - both commit ports and the restore revalidation call
- * it, and no port writes its own copy - so opening the transfer row here also opens the
- * transfer void (the void plan carries no kind-specific validation of its own).
+ * This is the single shared definition - both commit ports call it for their correction/void
+ * fact kind, and no port writes its own copy - so opening the transfer row here also opens the
+ * transfer void (the void plan carries no kind-specific validation of its own). The restore face
+ * uses its own wider matrix, [isP705RestoreSupportedKind].
  *
- * Restore revalidation dispatches by kind: for a transfer version the domain's
+ * Correction revalidation dispatches by kind: for a transfer version the domain's
  * `revalidateTransferVersionReferences` decides (endpoints, fee category and fee posting
  * account), while `EXPENSE`/`INCOME` keep the first slice's category checks. The DP-10
  * placeholder narrowing and the D-113 composition are implemented in the correction commit port.
@@ -58,6 +59,24 @@ fun isP705CorrectionSupportedKind(kind: TransactionKind): Boolean =
     kind == TransactionKind.EXPENSE ||
         kind == TransactionKind.INCOME ||
         kind == TransactionKind.ACCOUNT_TRANSFER
+
+/**
+ * The recycle-bin restore support matrix (D-372 batch 5 C2-2): the rows whose stored shape the
+ * shared restore revalidation can re-read. It widens the correction matrix by `CREDIT_REPAYMENT`
+ * only, because a voided repayment has no category leg and its two real legs are covered by the
+ * account baseline.
+ *
+ * This predicate serves the restore/void commit port's `RESTORE` dispatch and the recycle-bin
+ * read face, never the correction matrix above: correcting a repayment or a refund stays out of
+ * scope, and the detail page's correction entries keep their three-row matrix. Refund restore is
+ * not part of this matrix (`REFUND_RECEIPT` stays a typed kind rejection until the later refund
+ * restore batch), so a refund cannot reach the restore path by kind.
+ */
+fun isP705RestoreSupportedKind(kind: TransactionKind): Boolean =
+    kind == TransactionKind.EXPENSE ||
+        kind == TransactionKind.INCOME ||
+        kind == TransactionKind.ACCOUNT_TRANSFER ||
+        kind == TransactionKind.CREDIT_REPAYMENT
 
 /**
  * Derives and validates the replacement posting set of one correction against the current

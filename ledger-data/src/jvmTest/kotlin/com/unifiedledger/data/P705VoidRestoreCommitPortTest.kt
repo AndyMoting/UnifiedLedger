@@ -215,7 +215,8 @@ class P705VoidRestoreCommitPortTest {
             harness.insertTransactionOfKind("tx-transfer", com.unifiedledger.domain.TransactionKind.ACCOUNT_TRANSFER)
             // D-158 section 4: extend the V-13 matrix beyond ACCOUNT_TRANSFER to REFUND_RECEIPT,
             // CREDIT_REPAYMENT and a canonical-only kind (LEND persisted as kind=EXPENSE +
-            // canonical_kind). All three are later-slice rows and must be typed rejections.
+            // canonical_kind). REFUND_RECEIPT and LEND stay typed rejections on both fact kinds;
+            // CREDIT_REPAYMENT is restore-supported since C2-2 and stays void-rejected.
             harness.insertTransactionOfKind("tx-refund", com.unifiedledger.domain.TransactionKind.REFUND_RECEIPT)
             harness.insertTransactionOfKind("tx-credit", com.unifiedledger.domain.TransactionKind.CREDIT_REPAYMENT)
             harness.insertTransactionOfKind("tx-lend", com.unifiedledger.domain.TransactionKind.LEND)
@@ -242,8 +243,9 @@ class P705VoidRestoreCommitPortTest {
                 VoidTransactionResult.Rejected(P705FailureCode.P705_KIND_NOT_SUPPORTED),
                 void(harness, ids, ids.requestId(), transactionId = "tx-lend"),
             )
-            // The restore of the same unsupported rows is rejected identically (the matrix gate
-            // precedes the void-state precondition).
+            // Restore dispatches by its own, wider matrix (C2-2). The kind gate still precedes the
+            // void-state precondition, so an unsupported kind stays a kind rejection while a
+            // supported kind whose target is effective reaches the not-voided rejection.
             assertEquals(
                 VoidTransactionResult.Rejected(P705FailureCode.P705_KIND_NOT_SUPPORTED),
                 restore(harness, ids, ids.requestId(), transactionId = "tx-refund"),
@@ -251,6 +253,16 @@ class P705VoidRestoreCommitPortTest {
             assertEquals(
                 VoidTransactionResult.Rejected(P705FailureCode.P705_KIND_NOT_SUPPORTED),
                 restore(harness, ids, ids.requestId(), transactionId = "tx-lend"),
+            )
+            assertEquals(
+                VoidTransactionResult.Rejected(P705FailureCode.P705_TRANSACTION_NOT_VOIDED),
+                restore(harness, ids, ids.requestId(), transactionId = "tx-credit"),
+            )
+            // The import creation-lineage gate now gates VOID only: a RESTORE of an import-created
+            // row passes it and reaches the state precondition instead of the lineage rejection.
+            assertEquals(
+                VoidTransactionResult.Rejected(P705FailureCode.P705_TRANSACTION_NOT_VOIDED),
+                restore(harness, ids, ids.requestId(), transactionId = "tx-imported"),
             )
             assertEquals(
                 VoidTransactionResult.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED),

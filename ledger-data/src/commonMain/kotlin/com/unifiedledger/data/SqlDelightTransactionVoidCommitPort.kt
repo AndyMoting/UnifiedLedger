@@ -24,6 +24,7 @@ import com.unifiedledger.domain.TransactionVoidFact
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.TransactionVoidState
 import com.unifiedledger.domain.isP705CorrectionSupportedKind
+import com.unifiedledger.domain.isP705RestoreSupportedKind
 import com.unifiedledger.domain.voidAppendRejection
 
 /**
@@ -91,10 +92,25 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                     return@transactionWithResult reject(identity, P705FailureCode.P705_TRANSACTION_NOT_FOUND)
                 }
                 val kind = TransactionKind.valueOf(target.kind)
-                if (!isP705CorrectionSupportedKind(kind)) {
+                // The two fact kinds carry different support matrices (D-372 batch 5 C2-2): VOID
+                // uses the correction matrix, RESTORE the wider restore matrix that also admits
+                // CREDIT_REPAYMENT. Both stay closed to REFUND_RECEIPT and later-slice kinds.
+                val kindSupported =
+                    if (requestSnapshot.factKind == TransactionVoidFactKind.VOID) {
+                        isP705CorrectionSupportedKind(kind)
+                    } else {
+                        isP705RestoreSupportedKind(kind)
+                    }
+                if (!kindSupported) {
                     return@transactionWithResult reject(identity, P705FailureCode.P705_KIND_NOT_SUPPORTED)
                 }
-                if (importCreationConfirmationCount(identity.ledgerId.value, requestSnapshot.transactionId.value) > 0L) {
+                // The import creation-lineage gate closes the single-transaction VOID of an
+                // import-created row only; the batch-undo store owns that void and a RESTORE of the
+                // same row must stay reachable (C2-2).
+                if (
+                    requestSnapshot.factKind == TransactionVoidFactKind.VOID &&
+                    importCreationConfirmationCount(identity.ledgerId.value, requestSnapshot.transactionId.value) > 0L
+                ) {
                     return@transactionWithResult reject(identity, P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
                 }
                 val state = voidState(identity.ledgerId.value, requestSnapshot.transactionId.value)

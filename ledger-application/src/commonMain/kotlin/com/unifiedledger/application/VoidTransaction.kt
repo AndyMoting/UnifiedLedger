@@ -190,7 +190,7 @@ class ExecuteRestoreTransaction(
                         P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
                     )
             val revalidation =
-                revalidateOrdinaryVersionReferences(
+                revalidateRestoreVersionReferences(
                     catalog = catalog,
                     ledgerId = request.ledgerId,
                     kind = target.kind,
