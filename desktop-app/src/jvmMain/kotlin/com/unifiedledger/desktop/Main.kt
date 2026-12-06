@@ -25,6 +25,7 @@ import com.unifiedledger.application.CommitOnceInvocationTrackerLending
 import com.unifiedledger.application.CommitOnceInvocationTrackerTransfer
 import com.unifiedledger.application.ConfirmImportCandidate
 import com.unifiedledger.application.ConfirmReconciliationLink
+import com.unifiedledger.application.ConfirmationId
 import com.unifiedledger.application.ConfirmedExpenseTransactionFactory
 import com.unifiedledger.application.ConfirmedIncomeTransactionFactory
 import com.unifiedledger.application.ConfirmedLendingTransactionFactory
@@ -44,6 +45,7 @@ import com.unifiedledger.application.ExecuteConfirmedManualTransfer
 import com.unifiedledger.application.ExecuteCorrectTransactionVersion
 import com.unifiedledger.application.ExecuteCreateCounterparty
 import com.unifiedledger.application.ExecuteImportIntake
+import com.unifiedledger.application.ExecuteImportSessionUndo
 import com.unifiedledger.application.ExecuteLendingSubmission
 import com.unifiedledger.application.ExecuteManualEntrySubmission
 import com.unifiedledger.application.ExecuteManualExpenseSave
@@ -64,6 +66,8 @@ import com.unifiedledger.application.ImportDuplicateReviewId
 import com.unifiedledger.application.ImportIntakeSessionIdentity
 import com.unifiedledger.application.ImportPlatformKind
 import com.unifiedledger.application.ImportRequestId
+import com.unifiedledger.application.ImportSessionUndoIdSource
+import com.unifiedledger.application.ImportSessionUndoVoidIds
 import com.unifiedledger.application.ImportStatusHistoryId
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.ManualLendingTransactionFactory
@@ -75,6 +79,7 @@ import com.unifiedledger.application.P408EvidenceProjectionPort
 import com.unifiedledger.application.P801AccountReconciliationReadPort
 import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.ParseManualExpenseOccurredAt
+import com.unifiedledger.application.PreviewImportSessionUndo
 import com.unifiedledger.application.ProposeReconciliationCandidates
 import com.unifiedledger.application.QueryBudgetMonth
 import com.unifiedledger.application.QueryCatalogSnapshot
@@ -90,6 +95,7 @@ import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.RefundReceiptFormalFactory
 import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
+import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.ResolveImportRouteReplacementCommitStatus
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.ResolveManualIncomeCommitStatus
@@ -140,6 +146,7 @@ import com.unifiedledger.data.SqlDelightConfirmedManualLendingCommitPort
 import com.unifiedledger.data.SqlDelightConfirmedManualTransferCommitPort
 import com.unifiedledger.data.SqlDelightCounterpartyStore
 import com.unifiedledger.data.SqlDelightCreationEntryBatchReader
+import com.unifiedledger.data.SqlDelightEffectiveRefunds
 import com.unifiedledger.data.SqlDelightEntryPreferenceStore
 import com.unifiedledger.data.SqlDelightEvidenceProjectionStore
 import com.unifiedledger.data.SqlDelightImportDecisionDraftStore
@@ -151,6 +158,7 @@ import com.unifiedledger.data.SqlDelightImportRouteReplacementStore
 import com.unifiedledger.data.SqlDelightImportRouteStore
 import com.unifiedledger.data.SqlDelightImportSessionItemStore
 import com.unifiedledger.data.SqlDelightImportSessionSelectionStore
+import com.unifiedledger.data.SqlDelightImportSessionUndoStore
 import com.unifiedledger.data.SqlDelightImportSpineStore
 import com.unifiedledger.data.SqlDelightLedgerCurrentStateReadAdapter
 import com.unifiedledger.data.SqlDelightManualRefundCandidatesReadAdapter
@@ -169,6 +177,7 @@ import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.data.defaultCatalogSeed
 import com.unifiedledger.data.runFullAnalyzeOn
 import com.unifiedledger.data.runQueryStatisticsOptimizeOn
+import com.unifiedledger.data.sessionUndoRefundDependencyReader
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AssetPaidOrdinaryExpenseCommand
 import com.unifiedledger.domain.AssetReceivedOrdinaryIncomeCommand
@@ -1139,6 +1148,32 @@ internal fun buildLedgerGraph(
     val importDecisionDraftStore = SqlDelightImportDecisionDraftStore(database)
     val importSessionSelectionStore = SqlDelightImportSessionSelectionStore(database)
     val importMappingStore = SqlDelightImportMappingStore(database)
+    // D-372 batch 5 (seam C1): the whole-batch undo over the same connection. The refund
+    // dependency is the batch-3 owner's ledger-wide relation, read ONCE per attempt through the
+    // adapter beside SqlDelightEffectiveRefunds; the store keeps its claim-first command and
+    // appends every member's void fact in that one transaction. The request id and the per-member
+    // void ids come from two independent UUIDv7 mints, and the void ids are allocated inside the
+    // commit only after every gate passed (a rejected or replayed request consumes none).
+    val importSessionUndoStore =
+        SqlDelightImportSessionUndoStore(
+            database,
+            sessionUndoRefundDependencyReader(SqlDelightEffectiveRefunds(database)),
+            ledgerClock,
+        )
+    val previewImportSessionUndo = PreviewImportSessionUndo(importSessionUndoStore)
+    val importSessionUndoRequestIdGenerator = UuidV7Generator(::secureRandomBytes)
+    val importSessionUndoVoidIdGenerator = UuidV7Generator(::secureRandomBytes)
+    val importSessionUndoIdSource =
+        ImportSessionUndoIdSource { count ->
+            List(count) {
+                ImportSessionUndoVoidIds(
+                    memberRequestId = RequestId(importSessionUndoVoidIdGenerator.next()),
+                    confirmationId = ConfirmationId(importSessionUndoVoidIdGenerator.next()),
+                    factId = importSessionUndoVoidIdGenerator.next(),
+                )
+            }
+        }
+    val executeImportSessionUndo = ExecuteImportSessionUndo(importSessionUndoStore, importSessionUndoIdSource)
     // P7-04.D (D-146; spec section 9 P7-04.D row): the per-kind ConfirmImportCandidate wiring
     // over the same spine store — commitPort = the spine store, an ImportCommitIds mint with the
     // kind's frozen posting count (the shape-gated 3/2 split), the existing per-kind formal
@@ -1373,6 +1408,11 @@ internal fun buildLedgerGraph(
             importDecisionDraft = importDecisionDraftStore,
             importSessionSelection = importSessionSelectionStore,
             importMapping = importMappingStore,
+            // D-372 batch 5 (seam C1): all three undo entries are real, so the opened session's
+            // whole-batch undo is reachable from the product path instead of being hidden.
+            importSessionUndoPreview = previewImportSessionUndo,
+            importSessionUndoCommit = executeImportSessionUndo,
+            importSessionUndoRequestIdSource = { importSessionUndoRequestIdGenerator.next() },
             // A-PERF: the shared intake-completion statistics refresh (spec section 2.1) — the
             // composition root hands the graph's controlled driver entry to the shared host
             // pipeline, which runs it off the UI thread right after the intake transaction.
