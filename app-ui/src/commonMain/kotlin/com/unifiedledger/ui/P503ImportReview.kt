@@ -132,6 +132,15 @@ data class ImportDuplicateGroupDispositionItem(
     val comparisonSnapshot: String,
     /** The expected comparison fingerprint taken from the duplicate review row. */
     val expectedComparisonFingerprint: String,
+    /**
+     * D-372 batch 5 (R5M-04): the physical `record_ordinal` of the member's own session row, or
+     * null for a legacy/source-only member. The persisted selection is keyed on
+     * `(ledger, input_ref, record_ordinal)`, so the whole-group keep-importing action persists the
+     * retained members' explicit selection through this authoritative ordinal instead of guessing
+     * one from the source. Defaulted so the pre-existing item fixtures and call sites stay
+     * source-compatible; the production enumeration fills it from the review row.
+     */
+    val sessionRecordOrdinal: Int? = null,
 )
 
 /** The per-item disposition outcome of one batch duplicate disposition run. */
@@ -202,8 +211,9 @@ data class ImportDuplicateGroupDispositionPage(
     val keepImportIntentId: Long = 0L,
     /**
      * The retained-success set of that action, or null while it has not run. This is the ONE
-     * recognizable payload the later persisted-selection slice picks up
-     * ([ImportGroupKeepImportRun.retainedCandidateIds]); this batch persists nothing.
+     * recognizable payload the persisted selection is derived from
+     * ([ImportGroupKeepImportRun.retainedCandidateIds]); the host writes each retained member's
+     * explicit selection in the same action (R5M-04), so the run and the stored overrides agree.
      */
     val keepImportRun: ImportGroupKeepImportRun? = null,
 ) {
@@ -212,8 +222,8 @@ data class ImportDuplicateGroupDispositionPage(
 }
 
 /**
- * D-372 batch 5 (plan L145): the outcome of one 整组「仍然导入」 run, in the only shape the UI (and a
- * later persisted-selection layer) needs — which members the core actually RETAINED.
+ * D-372 batch 5 (plan L145): the outcome of one 整组「仍然导入」 run, in the only shape the UI and
+ * the persisted-selection write need — which members the core actually RETAINED.
  *
  * [retainedCandidateIds] holds the subject candidates of the members whose per-item review returned a
  * retaining verdict ([importDuplicateStatusRetainsImport]). A member whose review was rejected, and a
@@ -271,6 +281,28 @@ internal fun importDuplicateStatusRetainsImport(
 ): Boolean =
     status == com.unifiedledger.application.ImportDuplicateStatus.DISMISSED_LOOKALIKE ||
         status == com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DISTINCT
+
+/**
+ * D-372 batch 5 (R5M-04): persists ONE member's explicit selection after a whole-group
+ * keep-importing review retained it. The retained verdict ([importDuplicateStatusRetainsImport]) is
+ * the only gate: a rejected member, a member the core still holds as `CONFIRMED_DUPLICATE`, and a
+ * member with no session ordinal (a legacy/source-only row) write nothing — the kept member's
+ * `DISMISSED_LOOKALIKE` intake default is unselected, so its tick can only survive a reopen as the
+ * user's explicit override. The host's sequential per-item loop calls this seam for every item it
+ * reviewed, inside the review lease, so the recorded choices share that round's generation; the
+ * typed write result is handled exactly like the per-row selection path (no new UI event), and a
+ * write that throws aborts the remaining loop exactly like any other core write in that loop.
+ */
+internal fun recordImportGroupKeepImportSelection(
+    item: ImportDuplicateGroupDispositionItem,
+    result: ImportDuplicateGroupItemResult,
+    recordSelection: (recordOrdinal: Int, selected: Boolean) -> Unit,
+) {
+    val reviewed = result as? ImportDuplicateGroupItemResult.Reviewed ?: return
+    if (!importDuplicateStatusRetainsImport(reviewed.outcome)) return
+    val ordinal = item.sessionRecordOrdinal ?: return
+    recordSelection(ordinal, true)
+}
 
 /**
  * D-372 batch 5: the explicit scope one review-list read was issued under.

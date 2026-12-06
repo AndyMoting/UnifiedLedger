@@ -9124,8 +9124,14 @@ SELECT ledger_id, input_ref, format_id, session_origin, expected_record_count, c
 FROM import_session
 WHERE ledger_id = ? AND input_ref = ?;
 
+-- D-372 batch 5 (R5M-03): the row's `selected` is the EFFECTIVE selection a reopened session
+-- must honour — the user's explicit `selected_override` when it exists, otherwise the intake
+-- writer's `selected` default. The two columns stay stored apart (a default is not a decision);
+-- only the projection combines them, so the read model's `selected` never reports the untouched
+-- default over a user's choice. Column order and aliases stay frozen for the generated row type.
 selectImportSessionItems:
-SELECT item.record_ordinal, item.intake_request_id, item.source_id, item.intake_disposition, item.selected,
+SELECT item.record_ordinal, item.intake_request_id, item.source_id, item.intake_disposition,
+  COALESCE(item.selected_override, item.selected) AS selected,
   item.diagnostic_code, item.diagnostic_severity, item.diagnostic_scope, item.diagnostic_field_role,
   confirmation.transaction_id AS confirmed_transaction_id, confirmation.confirmed_at
 FROM import_session_item AS item

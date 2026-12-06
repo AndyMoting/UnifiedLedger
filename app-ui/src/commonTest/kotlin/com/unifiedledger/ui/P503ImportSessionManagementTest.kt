@@ -15,6 +15,9 @@ import com.unifiedledger.application.ImportSessionItemRecord
 import com.unifiedledger.application.ImportSessionListItem
 import com.unifiedledger.application.ImportSessionListPage
 import com.unifiedledger.application.ImportSessionRecovery
+import com.unifiedledger.application.ImportSessionSelectionPort
+import com.unifiedledger.application.ImportSessionSelectionRecord
+import com.unifiedledger.application.ImportSessionSelectionWriteResult
 import com.unifiedledger.application.ImportSessionUndoBlock
 import com.unifiedledger.application.ImportSessionUndoBlockKind
 import com.unifiedledger.application.ImportSessionUndoMember
@@ -54,6 +57,8 @@ import kotlin.time.Instant
  * - a header-less pick shows only known facts and never claims completeness;
  * - management paging is round-tokened (a late page cannot land in a later round), appends dedupe
  *   by handle, and a failed read keeps the rows with a visible retry;
+ * - the whole-group keep-importing landing persists exactly the retained members' explicit
+ *   selection (R5M-04), and a reopened member is still ticked from that persisted override;
  * - the whole family is absorbed on every other surface instead of throwing (no new ISE path).
  */
 class P503ImportSessionManagementTest {
@@ -682,6 +687,109 @@ class P503ImportSessionManagementTest {
         assertFalse(importGroupKeepImportRoundLands(1, 2), "a reopen between the tap and the lease voided the click")
         assertFalse(importGroupKeepImportRoundLands(null, 1), "a tap taken before Ready has no graph")
         assertFalse(importGroupKeepImportRoundLands(1, null))
+    }
+
+    // ------------------------------------------------- persisted keep-import selection (R5M-04)
+
+    /** Records every selection write the keep-import seam issues, in order. */
+    private class RecordingSelectionPort : ImportSessionSelectionPort {
+        val calls = mutableListOf<Triple<String, Int, Boolean>>()
+
+        override fun readSelection(
+            ledgerId: LedgerId,
+            inputRef: String,
+            recordOrdinal: Int,
+        ): ImportSessionSelectionRecord? = null
+
+        override fun recordSelection(
+            ledgerId: LedgerId,
+            inputRef: String,
+            recordOrdinal: Int,
+            selected: Boolean,
+        ): ImportSessionSelectionWriteResult {
+            calls += Triple(inputRef, recordOrdinal, selected)
+            return ImportSessionSelectionWriteResult.Recorded(selected)
+        }
+    }
+
+    /**
+     * R5M-04 acceptance 1: the keep-import host persists EXACTLY the retained members' explicit
+     * selection, each keyed by the member's session record ordinal. The `@Composable` host has no
+     * JVM harness (the `importPickDecisionEvent` precedent), so the order-sensitive write decision
+     * lives in [recordImportGroupKeepImportSelection] and is pinned here through a recording port;
+     * the host calls the same seam once per item inside its sequential review loop
+     * (`P503App.kt` `confirmImportGroupKeepImport`).
+     *
+     * The vector covers both retaining verdicts, a typed rejection, a CONFIRMED_DUPLICATE reviewed
+     * verdict, and a retained member with no ordinal (a legacy source-only row): only the two
+     * retained members that carry an ordinal are written, each `selected = true`.
+     */
+    @Test
+    fun aKeepImportLandingPersistsOnlyTheRetainedMembersSelection() {
+        val port = RecordingSelectionPort()
+        val retainedDismissed = groupMember("dup-1", "candidate-1").copy(sessionRecordOrdinal = 2)
+        val retainedDistinct = groupMember("dup-2", "candidate-2").copy(sessionRecordOrdinal = 5)
+        val rejected = groupMember("dup-3", "candidate-3").copy(sessionRecordOrdinal = 7)
+        val confirmedDuplicate = groupMember("dup-4", "candidate-4").copy(sessionRecordOrdinal = 9)
+        val noOrdinal = groupMember("dup-5", "candidate-5")
+        val outcomes =
+            mapOf(
+                "dup-1" to ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.DISMISSED_LOOKALIKE),
+                "dup-2" to ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.CONFIRMED_DISTINCT),
+                "dup-3" to ImportDuplicateGroupItemResult.Rejected("SPINE_DUPLICATE_STALE_FINGERPRINT"),
+                "dup-4" to ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.CONFIRMED_DUPLICATE),
+                "dup-5" to ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.DISMISSED_LOOKALIKE),
+            )
+        listOf(retainedDismissed, retainedDistinct, rejected, confirmedDuplicate, noOrdinal).forEach { item ->
+            val result = assertNotNull(outcomes[item.duplicateCandidateId.value])
+            recordImportGroupKeepImportSelection(item, result) { ordinal, selected ->
+                port.recordSelection(ledgerId, "session-a", ordinal, selected)
+            }
+        }
+
+        assertEquals(
+            listOf(Triple("session-a", 2, true), Triple("session-a", 5, true)),
+            port.calls,
+            "only retained members with an ordinal are written, every one explicitly selected",
+        )
+    }
+
+    /**
+     * R5M-04 acceptance 2: after a reopen the retained member is still ticked, because the
+     * explicit override — not its intake default — drives the review page's default selection and
+     * the list seeding. The row's status is the keep-import landing's `DISMISSED_LOOKALIKE`, whose
+     * intake default is unselected.
+     */
+    @Test
+    fun aReopenedKeepImportMemberStaysTickedFromItsPersistedOverride() {
+        val reopened =
+            row("candidate-1", "session-a").copy(
+                duplicateStatus = ImportDuplicateStatus.DISMISSED_LOOKALIKE,
+                sessionDefaultSelected = false,
+                sessionSelectedOverride = true,
+                sessionRecordOrdinal = 3,
+            )
+
+        assertTrue(
+            importReviewRowSelectedByDefault(reopened),
+            "the explicit override, not the intake default, decides the reopened row",
+        )
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    overview(view()),
+                    P503UiEvent.ImportReviewResult(ImportReviewRowsResult.Rows(listOf(reopened))),
+                ),
+            )
+        assertEquals(
+            setOf(reopened.candidateId),
+            landed.importReview?.selectedCandidateIds,
+            "the reopened list seeds the retained member from its persisted override",
+        )
+
+        // Without the persisted override the same retained member reopens unticked: that is the
+        // state R5M-04's write prevents.
+        assertFalse(importReviewRowSelectedByDefault(reopened.copy(sessionSelectedOverride = null)))
     }
 
     // ------------------------------------------------- opening one session = the filter

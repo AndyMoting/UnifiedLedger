@@ -18,6 +18,7 @@ import com.unifiedledger.application.ImportSessionItemDisposition
 import com.unifiedledger.application.ImportSessionItemPort
 import com.unifiedledger.application.ImportSessionItemProvenance
 import com.unifiedledger.application.ImportSessionItemWrite
+import com.unifiedledger.application.ImportSessionSelectionWriteResult
 import com.unifiedledger.application.UuidV7Generator
 import com.unifiedledger.application.UuidV7ImportIntakeIdSource
 import com.unifiedledger.application.import.JvmImportFileIntake
@@ -42,6 +43,10 @@ import kotlin.test.assertTrue
  * disposition never reached storage is counted, never invented, and a row the spine did commit is
  * explained from its own source and receipt — so a crash costs at most the not-yet-flushed rows,
  * and the read never turns a count into an ordinal list.
+ *
+ * R5M-03 is pinned on the same read: a reopened session reports each row's EFFECTIVE selection —
+ * the user's explicit override when present, the intake default only while untouched — while the
+ * two stored columns stay apart.
  *
  * All fixtures are anonymous synthetic CMB CSV bytes; the real spine store and the real session
  * store run against an in-memory database opened with foreign keys ON, as the product does.
@@ -515,6 +520,63 @@ class D372ImportSessionProgressTest {
             assertEquals(listOf(false, true), recovery.items.map { it.selected })
             assertEquals(emptyList(), recovery.unprovenRows)
             assertTrue(recovery.isTerminal)
+        }
+    }
+
+    /**
+     * R5M-03: the recovery read reports the EFFECTIVE selection — the user's explicit override
+     * when one exists, the intake default only while the row was never touched. The two columns
+     * stay apart in storage; the projection is what decides. Both override directions and both
+     * untouched defaults are pinned, so a projection that read `selected` alone (the intake
+     * default) fails in both override cases and one that read `selected_override` alone loses the
+     * untouched rows.
+     */
+    @Test
+    fun aReopenedSessionReadsTheEffectiveSelectionNotTheIntakeDefault() {
+        withSessionDatabase { database, driver ->
+            val itemStore = SqlDelightImportSessionItemStore(database)
+            val selectionStore = SqlDelightImportSessionSelectionStore(database)
+            val inputRef = "session-effective-selection"
+            itemStore.recordSessionHeader(ledgerId, inputRef, "cmb-csv", 4, "2026-09-01T00:00:00Z")
+            itemStore.recordSessionItemProgress(
+                ledgerId,
+                inputRef,
+                listOf(
+                    // 0: override 0 beats default 1 -> unselected.
+                    rejectedWrite(0, selected = true),
+                    // 1: override 1 beats default 0 -> selected.
+                    rejectedWrite(1, selected = false),
+                    // 2: never touched, default 1 -> selected.
+                    rejectedWrite(2, selected = true),
+                    // 3: never touched, default 0 -> unselected.
+                    rejectedWrite(3, selected = false),
+                ),
+            )
+            assertEquals(
+                ImportSessionSelectionWriteResult.Recorded(false),
+                selectionStore.recordSelection(ledgerId, inputRef, 0, false),
+            )
+            assertEquals(
+                ImportSessionSelectionWriteResult.Recorded(true),
+                selectionStore.recordSelection(ledgerId, inputRef, 1, true),
+            )
+
+            val recovery = itemStore.readSession(ledgerId, inputRef)!!
+            assertEquals(
+                listOf(false, true, true, false),
+                recovery.items.map { it.selected },
+                "override wins; an untouched row keeps the intake default",
+            )
+            // The read only projects: the stored default column is still what the intake wrote,
+            // and the two touched rows are the only overrides.
+            assertEquals(
+                listOf("1", "0", "1", "0"),
+                queryColumn(driver, "SELECT selected FROM import_session_item WHERE input_ref = '$inputRef' ORDER BY record_ordinal"),
+            )
+            assertEquals(
+                listOf("0", "1", "", ""),
+                queryColumn(driver, "SELECT selected_override FROM import_session_item WHERE input_ref = '$inputRef' ORDER BY record_ordinal"),
+            )
         }
     }
 

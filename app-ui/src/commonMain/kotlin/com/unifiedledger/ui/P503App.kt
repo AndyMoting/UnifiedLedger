@@ -5118,6 +5118,11 @@ private fun P503AppContent(
      * the LEASE ENTRY before the first review and again on the landing hop) and lands with the
      * authorized intent id + session handle + scope epoch, so a round from a superseded graph or tap
      * neither reviews nor dispatches.
+     *
+     * R5M-04: every member the core RETAINS also has its explicit selection written inside that same
+     * lease, keyed by the member's session ordinal, so the reopened session still ticks it (its
+     * keep-importing status has an unselected intake default). A rejected member, a member the core
+     * still holds as a confirmed duplicate, and a member without a session ordinal write nothing.
      */
     fun confirmImportGroupKeepImport() {
         val overviewState = latestState.value as? P503AppState.OverviewEmpty ?: return
@@ -5173,12 +5178,9 @@ private fun P503AppContent(
                             targets.forEach { itemState ->
                                 val item = itemState.item
                                 val ids = ledger.importDuplicateReviewIds()
-                                outcomes +=
+                                val reviewed =
                                     if (ids == null) {
-                                        ImportDuplicateGroupItemOutcome(
-                                            item.duplicateCandidateId,
-                                            ImportDuplicateGroupItemResult.Rejected("IMPORT_REVIEW_IDS_UNAVAILABLE"),
-                                        )
+                                        ImportDuplicateGroupItemResult.Rejected("IMPORT_REVIEW_IDS_UNAVAILABLE")
                                     } else {
                                         val now = ledger.ledgerClock.now().toString()
                                         val request =
@@ -5196,22 +5198,24 @@ private fun P503AppContent(
                                             )
                                         when (val result = facade.importDuplicateReview!!.execute(request)) {
                                             is com.unifiedledger.application.ImportDuplicateReviewResult.Accepted ->
-                                                ImportDuplicateGroupItemOutcome(
-                                                    item.duplicateCandidateId,
-                                                    ImportDuplicateGroupItemResult.Reviewed(result.receipt.outcome),
-                                                )
+                                                ImportDuplicateGroupItemResult.Reviewed(result.receipt.outcome)
                                             is com.unifiedledger.application.ImportDuplicateReviewResult.NoChange ->
-                                                ImportDuplicateGroupItemOutcome(
-                                                    item.duplicateCandidateId,
-                                                    ImportDuplicateGroupItemResult.Reviewed(result.receipt.outcome),
-                                                )
+                                                ImportDuplicateGroupItemResult.Reviewed(result.receipt.outcome)
                                             is com.unifiedledger.application.ImportDuplicateReviewResult.Rejected ->
-                                                ImportDuplicateGroupItemOutcome(
-                                                    item.duplicateCandidateId,
-                                                    ImportDuplicateGroupItemResult.Rejected(result.diagnostic.code),
-                                                )
+                                                ImportDuplicateGroupItemResult.Rejected(result.diagnostic.code)
                                         }
                                     }
+                                outcomes += ImportDuplicateGroupItemOutcome(item.duplicateCandidateId, reviewed)
+                                // R5M-04: the retained member's tick must survive a reopen. Persisted
+                                // here, inside the SAME review lease that matched the click's graph, so
+                                // the explicit override can never be written onto a superseded graph;
+                                // the write is keyed on the member's own session ordinal. The typed
+                                // result is discarded exactly like the per-row selection path (no new
+                                // UI event): a refusal writes nothing, and the landing's own row
+                                // refresh then re-derives the row from the duplicate authority.
+                                recordImportGroupKeepImportSelection(item, reviewed) { ordinal, selected ->
+                                    facade.importSessionSelection?.recordSelection(ledger.ledgerId, runInputRef, ordinal, selected)
+                                }
                             }
                             outcomes
                         }
