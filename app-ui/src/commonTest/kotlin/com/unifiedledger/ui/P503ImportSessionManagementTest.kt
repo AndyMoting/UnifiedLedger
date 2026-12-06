@@ -1699,6 +1699,37 @@ class P503ImportSessionManagementTest {
         }
     }
 
+    /**
+     * SR-02: the whole-session undo is offered only to a session that HAS a header. A header-less
+     * aggregated pick really exists on this ledger but names no batch member set, so the panel
+     * withholds the entry and says why; a detail still being read proves nothing either way.
+     */
+    @Test
+    fun wholeSessionUndoIsOfferedOnlyForASessionWithAHeader() {
+        val recorded =
+            ImportSessionDetail.Recorded(
+                recovery(items = listOf(item(0, confirmedTransactionId = "transaction-confirmed"))),
+            )
+        val aggregated =
+            ImportSessionDetail.Aggregated(
+                inputRef = "session-legacy",
+                items = listOf(item(0, confirmedTransactionId = "transaction-confirmed")),
+                unprovenRows = listOf(ImportSessionUnprovenRow(recordOrdinal = 1, sourceId = "source-1")),
+            )
+
+        assertTrue(importSessionUndoOffered(recorded), "a headed session can be voided as a batch")
+        assertNull(importSessionUndoWithheldNotice(recorded), "a headed session needs no withholding notice")
+
+        assertFalse(importSessionUndoOffered(aggregated), "a header-less session names no batch member set")
+        val withheld = assertNotNull(importSessionUndoWithheldNotice(aggregated))
+        assertTrue(withheld.contains("无会话表头"), withheld)
+        assertTrue(withheld.contains("无法确定整批撤销的成员集合"), withheld)
+        assertTrue(withheld.contains("仅作展示，不能整批撤销"), withheld)
+
+        assertFalse(importSessionUndoOffered(null), "a detail still being read proves nothing yet")
+        assertNull(importSessionUndoWithheldNotice(null), "the reading line is the only output while loading")
+    }
+
     @Test
     fun anUndoIntentRunsOnlyOnTheGraphGenerationItWasClickedUnder() {
         assertTrue(importSessionUndoGenerationAdmits(4, 4))

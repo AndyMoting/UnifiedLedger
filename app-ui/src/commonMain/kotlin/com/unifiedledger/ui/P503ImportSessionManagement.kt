@@ -312,6 +312,28 @@ private fun recordedSessionDetailLines(recovery: ImportSessionRecovery): List<St
         add("已入账与待授权的判定只读权威事实：本面板不持久化勾选、映射或草稿")
     }
 
+/**
+ * D-372 batch 5 / SR-02: whether the opened session offers the whole-batch 「删除本次导入」 entry at
+ * all. Only a session that HAS a header can be voided as a batch: a header-less pick
+ * ([ImportSessionDetail.Aggregated]) names rows a source plus its receipt prove, not the member set
+ * the batch would void, and a detail still being read (`null`) has proven nothing yet. Offering the
+ * button there would run a pre-check that can only answer "session not found", contradicting the
+ * fact that the session exists — the UI says why it withholds the action instead.
+ */
+internal fun importSessionUndoOffered(detail: ImportSessionDetail?): Boolean = detail is ImportSessionDetail.Recorded
+
+/**
+ * The one honest line that replaces the undo entry for a header-less pick, or null when an undo
+ * would be meaningful (a headed session, or a detail still being read). It claims nothing about
+ * member counts: the known facts above are display only.
+ */
+internal fun importSessionUndoWithheldNotice(detail: ImportSessionDetail?): String? =
+    if (detail is ImportSessionDetail.Aggregated) {
+        "无会话表头，无法确定整批撤销的成员集合；上列已知事实仅作展示，不能整批撤销。"
+    } else {
+        null
+    }
+
 /** The one line above the filtered review list: which session is open, and how to leave it. */
 internal fun importSessionScopeText(inputRef: String): String = "已筛选会话 $inputRef：清单只显示该会话的候选，直到「切回全部」。"
 
@@ -538,9 +560,19 @@ internal fun ImportSessionManagementPanel(
             } else {
                 Text("正在读取会话 $openedHandle 的权威计数……", style = MaterialTheme.typography.bodySmall)
             }
-            // D-372 batch 5: the opened session's whole-batch undo, rendered only when the
-            // composition wired the preview/commit pair (no dead affordance otherwise).
-            wiring.undo?.let { undoWiring -> ImportSessionUndoArea(management, openedHandle, undoWiring) }
+            // D-372 batch 5 / SR-02: the whole-batch undo, rendered only when the composition
+            // wired the preview/commit pair (no dead affordance otherwise) AND the opened session
+            // has a header: a header-less pick names no member set to void, so it gets one honest
+            // line instead of a button whose pre-check could only answer "not found".
+            wiring.undo?.let { undoWiring ->
+                if (importSessionUndoOffered(openedDetail)) {
+                    ImportSessionUndoArea(management, openedHandle, undoWiring)
+                } else {
+                    importSessionUndoWithheldNotice(openedDetail)?.let { line ->
+                        Text(line, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
         if (management.sessions.isEmpty()) {
             if (management.notice == null) {
