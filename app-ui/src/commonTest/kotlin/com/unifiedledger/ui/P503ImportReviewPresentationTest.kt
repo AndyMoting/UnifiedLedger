@@ -765,6 +765,23 @@ class P503ImportReviewPresentationTest {
         assertTrue(importReviewNoticeText(ImportReviewNotice.IntakeFailed(intaken)).contains(fixed))
     }
 
+    /**
+     * D-372 batch 5: the session-identity conflict is a pre-dispatch rejection, so its
+     * copy may claim the zero-write truth ("未写入任何记录") that the mid-batch storage failure must
+     * never claim, and it sends the user back to a fresh pick instead of offering a retry of the
+     * handle that already names another session.
+     */
+    @Test
+    fun sessionIdentityConflictCarriesItsPreDispatchZeroWriteCopy() {
+        val text = importIntakeFailureText(ImportIntakeBatchFailure.SessionIdentityConflict)
+        assertTrue(text.contains("未写入任何记录"), text)
+        assertTrue(text.contains("重新选择文件"), text)
+        assertFalse(text.contains("已成功的记录保留"), "a pre-dispatch rejection keeps no committed prefix: $text")
+        val intaken =
+            ImportIntakePipelineOutcome.Intaken(ImportFileIntakeOutcome.Rejected(ImportIntakeBatchFailure.SessionIdentityConflict))
+        assertTrue(importIntakeSessionLines(ImportIntakeSessionSummary("synthetic-bill.csv", "pick-handle-1", intaken)).contains(text))
+    }
+
     @Test
     fun l0FailuresAndNoticesHaveDistinctTypedCopy() {
         val exceeds = importIntakeSessionLines(ImportIntakeSessionSummary("big.bin", "pick-handle-1", ImportIntakePipelineOutcome.ReadExceedsLimit(17_000_000)))

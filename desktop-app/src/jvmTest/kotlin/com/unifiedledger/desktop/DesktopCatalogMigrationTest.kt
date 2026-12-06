@@ -446,7 +446,9 @@ class DesktopCatalogMigrationTest {
      * and the decision-snapshot route column. A look-alike of an older surface is built from
      * `Schema.create` (the current version) minus these objects, so the in-place migration's
      * `38.sqm` does not abort on already-present tables or a duplicate column. Children are
-     * dropped before their parents so the session/command foreign keys never cascade the drop.
+     * dropped before their parents so the session/command foreign keys never cascade the drop. It
+     * also removes the schema v41 decision draft `40.sqm` creates, so the same look-alike migrates
+     * through both edges.
      */
     private fun dropD372ImportSession(driver: JdbcSqliteDriver) {
         // Dropped first: the v40 guard reads the route table this fixture removes, and SQLite
@@ -464,6 +466,10 @@ class DesktopCatalogMigrationTest {
             "import_session",
         ).forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
         driver.execute(null, "ALTER TABLE import_candidate_decision_snapshot DROP COLUMN route_sequence", 0)
+        // ... and the D-372 batch 5 v41 decision draft (`40.sqm`): the current schema carries the
+        // table, so the edge would otherwise abort on an already-present object. It has no own
+        // dependants, so the table drop is the whole requirement.
+        driver.execute(null, "DROP TABLE IF EXISTS import_candidate_decision_draft", 0)
     }
 
     private fun JdbcSqliteDriver.hasTableForMigrationTest(table: String): Boolean {

@@ -132,6 +132,15 @@ data class ImportDuplicateGroupDispositionItem(
     val comparisonSnapshot: String,
     /** The expected comparison fingerprint taken from the duplicate review row. */
     val expectedComparisonFingerprint: String,
+    /**
+     * D-372 batch 5: the physical `record_ordinal` of the member's own session row, or
+     * null for a legacy/source-only member. The persisted selection is keyed on
+     * `(ledger, input_ref, record_ordinal)`, so the whole-group keep-importing action persists the
+     * retained members' explicit selection through this authoritative ordinal instead of guessing
+     * one from the source. Defaulted so the pre-existing item fixtures and call sites stay
+     * source-compatible; the production enumeration fills it from the review row.
+     */
+    val sessionRecordOrdinal: Int? = null,
 )
 
 /** The per-item disposition outcome of one batch duplicate disposition run. */
@@ -186,7 +195,158 @@ data class ImportDuplicateGroupDispositionPage(
      * whole-group total explicitly.
      */
     val totalCount: Int = items.size,
+    /**
+     * D-372 batch 5 (整组「仍然导入」): true once the explicit keep-all-importing action
+     * was authorized for THIS card. It makes the action one-per-session: a second tap is absorbed
+     * by the reducer and the affordance renders disabled, so one group never runs two decisions.
+     */
+    val keepImportRequested: Boolean = false,
+    /**
+     * D-372 batch 5: the IDENTITY of the last authorized keep-importing intent, bumped only when the
+     * reducer really authorizes one. The host captures it before the tap's dispatch and requires it
+     * to ADVANCE before it reviews anything, so a `keepImportRequested` already true from an earlier
+     * attempt can never be mistaken for this tap's authorization; the landing then carries the id
+     * back, so a result from another intent is absorbed instead of merged.
+     */
+    val keepImportIntentId: Long = 0L,
+    /**
+     * The retained-success set of that action, or null while it has not run. This is the ONE
+     * recognizable payload the persisted selection is derived from
+     * ([ImportGroupKeepImportRun.retainedCandidateIds]); the host writes each retained member's
+     * explicit selection in the same action (D-372 batch 5), so the run and the stored overrides agree.
+     */
+    val keepImportRun: ImportGroupKeepImportRun? = null,
+) {
+    /** D-372 batch 5: the group is FULLY visible — every counted member is landed and no round is running. */
+    val isWholeGroupVisible: Boolean get() = totalCount > 0 && items.size >= totalCount
+}
+
+/**
+ * D-372 batch 5: the outcome of one 整组「仍然导入」 run, in the only shape the UI and
+ * the persisted-selection write need — which members the core actually RETAINED.
+ *
+ * [retainedCandidateIds] holds the subject candidates of the members whose per-item review returned a
+ * retaining verdict ([importDuplicateStatusRetainsImport]). A member whose review was rejected, and a
+ * member the core already holds as `CONFIRMED_DUPLICATE`, is never in this set: the explicit action
+ * may tick only what the core proved retainable, and everything else stays where the duplicate gate
+ * put it. Being retained is not an authorization — the batch confirm (still an explicit user grant)
+ * is what produces postings.
+ */
+data class ImportGroupKeepImportRun(
+    val retainedCandidateIds: Set<ImportCandidateId>,
+    /** Members whose per-item review came back rejected (typed code kept on the item itself). */
+    val rejectedCount: Int,
+    /** Members the action skipped because the core already holds them as confirmed duplicates. */
+    val confirmedDuplicateCount: Int,
+    /** The whole-group total the run was authorized for. */
+    val totalCount: Int,
+    /** The session handle the run was bound to. */
+    val inputRef: String,
+    /** The scope epoch the run was bound to (the landing guard's other half). */
+    val scopeEpoch: Long,
+    /** The authorized intent this run belongs to ([ImportDuplicateGroupDispositionPage.keepImportIntentId]). */
+    val intentId: Long,
 )
+
+/**
+ * D-372 batch 5: which group decision one per-item review loop submits.
+ *
+ * [MARK_DUPLICATE] is the frozen 整组标记为重复 (CONFIRMED_DUPLICATE, blocking). [KEEP_IMPORTING] is
+ * this batch's 整组「仍然导入」: every still-DEFERRED member is reviewed with
+ * [IMPORT_GROUP_KEEP_IMPORT_DECISION], so the member becomes retainable and importable, while an
+ * already-confirmed duplicate is never touched.
+ */
+enum class ImportDuplicateGroupDecision {
+    MARK_DUPLICATE,
+    KEEP_IMPORTING,
+}
+
+/**
+ * D-372 batch 5: the ONE retaining verdict the 整组「仍然导入」 action submits.
+ *
+ * `DISMISSED_LOOKALIKE` states exactly what the action means — the resemblance was reviewed and is
+ * deliberately not treated as a duplicate, so the row may be imported. The stronger
+ * `CONFIRMED_DISTINCT` ("不是重复") stays the single-pair detail decision: a group of
+ * `EXACT_BUSINESS_TUPLE` matches does not become "not the same tuple" because the user chose to
+ * import it. Both are RETAIN verdicts for the gate ([importDuplicateStatusRetainsImport]); core
+ * refuses to review a pair that is no longer `DEFERRED` (`candidateNotPending`), so this action can
+ * never resurrect an already-confirmed duplicate, and `CONFIRMED_DUPLICATE` is never a retain.
+ */
+internal val IMPORT_GROUP_KEEP_IMPORT_DECISION: com.unifiedledger.application.ImportDuplicateStatus =
+    com.unifiedledger.application.ImportDuplicateStatus.DISMISSED_LOOKALIKE
+
+/** Whether one per-item core verdict RETAINS the member for import. */
+internal fun importDuplicateStatusRetainsImport(
+    status: com.unifiedledger.application.ImportDuplicateStatus,
+): Boolean =
+    status == com.unifiedledger.application.ImportDuplicateStatus.DISMISSED_LOOKALIKE ||
+        status == com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DISTINCT
+
+/**
+ * D-372 batch 5: persists ONE member's explicit selection after a whole-group
+ * keep-importing review retained it. The retained verdict ([importDuplicateStatusRetainsImport]) is
+ * the only gate: a rejected member, a member the core still holds as `CONFIRMED_DUPLICATE`, and a
+ * member with no session ordinal (a legacy/source-only row) write nothing — the kept member's
+ * `DISMISSED_LOOKALIKE` intake default is unselected, so its tick can only survive a reopen as the
+ * user's explicit override. The host's sequential per-item loop calls this seam for every item it
+ * reviewed, inside the review lease, so the recorded choices share that round's generation; the
+ * typed write result is handled exactly like the per-row selection path (no new UI event), and a
+ * write that throws aborts the remaining loop exactly like any other core write in that loop.
+ */
+internal fun recordImportGroupKeepImportSelection(
+    item: ImportDuplicateGroupDispositionItem,
+    result: ImportDuplicateGroupItemResult,
+    recordSelection: (recordOrdinal: Int, selected: Boolean) -> Unit,
+) {
+    val reviewed = result as? ImportDuplicateGroupItemResult.Reviewed ?: return
+    if (!importDuplicateStatusRetainsImport(reviewed.outcome)) return
+    val ordinal = item.sessionRecordOrdinal ?: return
+    recordSelection(ordinal, true)
+}
+
+/**
+ * D-372 batch 5: the explicit scope one review-list read was issued under.
+ *
+ * Opening a session in the management entry filters the list to that session; only an explicit
+ * 切回全部 returns to [All]. Every review-list read names its scope on the landing event, so a page
+ * that arrives after the user changed scope is absorbed instead of replacing the visible rows with
+ * another session's (or the whole ledger's).
+ */
+sealed interface ImportReviewScope {
+    /** The ordinary ledger-wide list. */
+    data object All : ImportReviewScope
+
+    /** The one opened session's candidates (`source.input_ref == inputRef`). */
+    data class Session(
+        val inputRef: String,
+    ) : ImportReviewScope
+}
+
+/** The scope the current view is showing: [ImportReviewView.openSessionInputRef] decides. */
+internal fun ImportReviewView.currentImportReviewScope(): ImportReviewScope = openSessionInputRef?.let { ImportReviewScope.Session(it) } ?: ImportReviewScope.All
+
+/**
+ * Whether a landing read issued under [scope] may land on this view. A null scope is a dispatch
+ * site that does not track scope (the coordinator's lease-never-ran failure path and every
+ * pre-batch construction): it carries no rows from another session, so it lands as before.
+ */
+internal fun ImportReviewScope?.admits(view: ImportReviewView): Boolean = this == null || this == view.currentImportReviewScope()
+
+/**
+ * Whether a landing read issued under [scope] at [scopeEpoch] may land on this view.
+ *
+ * The scope alone is not enough: the A→B→A race re-enters a scope whose value compares equal to the
+ * abandoned visit's, so a page captured before the switch would still look in-scope and could
+ * replace (or be appended to) the new visit's rows. [view]'s
+ * [ImportReviewView.sessionScopeEpoch] advances on every scope transition — the same round-token
+ * idea the management list uses — and a landing from another epoch is absorbed. A null epoch is a
+ * dispatch site that does not track the epoch (the pre-batch constructions), and only the scope
+ * check applies to it.
+ */
+internal fun ImportReviewScope?.admits(
+    view: ImportReviewView,
+    scopeEpoch: Long?,
+): Boolean = admits(view) && (scopeEpoch == null || scopeEpoch == view.sessionScopeEpoch)
 
 /**
  * The IMPORT tab's authoritative projection on the overview (spec section 6.1): the candidate list
@@ -264,6 +424,32 @@ data class ImportReviewView(
      * never land as null-with-no-rows (see ImportReviewRowsPageResult.Unavailable).
      */
     val nextAfterCandidateId: String? = null,
+    /**
+     * D-372 batch 5: the session the list is filtered to, or null for the whole ledger. Opening a
+     * session in the management entry sets it and every subsequent page of the list is read through
+     * the same session-scoped query; only an explicit 切回全部 clears it. A read issued under
+     * another scope is absorbed on landing (see [ImportReviewScope.admits]).
+     */
+    val openSessionInputRef: String? = null,
+    /**
+     * D-372 batch 5: the scope EPOCH — a round token for the list's scope, advanced by every scope
+     * transition (opening a session, 切回全部, and an intake landing that replaces the list).
+     *
+     * It exists because a scope VALUE cannot tell two visits apart: in the A→B→A race the second A
+     * compares equal to the abandoned first one, so a page captured under the first A would pass a
+     * scope test and could replace the new A's rows or be appended to them, and a stale next-page
+     * cursor could win over the new one. Every landing event carries the epoch it was captured
+     * under, and a landing from another epoch is absorbed (see [ImportReviewScope.admits]). The
+     * shape is the same round token the management list keeps
+     * ([ImportSessionManagementView.requestId]) — no second queue, no host-side capture window.
+     */
+    val sessionScopeEpoch: Long = 0L,
+    /**
+     * D-372 batch 5: the management entry's panel state; null while the IMPORT surface shows the
+     * candidate list alone. Opening the panel, refreshing it and opening one session are the only
+     * transitions that touch it, and none of them writes anything.
+     */
+    val sessionManagement: ImportSessionManagementView? = null,
 )
 
 /** The host's post-review re-read payload of [P503UiEvent.ImportDuplicateReviewResult]. */
@@ -453,6 +639,19 @@ internal fun P503ImportScreen(
      * button.
      */
     onUseForReconciliation: ((String) -> Unit)? = null,
+    /**
+     * D-372 batch 5: the import-session management entry's callbacks. Null when the composition
+     * wired no session-management read (a startup test, a platform without the store), and the
+     * surface then renders neither the entry nor a dead button — the same null-wire convention as
+     * [onUseForReconciliation].
+     */
+    sessions: ImportSessionManagementWiring? = null,
+    /**
+     * D-372 batch 5: the 整组「仍然导入」 intent — the explicit keep-all action on the
+     * OPEN group card. Null when the composition wired no duplicate review, and the card then
+     * renders only the frozen 整组标记 action (never a dead button).
+     */
+    onGroupKeepImport: (() -> Unit)? = null,
 ) {
     // A-VIS (J1/J4, R1; D-330 Q3 re-anchor): the 整组确认页's comparison payloads still default
     // to fully expanded — one R1 product decision the re-anchoring keeps — and one card-level
@@ -483,9 +682,33 @@ internal fun P503ImportScreen(
             ?.items
             ?.map { it.item.duplicateCandidateId }
             .orEmpty()
+    // D-372 batch 5: the open card's 整组「仍然导入」 affordance, computed ONCE per
+    // composition from the pure state function (enabled only on a fully visible group).
+    val groupKeepImport = importGroupKeepImportState(view)
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
     ) {
+        // D-372 batch 5: the session-management entry and the filtered-list banner ride
+        // the SAME LazyColumn as one extra leading item, so the panel and the candidate list share
+        // one scroll container on Android and desktop. The review render model
+        // ([importReviewRenderItems]) is untouched: an unwired surface (`sessions == null`) renders
+        // exactly the pre-batch item sequence.
+        if (sessions != null) {
+            item(key = "import-session-management-entry", contentType = "importSessionManagement") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    val management = view?.sessionManagement
+                    if (management == null) {
+                        TextButton(onClick = sessions.open) { Text("导入会话管理") }
+                    } else {
+                        ImportSessionManagementPanel(management, sessions)
+                    }
+                    val openScope = view?.openSessionInputRef
+                    if (openScope != null) {
+                        ImportSessionScopeBanner(openScope, sessions.returnToAll)
+                    }
+                }
+            }
+        }
         items(
             items =
                 importReviewRenderItems(
@@ -517,6 +740,8 @@ internal fun P503ImportScreen(
                 onRequestBatchConfirm = onRequestBatchConfirm,
                 onCheckUnknownItem = onCheckUnknownItem,
                 onUseForReconciliation = onUseForReconciliation,
+                onGroupKeepImport = onGroupKeepImport,
+                groupKeepImport = groupKeepImport,
             )
         }
     }
@@ -551,6 +776,10 @@ private fun ImportReviewOverviewItem(
     onRequestBatchConfirm: () -> Unit,
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
     onUseForReconciliation: ((String) -> Unit)? = null,
+    /** D-372 batch 5: the open group card's 整组「仍然导入」 intent; null = unwired. */
+    onGroupKeepImport: (() -> Unit)? = null,
+    /** D-372 batch 5: the keep-import affordance of the open card (enabled/blocked + counts). */
+    groupKeepImport: ImportGroupKeepImportState? = null,
 ) {
     when (item) {
         ImportReviewRenderItem.TitleBar ->
@@ -811,7 +1040,38 @@ private fun ImportReviewOverviewItem(
                         },
                 ) { Text(groupDispositionCardFooterConfirmText()) }
                 Spacer(Modifier.width(8.dp))
+                // D-372 batch 5: 整组「仍然导入」 — the ONE explicit action that keeps the
+                // whole reviewed group importable. It sits beside the frozen 整组标记 action and
+                // changes nothing about it. The action is enabled only when the WHOLE group is
+                // visible ([ImportGroupKeepImportState.enabled]: every counted member landed, no
+                // enumeration round running, no earlier decision on this card), so a half-landed
+                // group can never be authorized; the disabled face says WHY (no dead button).
+                if (onGroupKeepImport != null && groupKeepImport != null) {
+                    OutlinedButton(
+                        onClick = onGroupKeepImport,
+                        enabled = groupKeepImport.enabled,
+                        modifier =
+                            Modifier.semantics {
+                                contentDescription = groupKeepImportContentDescription(groupKeepImport)
+                            },
+                    ) {
+                        Text(importGroupKeepImportActionText(groupKeepImport))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
                 OutlinedButton(onClick = onGroupClose) { Text(groupDispositionCardFooterCloseText()) }
+            }
+            groupKeepImport?.let { state ->
+                state.block?.let { block ->
+                    Text(
+                        importGroupKeepImportBlockText(block),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                state.run?.let { run ->
+                    Text(importGroupKeepImportRunText(run), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
         is ImportReviewRenderItem.BatchConfirmButton -> {
@@ -950,6 +1210,10 @@ internal fun P503ImportCandidateDetailScreen(
     onSubmitImportRoute: (com.unifiedledger.application.ImportRouteKind) -> Unit,
     /** D-372 batch 2c: targeted detail re-read after a maybe-landed append. */
     onReloadImportRouteDetail: () -> Unit,
+    /** D-372 batch 5: the explicit "remember account/category mapping" action. */
+    onRememberImportMapping: (com.unifiedledger.domain.AccountId?, com.unifiedledger.domain.CategoryId?) -> Unit,
+    /** D-372 batch 5: reopen the candidate after a real draft-write conflict. */
+    onReopenImportCandidate: () -> Unit,
     onRequestBatchConfirm: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -967,6 +1231,32 @@ internal fun P503ImportCandidateDetailScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
             )
+            Spacer(Modifier.height(8.dp))
+        }
+        state.mappingNotice?.let { notice ->
+            Text(
+                when (notice) {
+                    ImportMappingNotice.REMEMBERED -> "已记住本次明确选择的账户／分类，仅用于未来同类单据的空白预填。"
+                    ImportMappingNotice.READ_FAILED -> "无法读取已保存的草稿或已记住的账户／分类映射；本次未自动填充，其他字段不受影响。"
+                    ImportMappingNotice.WRITE_FAILED -> "未能保存映射；已记住的旧映射保持不变，请稍后重试。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (notice == ImportMappingNotice.REMEMBERED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (state.importDraftConflict) {
+            Text(
+                "草稿已被其他编辑更新，本次输入未保存；当前输入仍保留。请重新打开候选后再保存，避免覆盖外部编辑。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Button(
+                onClick = onReopenImportCandidate,
+                modifier = Modifier.semantics { contentDescription = "重新打开候选" },
+            ) {
+                Text("重新打开候选")
+            }
             Spacer(Modifier.height(8.dp))
         }
         // D-372 batch 2c: after an Accepted append whose detail re-read failed (or a write whose
@@ -1086,6 +1376,47 @@ internal fun P503ImportCandidateDetailScreen(
                         Text("决策已补全。", style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                // D-372 batch 5: an explicit, click-only "remember mapping" action. The button is
+                // rendered ONLY when at least one current form value is a real active asset account
+                // or a direction-matched catalog category; nothing is stored merely by opening the
+                // detail or filling the form. A credit-liability leg never appears here, and the
+                // route/confirmation rows are untouched.
+                if (row.route == null) {
+                    val shape = importDecisionDraftShapeForRow(row)
+                    val editable =
+                        shape?.let { com.unifiedledger.application.importDecisionDraftEditableFields(it) }.orEmpty()
+                    val fundingTarget =
+                        if (com.unifiedledger.application.ImportDecisionDraftField.FUNDING_ACCOUNT in editable) {
+                            catalogAccounts.firstOrNull {
+                                it.kind == com.unifiedledger.domain.AccountKind.ASSET &&
+                                    it.active &&
+                                    it.accountId == state.form.fundingAccountId
+                            }
+                        } else {
+                            null
+                        }
+                    val categoryTarget =
+                        if (com.unifiedledger.application.ImportDecisionDraftField.CATEGORY in editable) {
+                            importDecisionCategoryOptions(row.candidateKind, row.directionToken, incomeCategories, expenseCategories)
+                                .firstOrNull { it.categoryId == state.form.categoryId }
+                        } else {
+                            null
+                        }
+                    if (fundingTarget != null || categoryTarget != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("记住账户／分类映射", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "只记住本次明确选择的账户与分类；未来同类空白预填，不覆盖已填内容，也不改变已存路线或确认。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(
+                            onClick = { onRememberImportMapping(fundingTarget?.accountId, categoryTarget?.categoryId) },
+                            modifier = Modifier.semantics { contentDescription = "记住账户／分类映射" },
+                        ) {
+                            Text("记住账户／分类映射")
+                        }
+                    }
+                }
                 // D-372 batch 2c: the stored route is shown read-only; confirmation uses it.
                 // D-372 batch 3 C1: the detail read's relation verdict is computed from the SAME
                 // payload, so a stored linked refund can be checked against the fresh derivation.
@@ -1159,7 +1490,7 @@ internal fun P503ImportCandidateDetailScreen(
                 // presents the stored route instead of the candidate's original kind.
                 // D-372 batch 3 C1: a generic refund source is decided by the detail read's
                 // relation verdict — linked (inherited category, read-only) or explicit fallback.
-                // D-372 plan L130: a stored refund revision the fresh read contradicts can be
+                // D-372 route re-decision: a stored refund revision the fresh read contradicts can be
                 // replaced by ONE explicit new decision (never automatically); every other stored
                 // route keeps its single-revision rule.
                 val repairKind = importRouteAuthorizedKind(row, detailRow?.refundRouting)
@@ -1307,7 +1638,7 @@ private fun ImportRefundRouteSection(
         style = MaterialTheme.typography.titleMedium,
     )
     if (isResave) {
-        // D-372 plan L130: an explicit re-decision over a stored revision. The stored revision is
+        // D-372: an explicit re-decision over a stored revision. The stored revision is
         // append-only history and is never rewritten; the new one becomes the confirmation input.
         Text(
             "已存路线保留在历史，不会被改写；下面的决定将作为一条新修订追加，确认时以最新修订为准。",

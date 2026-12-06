@@ -63,7 +63,8 @@ class ImportEvidenceProbeIndexTest {
     /**
      * D-372 (schema v39) objects of the `38.sqm` edge. The v37 fixture is built from the CURRENT
      * schema, so these must go or `38.sqm` aborts on an already-present table or column. Children
-     * are dropped before their parents so the session/command foreign keys never cascade.
+     * are dropped before their parents so the session/command foreign keys never cascade. The v41
+     * decision draft (`40.sqm`) is dropped for the same reason.
      */
     private fun dropD372ImportSession(driver: JdbcSqliteDriver) {
         // Dropped first: the v40 guard reads the route table this fixture removes, and SQLite
@@ -81,6 +82,10 @@ class ImportEvidenceProbeIndexTest {
             "import_session",
         ).forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
         driver.execute(null, "ALTER TABLE import_candidate_decision_snapshot DROP COLUMN route_sequence", 0)
+        // ... and the D-372 batch 5 v41 decision draft (`40.sqm`): the current schema carries the
+        // table, so the edge would otherwise abort on an already-present object. It has no own
+        // dependants, so the table drop is the whole requirement.
+        driver.execute(null, "DROP TABLE IF EXISTS import_candidate_decision_draft", 0)
     }
 
     /**

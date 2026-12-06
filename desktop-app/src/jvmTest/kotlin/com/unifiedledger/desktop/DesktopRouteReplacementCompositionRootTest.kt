@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 
 /**
  * D-372 batch 4 composition-root wiring: the desktop root exposes the complete route-replacement
- * surface — the task-4 READ-ONLY preview port, the claim-first `route_replace` commit use case, its
+ * surface — the READ-ONLY preview port, the claim-first `route_replace` commit use case, its
  * one-allocation formal id mint, the independent single-request UUIDv7 mint and the standalone
  * read-only lost-commit resolver. This is a wiring smoke test; behavior lives in the owners' own
  * suites.

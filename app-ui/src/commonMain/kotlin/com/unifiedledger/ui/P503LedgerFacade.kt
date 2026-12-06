@@ -9,17 +9,22 @@ import com.unifiedledger.application.CounterpartyCommands
 import com.unifiedledger.application.EntryPreferenceStore
 import com.unifiedledger.application.ExecuteCatalogCommand
 import com.unifiedledger.application.ExecuteCorrectTransactionVersion
+import com.unifiedledger.application.ExecuteImportSessionUndo
 import com.unifiedledger.application.ExecuteManualEntrySubmission
 import com.unifiedledger.application.ExecuteManualExpenseSubmission
 import com.unifiedledger.application.ExecuteManualIncomeSubmission
 import com.unifiedledger.application.ExecuteRestoreTransaction
 import com.unifiedledger.application.ExecuteTagMerchantCommand
 import com.unifiedledger.application.ExecuteVoidTransaction
+import com.unifiedledger.application.ImportDecisionDraftPort
 import com.unifiedledger.application.ImportFileIntakePort
 import com.unifiedledger.application.ImportIntakeSessionIdentity
+import com.unifiedledger.application.ImportMappingPort
 import com.unifiedledger.application.ImportPlatformKind
 import com.unifiedledger.application.ImportRouteReplacementIdSource
 import com.unifiedledger.application.ImportRouteReplacementPreviewReadPort
+import com.unifiedledger.application.ImportSessionManagementPort
+import com.unifiedledger.application.ImportSessionSelectionPort
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LendingPositionReadPort
 import com.unifiedledger.application.ManualExpenseOptionsProvider
@@ -40,6 +45,7 @@ import com.unifiedledger.application.P806DrilldownQuery
 import com.unifiedledger.application.P806ReportQuery
 import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.ParseManualExpenseOccurredAt
+import com.unifiedledger.application.PreviewImportSessionUndo
 import com.unifiedledger.application.QueryBudgetMonth
 import com.unifiedledger.application.QueryImportCandidateDetail
 import com.unifiedledger.application.QueryImportDuplicateReviews
@@ -172,6 +178,20 @@ class P503LedgerFacade(
     val importFileIntake: ImportFileIntakePort? = null,
     val importPlatformKind: ImportPlatformKind? = null,
     val importIntakeSessionFactory: () -> ImportIntakeSessionIdentity? = { null },
+    // D-372 batch 5: the import-session management read (keyset page + one opened
+    // session). Plain nullable default keeps every legacy construction (startup tests) compiling
+    // with the entry simply absent, per the same no-dead-affordance discipline as the rest of the
+    // import surface; both product roots pass the store that already writes the session rows.
+    val importSessionManagement: ImportSessionManagementPort? = null,
+    // D-372 batch 5: the opened session's whole-batch undo — the same-lease read that proves the
+    // member snapshot and every block, the commit use case behind the one explicit authorization,
+    // and the fresh-request-id mint for that authorization. All plain nullable defaults so every
+    // legacy construction keeps compiling with the undo affordance simply absent. The commit's
+    // void ids are minted by the composition root's ImportSessionUndoIdSource; the request id is
+    // minted ONCE per explicit confirmation and reused verbatim by a 重新核对.
+    val importSessionUndoPreview: PreviewImportSessionUndo? = null,
+    val importSessionUndoCommit: ExecuteImportSessionUndo? = null,
+    val importSessionUndoRequestIdSource: (() -> String)? = null,
     // P8-04 i4 (D-18 supply seam; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`):
     // the per-dispatch authoritative catalog for the SELF_ENTRY intake arm's name matching —
     // D-18's supply seam, wired exactly like [tagMerchantCatalogReader]'s composition-root
@@ -287,6 +307,14 @@ class P503LedgerFacade(
     // exactly once per explicit confirm and never swaps the id afterwards.
     val importRouteReplacementRequestIdSource: (() -> String)? = null,
     val resolveRouteReplacementCommitStatus: ResolveImportRouteReplacementCommitStatus? = null,
+    // D-372 batch 5: the three persisted halves of a reopen. The composition roots wire the
+    // candidate-keyed draft, the explicit session-row selection override and the provider-neutral
+    // mapping. Plain null defaults keep legacy constructions (startup tests) compiling; the host
+    // restores and persists only when the corresponding port is present, so an unwired root keeps
+    // its in-memory behavior instead of pretending a write landed.
+    val importDecisionDraft: ImportDecisionDraftPort? = null,
+    val importSessionSelection: ImportSessionSelectionPort? = null,
+    val importMapping: ImportMappingPort? = null,
     // P7-05.B/C (D-156/D-158 slice 1b): the correction and void/restore product surface. The
     // composition roots wire the three execute use cases (correction, void, restore) over the
     // platform's commit ports and the two snapshot-aware unknown-commit resolvers; all nullable

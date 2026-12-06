@@ -9,6 +9,9 @@ import com.unifiedledger.application.EntryExpressionEvaluator
 import com.unifiedledger.application.EntryFieldRetention
 import com.unifiedledger.application.EntryType
 import com.unifiedledger.application.ExpenseDraft
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.IncomeDraft
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LendDraft
@@ -120,6 +123,15 @@ class P503ReducerImpl(
         if (routeReplacementEventAbsorbed(effective, event)) return effective
         if (listScrollRestoredEventAbsorbed(effective, event)) return effective
         if (importRouteEventAbsorbed(effective, event)) return effective
+        // D-372 batch 5: the import-session management family. Its only designed effects
+        // are the OverviewEmpty transitions below; every other surface absorbs them here, so a late
+        // page or a stale detail can never open a panel on a surface that is not the import list
+        // (the same central-guard shape as the families above, and no new `unhandled` combination).
+        if (importSessionEventAbsorbed(effective, event)) return effective
+        // D-372 batch 5: the 整组「仍然导入」 intent. Its one designed effect is the
+        // open group card on the IMPORT overview; every other surface absorbs it here (the same
+        // central-guard shape), so the new event adds no `unhandled` combination.
+        if (importGroupKeepImportEventAbsorbed(effective, event)) return effective
         // D-369 B (spec section 7.1): the ACCOUNTS 账户与分类管理 route family — the same central
         // guard shape as the families above. Its only designed effect is the two OverviewEmpty
         // transitions below; every other state absorbs both intents, so no dispatch can become an ISE.
@@ -977,6 +989,49 @@ class P503ReducerImpl(
         }
 
     /**
+     * D-372 batch 5: the import-session management family's central guard. Its twelve
+     * events have a designed effect on the IMPORT overview only (the panel round, the opened
+     * session's counts, and the scope switch that starts a session-scoped page read). Every other
+     * surface absorbs them instead of reaching `unhandled`, which is what keeps a late page — or a
+     * page landing after the user left the import list for a detail, a confirm page or a restore —
+     * from turning into an ISE.
+     */
+    private fun importSessionEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            P503UiEvent.OpenImportSessionManagement,
+            P503UiEvent.CloseImportSessionManagement,
+            P503UiEvent.RefreshImportSessions,
+            is P503UiEvent.ImportSessionsLanded,
+            is P503UiEvent.OpenImportSession,
+            P503UiEvent.ReturnToAllImportSessions,
+            is P503UiEvent.ImportSessionDetailLanded,
+            is P503UiEvent.RequestImportSessionUndoPreview,
+            is P503UiEvent.ImportSessionUndoPreviewLanded,
+            is P503UiEvent.AuthorizeImportSessionUndo,
+            P503UiEvent.RecheckImportSessionUndo,
+            is P503UiEvent.ImportSessionUndoCommitted,
+            -> state !is P503AppState.OverviewEmpty
+            else -> false
+        }
+
+    /**
+     * D-372 batch 5: the 整组「仍然导入」 family's central guard. Only the IMPORT overview
+     * carries the group card, so every other surface absorbs the intent instead of reaching
+     * `unhandled`.
+     */
+    private fun importGroupKeepImportEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            is P503UiEvent.RequestImportGroupKeepImport -> state !is P503AppState.OverviewEmpty
+            else -> false
+        }
+
+    /**
      * P7-09 09.0 (spec sections 2/3; D-225 Q19): the inbound-navigation family's ONE transition
      * point. Returns the reduced state when [event] belongs to this family, `null` when it does
      * not (the caller then dispatches to the ordinary per-state reducer).
@@ -1415,6 +1470,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -1534,6 +1591,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -1862,6 +1921,24 @@ class P503ReducerImpl(
             is P503UiEvent.ImportFileIntakeResult -> reduceImportFileIntakeResult(state, event)
             is P503UiEvent.ImportReviewResult -> reduceImportReviewResult(state, event)
             is P503UiEvent.AppendImportReviewPage -> reduceAppendImportReviewPage(state, event)
+            // D-372 batch 5: the import-session management entry and the session-scoped
+            // list. All seven events are pure state transitions here; the reads are the host's.
+            P503UiEvent.OpenImportSessionManagement -> openSessionManagement(state)
+            P503UiEvent.CloseImportSessionManagement ->
+                state.importReview?.let { state.copy(importReview = it.copy(sessionManagement = null)) } ?: state
+            P503UiEvent.RefreshImportSessions -> refreshSessionManagement(state)
+            is P503UiEvent.ImportSessionsLanded -> reduceImportSessionsLanded(state, event)
+            is P503UiEvent.OpenImportSession -> openImportSession(state, event.inputRef)
+            P503UiEvent.ReturnToAllImportSessions -> returnToAllImportSessions(state)
+            is P503UiEvent.ImportSessionDetailLanded -> reduceImportSessionDetailLanded(state, event)
+            // D-372 batch 5: the opened session's whole-batch undo. The reads and the commit are
+            // the host's; every transition below is pure (and a landing that does not match the
+            // frozen scope/epoch/request is absorbed).
+            is P503UiEvent.RequestImportSessionUndoPreview -> requestImportSessionUndoPreview(state, event.inputRef)
+            is P503UiEvent.ImportSessionUndoPreviewLanded -> reduceImportSessionUndoPreviewLanded(state, event)
+            is P503UiEvent.AuthorizeImportSessionUndo -> authorizeImportSessionUndo(state, event.request)
+            P503UiEvent.RecheckImportSessionUndo -> recheckImportSessionUndo(state)
+            is P503UiEvent.ImportSessionUndoCommitted -> reduceImportSessionUndoCommitted(state, event)
             is P503UiEvent.SelectImportCandidate ->
                 // Effect (the UI affords it only on IMPORT rows): enter the detail with the exact
                 // overview preserved as the back-target payload and the same candidate's in-session
@@ -1871,11 +1948,19 @@ class P503ReducerImpl(
                     candidateId = event.candidateId,
                     detail = event.detail,
                     duplicates = event.duplicates,
-                    form = state.importReview?.decisionDrafts?.get(event.candidateId) ?: ImportDecisionDraft(),
+                    form =
+                        state.importReview?.decisionDrafts?.get(event.candidateId)
+                            // D-372 batch 5: a persisted draft fills only a candidate this session
+                            // has not edited; an in-session edit always wins.
+                            ?: event.restoredDraft
+                            ?: ImportDecisionDraft(),
+                    mappingNotice = if (event.restoreReadFailed) ImportMappingNotice.READ_FAILED else null,
                 )
             // No detail is open on the overview; the form belongs to the detail state.
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             // The review submit lives only in the detail (table 6.2a: absorbed on the overview).
             is P503UiEvent.SubmitImportDuplicateReview,
             // D-372 batch 2c: the route append is initiated in the detail only.
@@ -1938,6 +2023,11 @@ class P503ReducerImpl(
                 } ?: state
             }
             is P503UiEvent.ImportDuplicateGroupDispositionResult -> reduceImportGroupDispositionResult(state, event)
+            // D-372 batch 5: the open card's explicit 整组「仍然导入」 decision. The
+            // reducer authorizes it against the ACTIVE session, the CURRENT scope epoch and the
+            // whole-group visibility gate; an unauthorized request changes nothing, so the host
+            // (which reads the marker back) launches no loop.
+            is P503UiEvent.RequestImportGroupKeepImport -> requestImportGroupKeepImport(state, event)
             P503UiEvent.CloseImportDuplicateGroupDisposition -> {
                 // D-329 diagnostic: the card closes in the reducer — pairs with the round-end
                 // seam's typed close-out.
@@ -2284,6 +2374,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -3342,31 +3434,45 @@ class P503ReducerImpl(
             outcome is ImportIntakePipelineOutcome.Intaken &&
                 outcome.outcome !is com.unifiedledger.application.ImportFileIntakeOutcome.Rejected
         val rowsResult = event.rows
+        // D-372 batch 5: while the user is looking at ONE opened session, a fresh pick's
+        // landing rows belong to the new session, not to it. The filter is only ever left by the
+        // explicit 切回全部, so the visible rows, cursor and selection stay exactly as they were; the
+        // landing still reports the new pick through the session summary, its drafts and its
+        // duplicate-group count.
+        val filteredToOpenSession = view.openSessionInputRef != null
         val nextRows =
-            when (rowsResult) {
-                is com.unifiedledger.application.ImportReviewRowsResult.Rows -> rowsResult.rows
-                com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.rows
+            if (filteredToOpenSession) {
+                view.rows
+            } else {
+                when (rowsResult) {
+                    is com.unifiedledger.application.ImportReviewRowsResult.Rows -> rowsResult.rows
+                    com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.rows
+                }
             }
         // P7-04 D-4 (B4 接治落地读有界): the landing re-read is ONE page, so its cursor rides in the
         // event. A failed page read keeps the PREVIOUS cursor — clearing it would make 加载更多
         // restart from page one while the previous rows are still on screen.
         val nextAfterCandidateId =
-            when (rowsResult) {
-                is com.unifiedledger.application.ImportReviewRowsResult.Rows -> event.nextAfterCandidateId
-                com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.nextAfterCandidateId
+            if (filteredToOpenSession) {
+                view.nextAfterCandidateId
+            } else {
+                when (rowsResult) {
+                    is com.unifiedledger.application.ImportReviewRowsResult.Rows -> event.nextAfterCandidateId
+                    com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> view.nextAfterCandidateId
+                }
             }
         // D-372 batch 2c: the landed rows seed the default selection for THIS pick session only —
         // page by page, with the authoritative duplicate status overriding the session's initial
         // `selected` fact and every explicit user toggle preserved. A failed page read keeps the
         // previous rows, cursor and selection untouched.
         val nextSeedingSessionInputRef =
-            if (rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
-                event.session.inputRef
-            } else {
-                view.seedingSessionInputRef
+            when {
+                filteredToOpenSession -> view.seedingSessionInputRef
+                rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows -> event.session.inputRef
+                else -> view.seedingSessionInputRef
             }
         val retainedSelection =
-            if (rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
+            if (!filteredToOpenSession && rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
                 reseedImportReviewSelection(view, nextRows, event.session.inputRef)
             } else {
                 view.selectedCandidateIds
@@ -3374,6 +3480,9 @@ class P503ReducerImpl(
         val notice =
             when {
                 !success -> ImportReviewNotice.IntakeFailed(event.session.outcome)
+                // A failed landing read only describes the list the filter is not showing, so it is
+                // not this view's banner.
+                filteredToOpenSession -> null
                 rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> ImportReviewNotice.ReviewReadFailed
                 else -> null
             }
@@ -3430,6 +3539,16 @@ class P503ReducerImpl(
                     // page branch — because the count was read in the landing lease post-commit and
                     // describes the just-committed session; a null never masquerades as zero.
                     currentSessionDuplicateGroupCount = event.currentSessionDuplicateGroupCount,
+                    // D-372 batch 5: a landing that REPLACES the list is a scope transition too (the
+                    // list is now the new pick's), so pages captured for the previous list — a
+                    // continuation read included — are absorbed instead of overwriting or extending
+                    // the new one. A filtered view keeps its rows, so its epoch stays put.
+                    sessionScopeEpoch =
+                        if (!filteredToOpenSession && rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
+                            view.sessionScopeEpoch + 1L
+                        } else {
+                            view.sessionScopeEpoch
+                        },
                     notice = notice,
                     groupDisposition = null,
                 ),
@@ -3448,6 +3567,12 @@ class P503ReducerImpl(
         event: P503UiEvent.ImportReviewResult,
     ): P503AppState {
         val view = state.importReview ?: ImportReviewView()
+        // D-372 batch 5: a page read under another scope (the user opened a session, or 切回全部,
+        // while it was in flight) is absorbed. Landing it would put another session's rows — or the
+        // whole ledger's — behind a filter that says otherwise. The EPOCH matters as much as the
+        // scope: in the A→B→A race the second A compares equal to the abandoned first one, so a page
+        // captured under the first A must still be dropped instead of overwriting the new A.
+        if (!event.scope.admits(view, event.scopeEpoch)) return state
         return when (val result = event.result) {
             is com.unifiedledger.application.ImportReviewRowsResult.Rows ->
                 state.copy(
@@ -3482,6 +3607,10 @@ class P503ReducerImpl(
         event: P503UiEvent.AppendImportReviewPage,
     ): P503AppState {
         val view = state.importReview ?: ImportReviewView()
+        // D-372 batch 5: the same scope+epoch guard as the first-page landing — a continuation read
+        // for another scope, or for an EARLIER visit to the same scope, must never be appended to the
+        // visible list, and its cursor must never replace the current one.
+        if (!event.scope.admits(view, event.scopeEpoch)) return state
         return when (val result = event.result) {
             is com.unifiedledger.application.ImportReviewRowsPageResult.Page ->
                 state.copy(
@@ -3499,6 +3628,458 @@ class P503ReducerImpl(
             com.unifiedledger.application.ImportReviewRowsPageResult.Unavailable ->
                 state.copy(importReview = view.copy(notice = ImportReviewNotice.ReviewReadFailed))
         }
+    }
+
+    // ---------------------------------------------------------- import-session management (D-372 b5)
+
+    /**
+     * D-372 batch 5: opening the management panel starts a fresh read round. The round
+     * token is bumped, so a page still in flight from a previous round can never land in the new
+     * list, and nothing is assumed about what the ledger holds until that page reads back.
+     */
+    private fun openSessionManagement(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview ?: ImportReviewView()
+        val round = (view.sessionManagement?.requestId ?: 0L) + 1L
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement = ImportSessionManagementView(requestId = round),
+                ),
+        )
+    }
+
+    /**
+     * 刷新会话: one new round. The rows already read stay on screen (读失败不篡改) and only the round
+     * token advances, so an older page — the late one — is absorbed when it arrives.
+     */
+    private fun refreshSessionManagement(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement =
+                        management.copy(
+                            requestId = management.requestId + 1L,
+                            nextAfterInputRef = null,
+                            notice = null,
+                        ),
+                ),
+        )
+    }
+
+    /**
+     * One management-list page landed for [P503UiEvent.ImportSessionsLanded.requestId]. A page for
+     * another round is a late page for a list that no longer exists and is absorbed; a failed read
+     * keeps the rows and the cursor and raises the typed retry notice (a failure never looks like
+     * the end of the list).
+     */
+    private fun reduceImportSessionsLanded(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ImportSessionsLanded,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        if (management.requestId != event.requestId) return state
+        return when (val load = event.load) {
+            is ImportSessionPageLoad.Page -> {
+                val merged =
+                    if (event.append) {
+                        // The handle is the identity: a repeated 加载更多 on the same cursor keeps the
+                        // rows already listed instead of rendering the same session twice.
+                        val landed = management.sessions.map { it.inputRef }.toSet()
+                        management.sessions + load.page.sessions.filter { it.inputRef !in landed }
+                    } else {
+                        load.page.sessions
+                    }
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement =
+                                management.copy(
+                                    sessions = merged,
+                                    nextAfterInputRef = load.page.nextAfterInputRef,
+                                    notice = null,
+                                ),
+                        ),
+                )
+            }
+            ImportSessionPageLoad.Unavailable ->
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement =
+                                management.copy(notice = ImportSessionManagementNotice.ListReadFailed),
+                        ),
+                )
+        }
+    }
+
+    /**
+     * D-372 batch 5: one explicit handle opened. Opening a session is the scope switch, so
+     * the previous scope's rows, cursor and selection are dropped: a reopened session shows nothing
+     * pre-checked, and its remaining rows therefore still need the user's explicit batch grant
+     * (D-146 Q09.3/Q10.2). The first page and the authoritative counts are the host's reads.
+     */
+    private fun openImportSession(
+        state: P503AppState.OverviewEmpty,
+        inputRef: String,
+    ): P503AppState {
+        if (inputRef.isEmpty()) return state
+        val view = state.importReview ?: ImportReviewView()
+        val management = view.sessionManagement
+        val nextManagement =
+            if (management == null) {
+                null
+            } else {
+                management.copy(
+                    openedDetailInputRef = inputRef,
+                    openedDetail = null,
+                    detailRequestId = management.detailRequestId + 1L,
+                    notice = null,
+                    // An undo authorization belongs to exactly one handle/visit; opening a session
+                    // (including a re-entry) drops any previous round's frozen request.
+                    undo = null,
+                )
+            }
+        return state.copy(
+            importReview =
+                view.copy(
+                    rows = emptyList(),
+                    nextAfterCandidateId = null,
+                    selectedCandidateIds = emptySet(),
+                    userTouchedCandidateIds = emptySet(),
+                    // A reopened session is never reseeded from a default: the grant that follows is
+                    // the user's own explicit one, not an inherited check mark.
+                    seedingSessionInputRef = null,
+                    notice = null,
+                    openSessionInputRef = inputRef,
+                    // The epoch advances on EVERY scope entry, including a re-entry of the same
+                    // handle: that is what makes the abandoned visit's pages land nowhere (A→B→A).
+                    sessionScopeEpoch = view.sessionScopeEpoch + 1L,
+                    sessionManagement = nextManagement,
+                ),
+        )
+    }
+
+    /**
+     * 切回全部 — the ONE explicit exit from the session filter. The rows of the opened session are
+     * dropped so the ledger-wide first page is what the user sees, and the opened counts go with
+     * the filter they described.
+     */
+    private fun returnToAllImportSessions(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview ?: return state
+        if (view.openSessionInputRef == null) return state
+        val management = view.sessionManagement
+        val nextManagement =
+            if (management == null) {
+                null
+            } else {
+                management.copy(
+                    openedDetailInputRef = null,
+                    openedDetail = null,
+                    detailRequestId = management.detailRequestId + 1L,
+                    // 切回全部 leaves the session scope, so its undo round goes with it.
+                    undo = null,
+                )
+            }
+        return state.copy(
+            importReview =
+                view.copy(
+                    rows = emptyList(),
+                    nextAfterCandidateId = null,
+                    selectedCandidateIds = emptySet(),
+                    userTouchedCandidateIds = emptySet(),
+                    seedingSessionInputRef = null,
+                    notice = null,
+                    openSessionInputRef = null,
+                    sessionScopeEpoch = view.sessionScopeEpoch + 1L,
+                    sessionManagement = nextManagement,
+                ),
+        )
+    }
+
+    /**
+     * The opened session's authoritative counts. The landing is matched on BOTH its round and its
+     * handle, so counts read for session A can never be shown as session B's, and a landing that
+     * arrives after the user switched session (or left the filter) is absorbed.
+     */
+    private fun reduceImportSessionDetailLanded(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ImportSessionDetailLanded,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        if (management.detailRequestId != event.requestId) return state
+        if (management.openedDetailInputRef != event.inputRef) return state
+        return when (val load = event.load) {
+            is ImportSessionDetailLoad.Found ->
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement = management.copy(openedDetail = load.detail, notice = null),
+                        ),
+                )
+            ImportSessionDetailLoad.Absent ->
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement =
+                                management.copy(
+                                    openedDetail = null,
+                                    notice = ImportSessionManagementNotice.NotFound,
+                                ),
+                        ),
+                )
+            ImportSessionDetailLoad.Unavailable ->
+                state.copy(
+                    importReview =
+                        view.copy(
+                            sessionManagement =
+                                management.copy(
+                                    openedDetail = null,
+                                    notice = ImportSessionManagementNotice.DetailReadFailed,
+                                ),
+                        ),
+                )
+        }
+    }
+
+    /**
+     * D-372 batch 5: starts one NEW preview round for the opened session. The round token advances
+     * (`(previous round) + 1`), the captured scope epoch pins the visit, and the previous round's
+     * members/blocks/authorization are discarded — a preview never authorizes anything by itself.
+     *
+     * Absorbed unless the panel has this very handle open in this very visit, and refused while a
+     * commit is in flight or its outcome is unknown: a possibly-written batch must be rechecked
+     * with its frozen request, never replaced by a second authorization.
+     */
+    private fun requestImportSessionUndoPreview(
+        state: P503AppState.OverviewEmpty,
+        inputRef: String,
+    ): P503AppState {
+        if (inputRef.isEmpty()) return state
+        val view = state.importReview ?: return state
+        if (view.openSessionInputRef != inputRef) return state
+        val management = view.sessionManagement ?: return state
+        if (management.openedDetailInputRef != inputRef) return state
+        when (management.undo?.phase) {
+            ImportSessionUndoPhase.SUBMITTING, ImportSessionUndoPhase.UNKNOWN -> return state
+            else -> Unit
+        }
+        val round = (management.undo?.requestId ?: 0L) + 1L
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement =
+                        management.copy(
+                            undo =
+                                ImportSessionUndoView(
+                                    requestId = round,
+                                    inputRef = inputRef,
+                                    scopeEpoch = view.sessionScopeEpoch,
+                                    phase = ImportSessionUndoPhase.PREVIEWING,
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    /**
+     * The undo preview landed. Absorbed unless the landing names the SAME round, handle and scope
+     * epoch the round was started under, and the view is still on that opened session — a preview
+     * read for another session, another visit (A→B→A), or an older round cannot land. A READY
+     * round is exactly "real scope + non-empty members + zero blocks"; everything else is BLOCKED
+     * with its reasons (or with the failed-read marker) visible.
+     */
+    private fun reduceImportSessionUndoPreviewLanded(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ImportSessionUndoPreviewLanded,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        if (view.openSessionInputRef != event.inputRef) return state
+        if (management.openedDetailInputRef != event.inputRef) return state
+        val undo = management.undo ?: return state
+        if (undo.requestId != event.requestId) return state
+        if (undo.inputRef != event.inputRef) return state
+        if (undo.scopeEpoch != event.scopeEpoch) return state
+        if (view.sessionScopeEpoch != event.scopeEpoch) return state
+        if (undo.phase != ImportSessionUndoPhase.PREVIEWING) return state
+        val nextUndo =
+            when (val load = event.load) {
+                is ImportSessionUndoPreviewLoad.Result -> {
+                    val preview = load.preview
+                    // The preview's own scope id must be this handle; a preview that names another
+                    // scope is a failed round, never an authorization for the visible session.
+                    val ready =
+                        preview is ImportSessionUndoPreviewResult.Available &&
+                            preview.scopeId == event.inputRef &&
+                            preview.members.isNotEmpty() &&
+                            preview.blocks.isEmpty()
+                    undo.copy(
+                        preview = preview,
+                        previewUnavailable = false,
+                        phase = if (ready) ImportSessionUndoPhase.READY else ImportSessionUndoPhase.BLOCKED,
+                        failure = null,
+                    )
+                }
+                ImportSessionUndoPreviewLoad.Unavailable ->
+                    undo.copy(
+                        preview = null,
+                        previewUnavailable = true,
+                        phase = ImportSessionUndoPhase.BLOCKED,
+                        failure = null,
+                    )
+            }
+        return state.copy(importReview = view.copy(sessionManagement = management.copy(undo = nextUndo)))
+    }
+
+    /**
+     * The user's explicit authorization. Accepted ONLY on a READY round whose preview names this
+     * opened handle and whose members equals the frozen list exactly — no added, dropped or edited
+     * member, and an empty member set can never be authorized. The request (with its single request
+     * id) is frozen for the commit; a second authorization while submitting is absorbed, so one
+     * round produces at most one request id.
+     */
+    private fun authorizeImportSessionUndo(
+        state: P503AppState.OverviewEmpty,
+        request: ImportSessionUndoRequest,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        val undo = management.undo ?: return state
+        if (undo.phase != ImportSessionUndoPhase.READY) return state
+        val preview = undo.preview as? ImportSessionUndoPreviewResult.Available ?: return state
+        if (preview.scopeId != undo.inputRef || request.inputRef != undo.inputRef) return state
+        if (view.openSessionInputRef != undo.inputRef) return state
+        if (management.openedDetailInputRef != undo.inputRef) return state
+        if (undo.scopeEpoch != view.sessionScopeEpoch) return state
+        if (preview.members.isEmpty() || preview.blocks.isNotEmpty()) return state
+        if (request.members != preview.members) return state
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement =
+                        management.copy(
+                            undo =
+                                undo.copy(
+                                    phase = ImportSessionUndoPhase.SUBMITTING,
+                                    pending = request,
+                                    failure = null,
+                                    receipt = null,
+                                    rechecking = false,
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    /**
+     * 重新核对: allowed only for an UNKNOWN outcome, and reuses the frozen [ImportSessionUndoView.pending]
+     * request verbatim. The reducer mints nothing — the same request id is what makes the replay idempotent.
+     */
+    private fun recheckImportSessionUndo(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        val undo = management.undo ?: return state
+        if (undo.phase != ImportSessionUndoPhase.UNKNOWN) return state
+        if (undo.pending == null) return state
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement =
+                        management.copy(undo = undo.copy(phase = ImportSessionUndoPhase.SUBMITTING, rechecking = true)),
+                ),
+        )
+    }
+
+    /**
+     * The commit landed for the frozen request. Absorbed unless the request id, handle and scope
+     * epoch are the frozen ones and the round is still submitting — a late landing (or a landing
+     * after the user left the session) can never be presented as this session's result.
+     *
+     * Created/NoChange is the only success (the batch is voided as one transaction). A typed
+     * rejection keeps its code and the freshly re-run blocks visible and drops the authorization —
+     * a stale authorization is never reused. A RequestIdentityConflict is a terminal failure. An
+     * unreadable outcome keeps the frozen request for 重新核对. A not-run attempt (no lease, or the
+     * use case was never invoked) restores the READY round for a FIRST authorization because
+     * nothing executed, but a not-run 重新核对 keeps the original pending request and stays
+     * UNKNOWN — the round must never turn into a second request id.
+     */
+    private fun reduceImportSessionUndoCommitted(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ImportSessionUndoCommitted,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        val undo = management.undo ?: return state
+        if (view.openSessionInputRef != event.inputRef) return state
+        if (management.openedDetailInputRef != event.inputRef) return state
+        if (undo.inputRef != event.inputRef) return state
+        if (undo.scopeEpoch != event.scopeEpoch) return state
+        if (view.sessionScopeEpoch != event.scopeEpoch) return state
+        if (undo.phase != ImportSessionUndoPhase.SUBMITTING) return state
+        if (undo.pending?.requestId?.value != event.requestId) return state
+        val nextUndo =
+            when (val load = event.load) {
+                is ImportSessionUndoCommitLoad.Result ->
+                    when (val result = load.result) {
+                        is ImportSessionUndoResult.Created ->
+                            undo.copy(
+                                phase = ImportSessionUndoPhase.SUCCEEDED,
+                                pending = null,
+                                preview = null,
+                                previewUnavailable = false,
+                                failure = null,
+                                receipt = result.receipt,
+                            )
+                        is ImportSessionUndoResult.NoChange ->
+                            undo.copy(
+                                phase = ImportSessionUndoPhase.SUCCEEDED,
+                                pending = null,
+                                preview = null,
+                                previewUnavailable = false,
+                                failure = null,
+                                receipt = result.receipt,
+                            )
+                        is ImportSessionUndoResult.Rejected ->
+                            undo.copy(
+                                phase = ImportSessionUndoPhase.FAILED,
+                                pending = null,
+                                failure = ImportSessionUndoFailure.Rejected(result.code, result.blocks),
+                                // A commit-time recheck reports its own blocks; they replace the
+                                // preview's, so the visible reason list is the one that blocked it.
+                                preview =
+                                    if (result.blocks.isEmpty()) {
+                                        undo.preview
+                                    } else {
+                                        (undo.preview as? ImportSessionUndoPreviewResult.Available)
+                                            ?.copy(blocks = result.blocks)
+                                            ?: undo.preview
+                                    },
+                            )
+                        is ImportSessionUndoResult.RequestIdentityConflict ->
+                            undo.copy(
+                                phase = ImportSessionUndoPhase.FAILED,
+                                pending = null,
+                                failure = ImportSessionUndoFailure.IdentityConflict,
+                            )
+                    }
+                ImportSessionUndoCommitLoad.Unknown -> undo.copy(phase = ImportSessionUndoPhase.UNKNOWN)
+                ImportSessionUndoCommitLoad.NotRun ->
+                    // A first attempt that never ran authorized nothing, so the READY round (with a
+                    // new explicit confirmation) is still the right surface; a 重新核对 that never
+                    // ran must keep the ORIGINAL pending request and stay UNKNOWN — returning it to
+                    // READY would let the next click mint a second request id for a batch whose
+                    // earlier attempt may already have been written.
+                    if (undo.rechecking) {
+                        undo.copy(phase = ImportSessionUndoPhase.UNKNOWN)
+                    } else {
+                        undo.copy(phase = ImportSessionUndoPhase.READY, pending = null)
+                    }
+            }
+        return state.copy(importReview = view.copy(sessionManagement = management.copy(undo = nextUndo)))
     }
 
     /**
@@ -3651,6 +4232,22 @@ class P503ReducerImpl(
     ): P503AppState {
         val view = state.importReview ?: return state
         val page = view.groupDisposition ?: return state
+        // D-372 batch 5: the run is bound to ONE session at ONE scope epoch. A landing
+        // whose handle is not the open card's, or whose epoch is an earlier visit's, belongs to a
+        // list/card that no longer exists: absorbing it is what keeps an old whole-ledger refresh
+        // from rewriting another scope's rows, outcomes or selection.
+        if (event.inputRef != null && event.inputRef != page.inputRef) return state
+        if (event.scopeEpoch != null && event.scopeEpoch != view.sessionScopeEpoch) return state
+        // D-372 batch 5: a keep-importing landing must belong to the AUTHORIZED intent. A result
+        // from an earlier tap — or from a round whose authorization was superseded — is absorbed
+        // instead of being merged, so `keepImportRequested`/`keepImportRun` can never be advanced by
+        // the wrong round.
+        if (event.decision == ImportDuplicateGroupDecision.KEEP_IMPORTING &&
+            event.keepImportIntentId != null &&
+            event.keepImportIntentId != page.keepImportIntentId
+        ) {
+            return state
+        }
         val updatedItems =
             page.items.map { itemState ->
                 val outcome = event.outcomes.firstOrNull { it.duplicateCandidateId == itemState.item.duplicateCandidateId }
@@ -3678,12 +4275,105 @@ class P503ReducerImpl(
                 is com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> ImportReviewNotice.ReviewReadFailed
                 else -> null
             }
+        // D-372 batch 5: the 整组「仍然导入」 landing. Only a member whose per-item core
+        // verdict RETAINS the row ([importDuplicateStatusRetainsImport]) may be ticked by the
+        // explicit action — a rejected member and a member the core already holds as a confirmed
+        // duplicate stay exactly where the duplicate gate put them (unselected, blocked). The
+        // retained ids are also pinned as user-touched, so no later page/refresh reseeding can undo
+        // the user's decision, and they still must pass the separate batch authorization.
+        val keepRun =
+            if (event.decision == ImportDuplicateGroupDecision.KEEP_IMPORTING) {
+                val retained =
+                    event.outcomes
+                        .mapNotNull { outcome ->
+                            val reviewed = outcome.result as? ImportDuplicateGroupItemResult.Reviewed
+                            val verdict = reviewed?.outcome
+                            if (verdict != null && importDuplicateStatusRetainsImport(verdict)) {
+                                page.items
+                                    .firstOrNull { it.item.duplicateCandidateId == outcome.duplicateCandidateId }
+                                    ?.item
+                                    ?.candidateId
+                            } else {
+                                null
+                            }
+                        }.toSet()
+                val confirmed =
+                    updatedItems.count {
+                        (it.outcome as? ImportDuplicateGroupItemResult.Reviewed)?.outcome ==
+                            com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DUPLICATE
+                    }
+                ImportGroupKeepImportRun(
+                    retainedCandidateIds = retained,
+                    rejectedCount = event.outcomes.count { it.result is ImportDuplicateGroupItemResult.Rejected },
+                    confirmedDuplicateCount = confirmed,
+                    totalCount = page.totalCount,
+                    inputRef = page.inputRef,
+                    scopeEpoch = event.scopeEpoch ?: view.sessionScopeEpoch,
+                    intentId = page.keepImportIntentId,
+                )
+            } else {
+                page.keepImportRun
+            }
+        val retainedSelection =
+            keepRun
+                ?.takeIf { event.decision == ImportDuplicateGroupDecision.KEEP_IMPORTING }
+                ?.let { run ->
+                    view.selectedCandidateIds + run.retainedCandidateIds
+                } ?: view.selectedCandidateIds
+        val retainedTouched =
+            keepRun
+                ?.takeIf { event.decision == ImportDuplicateGroupDecision.KEEP_IMPORTING }
+                ?.let { run ->
+                    view.userTouchedCandidateIds + run.retainedCandidateIds
+                } ?: view.userTouchedCandidateIds
         return state.copy(
             importReview =
                 view.copy(
                     rows = nextRows,
                     notice = notice,
-                    groupDisposition = page.copy(items = updatedItems),
+                    selectedCandidateIds = retainedSelection,
+                    userTouchedCandidateIds = retainedTouched,
+                    groupDisposition =
+                        page.copy(items = updatedItems, keepImportRun = keepRun),
+                ),
+        )
+    }
+
+    /**
+     * D-372 batch 5: authorizes the open card's 整组「仍然导入」 decision.
+     *
+     * Three gates, all checked here (the pure state machine, never the UI): the card's session must
+     * be the ACTIVE one ([activeImportSessionInputRef] — the explicitly opened handle, else the last
+     * pick), the request must carry the CURRENT scope epoch, and the WHOLE counted group must be
+     * visible ([ImportDuplicateGroupDispositionPage.isWholeGroupVisible] — no half group, no running
+     * enumeration). A refused request returns the state unchanged, which is also how the host knows
+     * not to launch the per-item loop.
+     */
+    private fun requestImportGroupKeepImport(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.RequestImportGroupKeepImport,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val page = view.groupDisposition ?: return state
+        if (page.inputRef != event.inputRef) return state
+        if (activeImportSessionInputRef(view) != event.inputRef) return state
+        if (view.sessionScopeEpoch != event.scopeEpoch) return state
+        if (view.groupEnumerationInProgress || !page.isWholeGroupVisible) return state
+        if (page.keepImportRequested || page.keepImportRun != null) return state
+        // Every member is already resolved: there is nothing this decision could keep.
+        if (page.items.none { it.outcome == null }) return state
+        return state.copy(
+            importReview =
+                view.copy(
+                    groupDisposition =
+                        page.copy(
+                            keepImportRequested = true,
+                            // D-372 batch 5: every authorization gets a NEW intent id. The host
+                            // captures the id before dispatching and requires it to advance, so a
+                            // `keepImportRequested` left true by an earlier attempt can never be
+                            // read as this tap's grant; the landing echoes the id back.
+                            keepImportIntentId = page.keepImportIntentId + 1L,
+                        ),
                 ),
         )
     }
@@ -3708,6 +4398,25 @@ class P503ReducerImpl(
             P503UiEvent.Back -> closeImportCandidateDetail(state)
             is P503UiEvent.UpdateImportDecisionField ->
                 state.copy(form = state.form.withImportDecisionUpdate(event.update))
+            is P503UiEvent.ImportDraftSaveResult ->
+                if (event.candidateId == state.candidateId) {
+                    state.copy(importDraftConflict = event.conflict)
+                } else {
+                    state
+                }
+            is P503UiEvent.ImportMappingRememberResult ->
+                if (event.candidateId == state.candidateId) {
+                    state.copy(
+                        mappingNotice =
+                            if (event.saved) {
+                                ImportMappingNotice.REMEMBERED
+                            } else {
+                                ImportMappingNotice.WRITE_FAILED
+                            },
+                    )
+                } else {
+                    state
+                }
             is P503UiEvent.ToggleImportCandidateSelection -> {
                 val row =
                     (state.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
@@ -3774,7 +4483,7 @@ class P503ReducerImpl(
                 val row = detailRow?.row
                 // D-372 batch 2c: one gate for the button, the reducer intent and the host — no
                 // append while one is in flight or while a maybe-landed append awaits confirmation.
-                // D-372 batch 3 C1 + plan L130: the intent must be the one route the detail read
+                // D-372 batch 3 C1: the intent must be the one route the detail read
                 // authorizes now (a first revision, or the explicit re-save of a stale refund
                 // revision), so a refund row can never be marked "saving" for a shape the
                 // relation verdict did not name.
@@ -4161,6 +4870,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             -> state
             // D-372 / PRODUCT_REQUIREMENTS L103 (确认页逐项可见、可单独排除): the confirm page's
             // per-item 「本次不入账」 removes that item from the authorization set BEFORE it is
@@ -4330,6 +5041,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -5489,6 +6202,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -5687,6 +6402,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -5865,6 +6582,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -5993,6 +6712,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6370,6 +7091,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6518,6 +7241,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6673,6 +7398,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6795,6 +7522,8 @@ class P503ReducerImpl(
                     is P503UiEvent.SelectImportCandidate,
                     P503UiEvent.CloseImportCandidateDetail,
                     is P503UiEvent.UpdateImportDecisionField,
+                    is P503UiEvent.ImportDraftSaveResult,
+                    is P503UiEvent.ImportMappingRememberResult,
                     is P503UiEvent.ToggleImportCandidateSelection,
                     is P503UiEvent.SubmitImportDuplicateReview,
                     is P503UiEvent.ImportDuplicateReviewResult,
@@ -6919,6 +7648,8 @@ class P503ReducerImpl(
                     is P503UiEvent.SelectImportCandidate,
                     P503UiEvent.CloseImportCandidateDetail,
                     is P503UiEvent.UpdateImportDecisionField,
+                    is P503UiEvent.ImportDraftSaveResult,
+                    is P503UiEvent.ImportMappingRememberResult,
                     is P503UiEvent.ToggleImportCandidateSelection,
                     is P503UiEvent.SubmitImportDuplicateReview,
                     is P503UiEvent.ImportDuplicateReviewResult,

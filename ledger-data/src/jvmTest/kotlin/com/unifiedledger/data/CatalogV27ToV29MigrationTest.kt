@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
 class CatalogV27ToV29MigrationTest {
     @Test
     fun versionTwentyNineIsCurrent() {
-        assertEquals(40, LedgerDatabase.Schema.version)
+        assertEquals(41L, LedgerDatabase.Schema.version)
     }
 
     @Test

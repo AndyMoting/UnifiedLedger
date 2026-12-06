@@ -3,6 +3,7 @@ package com.unifiedledger.data
 import com.unifiedledger.application.CatalogAdmissionReader
 import com.unifiedledger.application.CatalogItemIdSource
 import com.unifiedledger.application.CatalogItemReferenceProbe
+import com.unifiedledger.application.CreationEntry
 import com.unifiedledger.application.ExecuteRestoreTransaction
 import com.unifiedledger.application.ExecuteTagMerchantCommand
 import com.unifiedledger.application.ExecuteVoidTransaction
@@ -242,6 +243,38 @@ class P705TransferRestorePathTest {
             assertEquals(
                 P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
                 recycleBinRow(harness, projectionCatalog = deactivated).restoreRejectionCode,
+            )
+        }
+    }
+
+    @Test
+    fun anImportCreatedTransferRestoresThroughTheSharedJudgment() {
+        P705Database.create("p705-t-restore-import-").use { harness ->
+            val transactionId = "tx-import-transfer-restore"
+            harness.insertImportCreatedTransfer(transactionId)
+            val ids = P705Ids("p705-t-restore-import")
+            // The manual single-transaction VOID of an import-created transfer stays
+            // lineage-rejected; the batch-undo store voids it, which the raw fact below stands in
+            // for, so the restore face is reachable (D-372 batch 5: the lineage gate gates VOID only).
+            assertEquals(
+                VoidTransactionResult.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED),
+                void(harness, ids, ids.requestId(), transactionId),
+            )
+            harness.insertRawVoidFact(transactionId = transactionId, sequence = 1L, factKind = "void")
+            assertEquals(0, harness.readAdapter.loadLedgerEntryRows(ledgerId).size)
+
+            val binned = recycleBinRow(harness)
+            assertEquals(TransactionKind.ACCOUNT_TRANSFER, binned.voided.kind)
+            assertEquals(CreationEntry.IMPORT_CREATED, binned.creationEntry)
+            assertEquals(null, binned.restoreRejectionCode)
+
+            assertIs<VoidTransactionResult.Created>(restore(harness, ids, ids.requestId(), transactionId))
+            assertEquals(1, harness.readAdapter.loadLedgerEntryRows(ledgerId).size)
+            assertEquals(
+                listOf(1L, 2L),
+                harness.ledgerQueryLongs(
+                    "SELECT sequence FROM transaction_void_fact WHERE transaction_id = '$transactionId' ORDER BY sequence",
+                ),
             )
         }
     }

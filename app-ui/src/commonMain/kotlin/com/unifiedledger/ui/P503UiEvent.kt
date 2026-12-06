@@ -6,6 +6,7 @@ import com.unifiedledger.application.CatalogCommandResult
 import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.EntryPinTarget
 import com.unifiedledger.application.EntryType
+import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.ManualEntryCommitResolution
 import com.unifiedledger.application.ManualEntrySubmissionResult
@@ -1040,6 +1041,21 @@ sealed interface P503UiEvent {
          * pre-D-293 dispatch site), which keeps those call sites compiling unchanged.
          */
         val nextAfterCandidateId: String? = null,
+        /**
+         * D-372 batch 5: the scope the read was issued under. A landing whose scope is not the one
+         * the view is showing (the user opened another session, or 切回全部, while the page was in
+         * flight) is absorbed — a late page or a post-confirm refresh can never copy another
+         * session's rows into the visible list. Null is the pre-batch/“does not track scope” form.
+         */
+        val scope: ImportReviewScope? = null,
+        /**
+         * D-372 batch 5: the scope EPOCH this read was captured under. The A→B→A race makes the
+         * scope value alone insufficient: the second A compares equal to the abandoned first one,
+         * so a page captured under the first A would pass the scope test and could overwrite the
+         * new A's rows and cursor. A landing whose epoch is not the view's current one is absorbed.
+         * Null is the pre-batch/"does not track the epoch" dispatch site.
+         */
+        val scopeEpoch: Long? = null,
     ) : P503UiEvent
 
     /**
@@ -1049,6 +1065,113 @@ sealed interface P503UiEvent {
      */
     data class AppendImportReviewPage(
         val result: com.unifiedledger.application.ImportReviewRowsPageResult,
+        /** D-372 batch 5: the scope the page was read under; see [ImportReviewResult.scope]. */
+        val scope: ImportReviewScope? = null,
+        /** D-372 batch 5: the scope epoch the page was read under; see [ImportReviewResult.scopeEpoch]. */
+        val scopeEpoch: Long? = null,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5: opens the import-session management panel. The reducer starts a read
+     * round (bumping the round token) and the host reads the first page; absorbed on every other
+     * surface.
+     */
+    data object OpenImportSessionManagement : P503UiEvent
+
+    /**
+     * Closes the panel. The session filter, if one is open, stays until the explicit
+     * [ReturnToAllImportSessions] — closing the list is not the same act as leaving the filter.
+     */
+    data object CloseImportSessionManagement : P503UiEvent
+
+    /**
+     * 刷新会话: one new list round. The reducer bumps the round token and keeps the rows already on
+     * screen until the new page lands (读失败不篡改).
+     */
+    data object RefreshImportSessions : P503UiEvent
+
+    /**
+     * One management-list page landed. [requestId] is the round it was read under; a page from
+     * another round is absorbed. [append] distinguishes 加载更多 from a round's first page, and the
+     * append path drops an already-listed handle, so a repeated tap cannot duplicate rows.
+     */
+    data class ImportSessionsLanded(
+        val requestId: Long,
+        val load: ImportSessionPageLoad,
+        val append: Boolean,
+    ) : P503UiEvent
+
+    /**
+     * Opens one session by its explicit handle: the review list is filtered to that session and the
+     * host reads its first page through the existing session-scoped query. The rows, cursor and
+     * selection of the previous scope are dropped — a reopened session starts with nothing selected,
+     * so any posting still needs the user's explicit batch grant.
+     */
+    data class OpenImportSession(
+        val inputRef: String,
+    ) : P503UiEvent
+
+    /** 切回全部: the ONE explicit exit from the session filter, back to the ledger-wide list. */
+    data object ReturnToAllImportSessions : P503UiEvent
+
+    /**
+     * The opened session's authoritative counts landed. [requestId]/[inputRef] pin the round and the
+     * handle they were read for, so a detail landing for another session or an older round is
+     * absorbed.
+     */
+    data class ImportSessionDetailLanded(
+        val requestId: Long,
+        val inputRef: String,
+        val load: ImportSessionDetailLoad,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5: 删除本次导入 starts one NEW preview round for the opened handle. The reducer
+     * bumps the preview round token and clears any previous round's evidence; the host then reads
+     * the authoritative preview under that round. Absorbed while a commit is in flight or its
+     * outcome is unknown — a possibly-written batch must be rechecked, not re-authorized.
+     */
+    data class RequestImportSessionUndoPreview(
+        val inputRef: String,
+    ) : P503UiEvent
+
+    /**
+     * The undo preview landed. [requestId]/[inputRef]/[scopeEpoch] are the round triple it was read
+     * under; a landing for another session, another visit, or an older round is absorbed. Every
+     * member count and block the preview reported is kept for display.
+     */
+    data class ImportSessionUndoPreviewLanded(
+        val requestId: Long,
+        val inputRef: String,
+        val scopeEpoch: Long,
+        val load: ImportSessionUndoPreviewLoad,
+    ) : P503UiEvent
+
+    /**
+     * The user's explicit confirmation: [request] is the FROZEN authorization (the exact handle,
+     * member snapshot and request id). The reducer only accepts it on a READY round whose preview
+     * members equal this list, and only once — a second tap while submitting is absorbed.
+     */
+    data class AuthorizeImportSessionUndo(
+        val request: ImportSessionUndoRequest,
+    ) : P503UiEvent
+
+    /**
+     * 重新核对: replays the SAME frozen request after an unknown outcome. No new request id is
+     * minted, so a replay can never become a second authorization.
+     */
+    data object RecheckImportSessionUndo : P503UiEvent
+
+    /**
+     * The commit landed for [requestId] (the frozen request's id). A landing whose request id,
+     * handle or scope epoch is not the frozen one is absorbed; a created/no-change result is the
+     * only success, and every other arm leaves the effective surfaces untouched.
+     */
+    data class ImportSessionUndoCommitted(
+        val requestId: String,
+        val inputRef: String,
+        val scopeEpoch: Long,
+        val load: ImportSessionUndoCommitLoad,
     ) : P503UiEvent
 
     /**
@@ -1061,6 +1184,14 @@ sealed interface P503UiEvent {
         val candidateId: com.unifiedledger.application.ImportCandidateId,
         val detail: com.unifiedledger.application.ImportCandidateDetailResult,
         val duplicates: com.unifiedledger.application.ImportDuplicateReviewsResult,
+        /**
+         * D-372 batch 5: a persisted decision draft read inside the same lease, converted to the
+         * UI form. Only fills a candidate with no in-session edit; null keeps the pre-v41 behavior
+         * (the in-session draft or an empty form). [restoreReadFailed] makes a draft/mapping read
+         * failure visible instead of silently presenting an unfilled form.
+         */
+        val restoredDraft: ImportDecisionDraft? = null,
+        val restoreReadFailed: Boolean = false,
     ) : P503UiEvent
 
     /**
@@ -1077,6 +1208,26 @@ sealed interface P503UiEvent {
      */
     data class UpdateImportDecisionField(
         val update: ImportDecisionFieldUpdate,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5: the outcome of one guarded draft save. [conflict] marks a real revision
+     * conflict; the reducer keeps the local form and sets the reopen prompt instead of letting a
+     * retry overwrite the external edit. Effect only on the same candidate's detail.
+     */
+    data class ImportDraftSaveResult(
+        val candidateId: com.unifiedledger.application.ImportCandidateId,
+        val conflict: Boolean,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5: the outcome of the explicit "记住账户／分类映射" action. [saved] is true only
+     * when every value the user confirmed was accepted; a failure leaves the previous mapping
+     * untouched and is shown as a typed notice.
+     */
+    data class ImportMappingRememberResult(
+        val candidateId: com.unifiedledger.application.ImportCandidateId,
+        val saved: Boolean,
     ) : P503UiEvent
 
     /**
@@ -1194,6 +1345,44 @@ sealed interface P503UiEvent {
     data class ImportDuplicateGroupDispositionResult(
         val outcomes: List<ImportDuplicateGroupItemOutcome>,
         val rows: com.unifiedledger.application.ImportReviewRowsResult?,
+        /**
+         * D-372 batch 5: which group decision produced these outcomes. The default keeps
+         * the frozen 整组标记 loop and every pre-batch construction byte-identical.
+         */
+        val decision: ImportDuplicateGroupDecision = ImportDuplicateGroupDecision.MARK_DUPLICATE,
+        /**
+         * D-372 batch 5: the session handle the run was authorized for. A landing whose handle is not
+         * the open page's is absorbed — a group result can never land on another session's card.
+         * Null is the pre-batch/"does not track the session" form.
+         */
+        val inputRef: String? = null,
+        /**
+         * D-372 batch 5: the scope epoch the run was captured under. A landing from an earlier visit
+         * to the same session is absorbed (the A→B→A rule of the review list), so an old whole-ledger
+         * refresh can never rewrite another scope's rows or selection. Null = pre-batch form.
+         */
+        val scopeEpoch: Long? = null,
+        /**
+         * D-372 batch 5: which authorized keep-importing intent this landing belongs to
+         * ([ImportDuplicateGroupDispositionPage.keepImportIntentId]). A landing whose id is not the
+         * card's current intent is absorbed, so a result from an earlier tap can never be merged
+         * into a later one. Null is the 整组标记 form / pre-batch construction.
+         */
+        val keepImportIntentId: Long? = null,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5: the explicit 整组「仍然导入」 decision on the OPEN group card.
+     *
+     * The reducer authorizes it only when the card's session is the ACTIVE one
+     * ([activeImportSessionInputRef]) at the CURRENT scope epoch ([ImportReviewView.sessionScopeEpoch])
+     * and the WHOLE counted group is visible — a half-landed group, a stale epoch or another
+     * session's card absorbs the request (no state change, so the host launches nothing). The
+     * effect itself is the host's per-item review loop with the retaining verdict.
+     */
+    data class RequestImportGroupKeepImport(
+        val inputRef: String,
+        val scopeEpoch: Long,
     ) : P503UiEvent
 
     /** Closes the group disposition page (already-disposed items stay disposed core-side). */

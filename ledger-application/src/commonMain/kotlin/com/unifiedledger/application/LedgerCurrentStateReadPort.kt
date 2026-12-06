@@ -425,6 +425,27 @@ interface LedgerCurrentStateReadPort {
         )
 
     /**
+     * D-372 batch 5: the restore evidence of a `REFUND_RECEIPT` — the original it refunds, the
+     * inherited category, the structural cap and the same-currency remaining capacity, or the frozen
+     * rejection when that relation cannot be proven. The restore use case reads it inside its write
+     * transaction and [QueryRecycleBin] reads it for the row it is explaining; both go through the
+     * one loader, so the preview and the commit report the same code.
+     *
+     * G6: no neutral default. `null` or an empty evidence object from an unimplemented port would
+     * claim "this refund has no original to check" and let a restore through on an unread fact; the
+     * commit port and [QueryRecycleBin] map the thrown exception to their typed failure surfaces
+     * ([RecycleBinResult.Unavailable] for the read face).
+     */
+    fun loadRefundRestoreEvidence(
+        ledgerId: LedgerId,
+        refundTransactionId: TransactionId,
+    ): RefundRestoreEvidenceResult =
+        throw UnsupportedOperationException(
+            "loadRefundRestoreEvidence is not implemented by this read port; a missing refund-original " +
+                "read must surface as a typed read failure, never as 'no original' (G6)",
+        )
+
+    /**
      * P7-05.B (D-156, spec section 4.2): the persisted correction request/receipt pair behind
      * the snapshot-aware unknown-commit resolver, or `null` when this request identity was
      * never committed. G6: no neutral default — `null` from an unimplemented port would claim

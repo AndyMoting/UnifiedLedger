@@ -1,0 +1,249 @@
+-- D-372 batch 5: whole-session import undo reads and command owners.
+--
+-- The session is addressed by its opaque handle only. Members are the formal transactions the
+-- session actually created, enumerated from this handle's own source rows, then candidate ->
+-- creation confirmation -> transaction. A source proves its intake either through a stored
+-- `intaken` item whose claim agrees with the source or through an accepted intake receipt naming
+-- that source (the batch-5 recovery edge for a row whose item never flushed); a partially
+-- successful session contributes exactly the formal rows that exist. Every effective-state answer
+-- joins the single `transaction_effective_state` view; the void appends themselves reuse the
+-- existing `claimTransactionVoidRequest`/`insertTransactionVoidFact`/`insertTransactionVoidReceipt`
+-- queries in Ledger.sq rather than restating them here.
+--
+-- Nothing is dropped for being incomplete: the evidence rows and item claims are LEFT JOINs, so a
+-- confirmed member without a readable current version/effective state, a source without intake
+-- proof, and a claim from another session all surface as rows the store turns into blocks. The
+-- store decides membership and blocks from these rows; this file never predicate-filters a
+-- potentially formal member away.
+--
+-- All reads take (ledger_id, input_ref) and are set-based. They never build an IN list from the
+-- member count, so a large session cannot exceed the SQLite bind-variable limit.
+
+importSessionUndoHeader:
+SELECT format_id, session_origin, expected_record_count
+FROM import_session
+WHERE ledger_id = ? AND input_ref = ?;
+
+-- The session's member evidence, source-centric and one row per source of this handle. Every
+-- dependency fact the precheck needs is projected as a nullable column, so a confirmed member
+-- whose transaction/current version/effective row is unreadable still appears here instead of
+-- vanishing through an inner join. Membership itself is decided in Kotlin from the claim and
+-- receipt columns: a source is proven for this session by a matching intaken session item or by
+-- an accepted intake receipt naming this very source.
+--
+-- annotation_count: any revision (including 1) is a later modification, because no import writer
+-- creates annotations (only the manual annotation append and annotation store do).
+-- blocking_reconciliation_count ignores a freshly-created PENDING row (latest_sequence = 1) with
+-- no actual evidence link: only a non-PENDING status or a later human disposition blocks.
+-- void_request_count detects a pending conflicting void claim that has not produced a fact yet.
+importSessionUndoEvidenceRows:
+SELECT
+  source.source_id AS source_id,
+  source.input_ref AS source_input_ref,
+  source.record_ordinal AS source_ordinal,
+  source.owner_request_id AS source_owner_request_id,
+  source.funding_state AS source_funding_state,
+  receipt.outcome AS receipt_outcome,
+  receipt.source_id AS receipt_source_id,
+  candidate.candidate_id AS candidate_id,
+  (
+    SELECT history.status
+    FROM import_candidate_status_history AS history
+    WHERE history.ledger_id = source.ledger_id
+      AND history.candidate_id = candidate.candidate_id
+    ORDER BY history.sequence DESC
+    LIMIT 1
+  ) AS candidate_status,
+  confirmation.confirmation_id AS confirmation_id,
+  confirmation.transaction_id AS transaction_id,
+  initial_version.version_id AS initial_version_id,
+  current_version.current_version_id AS current_version_id,
+  COALESCE(decision.route_sequence, 0) AS authorized_route_sequence,
+  COALESCE(latest_route.latest_sequence, 0) AS current_route_sequence,
+  COALESCE(void_fact.latest_sequence, 0) AS void_sequence,
+  effective.is_effective AS is_effective,
+  (
+    SELECT count(*)
+    FROM transaction_annotation_revision AS annotation
+    WHERE annotation.ledger_id = confirmation.ledger_id
+      AND annotation.transaction_id = confirmation.transaction_id
+  ) AS annotation_count,
+  (
+    SELECT count(*)
+    FROM evidence_link AS link
+    JOIN evidence_link_history AS history
+      ON history.ledger_id = link.ledger_id AND history.link_id = link.link_id
+    WHERE link.ledger_id = confirmation.ledger_id
+      AND link.transaction_id = confirmation.transaction_id
+      AND history.sequence = (
+        SELECT max(later.sequence)
+        FROM evidence_link_history AS later
+        WHERE later.ledger_id = link.ledger_id AND later.link_id = link.link_id
+      )
+      AND history.state = 'active'
+  ) AS active_evidence_link_count,
+  (
+    SELECT count(*)
+    FROM posting_reconciliation AS reconciliation
+    JOIN posting AS posting
+      ON posting.ledger_id = reconciliation.ledger_id
+     AND posting.posting_id = reconciliation.posting_id
+    JOIN transaction_version AS version
+      ON version.ledger_id = posting.ledger_id
+     AND version.posting_set_id = posting.posting_set_id
+     AND version.version_id = current_version.current_version_id
+    WHERE reconciliation.ledger_id = confirmation.ledger_id
+      AND version.transaction_id = confirmation.transaction_id
+      AND (reconciliation.status != 'PENDING' OR reconciliation.latest_sequence > 1)
+  ) AS blocking_reconciliation_count,
+  COALESCE(void_claims.request_count, 0) AS void_request_count
+FROM import_source_record AS source
+LEFT JOIN import_receipt AS receipt
+  ON receipt.ledger_id = source.ledger_id
+ AND receipt.request_id = source.owner_request_id
+LEFT JOIN import_candidate AS candidate
+  ON candidate.ledger_id = source.ledger_id
+ AND candidate.source_id = source.source_id
+LEFT JOIN import_confirmation AS confirmation
+  ON confirmation.ledger_id = candidate.ledger_id
+ AND confirmation.candidate_id = candidate.candidate_id
+ AND confirmation.operation_class = 'creation'
+LEFT JOIN transaction_version AS initial_version
+  ON initial_version.ledger_id = confirmation.ledger_id
+ AND initial_version.transaction_id = confirmation.transaction_id
+ AND initial_version.version_number = 1
+LEFT JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = confirmation.ledger_id
+ AND current_version.transaction_id = confirmation.transaction_id
+LEFT JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = confirmation.ledger_id
+ AND effective.transaction_id = confirmation.transaction_id
+LEFT JOIN import_candidate_decision_snapshot AS decision
+  ON decision.ledger_id = confirmation.ledger_id
+ AND decision.request_id = confirmation.request_id
+LEFT JOIN (
+  SELECT ledger_id, candidate_id, max(sequence) AS latest_sequence
+  FROM import_candidate_route_revision
+  GROUP BY ledger_id, candidate_id
+) AS latest_route
+  ON latest_route.ledger_id = candidate.ledger_id
+ AND latest_route.candidate_id = candidate.candidate_id
+LEFT JOIN (
+  SELECT ledger_id, transaction_id, max(sequence) AS latest_sequence
+  FROM transaction_void_fact
+  GROUP BY ledger_id, transaction_id
+) AS void_fact
+  ON void_fact.ledger_id = confirmation.ledger_id
+ AND void_fact.transaction_id = confirmation.transaction_id
+LEFT JOIN (
+  SELECT ledger_id, transaction_id, count(*) AS request_count
+  FROM transaction_void_request
+  GROUP BY ledger_id, transaction_id
+) AS void_claims
+  ON void_claims.ledger_id = confirmation.ledger_id
+ AND void_claims.transaction_id = confirmation.transaction_id
+WHERE source.ledger_id = ? AND source.input_ref = ?;
+
+-- The session's stored item claims, including a claim whose source row is absent or belongs to
+-- another session (`resolved_source_id` stays NULL for a missing row; `source_input_ref` exposes
+-- a cross-session row). Identity mismatches are classified in Kotlin as claim conflicts.
+importSessionUndoItemClaims:
+SELECT
+  item.record_ordinal AS item_ordinal,
+  item.intake_request_id AS item_intake_request_id,
+  item.source_id AS item_source_id,
+  item.intake_disposition AS intake_disposition,
+  source.source_id AS resolved_source_id,
+  source.input_ref AS source_input_ref,
+  source.record_ordinal AS source_ordinal,
+  source.owner_request_id AS source_owner_request_id
+FROM import_session_item AS item
+LEFT JOIN import_source_record AS source
+  ON source.ledger_id = item.ledger_id
+ AND source.source_id = item.source_id
+WHERE item.ledger_id = ? AND item.input_ref = ?;
+
+-- A source of this session claimed by an item of another session. Strictly cross-session, so it
+-- may not authorize here; it is reported as a claim conflict instead of being folded in.
+importSessionUndoForeignSourceClaims:
+SELECT
+  item.input_ref AS foreign_input_ref,
+  item.record_ordinal AS foreign_ordinal,
+  item.source_id AS source_id
+FROM import_session_item AS item
+JOIN import_source_record AS source
+  ON source.ledger_id = item.ledger_id
+ AND source.source_id = item.source_id
+WHERE item.ledger_id = ?
+  AND source.input_ref = ?
+  AND item.input_ref != source.input_ref;
+
+-- Claim-first command owner. One request id is one authorized batch; the fingerprint freezes the
+-- member snapshot so an equivalent replay reproduces the original verdict and a changed request
+-- conflicts without writing.
+claimImportSessionUndoCommandRequest:
+INSERT INTO import_command_request(ledger_id, request_id, kind, scope_id, request_fingerprint, created_at)
+VALUES (?, ?, 'session_undo', ?, ?, ?)
+ON CONFLICT (ledger_id, request_id) DO NOTHING;
+
+selectImportSessionUndoCommandRequest:
+SELECT kind, scope_id, request_fingerprint, created_at
+FROM import_command_request
+WHERE ledger_id = ? AND request_id = ?;
+
+insertImportSessionUndoCommandItem:
+INSERT INTO import_command_item(
+  ledger_id, request_id, item_index, member_request_id, candidate_id, transaction_id,
+  expected_route_sequence, expected_content_hash, expected_current_version_id, expected_void_sequence
+) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?);
+
+selectImportSessionUndoCommandItems:
+SELECT item_index, member_request_id, candidate_id, transaction_id, expected_route_sequence,
+  expected_current_version_id, expected_void_sequence
+FROM import_command_item
+WHERE ledger_id = ? AND request_id = ?
+ORDER BY item_index;
+
+insertImportSessionUndoItemResult:
+INSERT INTO import_command_item_result(
+  ledger_id, request_id, item_index, result_kind, diagnostic_code, member_receipt_request_id, transaction_id
+) VALUES (?, ?, ?, 'accepted', NULL, ?, ?);
+
+selectImportSessionUndoItemResults:
+SELECT item_index, result_kind, member_receipt_request_id, transaction_id
+FROM import_command_item_result
+WHERE ledger_id = ? AND request_id = ?
+ORDER BY item_index;
+
+insertImportSessionUndoCommandReceipt:
+INSERT INTO import_command_receipt(ledger_id, request_id, outcome, created_at)
+VALUES (?, ?, 'accepted', ?);
+
+selectImportSessionUndoCommandReceipt:
+SELECT outcome, created_at
+FROM import_command_receipt
+WHERE ledger_id = ? AND request_id = ?;
+
+countImportSessionUndoCommandRequests:
+SELECT count(*) FROM import_command_request WHERE ledger_id = ? AND kind = 'session_undo';
+
+countImportSessionUndoCommandItems:
+SELECT count(*)
+FROM import_command_item AS item
+JOIN import_command_request AS request
+  ON request.ledger_id = item.ledger_id AND request.request_id = item.request_id
+WHERE item.ledger_id = ? AND request.kind = 'session_undo';
+
+countImportSessionUndoCommandReceipts:
+SELECT count(*)
+FROM import_command_receipt AS receipt
+JOIN import_command_request AS request
+  ON request.ledger_id = receipt.ledger_id AND request.request_id = receipt.request_id
+WHERE receipt.ledger_id = ? AND request.kind = 'session_undo';
+
+countImportSessionUndoItemResults:
+SELECT count(*)
+FROM import_command_item_result AS result
+JOIN import_command_request AS request
+  ON request.ledger_id = result.ledger_id AND request.request_id = result.request_id
+WHERE result.ledger_id = ? AND request.kind = 'session_undo';

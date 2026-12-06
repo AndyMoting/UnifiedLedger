@@ -118,6 +118,21 @@ sealed interface ImportIntakeBatchFailure {
      * must stay generic about the cause, and must not promise that a retry will succeed.
      */
     data object StorageUnavailable : ImportIntakeBatchFailure
+
+    /**
+     * D-372 batch 5: the pick handle already names a different session on this ledger
+     * — the stored `import_session` header carries another format or another physical-record
+     * count, so writing this pick's rows under it would make one session describe two files.
+     *
+     * This is decided BEFORE the first source dispatch, with zero intake writes for the call
+     * (the same "no partial result" position as [FormatUnavailable]/[BatchExceedsLimit], not the
+     * [StorageUnavailable] mid-batch position), and it is an identity conflict rather than a
+     * file or storage failure: a retry of the same call cannot make it true, so copy must send
+     * the user back to a fresh file pick instead of offering a retry of the same handle. A
+     * genuine replay (same format, same count) never lands here — that stays a zero-write
+     * NoChange path.
+     */
+    data object SessionIdentityConflict : ImportIntakeBatchFailure
 }
 
 /** Per-record outcome kinds of one intake dispatch (spine results plus parser row rejections). */
@@ -250,7 +265,7 @@ sealed interface ImportFileIntakeOutcome {
     ) : ImportFileIntakeOutcome
 
     /**
-     * Typed batch failure. The gate and parser members of
+     * Typed batch failure. The gate, parser and session-identity members of
      * [ImportIntakeBatchFailure] are decided before any dispatch, so they carry zero intake
      * writes for the call; [ImportIntakeBatchFailure.StorageUnavailable] is the mid-batch
      * case — the aborted record is unwritten while records committed before it keep their

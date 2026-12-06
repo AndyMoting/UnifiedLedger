@@ -59,6 +59,8 @@ import com.unifiedledger.application.ImportDuplicateStatus
 import com.unifiedledger.application.ImportFileIntakeInput
 import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportFormatId
+import com.unifiedledger.application.ImportMappingDimension
+import com.unifiedledger.application.ImportMappingRecord
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRowsPageResult
 import com.unifiedledger.application.ImportReviewRowsResult
@@ -66,6 +68,9 @@ import com.unifiedledger.application.ImportRouteReplacementPreview
 import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
 import com.unifiedledger.application.ImportRouteReplacementRequest
 import com.unifiedledger.application.ImportRouteReplacementResult
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.IncomeDraft
 import com.unifiedledger.application.LedgerCurrentStateResult
 import com.unifiedledger.application.LedgerFlowPageResult
@@ -160,10 +165,13 @@ import com.unifiedledger.ui.theme.LocalP8Palette
 import com.unifiedledger.ui.theme.p8DarkPalette
 import com.unifiedledger.ui.theme.p8LightPalette
 import com.unifiedledger.ui.theme.remapMaterialScheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.YearMonth
 import com.unifiedledger.application.MonthlyActivityResult as ApplicationMonthlyActivityResult
@@ -746,6 +754,24 @@ private fun P503AppContent(
     // P7-04.C: the decision-form validation over the shared parse facade (P503DraftValidation
     // pattern; the detail screen renders its one-shot errors).
     val importDecisionValidation = remember(ledger) { P503ImportDecisionValidation(ledger.parseAmount) }
+    // D-372 batch 5: the last decision-draft revision this process read or wrote per candidate.
+    // It is touched only on the main dispatcher; a stale value becomes a typed RevisionConflict and
+    // the save re-reads the current revision once before giving up, so the cache can never force a
+    // lost update.
+    val importDraftRevisions = remember { mutableMapOf<ImportCandidateId, Long>() }
+    // D-372 batch 5: one draft write at a time per process. Serializing by arrival keeps the
+    // revision CAS deterministic (a stale expected revision retries once against the current row)
+    // and stops two in-flight keystrokes from landing out of order.
+    val importDraftSaveMutex = remember { Mutex() }
+    // D-372 batch 5: one selection write at a time; the write re-reads the UI's CURRENT choice
+    // under the lock, so a rapid second toggle can never be overwritten by the first one landing
+    // late.
+    val importSelectionSaveMutex = remember { Mutex() }
+    // D-372 batch 5: the single-detail epoch. Every detail open increments it, so a result from
+    // the first A (epoch 1) can never land on a later A (epoch 3) after A→B→A.
+    val currentImportDetailEpoch = remember { mutableStateOf(0) }
+    // D-372 batch 5: one explicit "remember mapping" write at a time.
+    val importMappingSaveMutex = remember { Mutex() }
 
     /** The visible held request on the live surface: the reducer's slot, else the host fallback. */
     fun visibleHeldNavigation(): PendingExternalNavigation? = state.pendingExternalNavigationSlot() ?: hostHeldNavigation
@@ -922,26 +948,41 @@ private fun P503AppContent(
         requestSearchPage(cursor)
     }
 
+    /** D-372 batch 5: the scope the landed overview shows — the opened session, else the whole ledger. */
+    fun landedImportReviewScope(): ImportReviewScope =
+        (latestState.value as? P503AppState.OverviewEmpty)
+            ?.importReview
+            ?.currentImportReviewScope()
+            ?: ImportReviewScope.All
+
+    /** D-372 batch 5: the landed view's scope epoch, captured with the read it belongs to. */
+    fun landedImportReviewEpoch(): Long = (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.sessionScopeEpoch ?: 0L
+
     /**
-     * P7-04.C: re-reads the ledger-scoped review list and returns it as
-     * [P503UiEvent.ImportReviewResult] (read off the UI thread, dispatched back on the main
-     * dispatcher — P704C-SPEC-01/QUAL-02).
+     * P7-04.C: reads ONE bounded page of the review list under [reviewScope] and lands it as
+     * [P503UiEvent.ImportReviewResult]. P7-06 06.1 (D-176; spec 4.3/4.4): the read runs under a
+     * lease; the landing hop discards a result captured under a superseded generation.
+     * A-PERF (D-293): the FIRST screen reads ONE page. The whole-list read is what materialized 61k
+     * candidates (13 s on device); the paged read keeps the first screen bounded and the cursor
+     * drives 加载更多. D-372 batch 5: page one of an open session is the session-scoped read, so the
+     * cursor it lands belongs to that session too.
      */
-    fun requestImportReview() {
-        // Base behavior (P3-4): an unwired surface returns early and dispatches nothing; the
-        // typed Unavailable path is for a runtime refusal, not for a surface the composition
-        // never wired (a pure lease-free null check).
+    fun readImportReviewScopeFirstPage(reviewScope: ImportReviewScope) {
         if (!ledger.surfaces.importReviewRows) return
-        dispatch(P503UiEvent.RefreshImportReview)
+        // Captured AFTER the scope transition that started this read: the epoch identifies this
+        // visit, so a landing from an earlier visit to the SAME scope (A→B→A) is absorbed.
+        val reviewEpoch = landedImportReviewEpoch()
         scope.launch(Dispatchers.Default) {
-            // P7-06 06.1 (D-176; spec 4.3/4.4): the read runs under a lease; the landing hop
-            // discards a result captured under a superseded generation.
-            // A-PERF (D-293): the FIRST screen reads ONE page. The whole-list read is what
-            // materialized 61k candidates (13 s on device); the paged read keeps the first screen
-            // bounded and the cursor drives 加载更多.
             val outcome =
                 ledger.leased { facade, _ ->
-                    facade.queryImportReviewRows?.queryPage(ledger.ledgerId, IMPORT_REVIEW_PAGE_SIZE, null)
+                    facade.queryImportReviewRows?.let { query ->
+                        when (reviewScope) {
+                            ImportReviewScope.All ->
+                                query.queryPage(ledger.ledgerId, IMPORT_REVIEW_PAGE_SIZE, null)
+                            is ImportReviewScope.Session ->
+                                query.querySessionPage(ledger.ledgerId, reviewScope.inputRef, IMPORT_REVIEW_PAGE_SIZE, null)
+                        }
+                    }
                 }
             scope.launch {
                 if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
@@ -952,13 +993,414 @@ private fun P503AppContent(
                             P503UiEvent.ImportReviewResult(
                                 ImportReviewRowsResult.Rows(page.rows),
                                 nextAfterCandidateId = page.nextAfterCandidateId,
+                                scope = reviewScope,
+                                scopeEpoch = reviewEpoch,
                             )
                         ImportReviewRowsPageResult.Unavailable ->
-                            P503UiEvent.ImportReviewResult(ImportReviewRowsResult.Unavailable)
+                            P503UiEvent.ImportReviewResult(
+                                ImportReviewRowsResult.Unavailable,
+                                scope = reviewScope,
+                                scopeEpoch = reviewEpoch,
+                            )
                     },
                 )
             }
         }
+    }
+
+    /**
+     * P7-04.C: re-reads the ledger-scoped review list and returns it as
+     * [P503UiEvent.ImportReviewResult] (read off the UI thread, dispatched back on the main
+     * dispatcher — P704C-SPEC-01/QUAL-02).
+     *
+     * D-372 batch 5: the read follows the CURRENT scope. With a session open the first page comes
+     * from the existing session-scoped query ([QueryImportReviewRows.querySessionPage]) and the
+     * landing names that scope, so this refresh can never repopulate a filtered list with the whole
+     * ledger's rows.
+     */
+    fun requestImportReview() {
+        // Base behavior (P3-4): an unwired surface returns early and dispatches nothing; the
+        // typed Unavailable path is for a runtime refusal, not for a surface the composition
+        // never wired (a pure lease-free null check).
+        if (!ledger.surfaces.importReviewRows) return
+        dispatch(P503UiEvent.RefreshImportReview)
+        readImportReviewScopeFirstPage(landedImportReviewScope())
+    }
+
+    /**
+     * D-372 batch 5: reads one page of the management list under the round token the
+     * reducer currently holds, so a landing can only ever land in the round that asked for it.
+     */
+    fun readImportSessionPage(append: Boolean) {
+        if (!ledger.surfaces.importSessionManagement) return
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val management = overview.importReview?.sessionManagement ?: return
+        val cursor =
+            if (append) {
+                management.nextAfterInputRef ?: return
+            } else {
+                ""
+            }
+        val requestId = management.requestId
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                ledger.leased { facade, _ ->
+                    loadImportSessionPage(facade.importSessionManagement, ledger.ledgerId, IMPORT_SESSION_PAGE_SIZE, cursor)
+                }
+            scope.launch {
+                if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
+                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionPageLoad.Unavailable
+                dispatch(P503UiEvent.ImportSessionsLanded(requestId, load, append))
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 5: the import-session management entry. Opening it starts a read round
+     * in the reducer and reads the round's first bounded page; every page comes from the facade's
+     * session-management port, so the panel never assembles a session list out of the candidate
+     * rows already in memory.
+     */
+    fun openImportSessionManagement() {
+        if (!ledger.surfaces.importSessionManagement) return
+        dispatch(P503UiEvent.OpenImportSessionManagement)
+        readImportSessionPage(append = false)
+    }
+
+    /** D-372 batch 5: closes the panel; an open session filter stays until 切回全部. */
+    fun closeImportSessionManagement() {
+        dispatch(P503UiEvent.CloseImportSessionManagement)
+    }
+
+    /** D-372 batch 5: 刷新会话 — one new round; the rows already read stay until the new page lands. */
+    fun refreshImportSessions() {
+        if (!ledger.surfaces.importSessionManagement) return
+        dispatch(P503UiEvent.RefreshImportSessions)
+        readImportSessionPage(append = false)
+    }
+
+    /** D-372 batch 5: 加载更多会话 — one more page from the cursor the last landing left. */
+    fun requestMoreImportSessions() {
+        if (!ledger.surfaces.importSessionManagement) return
+        readImportSessionPage(append = true)
+    }
+
+    /**
+     * D-372 batch 5: reads the opened session's authoritative counts through the
+     * session-management port. The landing names the round and the handle, so counts read for one
+     * session can never be displayed as another's.
+     */
+    fun readImportSessionDetail(inputRef: String) {
+        if (!ledger.surfaces.importSessionManagement) return
+        val management =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?: return
+        val requestId = management.detailRequestId
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                ledger.leased { facade, _ ->
+                    loadImportSessionDetail(facade.importSessionManagement, ledger.ledgerId, inputRef)
+                }
+            scope.launch {
+                if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
+                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionDetailLoad.Unavailable
+                dispatch(P503UiEvent.ImportSessionDetailLanded(requestId, inputRef, load))
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 5: one explicit handle opened. The reducer owns the scope switch (the
+     * previous scope's rows, cursor and selection are dropped; nothing arrives pre-checked). The
+     * host then reads the new scope's first page through the existing session-scoped query and the
+     * opened session's authoritative counts. Both landings carry the scope/handle they were read
+     * under, so a page or a count that arrives after another switch is absorbed.
+     */
+    fun openImportSession(inputRef: String) {
+        if (!ledger.surfaces.importSessionManagement) return
+        dispatch(P503UiEvent.OpenImportSession(inputRef))
+        readImportReviewScopeFirstPage(ImportReviewScope.Session(inputRef))
+        readImportSessionDetail(inputRef)
+    }
+
+    /** D-372 batch 5: 切回全部 — the one explicit exit from the session filter. */
+    fun returnToAllImportSessions() {
+        dispatch(P503UiEvent.ReturnToAllImportSessions)
+        readImportReviewScopeFirstPage(ImportReviewScope.All)
+    }
+
+    /**
+     * D-372 batch 5: 重试 on the opened session's counts. Only the counts read is re-run — the list
+     * rows were read by a different round and are unaffected by a failed counts read.
+     */
+    fun retryImportSessionDetail(inputRef: String) {
+        readImportSessionDetail(inputRef)
+    }
+
+    // ------------------------------------------------- D-372 b5: whole-session undo host surface
+    // The undo surface follows the session-management host's own discipline: every read and the one
+    // commit run OFF the UI thread under ONE lease, each landing names the generation it was read
+    // under (a result captured by a superseded graph is discarded), and the landing hops dispatch
+    // back on the composition's main dispatcher. The reducer re-checks the frozen round/scope/epoch;
+    // the host additionally re-checks the same frozen request before it dispatches an outcome.
+    //
+    // Authorization is frozen HERE, at the user's explicit click: one fresh request id and the exact
+    // preview member snapshot go into the request, the reducer stores it as the round's pending
+    // authorization, and the commit receives that very object. A 重新核对 replays the SAME object —
+    // nothing on that path mints an id. The store stamps the audit time inside the commit
+    // transaction (the request carries no timestamp), so a client cannot choose it.
+    //
+    // Kotlin forbids a local function from capturing a local declared later, so the successful
+    // undo's effective-surface refresh reaches the host coordinator through this forward slot (the
+    // [landingHopCoordinator] precedent below). Assignment happens immediately after the
+    // coordinator's construction; a real undo needs a user click, which is always post-wiring, so
+    // the slot is never observed null by a genuine landing.
+    var undoRefreshCoordinator: P503HostCoordinator? = null
+
+    /**
+     * One preview read under the round the reducer just started and under the graph generation the
+     * click observed. The read is bound to that intent generation: a lease acquired on another
+     * generation refuses to run the read at all, and the landing is dropped unless its generation is
+     * the intent one (a preview of another graph's database is never presented here). A refused
+     * lease or a throwing read lands as [ImportSessionUndoPreviewLoad.Unavailable] — a failed read
+     * is never an empty batch.
+     */
+    fun readImportSessionUndoPreview(
+        inputRef: String,
+        intentGeneration: Generation,
+    ) {
+        if (!ledger.surfaces.importSessionUndo) return
+        val undo =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+                ?: return
+        if (undo.inputRef != inputRef || undo.phase != ImportSessionUndoPhase.PREVIEWING) return
+        val requestId = undo.requestId
+        val scopeEpoch = undo.scopeEpoch
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                ledger.leased { facade, generation ->
+                    if (!importSessionUndoGenerationAdmits(intentGeneration, generation)) {
+                        // Not the clicked graph: do not read its database (the landing is dropped
+                        // below, and the round stays retryable via a fresh click on the new graph).
+                        return@leased null
+                    }
+                    try {
+                        facade.importSessionUndoPreview?.execute(ledger.ledgerId, inputRef)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            scope.launch {
+                if (outcome is LeaseOutcome.Completed) {
+                    if (outcome.generation != intentGeneration) return@launch
+                    if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
+                }
+                val preview = (outcome as? LeaseOutcome.Completed)?.value
+                val load =
+                    if (preview == null) {
+                        ImportSessionUndoPreviewLoad.Unavailable
+                    } else {
+                        ImportSessionUndoPreviewLoad.Result(preview)
+                    }
+                dispatch(P503UiEvent.ImportSessionUndoPreviewLanded(requestId, inputRef, scopeEpoch, load))
+            }
+        }
+    }
+
+    /**
+     * 删除本次导入: starts one NEW preview round for the opened handle and reads it. Refused while a
+     * commit is in flight or its outcome is unknown — a possibly-written batch is rechecked, never
+     * re-authorized under a second id.
+     */
+    fun beginImportSessionUndo(inputRef: String) {
+        if (!ledger.surfaces.importSessionUndo) return
+        val view = (latestState.value as? P503AppState.OverviewEmpty)?.importReview ?: return
+        if (view.openSessionInputRef != inputRef) return
+        val management = view.sessionManagement ?: return
+        if (management.openedDetailInputRef != inputRef) return
+        when (management.undo?.phase) {
+            ImportSessionUndoPhase.SUBMITTING, ImportSessionUndoPhase.UNKNOWN -> return
+            else -> Unit
+        }
+        // The click-time graph generation: the preview may only read this graph (a reopened
+        // runtime is a different database connection even under the same ledger id).
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        dispatch(P503UiEvent.RequestImportSessionUndoPreview(inputRef))
+        readImportSessionUndoPreview(inputRef, intentGeneration)
+    }
+
+    /**
+     * After a determinate undo, re-reads the SAME opened session: its authoritative counts and its
+     * scoped candidate page. Only run while the view is still filtered to that handle — a user who
+     * already left keeps the surface they chose, and both reads carry their own round/scope so a
+     * late landing is absorbed instead of clobbering a newer view.
+     */
+    fun reReadImportSessionUndoScope(inputRef: String) {
+        val view = (latestState.value as? P503AppState.OverviewEmpty)?.importReview ?: return
+        if (view.openSessionInputRef != inputRef) return
+        readImportSessionDetail(inputRef)
+        readImportReviewScopeFirstPage(ImportReviewScope.Session(inputRef))
+    }
+
+    /**
+     * Commits [request] in ONE lease, ONLY on the graph generation the click observed
+     * ([intentGeneration]). A lease acquired on another generation (the runtime was reopened between
+     * the click and the coroutine) returns [ImportSessionUndoCommitLoad.NotRun] WITHOUT invoking the
+     * use case, and its outcome is then dropped at landing because it does not carry the intent
+     * generation — a reopened runtime is a different database connection even under the same ledger
+     * id, so the frozen request must never void against it.
+     *
+     * The outcome is either the store's typed result or an honest
+     * [ImportSessionUndoCommitLoad.Unknown] (the commit threw); a cancellation is never mapped to
+     * Unknown — it is rethrown so the coroutine's structured cancellation keeps working. Before
+     * dispatching, the host re-checks that the frozen request is still the round's pending
+     * authorization on this handle/epoch; a determinate Created/NoChange then fires the EXISTING
+     * effective-surface refresh and re-reads the SAME session, so the scoped list and its filter
+     * survive.
+     */
+    fun runImportSessionUndo(
+        request: ImportSessionUndoRequest,
+        intentGeneration: Generation,
+    ) {
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                ledger.leased { facade, generation ->
+                    if (!importSessionUndoGenerationAdmits(intentGeneration, generation)) {
+                        // Not the clicked graph: refuse to execute the frozen request here.
+                        ImportSessionUndoCommitLoad.NotRun
+                    } else {
+                        val execute = facade.importSessionUndoCommit
+                        if (execute == null) {
+                            ImportSessionUndoCommitLoad.NotRun
+                        } else {
+                            try {
+                                ImportSessionUndoCommitLoad.Result(execute.execute(request))
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                ImportSessionUndoCommitLoad.Unknown
+                            }
+                        }
+                    }
+                }
+            scope.launch {
+                if (outcome is LeaseOutcome.Completed) {
+                    // The presented outcome must belong to the intent's graph, not merely to the
+                    // graph that happens to be current when the hop lands.
+                    if (!importSessionUndoGenerationAdmits(intentGeneration, outcome.generation)) return@launch
+                    if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
+                }
+                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionUndoCommitLoad.NotRun
+                val state = latestState.value as? P503AppState.OverviewEmpty
+                val management = state?.importReview?.sessionManagement
+                val undo = management?.undo
+                if (
+                    state != null &&
+                    management != null &&
+                    undo != null &&
+                    importSessionUndoCommitLandingAdmits(
+                        undo,
+                        request,
+                        management.openedDetailInputRef,
+                        state.importReview?.sessionScopeEpoch ?: 0L,
+                    )
+                ) {
+                    dispatch(
+                        P503UiEvent.ImportSessionUndoCommitted(
+                            requestId = request.requestId.value,
+                            inputRef = request.inputRef,
+                            scopeEpoch = undo.scopeEpoch,
+                            load = load,
+                        ),
+                    )
+                }
+                val determined =
+                    load is ImportSessionUndoCommitLoad.Result &&
+                        (load.result is ImportSessionUndoResult.Created || load.result is ImportSessionUndoResult.NoChange)
+                if (determined) {
+                    // The write is authoritative even if the user left this session (or closed the
+                    // panel) while the commit ran, so the EXISTING P7-05 effective-surface seam
+                    // always fires: detail/flow/monthly/report/widget all follow it and the arm
+                    // bookkeeping is its own. The scoped import list is then re-read through the
+                    // SAME session scope — never 切回全部, never a new pick — and both reads no-op
+                    // when the filter has already moved.
+                    undoRefreshCoordinator?.onP705EffectiveSurfaceChanged()
+                    reReadImportSessionUndoScope(request.inputRef)
+                }
+            }
+        }
+    }
+
+    /**
+     * The ONE explicit confirmation. Gated by [importSessionUndoAuthorizationAllowed] (READY round,
+     * the opened handle, a non-empty member set and ZERO blocks) — a blocked or stale round cannot
+     * reach the commit. The fresh request id and the exact preview members are frozen NOW; the
+     * reducer accepts them only if they still match its READY round, and only once.
+     */
+    fun confirmImportSessionUndo() {
+        if (!ledger.surfaces.importSessionUndo) return
+        val state = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val management = state.importReview?.sessionManagement ?: return
+        val opened = management.openedDetailInputRef ?: return
+        val undo = management.undo ?: return
+        if (!importSessionUndoAuthorizationAllowed(undo, opened)) return
+        val preview = undo.preview as? ImportSessionUndoPreviewResult.Available ?: return
+        val requestIdSource = ledger.importSessionUndoRequestIdSource ?: return
+        // The click-time graph generation rides the request into the lease: the commit may only run
+        // on this graph, and its outcome may only be presented for it.
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        val request =
+            ImportSessionUndoRequest(
+                ledgerId = ledger.ledgerId,
+                requestId = RequestId(requestIdSource()),
+                inputRef = preview.scopeId,
+                members = preview.members,
+                confirmation = ExplicitManualSave,
+            )
+        dispatch(P503UiEvent.AuthorizeImportSessionUndo(request))
+        // The reducer is the admission gate: run ONLY the authorization it accepted, so an absorbed
+        // click (a second tap, a changed round) can never execute a write.
+        val frozen =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+        if (frozen?.pending?.requestId != request.requestId) return
+        runImportSessionUndo(request, intentGeneration)
+    }
+
+    /**
+     * 重新核对: replays the SAME frozen request after an UNKNOWN outcome. No new id, no new member
+     * snapshot; a recheck that never ran therefore stays UNKNOWN with the original pending request
+     * instead of allowing a second authorization. Its intent generation is the click's graph, so a
+     * replay can never execute against a reopened runtime's database.
+     */
+    fun recheckImportSessionUndo() {
+        if (!ledger.surfaces.importSessionUndo) return
+        val undo =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+                ?: return
+        if (undo.phase != ImportSessionUndoPhase.UNKNOWN) return
+        val pending = undo.pending ?: return
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        dispatch(P503UiEvent.RecheckImportSessionUndo)
+        val frozen =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+        if (frozen?.phase != ImportSessionUndoPhase.SUBMITTING || frozen.pending != pending) return
+        runImportSessionUndo(pending, intentGeneration)
     }
 
     // P5-04.2: system back only intercepts while the editor flow is on screen and carries the
@@ -2921,6 +3363,8 @@ private fun P503AppContent(
     landingHopCoordinator = coordinator
     // P8-06 batch b: the same late wiring for the report region's retained period.
     reportCoordinator = coordinator
+    // D-372 b5: the same late wiring for the undo's post-success effective-surface refresh.
+    undoRefreshCoordinator = coordinator
 
     // P7-03.C: month selection dispatches first, then re-requests the monthly payload
     // unconditionally (trigger (b), including the failure-recovery path: re-selecting the same
@@ -3271,42 +3715,406 @@ private fun P503AppContent(
     /**
      * A-PERF (D-293): reads the NEXT page of the review list and appends it. Guarded by the cursor
      * the last landing left behind: null means the list is complete, so the request is a no-op
-     * rather than a re-read of the tail.
+     * rather than a re-read of the tail. D-372 batch 5: the continuation read uses the SAME scope as
+     * the list on screen — a filtered list continues with the session-scoped query, and the landing
+     * names that scope so it can never be appended to another scope's rows.
      */
     fun requestMoreImportReview() {
         if (!ledger.surfaces.importReviewRows) return
         val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
         val cursor = overview.importReview?.nextAfterCandidateId ?: return
+        val reviewScope = landedImportReviewScope()
+        // The epoch of the visit this cursor belongs to: a continuation landing from an earlier
+        // visit to the same scope must not append to (or move the cursor of) the current one.
+        val reviewEpoch = overview.importReview?.sessionScopeEpoch ?: 0L
         scope.launch(Dispatchers.Default) {
             val outcome =
                 ledger.leased { facade, _ ->
-                    facade.queryImportReviewRows?.queryPage(ledger.ledgerId, IMPORT_REVIEW_PAGE_SIZE, cursor)
+                    facade.queryImportReviewRows?.let { query ->
+                        when (reviewScope) {
+                            ImportReviewScope.All ->
+                                query.queryPage(ledger.ledgerId, IMPORT_REVIEW_PAGE_SIZE, cursor)
+                            is ImportReviewScope.Session ->
+                                query.querySessionPage(ledger.ledgerId, reviewScope.inputRef, IMPORT_REVIEW_PAGE_SIZE, cursor)
+                        }
+                    }
                 }
             scope.launch {
                 if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
                 val page = (outcome as? LeaseOutcome.Completed)?.value ?: ImportReviewRowsPageResult.Unavailable
-                dispatch(P503UiEvent.AppendImportReviewPage(page))
+                dispatch(P503UiEvent.AppendImportReviewPage(page, scope = reviewScope, scopeEpoch = reviewEpoch))
             }
         }
     }
 
-    /** P7-04.C: reads the candidate detail + duplicate comparison (off the UI thread), then opens the detail state (main dispatcher). */
+    /**
+     * P7-04.C: reads the candidate detail + duplicate comparison (off the UI thread), then opens
+     * the detail state (main dispatcher). D-372 batch 5 adds the persisted decision draft AND the
+     * explicitly remembered mapping to the SAME lease. The mapping only fills blanks, only for
+     * targets still present in the current catalog and serviceable by the row's actual direction,
+     * and never for a row that already carries a route. Every landing is also checked against the
+     * single-detail epoch so a result for an earlier detail cannot appear on a later one.
+     */
     fun selectImportCandidate(candidateId: ImportCandidateId) {
+        val detailEpoch = currentImportDetailEpoch.value + 1
+        currentImportDetailEpoch.value = detailEpoch
+        val allowedAssetAccounts =
+            cachedCatalogSnapshot
+                ?.manageableAccounts
+                ?.asSequence()
+                ?.filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
+                ?.map { it.accountId }
+                ?.toSet()
+                ?: emptySet()
+        val allowedExpenseCategories = options.expenseCategories.map { it.categoryId }.toSet()
+        val allowedIncomeCategories = incomeOptions.incomeCategories.map { it.categoryId }.toSet()
         scope.launch(Dispatchers.Default) {
             // P7-06 06.1 (spec 4.3/4.4): one lease over the detail + duplicate reads.
             val outcome =
                 ledger.leased { facade, _ ->
                     val detailQuery = facade.queryImportCandidateDetail ?: return@leased null
                     val duplicatesQuery = facade.queryImportDuplicateReviews ?: return@leased null
-                    detailQuery.query(ledger.ledgerId, candidateId) to duplicatesQuery.query(ledger.ledgerId, candidateId)
+                    val detail = detailQuery.query(ledger.ledgerId, candidateId)
+                    val duplicates = duplicatesQuery.query(ledger.ledgerId, candidateId)
+                    var restoreReadFailed = false
+                    val found = detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found
+                    val restored =
+                        found?.let { detailFound ->
+                            val row = detailFound.detail.row
+                            val stored =
+                                try {
+                                    facade.importDecisionDraft?.let { port ->
+                                        when (val read = port.load(ledger.ledgerId, candidateId)) {
+                                            is com.unifiedledger.application.ImportDecisionDraftReadResult.Found ->
+                                                importDecisionDraftFormForRow(row, read.draft.input, row.currencyPrecision)
+                                                    ?.let { form -> ImportRestoredDraft(form = form, revision = read.draft.revision) }
+                                            else -> null
+                                        }
+                                    }
+                                } catch (failure: kotlinx.coroutines.CancellationException) {
+                                    throw failure
+                                } catch (_: Exception) {
+                                    restoreReadFailed = true
+                                    null
+                                }
+
+                            fun mapping(
+                                dimension: ImportMappingDimension,
+                                key: String?,
+                            ): ImportMappingRecord? {
+                                if (key == null) return null
+                                val port = facade.importMapping ?: return null
+                                return try {
+                                    port.readMapping(ledger.ledgerId, dimension, key)
+                                } catch (failure: kotlinx.coroutines.CancellationException) {
+                                    throw failure
+                                } catch (_: Exception) {
+                                    restoreReadFailed = true
+                                    null
+                                }
+                            }
+                            val base = stored?.form ?: ImportDecisionDraft()
+                            val withMapping =
+                                if (row.route != null || stored != null) {
+                                    // The stored route and a restored draft are both stronger than a
+                                    // mapping: the route is the authoritative decision and the
+                                    // draft is a real edit, so a mapping only fills a truly fresh
+                                    // form.
+                                    base
+                                } else {
+                                    var form = base
+                                    form =
+                                        applyImportMappingToDraft(
+                                            row,
+                                            form,
+                                            mapping(
+                                                ImportMappingDimension.FUNDING_ACCOUNT,
+                                                importMappingSemanticKey(row, ImportMappingDimension.FUNDING_ACCOUNT),
+                                            ),
+                                            accountAllowed = { it in allowedAssetAccounts },
+                                        )
+                                    val categoryDimension = importMappingDimensionForCategory(row)
+                                    if (categoryDimension != null) {
+                                        val categoryAllowed: (CategoryId) -> Boolean = { categoryId ->
+                                            categoryId in allowedExpenseCategories || categoryId in allowedIncomeCategories
+                                        }
+                                        form =
+                                            applyImportMappingToDraft(
+                                                row,
+                                                form,
+                                                mapping(
+                                                    categoryDimension,
+                                                    importMappingSemanticKey(row, categoryDimension),
+                                                ),
+                                                categoryAllowed = categoryAllowed,
+                                            )
+                                    }
+                                    form
+                                }
+                            if (stored == null && withMapping == ImportDecisionDraft()) {
+                                null
+                            } else {
+                                ImportRestoredDraft(form = withMapping, revision = stored?.revision)
+                            }
+                        }
+                    ImportDetailRestore(
+                        detail = detail,
+                        duplicates = duplicates,
+                        draft = restored,
+                        restoreReadFailed = restoreReadFailed,
+                    )
                 }
             scope.launch {
                 if (outcome !is LeaseOutcome.Completed) return@launch
                 if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
+                if (currentImportDetailEpoch.value != detailEpoch) return@launch
                 val payload = outcome.value ?: return@launch
-                dispatch(P503UiEvent.SelectImportCandidate(candidateId, payload.first, payload.second))
+                payload.draft?.revision?.let { revision ->
+                    // Serialize with saves: a revision read before an in-flight save must not
+                    // replace the newer revision that save just wrote.
+                    importDraftSaveMutex.withLock {
+                        val existing = importDraftRevisions[candidateId]
+                        if (existing == null || revision > existing) {
+                            importDraftRevisions[candidateId] = revision
+                        }
+                    }
+                }
+                dispatch(
+                    P503UiEvent.SelectImportCandidate(
+                        candidateId = candidateId,
+                        detail = payload.detail,
+                        duplicates = payload.duplicates,
+                        restoredDraft = payload.draft?.form,
+                        restoreReadFailed = payload.restoreReadFailed,
+                    ),
+                )
             }
         }
+    }
+
+    /**
+     * D-372 batch 5: the explicit "记住账户／分类映射" action. It is only reachable from the
+     * visible button and stores exactly the values validated at click time:
+     * - a funding account only when the row's shape reads a funding account and the id is a real,
+     *   active ASSET account in the current catalog;
+     * - a category only when its direction-matched dimension is available and the id is in the
+     *   current authoritative category options.
+     * A credit-liability leg is never passed here, so it can never become an ordinary mapping, and
+     * no provider-specific default is inferred. The route, draft and confirmation rows are never
+     * touched. A read/write failure leaves the previous mapping unchanged and is surfaced.
+     */
+    fun rememberImportMapping(
+        fundingAccountId: AccountId?,
+        categoryId: CategoryId?,
+    ) {
+        val detailState = latestState.value as? P503AppState.ImportCandidateDetail ?: return
+        val row = (detailState.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)?.detail?.row ?: return
+        val request = ImportMappingRememberRequest(fundingAccountId = fundingAccountId, categoryId = categoryId)
+        if (request.fundingAccountId == null && request.categoryId == null) return
+        val allowedAssetAccounts =
+            cachedCatalogSnapshot
+                ?.manageableAccounts
+                ?.asSequence()
+                ?.filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
+                ?.map { it.accountId }
+                ?.toSet()
+                ?: emptySet()
+        // Keep the two category dimensions apart: an income row may only use the income set and
+        // an expense row only the expense set (never a union).
+        val allowedExpenseCategories = options.expenseCategories.map { it.categoryId }.toSet()
+        val allowedIncomeCategories = incomeOptions.incomeCategories.map { it.categoryId }.toSet()
+        val generation = ledger.activeGenerationForLanding() ?: return
+        val detailEpoch = currentImportDetailEpoch.value
+        val candidateId = row.candidateId
+        scope.launch(Dispatchers.Default) {
+            importMappingSaveMutex.withLock {
+                val outcome =
+                    try {
+                        ledger.leased { facade, leaseGeneration ->
+                            if (leaseGeneration != generation) return@leased null
+                            // The write must still belong to the detail instance the user clicked in.
+                            if (currentImportDetailEpoch.value != detailEpoch) return@leased null
+                            // Re-read the live row: a route may have landed while this click was
+                            // queued, and an existing route always outranks a mapping.
+                            val liveRow =
+                                ((latestState.value as? P503AppState.ImportCandidateDetail)?.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
+                                    ?.detail
+                                    ?.row
+                                    ?: return@leased null
+                            if (liveRow.candidateId != row.candidateId || liveRow.route != null) return@leased null
+                            val port = facade.importMapping ?: return@leased null
+                            // One clock sample and one definitive list for the whole click. An invalid
+                            // requested family invalidates the sibling too, so the caller can never
+                            // save one and claim the pair succeeded.
+                            val plan =
+                                planImportMappingRemember(
+                                    row = liveRow,
+                                    request = request,
+                                    updatedAt = ledger.ledgerClock.now().toString(),
+                                    assetAccountAllowed = { it in allowedAssetAccounts },
+                                    expenseCategoryAllowed = { it in allowedExpenseCategories },
+                                    incomeCategoryAllowed = { it in allowedIncomeCategories },
+                                )
+                            if (plan.invalidRequested) {
+                                return@leased com.unifiedledger.application.ImportMappingWriteResult.InvalidTarget
+                            }
+                            if (plan.records.isEmpty()) return@leased null
+                            // Exactly one batch call: both families share one transaction.
+                            port.recordMappings(ledger.ledgerId, plan.records)
+                        }
+                    } catch (failure: kotlinx.coroutines.CancellationException) {
+                        throw failure
+                    } catch (_: Exception) {
+                        // A thrown write (including a trigger/DB failure) is a typed failure to the
+                        // user; the batch transaction has rolled back both families.
+                        null
+                    }
+                scope.launch {
+                    if (!ledger.isCurrentGeneration(generation)) return@launch
+                    if (currentImportDetailEpoch.value != detailEpoch) return@launch
+                    val saved =
+                        outcome is LeaseOutcome.Completed &&
+                            outcome.value == com.unifiedledger.application.ImportMappingWriteResult.Recorded
+                    dispatch(P503UiEvent.ImportMappingRememberResult(candidateId, saved))
+                }
+                Unit
+            }
+        }
+    }
+
+    /** The row behind a candidate on the current surface (overview list or the open detail). */
+    fun importReviewRowForCandidate(candidateId: ImportCandidateId): com.unifiedledger.application.ImportReviewRow? =
+        when (val current = latestState.value) {
+            is P503AppState.OverviewEmpty -> current.importReview?.rows?.firstOrNull { it.candidateId == candidateId }
+            is P503AppState.ImportCandidateDetail -> {
+                val detailRow = (current.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)?.detail?.row
+                if (detailRow?.candidateId == candidateId) {
+                    detailRow
+                } else {
+                    current.overview.importReview
+                        ?.rows
+                        ?.firstOrNull { it.candidateId == candidateId }
+                }
+            }
+            else -> null
+        }
+
+    /** The current selection set of the surface that owns the candidate. */
+    fun importSelectionContains(candidateId: ImportCandidateId): Boolean =
+        when (val current = latestState.value) {
+            is P503AppState.OverviewEmpty -> current.importReview?.selectedCandidateIds?.contains(candidateId) == true
+            is P503AppState.ImportCandidateDetail ->
+                current.overview.importReview
+                    ?.selectedCandidateIds
+                    ?.contains(candidateId) == true
+            else -> false
+        }
+
+    /**
+     * D-372 batch 5: toggles one row in the UI and persists the user's EXPLICIT choice. The reducer
+     * runs first (the UI must answer immediately); the write then records
+     * `(ledger, input_ref, record_ordinal)` inside a lease. A row with no session ordinal (legacy
+     * source-only row) or an unwired port keeps the in-memory behavior — nothing pretends to be
+     * saved. The write can never select a confirmed duplicate (the store and its trigger refuse).
+     */
+    fun toggleImportCandidateSelection(candidateId: ImportCandidateId) {
+        dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
+        val generation = ledger.activeGenerationForLanding() ?: return
+        scope.launch(Dispatchers.Default) {
+            importSelectionSaveMutex.withLock {
+                // Re-read under the lock: the persisted value is the user's latest visible choice,
+                // never a stale value captured before a second toggle.
+                val row = importReviewRowForCandidate(candidateId) ?: return@withLock
+                val ordinal = row.sessionRecordOrdinal ?: return@withLock
+                val inputRef = row.sourceInputRef
+                val selected = importSelectionContains(candidateId)
+                ledger.leased { facade, leaseGeneration ->
+                    if (leaseGeneration != generation) return@leased null
+                    facade.importSessionSelection?.recordSelection(ledger.ledgerId, inputRef, ordinal, selected)
+                }
+                Unit
+            }
+        }
+    }
+
+    /**
+     * Persists the open candidate's draft from the CURRENT form. The draft is user input only, so
+     * this never authorizes anything: the confirm gate still decides. Only the six expressible
+     * shapes are saved; an amount that does not parse exactly simply stays absent (a partial draft
+     * is legal). A stale revision is retried once against the current row before the typed failure
+     * is left as "keep the form".
+     */
+    fun persistImportDecisionDraft() {
+        val detailState = latestState.value as? P503AppState.ImportCandidateDetail ?: return
+        // A real conflict means another editor advanced the stored revision. Keep the local form
+        // and stop auto-saving until the user explicitly reopens; a blind revision retry would
+        // overwrite that external edit.
+        if (detailState.importDraftConflict) return
+        val row = (detailState.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)?.detail?.row ?: return
+        // Only the mixed shape needs exact leg parsing; the other five persist their ids without a
+        // currency, so a missing precision never blocks the rest of the draft.
+        val currency = importDraftCurrencyForRow(row)
+        val input = importDecisionDraftInputForRow(row, detailState.form, ledger.parseAmount, currency) ?: return
+        val generation = ledger.activeGenerationForLanding() ?: return
+        val detailEpoch = currentImportDetailEpoch.value
+        val candidateId = row.candidateId
+        scope.launch(Dispatchers.Default) {
+            var outcome: LeaseOutcome<com.unifiedledger.application.ImportDecisionDraftWriteResult?>? = null
+            var ticket: ImportDraftPersistenceTicket? = null
+            importDraftSaveMutex.withLock {
+                // Read the expected revision INSIDE the serialized section: a preceding save of
+                // this same form has already advanced the cache, so rapid typing does not look
+                // like an external conflict. A genuinely external edit still fails the CAS.
+                val expectedRevision = importDraftRevisions[candidateId]
+                ticket = ImportDraftPersistenceTicket(ledger.ledgerId, candidateId, generation, detailEpoch, expectedRevision)
+                val result =
+                    ledger.leased { facade, leaseGeneration ->
+                        if (leaseGeneration != generation) return@leased null
+                        val port = facade.importDecisionDraft ?: return@leased null
+                        port.save(
+                            ledger.ledgerId,
+                            candidateId,
+                            input,
+                            expectedRevision,
+                            ledger.ledgerClock.now().toString(),
+                        )
+                    }
+                outcome = result
+                if (result is LeaseOutcome.Completed) {
+                    val landed = result.value
+                    if (landed is com.unifiedledger.application.ImportDecisionDraftWriteResult.Saved) {
+                        importDraftRevisions[candidateId] = landed.revision
+                    }
+                }
+            }
+            scope.launch {
+                val currentOutcome = outcome ?: return@launch
+                val currentTicket = ticket ?: return@launch
+                if (currentOutcome !is LeaseOutcome.Completed) return@launch
+                if (!ledger.isCurrentGeneration(currentOutcome.generation)) return@launch
+                if (currentImportDetailEpoch.value != detailEpoch) return@launch
+                val landed = currentOutcome.value ?: return@launch
+                val stillShown = (latestState.value as? P503AppState.ImportCandidateDetail)?.candidateId == candidateId
+                if (!importDraftResultMayLand(currentTicket, ledger.ledgerId, currentOutcome.generation, detailEpoch, ledger.isCurrentGeneration(currentOutcome.generation), stillShown)) {
+                    return@launch
+                }
+                // A real conflict: do NOT re-read and overwrite. Keep the local form; the reducer
+                // shows the explicit reopen prompt and auto-saving pauses.
+                if (landed is com.unifiedledger.application.ImportDecisionDraftWriteResult.RevisionConflict) {
+                    dispatch(P503UiEvent.ImportDraftSaveResult(candidateId, conflict = true))
+                }
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 5: one typed decision-field edit. The reducer owns the form; this wrapper also
+     * persists the resulting draft inside a lease. A failed save is not destructive: the form stays
+     * on screen with every field, so the user can retry (only a landed `Saved` advances the token).
+     */
+    fun updateImportDecisionField(update: ImportDecisionFieldUpdate) {
+        dispatch(P503UiEvent.UpdateImportDecisionField(update))
+        persistImportDecisionDraft()
     }
 
     /**
@@ -3326,6 +4134,15 @@ private fun P503AppContent(
         val detailState = latestState.value as? P503AppState.ImportCandidateDetail ?: return
         val target = importDuplicateReviewTarget(detailState.duplicates) ?: return
         if (!ledger.surfaces.importDuplicateReview) return
+        // D-372 batch 5: the review's list re-read is issued for the scope the carried overview is
+        // showing. Under a session filter the whole-list read would put the ledger's rows behind the
+        // filter, so the captured session rows are handed back unchanged instead — the review's own
+        // merge still updates the one row it changed, and no cross-scope payload ever lands.
+        val carriedReviewScope = detailState.overview.importReview?.currentImportReviewScope() ?: ImportReviewScope.All
+        val carriedRows =
+            detailState.overview.importReview
+                ?.rows
+                .orEmpty()
         val ids = ledger.importDuplicateReviewIds() ?: return
         val now = ledger.ledgerClock.now().toString()
         val request =
@@ -3360,7 +4177,12 @@ private fun P503AppContent(
                     runCatching {
                         ledger.leased { facade, _ ->
                             val review = facade.importDuplicateReview!!.execute(request)
-                            val rows = facade.queryImportReviewRows?.query(ledger.ledgerId) ?: ImportReviewRowsResult.Unavailable
+                            val rows =
+                                if (carriedReviewScope == ImportReviewScope.All) {
+                                    facade.queryImportReviewRows?.query(ledger.ledgerId) ?: ImportReviewRowsResult.Unavailable
+                                } else {
+                                    ImportReviewRowsResult.Rows(carriedRows)
+                                }
                             val detail = facade.queryImportCandidateDetail?.query(ledger.ledgerId, detailState.candidateId)
                             val duplicates = facade.queryImportDuplicateReviews?.query(ledger.ledgerId, detailState.candidateId)
                             ImportDuplicateReviewRefresh(rows, detail, duplicates) to review
@@ -3409,7 +4231,7 @@ private fun P503AppContent(
         val routing = detailRow.refundRouting
         if (!importRouteAppendAllowed(detailState, row)) return
         // The append only creates the shape this row's verdict authorizes now — a first revision,
-        // or (plan L130) the explicit re-save of a stale refund revision. Never a second-ended
+        // or the explicit re-save of a stale refund revision. Never a second-ended
         // transfer and never a refund kind the relation verdict did not name.
         if (importRouteAuthorizedKind(row, routing) != kind) return
         val offer = importRefundRouteOffer(row, routing)
@@ -3446,7 +4268,7 @@ private fun P503AppContent(
                 originalTransactionId = originalTransactionId,
                 reviewFlags = importRouteRepairReviewFlags(row, routing),
                 // A first revision was authorized against no route (0); an explicit re-save
-                // (plan L130) CASes against the sequence THIS detail observed, so a concurrent
+                // CASes against the sequence THIS detail observed, so a concurrent
                 // writer still fails typed with SPINE_ROUTE_SEQUENCE_STALE instead of stacking a
                 // stale revision.
                 expectedLatestSequence = importRouteExpectedSequence(row),
@@ -3699,7 +4521,11 @@ private fun P503AppContent(
     fun startImportDuplicateGroupDisposition() {
         val overviewState = latestState.value as? P503AppState.OverviewEmpty ?: return
         val view = overviewState.importReview ?: return
-        val sessionInputRef = view.lastIntakeSession?.inputRef ?: return
+        // D-372 batch 5: the group binds to the ACTIVE session — the explicitly opened
+        // handle, else the last pick in this process. Without this a session restored from the
+        // management entry (which has no `lastIntakeSession` after a restart) could open a card
+        // for the wrong session, or none at all.
+        val sessionInputRef = activeImportSessionInputRef(view) ?: return
         // B6 group-card paging batch (D-280, review R2-7): the exhaustion bound reads the SAME
         // value the pages are cut with - captured from the implementation through the leased
         // facade below (the raw facade is lease-gated by design). The constant is only the
@@ -4052,11 +4878,15 @@ private fun P503AppContent(
      * left DEFERRED and no longer appear).
      */
     fun confirmImportDuplicateGroupDisposition() {
-        val page =
-            (latestState.value as? P503AppState.OverviewEmpty)
-                ?.importReview
-                ?.groupDisposition ?: return
+        val overviewState = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val view = overviewState.importReview ?: return
+        val page = view.groupDisposition ?: return
         if (!ledger.surfaces.importDuplicateReview) return
+        // D-372 batch 5: the run is bound to the card's session AND the scope epoch it
+        // was authorized under; the landing carries both, so an old result can never rewrite another
+        // session's card or a later visit's rows.
+        val runInputRef = page.inputRef
+        val runScopeEpoch = view.sessionScopeEpoch
         // B6 group-card paging batch (D-280, spec §3.4): the confirm action authorizes the
         // WHOLE group. With the paging enumeration still landing pages, the card shows only
         // the landed prefix — the two single-flight gates (enumeration and confirm loop)
@@ -4178,7 +5008,14 @@ private fun P503AppContent(
                             // Stale generation: discard the disposition payload entirely.
                             return@launch
                         }
-                        dispatch(P503UiEvent.ImportDuplicateGroupDispositionResult(outcomes.toList(), null))
+                        dispatch(
+                            P503UiEvent.ImportDuplicateGroupDispositionResult(
+                                outcomes.toList(),
+                                null,
+                                inputRef = runInputRef,
+                                scopeEpoch = runScopeEpoch,
+                            ),
+                        )
                     }
                     scope.launch(Dispatchers.Default) {
                         val rows =
@@ -4190,15 +5027,20 @@ private fun P503AppContent(
                                 // Stale generation: discard the rows landing entirely.
                                 return@launch
                             }
-                            dispatch(P503UiEvent.ImportDuplicateGroupDispositionResult(emptyList(), rows))
+                            dispatch(
+                                P503UiEvent.ImportDuplicateGroupDispositionResult(
+                                    emptyList(),
+                                    rows,
+                                    inputRef = runInputRef,
+                                    scopeEpoch = runScopeEpoch,
+                                ),
+                            )
                         }
                     }
                 }
             }
         }
     }
-
-    // ---------------------------------------------------------------- P7-04.D batch confirmation host surface
 
     /**
      * P7-04.D: re-reads the review list off the UI thread and dispatches the typed result.
@@ -4228,6 +5070,13 @@ private fun P503AppContent(
         val importReview = overview?.importReview
         val windowCandidateIds = importReview?.rows?.map { it.candidateId.value } ?: emptyList()
         val windowCursor = importReview?.nextAfterCandidateId
+        // D-372 batch 5: the re-read is issued for the scope the window belongs to, so a refresh that
+        // lands after the user switched scope is absorbed instead of copying one scope's rows into
+        // another's list.
+        val windowScope = importReview?.currentImportReviewScope() ?: ImportReviewScope.All
+        // The epoch of the visit whose window this refresh re-reads: a refresh that lands after the
+        // scope was re-entered is absorbed (A→B→A), never copied into the new visit's list.
+        val windowEpoch = importReview?.sessionScopeEpoch ?: 0L
         if (windowCandidateIds.isEmpty()) return
         scope.launch(Dispatchers.Default) {
             // P7-06 06.1 (spec 4.3/4.4): read under a lease; the landing hop discards a stale result.
@@ -4241,16 +5090,182 @@ private fun P503AppContent(
                 dispatch(
                     when (result) {
                         is ImportReviewRowsResult.Rows ->
-                            P503UiEvent.ImportReviewResult(result, nextAfterCandidateId = windowCursor)
+                            P503UiEvent.ImportReviewResult(result, nextAfterCandidateId = windowCursor, scope = windowScope, scopeEpoch = windowEpoch)
                         ImportReviewRowsResult.Unavailable ->
                             // The reducer keeps the previous rows AND cursor on Unavailable (F1):
                             // the captured cursor is deliberately NOT passed on this branch.
-                            P503UiEvent.ImportReviewResult(ImportReviewRowsResult.Unavailable)
+                            P503UiEvent.ImportReviewResult(
+                                ImportReviewRowsResult.Unavailable,
+                                scope = windowScope,
+                                scopeEpoch = windowEpoch,
+                            )
                     },
                 )
             }
         }
     }
+
+    /**
+     * D-372 batch 5: the open card's explicit 整组「仍然导入」 decision.
+     *
+     * Reuses the ONE mechanism the frozen 整组标记 already uses — the session-level enumeration and
+     * the sequential per-item core `ReviewImportDuplicateCandidate` loop with a fresh
+     * requestId/reviewId per item, visible partial success and per-item results retained — and
+     * changes only the verdict: a still-DEFERRED member is reviewed with the retaining
+     * [IMPORT_GROUP_KEEP_IMPORT_DECISION], never with `CONFIRMED_DUPLICATE`, so an already-confirmed
+     * duplicate is not even a target (core refuses a non-DEFERRED pair with `candidateNotPending`).
+     *
+     * Three gates keep a stray tap from producing a half round:
+     *
+     * 1. the enumeration slot must be free (the group is not still arriving);
+     * 2. the single-flight slot is taken BEFORE the intent is dispatched, so a tap that loses it
+     *    changes nothing — no marker, no second round;
+     * 3. the reducer authorizes the intent against the ACTIVE session, the CURRENT scope epoch and
+     *    the whole-group visibility, and it must ADVANCE the card's intent id — a
+     *    `keepImportRequested` left true by an earlier attempt is therefore never read as this
+     *    tap's grant.
+     *
+     * The round then reviews only on the graph captured at the tap ([intentGeneration], matched at
+     * the LEASE ENTRY before the first review and again on the landing hop) and lands with the
+     * authorized intent id + session handle + scope epoch, so a round from a superseded graph or tap
+     * neither reviews nor dispatches.
+     *
+     * D-372 batch 5: every member the core RETAINS also has its explicit selection written inside that same
+     * lease, keyed by the member's session ordinal, so the reopened session still ticks it (its
+     * keep-importing status has an unselected intake default). A rejected member, a member the core
+     * still holds as a confirmed duplicate, and a member without a session ordinal write nothing.
+     */
+    fun confirmImportGroupKeepImport() {
+        val overviewState = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val view = overviewState.importReview ?: return
+        val page = view.groupDisposition ?: return
+        if (!ledger.surfaces.importDuplicateReview) return
+        if (coordinator.isImportGroupEnumerationRunning()) return
+        val runInputRef = page.inputRef
+        val runScopeEpoch = view.sessionScopeEpoch
+        // D-372 batch 5: the CLICK-time intent generation (the backup-export capture precedent).
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        // Non-targets are never re-submitted: a member whose card verdict is already resolved (this
+        // session's 整组标记, an earlier keep-importing round) is not a target, and this captured
+        // list is what the round reviews.
+        val targets = page.items.filter { it.outcome == null }
+        if (targets.isEmpty()) return
+        var authorized = false
+        var intentId = page.keepImportIntentId
+        val started =
+            coordinator.confirmImportDuplicateGroupDispositionOnce {
+                dispatch(P503UiEvent.RequestImportGroupKeepImport(runInputRef, runScopeEpoch))
+                (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.groupDisposition?.let { after ->
+                    authorized = after.keepImportRequested && after.keepImportIntentId > page.keepImportIntentId
+                    intentId = after.keepImportIntentId
+                }
+            }
+        // A lost slot or a refused intent releases everything it touched: the slot is released here
+        // (the reducer's refusal changed no state) and nothing is reviewed.
+        if (!started) return
+        if (!authorized) {
+            coordinator.importGroupDispositionCompleted()
+            return
+        }
+        scope.launch(Dispatchers.Default) {
+            val outcomes = mutableListOf<ImportDuplicateGroupItemOutcome>()
+            var loopGeneration: Generation? = null
+            // Whether THIS round may review and land: the graph captured at the tap is the graph its
+            // lease actually ran on.
+            var roundLands = false
+            try {
+                val run =
+                    ledger.leased { facade, generation ->
+                        loopGeneration = generation
+                        // INTENT MATCH at the LEASE ENTRY, before the first per-item review: a ledger
+                        // switch or reopen between the tap and the lease means the click belongs to a
+                        // dead graph, so nothing is reviewed there.
+                        roundLands = importGroupKeepImportRoundLands(intentGeneration, generation)
+                        if (!roundLands) {
+                            emptyList()
+                        } else {
+                            // forEach + immediate append: a mid-loop throw keeps the already reviewed
+                            // members' outcomes (可见部分成功).
+                            targets.forEach { itemState ->
+                                val item = itemState.item
+                                val ids = ledger.importDuplicateReviewIds()
+                                val reviewed =
+                                    if (ids == null) {
+                                        ImportDuplicateGroupItemResult.Rejected("IMPORT_REVIEW_IDS_UNAVAILABLE")
+                                    } else {
+                                        val now = ledger.ledgerClock.now().toString()
+                                        val request =
+                                            ImportDuplicateReviewRequest(
+                                                identity = ImportRequestIdentity(ledger.ledgerId, ids.requestId),
+                                                candidateId = item.duplicateCandidateId,
+                                                expectedComparisonFingerprint = item.expectedComparisonFingerprint,
+                                                decision = IMPORT_GROUP_KEEP_IMPORT_DECISION,
+                                                reasonToken = IMPORT_DUPLICATE_REVIEW_REASON_TOKEN,
+                                                reviewerReference = IMPORT_DUPLICATE_REVIEWER_REFERENCE,
+                                                reviewedAt = now,
+                                                generatedAt = now,
+                                                reviewId = ids.reviewId,
+                                                historyId = ids.historyId,
+                                            )
+                                        when (val result = facade.importDuplicateReview!!.execute(request)) {
+                                            is com.unifiedledger.application.ImportDuplicateReviewResult.Accepted ->
+                                                ImportDuplicateGroupItemResult.Reviewed(result.receipt.outcome)
+                                            is com.unifiedledger.application.ImportDuplicateReviewResult.NoChange ->
+                                                ImportDuplicateGroupItemResult.Reviewed(result.receipt.outcome)
+                                            is com.unifiedledger.application.ImportDuplicateReviewResult.Rejected ->
+                                                ImportDuplicateGroupItemResult.Rejected(result.diagnostic.code)
+                                        }
+                                    }
+                                outcomes += ImportDuplicateGroupItemOutcome(item.duplicateCandidateId, reviewed)
+                                // D-372 batch 5: the retained member's tick must survive a reopen. Persisted
+                                // here, inside the SAME review lease that matched the click's graph, so
+                                // the explicit override can never be written onto a superseded graph;
+                                // the write is keyed on the member's own session ordinal. The typed
+                                // result is discarded exactly like the per-row selection path (no new
+                                // UI event): a refusal writes nothing, and the landing's own row
+                                // refresh then re-derives the row from the duplicate authority.
+                                recordImportGroupKeepImportSelection(item, reviewed) { ordinal, selected ->
+                                    facade.importSessionSelection?.recordSelection(ledger.ledgerId, runInputRef, ordinal, selected)
+                                }
+                            }
+                            outcomes
+                        }
+                    }
+                if (run is LeaseOutcome.NotReady) {
+                    // The lease never ran: nothing was reviewed, so nothing may land.
+                    outcomes.clear()
+                    roundLands = false
+                }
+            } finally {
+                // The slot releases with the OUTCOMES hop (never with a slow row re-read). Only the
+                // round that really got the gate dispatches, and its landing is matched on the tap's
+                // generation AND the authorized intent id.
+                scope.launch {
+                    coordinator.importGroupDispositionCompleted()
+                    if (!roundLands || !importGroupKeepImportRoundLands(intentGeneration, loopGeneration)) {
+                        return@launch
+                    }
+                    dispatch(
+                        P503UiEvent.ImportDuplicateGroupDispositionResult(
+                            outcomes.toList(),
+                            null,
+                            decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                            inputRef = runInputRef,
+                            scopeEpoch = runScopeEpoch,
+                            keepImportIntentId = intentId,
+                        ),
+                    )
+                    // The visible list refresh is the BOUNDED, scope-aware window re-read
+                    // ([requestImportReviewRowsRead]): the retained members' rows now read
+                    // "已忽略相似", and a whole-list read would break the session scope the card was
+                    // decided under. Only a landed round pays this read.
+                    requestImportReviewRowsRead()
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- P7-04.D batch confirmation host surface
 
     /** P7-04.D: opens the 授权快照确认页 (the reducer effect owns the transition; no host IO). */
     fun requestImportBatchConfirm() {
@@ -6556,12 +7571,19 @@ private fun P503AppContent(
                                             null
                                         },
                                     onSelectCandidate = ::selectImportCandidate,
-                                    onToggleSelection = { candidateId ->
-                                        dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
-                                    },
+                                    onToggleSelection = { candidateId -> toggleImportCandidateSelection(candidateId) },
                                     onGroupDisposition = ::startImportDuplicateGroupDisposition,
                                     onGroupConfirm = ::confirmImportDuplicateGroupDisposition,
                                     onGroupClose = { dispatch(P503UiEvent.CloseImportDuplicateGroupDisposition) },
+                                    // D-372 batch 5: 整组「仍然导入」 — wired only when the
+                                    // duplicate review surface exists, so an unwired composition renders
+                                    // no dead action (the null-wire convention).
+                                    onGroupKeepImport =
+                                        if (ledger.surfaces.importDuplicateReview) {
+                                            ::confirmImportGroupKeepImport
+                                        } else {
+                                            null
+                                        },
                                     onRequestBatchConfirm = ::requestImportBatchConfirm,
                                     onCheckUnknownItem = ::checkImportUnknownItem,
                                     // P8-01a i3a (spec sections 2.2 entry B / 2.7): the derived
@@ -6572,6 +7594,37 @@ private fun P503AppContent(
                                     onUseForReconciliation =
                                         if (ledger.surfaces.accountReconciliationDetail) {
                                             { evidenceId -> openReconciliationEvidence(evidenceId) }
+                                        } else {
+                                            null
+                                        },
+                                    // D-372 batch 5: the session-management entry that
+                                    // Android and desktop share. Null when the composition wired no
+                                    // session-management read, so the surface renders neither the
+                                    // entry nor a dead button (the no-dead-affordance convention).
+                                    sessions =
+                                        if (ledger.surfaces.importSessionManagement) {
+                                            ImportSessionManagementWiring(
+                                                open = ::openImportSessionManagement,
+                                                close = ::closeImportSessionManagement,
+                                                refresh = ::refreshImportSessions,
+                                                loadMore = ::requestMoreImportSessions,
+                                                openSession = ::openImportSession,
+                                                returnToAll = ::returnToAllImportSessions,
+                                                retryDetail = ::retryImportSessionDetail,
+                                                // D-372 batch 5: the opened session's whole-batch
+                                                // undo. Null unless preview + commit + id mint are
+                                                // all wired, so no dead undo button is rendered.
+                                                undo =
+                                                    if (ledger.surfaces.importSessionUndo) {
+                                                        ImportSessionUndoWiring(
+                                                            begin = ::beginImportSessionUndo,
+                                                            confirm = ::confirmImportSessionUndo,
+                                                            recheck = ::recheckImportSessionUndo,
+                                                        )
+                                                    } else {
+                                                        null
+                                                    },
+                                            )
                                         } else {
                                             null
                                         },
@@ -7002,15 +8055,15 @@ private fun P503AppContent(
                             // The direction itself lives on the candidate detail row the screen already
                             // holds, so only the options cross this call site.
                             incomeCategories = incomeOptions.incomeCategories,
-                            onUpdateDecisionField = { update -> dispatch(P503UiEvent.UpdateImportDecisionField(update)) },
-                            onToggleSelection = { candidateId ->
-                                dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
-                            },
+                            onUpdateDecisionField = { update -> updateImportDecisionField(update) },
+                            onToggleSelection = { candidateId -> toggleImportCandidateSelection(candidateId) },
                             // D-372 batch 2c: the route repair action (explicit button inside the
                             // detail; the host guards the wiring and re-checks the row).
                             routeRepairWired = ledger.surfaces.importRouteRepair,
                             onSubmitImportRoute = ::submitImportRoute,
                             onReloadImportRouteDetail = ::reloadImportRouteDetail,
+                            onRememberImportMapping = ::rememberImportMapping,
+                            onReopenImportCandidate = { selectImportCandidate(current.candidateId) },
                             onSubmitDuplicateReview = { decision ->
                                 // P704C-QUAL-04 call-site guard: the wiring/target precondition runs
                                 // BEFORE the reducer marks the detail reviewPending — with an unwired
@@ -7704,6 +8757,14 @@ private fun isBackEnabled(state: P503AppState): Boolean =
  * which is why it is small enough to keep the first screen bounded.
  */
 private const val IMPORT_REVIEW_PAGE_SIZE = 50L
+
+/**
+ * D-372 batch 5: the import-session management list's page size in SESSIONS. The merged
+ * page is one keyset walk over headed sessions plus the header-less source groups, and each row
+ * costs two index range probes for its counts, so the list stays bounded by this number instead of
+ * materializing a ledger's whole session table.
+ */
+private const val IMPORT_SESSION_PAGE_SIZE = 20L
 
 /**
  * P7-04 B1/B4 windowed read (design D-6): the 整组确认页's MEMBER page size, kept independent of the

@@ -931,6 +931,18 @@ sealed interface P503AppState {
         /** D-372 batch 2c: true while the targeted detail re-read after a route append is running. */
         val routeReloadPending: Boolean = false,
         val notice: ImportReviewNotice? = null,
+        /**
+         * D-372 batch 5: the last remembered-mapping read/write outcome, shown in the detail. Null
+         * keeps the pre-batch surface silent; [ImportMappingNotice.READ_FAILED] and
+         * [ImportMappingNotice.WRITE_FAILED] are explicit, never a silent success.
+         */
+        val mappingNotice: ImportMappingNotice? = null,
+        /**
+         * D-372 batch 5: a real draft-write conflict (another editor/process advanced the stored
+         * revision). The local form is kept; automatic saving stops until the user reopens the
+         * candidate, so a blind revision retry can never overwrite the external edit.
+         */
+        val importDraftConflict: Boolean = false,
     ) : P503AppState
 
     /**

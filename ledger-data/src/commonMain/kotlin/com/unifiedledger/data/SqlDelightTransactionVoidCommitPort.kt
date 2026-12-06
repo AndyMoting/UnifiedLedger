@@ -24,6 +24,7 @@ import com.unifiedledger.domain.TransactionVoidFact
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.TransactionVoidState
 import com.unifiedledger.domain.isP705CorrectionSupportedKind
+import com.unifiedledger.domain.isP705RestoreSupportedKind
 import com.unifiedledger.domain.voidAppendRejection
 
 /**
@@ -44,6 +45,9 @@ class SqlDelightTransactionVoidCommitPort private constructor(
     }
 
     private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
+
+    /** D-372 batch 5: the same loader the recycle bin reads refund restore evidence through. */
+    private val refundRestoreEvidence: SqlDelightRefundRestoreEvidence = SqlDelightRefundRestoreEvidence(database)
 
     companion object {
         /**
@@ -91,10 +95,26 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                     return@transactionWithResult reject(identity, P705FailureCode.P705_TRANSACTION_NOT_FOUND)
                 }
                 val kind = TransactionKind.valueOf(target.kind)
-                if (!isP705CorrectionSupportedKind(kind)) {
+                // The two fact kinds carry different support matrices (D-372 batch 5): VOID
+                // uses the correction matrix, RESTORE the wider restore matrix that also admits
+                // CREDIT_REPAYMENT and — since D-372 batch 5 — REFUND_RECEIPT. The refund's extra evidence is
+                // loaded inside this same transaction further below, after the state gate.
+                val kindSupported =
+                    if (requestSnapshot.factKind == TransactionVoidFactKind.VOID) {
+                        isP705CorrectionSupportedKind(kind)
+                    } else {
+                        isP705RestoreSupportedKind(kind)
+                    }
+                if (!kindSupported) {
                     return@transactionWithResult reject(identity, P705FailureCode.P705_KIND_NOT_SUPPORTED)
                 }
-                if (importCreationConfirmationCount(identity.ledgerId.value, requestSnapshot.transactionId.value) > 0L) {
+                // The import creation-lineage gate closes the single-transaction VOID of an
+                // import-created row only; the batch-undo store owns that void and a RESTORE of the
+                // same row must stay reachable (D-372 batch 5).
+                if (
+                    requestSnapshot.factKind == TransactionVoidFactKind.VOID &&
+                    importCreationConfirmationCount(identity.ledgerId.value, requestSnapshot.transactionId.value) > 0L
+                ) {
                     return@transactionWithResult reject(identity, P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
                 }
                 val state = voidState(identity.ledgerId.value, requestSnapshot.transactionId.value)
@@ -111,6 +131,20 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                         P705FailureCode.P705_REFUND_LINKED_VOID_NOT_SUPPORTED,
                     )
                 }
+                // D-372 batch 5: a refund restore additionally proves its original, inherited
+                // category and same-currency remaining capacity, read here — after both state gates,
+                // so an effective refund still answers NOT_VOIDED with zero writes, and inside this
+                // transaction, so the evidence cannot drift between read and append. No other target
+                // reads it (null).
+                val refundRestore =
+                    if (
+                        requestSnapshot.factKind == TransactionVoidFactKind.RESTORE &&
+                        kind == TransactionKind.REFUND_RECEIPT
+                    ) {
+                        refundRestoreEvidence.load(identity.ledgerId, requestSnapshot.transactionId)
+                    } else {
+                        null
+                    }
 
                 val planned =
                     plan(
@@ -120,6 +154,7 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                             currentVersionId = TransactionVersionId(target.current_version_id),
                             postings = currentVersionPostings(identity.ledgerId.value, requestSnapshot.transactionId.value),
                             voidState = state,
+                            refundRestore = refundRestore,
                         ),
                     )
                 when (planned) {

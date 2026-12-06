@@ -48,8 +48,13 @@ data class RecycleBinDependencyLeg(
 
 /**
  * One recycle-bin line. [restoreRejectionCode] is `null` exactly when the restore would be
- * admissible right now; otherwise it carries the frozen rejection the restore would produce
- * (a deactivated/inadmissible reference, or an effective linked refund).
+ * admissible right now; otherwise it carries the frozen rejection the shared restore judgment
+ * ([revalidateRestoreVersionReferences]) reports — a deactivated/inadmissible reference, an
+ * unsupported kind, or (for a refund) an unprovable original, inherited category or capacity. It is
+ * the same function the restore use case calls, so the read face never restates the predicate.
+ * [hasEffectiveRefundLink] stays an independent dependency field: the void-only
+ * `P705_REFUND_LINKED_VOID_NOT_SUPPORTED` code belongs to VOID and never reaches this field, because
+ * a restore does not check refund linkage.
  */
 data class RecycleBinRow(
     val voided: VoidedTransactionRow,
@@ -80,10 +85,10 @@ sealed interface RecycleBinResult {
  * relations) stays readable: only the effective surfaces drop the transaction.
  *
  * Slice-1a known cost, registered rather than hidden: [toRecycleBinRow] issues its dependency
- * reads (refund linkage, import creation, manual creation) once per row, so a large recycle bin
- * costs O(rows) round-trips. Deliberate for the first slice (rows are few and each read is a
- * primary-key lookup); if the bin ever grows, slice 1b should batch those three probes per
- * ledger into the voided-row query instead of restructuring this projection.
+ * reads (refund linkage, refund restore evidence for a refund row, import creation, manual creation)
+ * once per row, so a large recycle bin costs O(rows) round-trips. Deliberate for the first slice
+ * (rows are few and each read is a primary-key lookup); if the bin ever grows, slice 1b should batch
+ * those probes per ledger into the voided-row query instead of restructuring this projection.
  */
 class QueryRecycleBin(
     private val readPort: LedgerCurrentStateReadPort,
@@ -122,18 +127,23 @@ class QueryRecycleBin(
                 )
             }
         val refundLinked = readPort.hasEffectiveRefundLink(ledgerId, row.transactionId)
-        val revalidation =
-            revalidateOrdinaryVersionReferences(
+        // D-372 batch 5: only a refund carries reverse evidence, and it is the same loader the
+        // restore commit port runs inside its write transaction, so the row's code and the commit's
+        // rejection come from one judgment.
+        val refundRestore =
+            if (row.kind == TransactionKind.REFUND_RECEIPT) {
+                readPort.loadRefundRestoreEvidence(ledgerId, row.transactionId)
+            } else {
+                null
+            }
+        val rejection =
+            revalidateRestoreVersionReferences(
                 catalog = catalog,
                 ledgerId = ledgerId,
                 kind = row.kind,
                 postings = row.postings,
+                refundRestore = refundRestore,
             )
-        val rejection =
-            when {
-                refundLinked -> P705FailureCode.P705_REFUND_LINKED_VOID_NOT_SUPPORTED
-                else -> revalidation
-            }
         return RecycleBinRow(
             voided = row,
             creationEntry =
