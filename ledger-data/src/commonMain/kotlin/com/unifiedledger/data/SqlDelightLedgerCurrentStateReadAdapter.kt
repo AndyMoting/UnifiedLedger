@@ -29,6 +29,7 @@ import com.unifiedledger.application.P806DrilldownSnapshot
 import com.unifiedledger.application.P806ReportRequest
 import com.unifiedledger.application.P806ReportSnapshot
 import com.unifiedledger.application.P806SnapshotResult
+import com.unifiedledger.application.RefundRestoreEvidenceResult
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.TransactionCorrectionCommitRecord
 import com.unifiedledger.application.TransactionCorrectionReceipt
@@ -78,6 +79,9 @@ class SqlDelightLedgerCurrentStateReadAdapter(
     private val p806Reader: SqlDelightP806SnapshotReader = SqlDelightP806SnapshotReader(database)
 
     private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
+
+    /** D-372 batch 5 C2-3: the same evidence loader the refund restore commit port runs. */
+    private val refundRestoreEvidence: SqlDelightRefundRestoreEvidence = SqlDelightRefundRestoreEvidence(database)
 
     override fun readReportSnapshot(request: P806ReportRequest): P806SnapshotResult<P806ReportSnapshot> = p806Reader.report(request)
 
@@ -720,6 +724,18 @@ class SqlDelightLedgerCurrentStateReadAdapter(
             is EffectiveRefundLinksResult.Links -> links.links.isNotEmpty()
             is EffectiveRefundLinksResult.Rejected -> true
         }
+
+    /**
+     * D-372 batch 5 C2-3: the reverse refund relation read behind a `REFUND_RECEIPT` restore. It
+     * delegates to the single loader the commit port also runs, so the recycle bin's
+     * `restoreRejectionCode` and the commit's rejection can never disagree. The loader answers a
+     * typed rejection (never a permissive default) when the relation is unprovable; an anomaly of the
+     * read itself propagates as the loader's typed rejection.
+     */
+    override fun loadRefundRestoreEvidence(
+        ledgerId: LedgerId,
+        refundTransactionId: TransactionId,
+    ): RefundRestoreEvidenceResult = refundRestoreEvidence.load(ledgerId, refundTransactionId)
 
     /**
      * D-372 batch 4: the detail page's edit-entry eligibility. It answers through the SAME

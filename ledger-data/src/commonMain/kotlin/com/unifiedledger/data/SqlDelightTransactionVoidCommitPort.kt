@@ -46,6 +46,9 @@ class SqlDelightTransactionVoidCommitPort private constructor(
 
     private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
 
+    /** D-372 batch 5 C2-3: the same loader the recycle bin reads refund restore evidence through. */
+    private val refundRestoreEvidence: SqlDelightRefundRestoreEvidence = SqlDelightRefundRestoreEvidence(database)
+
     companion object {
         /**
          * Platform-configured factory (the `forPlatformConfiguredDatabase` precedent of the four
@@ -94,7 +97,8 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                 val kind = TransactionKind.valueOf(target.kind)
                 // The two fact kinds carry different support matrices (D-372 batch 5 C2-2): VOID
                 // uses the correction matrix, RESTORE the wider restore matrix that also admits
-                // CREDIT_REPAYMENT. Both stay closed to REFUND_RECEIPT and later-slice kinds.
+                // CREDIT_REPAYMENT and — since C2-3 — REFUND_RECEIPT. The refund's extra evidence is
+                // loaded inside this same transaction further below, after the state gate.
                 val kindSupported =
                     if (requestSnapshot.factKind == TransactionVoidFactKind.VOID) {
                         isP705CorrectionSupportedKind(kind)
@@ -127,6 +131,20 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                         P705FailureCode.P705_REFUND_LINKED_VOID_NOT_SUPPORTED,
                     )
                 }
+                // D-372 batch 5 C2-3: a refund restore additionally proves its original, inherited
+                // category and same-currency remaining capacity, read here — after both state gates,
+                // so an effective refund still answers NOT_VOIDED with zero writes, and inside this
+                // transaction, so the evidence cannot drift between read and append. No other target
+                // reads it (null).
+                val refundRestore =
+                    if (
+                        requestSnapshot.factKind == TransactionVoidFactKind.RESTORE &&
+                        kind == TransactionKind.REFUND_RECEIPT
+                    ) {
+                        refundRestoreEvidence.load(identity.ledgerId, requestSnapshot.transactionId)
+                    } else {
+                        null
+                    }
 
                 val planned =
                     plan(
@@ -136,6 +154,7 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                             currentVersionId = TransactionVersionId(target.current_version_id),
                             postings = currentVersionPostings(identity.ledgerId.value, requestSnapshot.transactionId.value),
                             voidState = state,
+                            refundRestore = refundRestore,
                         ),
                     )
                 when (planned) {

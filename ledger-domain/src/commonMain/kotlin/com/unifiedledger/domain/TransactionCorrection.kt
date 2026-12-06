@@ -61,22 +61,24 @@ fun isP705CorrectionSupportedKind(kind: TransactionKind): Boolean =
         kind == TransactionKind.ACCOUNT_TRANSFER
 
 /**
- * The recycle-bin restore support matrix (D-372 batch 5 C2-2): the rows whose stored shape the
- * shared restore revalidation can re-read. It widens the correction matrix by `CREDIT_REPAYMENT`
- * only, because a voided repayment has no category leg and its two real legs are covered by the
- * account baseline.
+ * The recycle-bin restore support matrix (D-372 batch 5 C2-2, widened by C2-3): the rows whose
+ * stored shape the shared restore revalidation can re-read. It widens the correction matrix by
+ * `CREDIT_REPAYMENT` (no category leg; its two real legs are covered by the account baseline) and
+ * by `REFUND_RECEIPT`.
  *
  * This predicate serves the restore/void commit port's `RESTORE` dispatch and the recycle-bin
  * read face, never the correction matrix above: correcting a repayment or a refund stays out of
- * scope, and the detail page's correction entries keep their three-row matrix. Refund restore is
- * not part of this matrix (`REFUND_RECEIPT` stays a typed kind rejection until the later refund
- * restore batch), so a refund cannot reach the restore path by kind.
+ * scope, and the detail page's correction entries keep their three-row matrix. `REFUND_RECEIPT` is
+ * in the restore matrix from C2-3 on, but its evidence is not the stored shape: it is the reverse
+ * original/category/capacity evidence the loader supplies as `RefundRestoreEvidenceResult`, so a
+ * refund whose evidence is missing stays a typed rejection rather than an admission by kind alone.
  */
 fun isP705RestoreSupportedKind(kind: TransactionKind): Boolean =
     kind == TransactionKind.EXPENSE ||
         kind == TransactionKind.INCOME ||
         kind == TransactionKind.ACCOUNT_TRANSFER ||
-        kind == TransactionKind.CREDIT_REPAYMENT
+        kind == TransactionKind.CREDIT_REPAYMENT ||
+        kind == TransactionKind.REFUND_RECEIPT
 
 /**
  * Derives and validates the replacement posting set of one correction against the current

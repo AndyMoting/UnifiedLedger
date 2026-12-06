@@ -12262,6 +12262,11 @@ WHERE ledger_id = ? AND transaction_id = ? AND operation_class = 'creation';
 -- original backs a (well-formed or malformed) effective link, so the probe can fold both into the
 -- same fail-closed "dependency present" answer without materializing the fanout. The bound never
 -- filters effective state or the four owner joins; it only stops row materialization.
+--
+-- The same four owner chains are ALSO read in the opposite direction (refund transaction ->
+-- original) by `selectRefundOriginalCandidates`, for restore evidence only. That companion is not
+-- a second relation: it deliberately skips the effective-predicate view (a voided refund must
+-- still resolve its original) and never feeds capacity, which stays this query's answer alone.
 selectEffectiveRefundLinks:
 WITH links AS (
   SELECT receipt.ledger_id AS ledger_id,
@@ -12405,6 +12410,92 @@ LEFT JOIN posting AS posting
  AND posting.amount_minor > 0
 ORDER BY deduped.original_transaction_id, deduped.refund_transaction_id, posting.posting_id
 LIMIT :row_limit;
+
+-- D-372 batch 5 C2-3: the restore-evidence point read, REFUND transaction -> the original expense it
+-- refunds, over the same four product ownership chains `selectEffectiveRefundLinks` reads forward.
+-- It deliberately does NOT join `transaction_effective_state`: a VOIDED refund still resolves its
+-- original, which is exactly the restore case, while everything else stays fail closed. The trail is
+-- evidence of the relation only, never of admissibility: the original must still pass
+-- `selectManualRefundableOriginal`, and effective capacity is still answered solely by
+-- `selectEffectiveRefundLinks`. Each arm copies its owner query's joins verbatim, keyed on the refund
+-- transaction instead of the original, so each chain keeps one definition per direction. `LIMIT 3` is
+-- only the Kotlin side's upper bound for deciding multiplicity: zero rows and more than one both
+-- reject, so reading at most three is the whole judgment.
+selectRefundOriginalCandidates:
+WITH links AS (
+  SELECT receipt.ledger_id AS ledger_id,
+    receipt.original_transaction_id AS original_transaction_id
+  FROM manual_refund_receipt AS receipt
+  WHERE receipt.ledger_id = :ledger_id
+    AND receipt.refund_transaction_id = :refund_transaction_id
+  UNION ALL
+  SELECT decision.ledger_id,
+    decision.original_transaction_id
+  FROM import_candidate_decision_snapshot AS decision
+  JOIN import_candidate_payment_profile AS profile
+    ON profile.ledger_id = decision.ledger_id
+   AND profile.candidate_id = decision.candidate_id
+   AND profile.variant = 'credit_expense_refund'
+  JOIN import_confirmation AS confirmation
+    ON confirmation.ledger_id = decision.ledger_id
+   AND confirmation.request_id = decision.request_id
+   AND confirmation.candidate_id = decision.candidate_id
+  WHERE decision.ledger_id = :ledger_id
+    AND confirmation.transaction_id = :refund_transaction_id
+    AND decision.decision = 'confirm'
+    AND decision.original_transaction_id IS NOT NULL
+    AND COALESCE(decision.route_sequence, 0) = 0
+  UNION ALL
+  SELECT route.ledger_id,
+    route.original_transaction_id
+  FROM import_candidate_route_revision AS route
+  JOIN import_candidate_decision_snapshot AS decision
+    ON decision.ledger_id = route.ledger_id
+   AND decision.candidate_id = route.candidate_id
+   AND decision.route_sequence = route.sequence
+  JOIN import_confirmation AS confirmation
+    ON confirmation.ledger_id = route.ledger_id
+   AND confirmation.request_id = decision.request_id
+   AND confirmation.candidate_id = route.candidate_id
+  WHERE route.ledger_id = :ledger_id
+    AND confirmation.transaction_id = :refund_transaction_id
+    AND route.route_kind = 'refund_receipt'
+    AND route.original_transaction_id IS NOT NULL
+    AND decision.decision = 'confirm'
+  UNION ALL
+  SELECT command.ledger_id,
+    route.original_transaction_id
+  FROM import_command_request AS command
+  JOIN import_command_receipt AS receipt
+    ON receipt.ledger_id = command.ledger_id
+   AND receipt.request_id = command.request_id
+  JOIN import_command_item_result AS item_result
+    ON item_result.ledger_id = command.ledger_id
+   AND item_result.request_id = command.request_id
+   AND item_result.item_index = 0
+   AND item_result.result_kind = 'accepted'
+  JOIN import_command_item AS item
+    ON item.ledger_id = command.ledger_id
+   AND item.request_id = command.request_id
+   AND item.item_index = 0
+  JOIN import_candidate_route_revision AS route
+    ON route.ledger_id = command.ledger_id
+   AND route.request_id = command.request_id
+   AND route.candidate_id = item.candidate_id
+  JOIN import_confirmation AS confirmation
+    ON confirmation.ledger_id = command.ledger_id
+   AND confirmation.candidate_id = item.candidate_id
+   AND confirmation.transaction_id = item.transaction_id
+  WHERE command.ledger_id = :ledger_id
+    AND item.transaction_id = :refund_transaction_id
+    AND command.kind = 'route_replace'
+    AND route.route_kind = 'refund_receipt'
+    AND route.original_transaction_id IS NOT NULL
+)
+SELECT DISTINCT original_transaction_id
+FROM links
+WHERE ledger_id = :ledger_id
+LIMIT 3;
 
 currentVersionPostingsForTransaction:
 SELECT posting.posting_id, posting.posting_index, posting.account_id, posting.amount_minor,

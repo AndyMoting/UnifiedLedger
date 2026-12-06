@@ -14,6 +14,7 @@ import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.P705FailureCode
 import com.unifiedledger.domain.Posting
 import com.unifiedledger.domain.PostingId
+import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,10 +30,11 @@ import kotlin.test.assertIs
  * could have produced.
  *
  * The restore matrix is wider than the correction matrix: an `EXPENSE` also admits an owned real
- * `LIABILITY` leg (the mixed and pure-credit import shapes), and `CREDIT_REPAYMENT` is checked by
- * the account baseline alone (it has no category leg). `INCOME` keeps the first slice's
- * asset-only rule, and `REFUND_RECEIPT`/`LEND` stay typed kind rejections. The baseline
- * (in-ledger, active, same currency) is shared by every supported kind. Values are synthetic.
+ * `LIABILITY` leg (the mixed and pure-credit import shapes), `CREDIT_REPAYMENT` is checked by
+ * the account baseline alone (it has no category leg), and `REFUND_RECEIPT` (C2-3) by the reverse
+ * evidence plus its inherited category. `INCOME` keeps the first slice's asset-only rule, and
+ * `LEND`/`STORED_VALUE_SPEND` stay typed kind rejections. The baseline (in-ledger, active, same
+ * currency) is shared by every supported kind. Values are synthetic.
  */
 class OrdinaryVersionRevalidationTest {
     private val ledgerId = LedgerId("ledger-revalidation")
@@ -444,11 +446,7 @@ class OrdinaryVersionRevalidationTest {
 
     @Test
     fun unsupportedKindsKeepTheKindGateRejection() {
-        assertEquals(
-            P705FailureCode.P705_KIND_NOT_SUPPORTED,
-            revalidate(TransactionKind.REFUND_RECEIPT, twoLegTransferPostings()),
-        )
-        // The restore matrix stops at CREDIT_REPAYMENT: later-slice kinds stay typed rejections.
+        // The restore matrix stops at REFUND_RECEIPT: later-slice kinds stay typed rejections.
         assertEquals(
             P705FailureCode.P705_KIND_NOT_SUPPORTED,
             revalidate(TransactionKind.LEND, twoLegTransferPostings()),
@@ -456,6 +454,151 @@ class OrdinaryVersionRevalidationTest {
         assertEquals(
             P705FailureCode.P705_KIND_NOT_SUPPORTED,
             revalidate(TransactionKind.STORED_VALUE_SPEND, twoLegTransferPostings()),
+        )
+    }
+
+    // ----------------------------------------------------------- refund branch (C2-3)
+
+    private val originalTransaction = TransactionId("tx-refund-original")
+
+    /** The mirrored refund shape the writers store: one positive arrival and one negative category leg. */
+    private fun refundPostings(
+        arrival: AccountId = liabilityAccount,
+        categoryLeg: AccountId = expensePosting,
+        amountMinor: Long = 3_000L,
+    ): List<Posting> =
+        listOf(
+            posting("p-arrival", arrival, amountMinor),
+            posting("p-category", categoryLeg, -amountMinor),
+        )
+
+    private fun refundEvidence(
+        capMinor: Long = 10_000L,
+        remainingMinor: Long = 10_000L,
+        inheritedCategoryId: CategoryId = feeLeaf,
+    ): RefundRestoreEvidenceResult =
+        RefundRestoreEvidenceResult.Available(
+            originalTransactionId = originalTransaction,
+            inheritedCategoryId = inheritedCategoryId,
+            structuralCap = Money.ofMinor(capMinor, cny),
+            remainingCapacity = Money.ofMinor(remainingMinor, cny),
+        )
+
+    private fun revalidateRefund(
+        postings: List<Posting>,
+        refundRestore: RefundRestoreEvidenceResult?,
+        catalog: LedgerCatalog = catalog(),
+    ): P705FailureCode? =
+        revalidateRestoreVersionReferences(
+            catalog = catalog,
+            ledgerId = ledgerId,
+            kind = TransactionKind.REFUND_RECEIPT,
+            postings = postings,
+            refundRestore = refundRestore,
+        )
+
+    @Test
+    fun refundRestoreWithoutEvidenceFailsClosedInsteadOfBeingAdmittedByKind() {
+        // C2-3 opened REFUND_RECEIPT in the restore matrix: the kind gate alone no longer rejects it,
+        // so a refund evaluated without its reverse evidence must reject as an inadmissible reference.
+        assertEquals(
+            P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
+            revalidateRefund(refundPostings(), refundRestore = null),
+        )
+    }
+
+    @Test
+    fun refundRestoreAdmitsTheMirroredShapeWithinTheRemainingCapacity() {
+        assertEquals(null, revalidateRefund(refundPostings(), refundEvidence()))
+    }
+
+    @Test
+    fun refundRestorePropagatesTheEvidenceRejectionCode() {
+        assertEquals(
+            P705FailureCode.P705_FIELD_NOT_SUPPORTED,
+            revalidateRefund(
+                refundPostings(),
+                RefundRestoreEvidenceResult.Rejected(P705FailureCode.P705_FIELD_NOT_SUPPORTED),
+            ),
+        )
+    }
+
+    @Test
+    fun refundRestoreRejectsAnAmountAboveTheRemainingCapacity() {
+        // The voided refund is outside the effective total, so capacity answers "what is left" and the
+        // judgment has to compare the refund's own amount against it.
+        assertEquals(
+            P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
+            revalidateRefund(refundPostings(), refundEvidence(capMinor = 10_000L, remainingMinor = 2_000L)),
+        )
+    }
+
+    @Test
+    fun refundRestoreRejectsANegativeLegThatIsNotTheInheritedCategoryAccount() {
+        assertEquals(
+            P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
+            revalidateRefund(refundPostings(categoryLeg = bankA), refundEvidence()),
+        )
+    }
+
+    @Test
+    fun refundRestoreRejectsALegCurrencyThatDiffersFromTheStructuralCap() {
+        val usd = CurrencyUnit("USD", 2)
+        val usdExpense = AccountId("expense-usd-posting")
+        val usdParent = CategoryId("category-usd-parent")
+        val usdLeaf = CategoryId("category-usd-leaf")
+        val usdExpenseAccount =
+            Account(usdExpense, ledgerId, AccountKind.EXPENSE, usd, ownedByUser = false, realAccount = false)
+        // The inherited category names the USD account, so the currency comparison is the only
+        // judgment that can reject: a structural cap read in CNY must never equal a USD leg.
+        assertEquals(
+            P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
+            revalidateRefund(
+                listOf(
+                    posting("p-arrival", liabilityAccount, 3_000L),
+                    Posting(PostingId("p-category"), usdExpense, Money.ofMinor(-3_000L, usd)),
+                ),
+                refundEvidence(inheritedCategoryId = usdLeaf),
+                catalog(
+                    accounts = defaultAccounts() + usdExpenseAccount,
+                    categories =
+                        defaultCategories() +
+                            Category(usdParent, ledgerId, null, null, active = true) +
+                            Category(usdLeaf, ledgerId, usdParent, usdExpense, active = true),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun refundRestoreRejectsMoreThanOneNegativeLeg() {
+        assertEquals(
+            P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
+            revalidateRefund(
+                listOf(
+                    posting("p-arrival", liabilityAccount, 6_000L),
+                    posting("p-category", expensePosting, -3_000L),
+                    posting("p-mirror", bankA, -3_000L),
+                ),
+                refundEvidence(),
+            ),
+        )
+    }
+
+    @Test
+    fun refundRestoreRejectsAnInheritedCategoryTheCurrentCatalogDeactivated() {
+        assertEquals(
+            P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,
+            revalidateRefund(
+                refundPostings(),
+                refundEvidence(),
+                catalog(
+                    categories =
+                        defaultCategories().map {
+                            if (it.id == feeLeaf) it.copy(active = false) else it
+                        },
+                ),
+            ),
         )
     }
 }

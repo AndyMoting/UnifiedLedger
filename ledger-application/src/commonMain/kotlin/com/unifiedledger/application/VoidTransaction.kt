@@ -54,6 +54,10 @@ fun interface TransactionVoidFactIdSource {
  * The persisted facts of the void/restore target, read inside the write transaction: the
  * transaction kind, its current version postings (restore revalidation material) and the
  * void/restore fact sequence.
+ *
+ * [refundRestore] carries the reverse refund evidence (D-372 batch 5 C2-3). It is filled only for a
+ * `RESTORE` of a `REFUND_RECEIPT`, and only after the void-state gate has admitted the append, so an
+ * unsuccessful restore never reads evidence it would not use. Every other target leaves it `null`.
  */
 data class TransactionVoidTarget(
     val transactionId: TransactionId,
@@ -61,6 +65,7 @@ data class TransactionVoidTarget(
     val currentVersionId: TransactionVersionId,
     val postings: List<Posting>,
     val voidState: TransactionVoidState,
+    val refundRestore: RefundRestoreEvidenceResult? = null,
 )
 
 /**
@@ -162,7 +167,11 @@ class ExecuteVoidTransaction(
  * The restore use case. The restore revalidates the current version's references against the
  * current authoritative catalog (DP-9: a deactivated/inadmissible reference is a typed
  * rejection and the transaction stays voided; a renamed but active reference stays
- * admissible). The reason is mandatory for a restore as well (DP-11).
+ * admissible). A `REFUND_RECEIPT` additionally needs the reverse evidence of the original it
+ * refunds (C2-3), which the commit port loads inside the same transaction and passes through
+ * [TransactionVoidTarget.refundRestore] — the use case itself never reads it, so the points where
+ * a restore can be refused stay one: the shared judgment. The reason is mandatory for a restore as
+ * well (DP-11).
  */
 class ExecuteRestoreTransaction(
     private val commitPort: TransactionVoidCommitPort,
@@ -195,6 +204,7 @@ class ExecuteRestoreTransaction(
                     ledgerId = request.ledgerId,
                     kind = target.kind,
                     postings = target.postings,
+                    refundRestore = target.refundRestore,
                 )
             if (revalidation != null) return@commitOnce TransactionVoidPlan.Rejected(revalidation)
             TransactionVoidPlan.Commit(

@@ -630,6 +630,46 @@ internal class P705Database private constructor(
     }
 
     /**
+     * Seeds the DB-side catalog rows `selectManualRefundableOriginal` joins for the D-372 batch 5
+     * C2-3 refund restore vectors: the expense posting account and the parent/leaf expense category
+     * pair. Only the database joins are seeded; the in-memory catalog the restore judgment reads stays
+     * [P705Fixture.catalog] (deactivated separately when a vector targets the read face).
+     */
+    fun seedRefundRestoreCatalog() {
+        driver.execute(
+            null,
+            "INSERT OR IGNORE INTO catalog_account VALUES " +
+                "('${P705Fixture.ledgerId.value}','${P705Fixture.expenseAccount.value}','餐饮'," +
+                "'EXPENSE','CNY',2,0,0,NULL,1,1)",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT OR IGNORE INTO catalog_category VALUES " +
+                "('${P705Fixture.ledgerId.value}','${P705Fixture.foodParent.value}','EXPENSE',NULL,NULL,1)",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT OR IGNORE INTO catalog_category VALUES " +
+                "('${P705Fixture.ledgerId.value}','${P705Fixture.food.value}','EXPENSE'," +
+                "'${P705Fixture.foodParent.value}','${P705Fixture.expenseAccount.value}',1)",
+            0,
+        )
+    }
+
+    /** DB-side deactivation of the seeded inherited category, for the loader's own fail-closed vector. */
+    fun setRefundRestoreCategoryActive(active: Boolean) {
+        val flag = if (active) 1 else 0
+        driver.execute(
+            null,
+            "UPDATE catalog_category SET active = $flag " +
+                "WHERE ledger_id = '${P705Fixture.ledgerId.value}' AND category_id = '${P705Fixture.food.value}'",
+            0,
+        )
+    }
+
+    /**
      * Minimal import spine so an import-created transaction is recognisable: request, source,
      * evidence, candidate, the pending -> confirmed status pair and the creation confirmation.
      *
