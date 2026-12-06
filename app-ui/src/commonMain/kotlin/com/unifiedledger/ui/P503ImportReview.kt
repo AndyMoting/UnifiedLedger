@@ -1050,6 +1050,10 @@ internal fun P503ImportCandidateDetailScreen(
     onSubmitImportRoute: (com.unifiedledger.application.ImportRouteKind) -> Unit,
     /** D-372 batch 2c: targeted detail re-read after a maybe-landed append. */
     onReloadImportRouteDetail: () -> Unit,
+    /** D-372 batch 5: the explicit "remember account/category mapping" action. */
+    onRememberImportMapping: (com.unifiedledger.domain.AccountId?, com.unifiedledger.domain.CategoryId?) -> Unit,
+    /** D-372 batch 5: reopen the candidate after a real draft-write conflict. */
+    onReopenImportCandidate: () -> Unit,
     onRequestBatchConfirm: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1067,6 +1071,32 @@ internal fun P503ImportCandidateDetailScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
             )
+            Spacer(Modifier.height(8.dp))
+        }
+        state.mappingNotice?.let { notice ->
+            Text(
+                when (notice) {
+                    ImportMappingNotice.REMEMBERED -> "已记住本次明确选择的账户／分类，仅用于未来同类单据的空白预填。"
+                    ImportMappingNotice.READ_FAILED -> "无法读取已保存的草稿或已记住的账户／分类映射；本次未自动填充，其他字段不受影响。"
+                    ImportMappingNotice.WRITE_FAILED -> "未能保存映射；已记住的旧映射保持不变，请稍后重试。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (notice == ImportMappingNotice.REMEMBERED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (state.importDraftConflict) {
+            Text(
+                "草稿已被其他编辑更新，本次输入未保存；当前输入仍保留。请重新打开候选后再保存，避免覆盖外部编辑。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Button(
+                onClick = onReopenImportCandidate,
+                modifier = Modifier.semantics { contentDescription = "重新打开候选" },
+            ) {
+                Text("重新打开候选")
+            }
             Spacer(Modifier.height(8.dp))
         }
         // D-372 batch 2c: after an Accepted append whose detail re-read failed (or a write whose
@@ -1184,6 +1214,47 @@ internal fun P503ImportCandidateDetailScreen(
                         )
                     } else {
                         Text("决策已补全。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                // D-372 batch 5: an explicit, click-only "remember mapping" action. The button is
+                // rendered ONLY when at least one current form value is a real active asset account
+                // or a direction-matched catalog category; nothing is stored merely by opening the
+                // detail or filling the form. A credit-liability leg never appears here, and the
+                // route/confirmation rows are untouched.
+                if (row.route == null) {
+                    val shape = importDecisionDraftShapeForRow(row)
+                    val editable =
+                        shape?.let { com.unifiedledger.application.importDecisionDraftEditableFields(it) }.orEmpty()
+                    val fundingTarget =
+                        if (com.unifiedledger.application.ImportDecisionDraftField.FUNDING_ACCOUNT in editable) {
+                            catalogAccounts.firstOrNull {
+                                it.kind == com.unifiedledger.domain.AccountKind.ASSET &&
+                                    it.active &&
+                                    it.accountId == state.form.fundingAccountId
+                            }
+                        } else {
+                            null
+                        }
+                    val categoryTarget =
+                        if (com.unifiedledger.application.ImportDecisionDraftField.CATEGORY in editable) {
+                            importDecisionCategoryOptions(row.candidateKind, row.directionToken, incomeCategories, expenseCategories)
+                                .firstOrNull { it.categoryId == state.form.categoryId }
+                        } else {
+                            null
+                        }
+                    if (fundingTarget != null || categoryTarget != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("记住账户／分类映射", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "只记住本次明确选择的账户与分类；未来同类空白预填，不覆盖已填内容，也不改变已存路线或确认。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(
+                            onClick = { onRememberImportMapping(fundingTarget?.accountId, categoryTarget?.categoryId) },
+                            modifier = Modifier.semantics { contentDescription = "记住账户／分类映射" },
+                        ) {
+                            Text("记住账户／分类映射")
+                        }
                     }
                 }
                 // D-372 batch 2c: the stored route is shown read-only; confirmation uses it.

@@ -1134,6 +1134,14 @@ sealed interface P503UiEvent {
         val candidateId: com.unifiedledger.application.ImportCandidateId,
         val detail: com.unifiedledger.application.ImportCandidateDetailResult,
         val duplicates: com.unifiedledger.application.ImportDuplicateReviewsResult,
+        /**
+         * D-372 batch 5: a persisted decision draft read inside the same lease, converted to the
+         * UI form. Only fills a candidate with no in-session edit; null keeps the pre-v41 behavior
+         * (the in-session draft or an empty form). [restoreReadFailed] makes a draft/mapping read
+         * failure visible instead of silently presenting an unfilled form.
+         */
+        val restoredDraft: ImportDecisionDraft? = null,
+        val restoreReadFailed: Boolean = false,
     ) : P503UiEvent
 
     /**
@@ -1150,6 +1158,26 @@ sealed interface P503UiEvent {
      */
     data class UpdateImportDecisionField(
         val update: ImportDecisionFieldUpdate,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5: the outcome of one guarded draft save. [conflict] marks a real revision
+     * conflict; the reducer keeps the local form and sets the reopen prompt instead of letting a
+     * retry overwrite the external edit. Effect only on the same candidate's detail.
+     */
+    data class ImportDraftSaveResult(
+        val candidateId: com.unifiedledger.application.ImportCandidateId,
+        val conflict: Boolean,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5: the outcome of the explicit "记住账户／分类映射" action. [saved] is true only
+     * when every value the user confirmed was accepted; a failure leaves the previous mapping
+     * untouched and is shown as a typed notice.
+     */
+    data class ImportMappingRememberResult(
+        val candidateId: com.unifiedledger.application.ImportCandidateId,
+        val saved: Boolean,
     ) : P503UiEvent
 
     /**

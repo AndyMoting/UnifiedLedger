@@ -1,0 +1,96 @@
+-- D-372 batch 5 (docs/DECISIONS.md D-372; docs/IMPORT_ROUTING_PLAN.local.md, batch 4/5
+-- boundary): the candidate-keyed decision draft plus the persisted explicit row selection,
+-- v40 -> v41.
+--
+-- Scope of this edge: one additive table and one additive column. The draft is the mutable half of
+-- "a reopen restores the pending decision" -- row selection and the provider-neutral mapping already
+-- persist in import_session_item and import_mapping, while the six editable decision shapes per
+-- candidate now get their own owner. The selection column separates the user's EXPLICIT choice
+-- (`selected_override`) from the intake writer's initial default (`selected`): existing v40 rows
+-- keep NULL = "never touched", so a reopen can tell a default from a decision. A draft holds user
+-- input only (stable catalog ids, integer minor leg amounts and the business confirmation instant):
+-- it owns no authorization, no receipt and no formal accounting fact, so nothing is backfilled and
+-- no existing row, trigger, index or query is touched. An empty file therefore gains the table, the
+-- nullable column and the two selection guards, and stays otherwise identical.
+--
+-- The shape CHECK keeps the six shapes disjoint while still allowing a PARTIAL draft: a column
+-- the declared shape does not read must stay NULL, but the columns it does read may still be
+-- empty (an unfinished edit). The caller wraps Schema.migrate in one outer transaction (26.sqm
+-- discipline), so any failure rolls the whole migration back and the v40 file is left untouched.
+-- The CREATE TABLE below matches the fresh Ledger.sq terminal definition byte for byte, so
+-- fresh = migrated holds for this edge by construction; the added column is verified through the
+-- columnInfo contract (CONTRIBUTING rule 3) because ALTER appends its definition to the same
+-- physical row.
+CREATE TABLE import_candidate_decision_draft (
+  ledger_id TEXT NOT NULL,
+  candidate_id TEXT NOT NULL,
+  decision_shape TEXT NOT NULL CHECK (decision_shape IN ('ordinary_flow', 'transfer_flow', 'credit_expense', 'credit_expense_refund', 'credit_repayment', 'mixed_payment')),
+  draft_revision INTEGER NOT NULL CHECK (draft_revision >= 1),
+  category_id TEXT,
+  funding_account_id TEXT,
+  from_account_id TEXT,
+  to_account_id TEXT,
+  credit_liability_account_id TEXT,
+  asset_account_id TEXT,
+  original_transaction_id TEXT,
+  asset_leg_minor INTEGER CHECK (asset_leg_minor IS NULL OR asset_leg_minor >= 0),
+  credit_leg_minor INTEGER CHECK (credit_leg_minor IS NULL OR credit_leg_minor >= 0),
+  explicit_confirmed_at TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, candidate_id),
+  FOREIGN KEY (ledger_id, candidate_id) REFERENCES import_candidate(ledger_id, candidate_id),
+  FOREIGN KEY (original_transaction_id, ledger_id) REFERENCES ledger_transaction(transaction_id, ledger_id),
+  CHECK ((decision_shape = 'ordinary_flow'
+          AND from_account_id IS NULL AND to_account_id IS NULL
+          AND credit_liability_account_id IS NULL AND asset_account_id IS NULL
+          AND original_transaction_id IS NULL
+          AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'transfer_flow'
+             AND category_id IS NULL AND funding_account_id IS NULL
+             AND credit_liability_account_id IS NULL AND asset_account_id IS NULL
+             AND original_transaction_id IS NULL
+             AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'credit_expense'
+             AND funding_account_id IS NULL AND from_account_id IS NULL AND to_account_id IS NULL
+             AND asset_account_id IS NULL AND original_transaction_id IS NULL
+             AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'credit_expense_refund'
+             AND funding_account_id IS NULL AND from_account_id IS NULL AND to_account_id IS NULL
+             AND asset_account_id IS NULL
+             AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'credit_repayment'
+             AND category_id IS NULL AND funding_account_id IS NULL
+             AND from_account_id IS NULL AND to_account_id IS NULL
+             AND original_transaction_id IS NULL
+             AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'mixed_payment'
+             AND funding_account_id IS NULL AND from_account_id IS NULL AND to_account_id IS NULL
+             AND original_transaction_id IS NULL))
+);
+
+-- D-372 batch 5: the user's explicit selection, kept apart from the intake default. The ALTER
+-- cannot carry a column-level CHECK on the new column (the SQLDelight ALTER parser rejects a CHECK
+-- that references it, the `38.sqm` precedent), so two guard triggers own the invariants: the value
+-- is 0/1 when present, and an explicit "select" can never override an authoritative
+-- CONFIRMED_DUPLICATE. The selection port checks both first and returns typed results; these
+-- triggers are the last line of defence. Definitions match fresh Ledger.sq byte for byte.
+ALTER TABLE import_session_item ADD COLUMN selected_override INTEGER;
+CREATE TRIGGER import_session_item_selected_override_valid
+BEFORE UPDATE OF selected_override ON import_session_item
+WHEN new.selected_override IS NOT NULL AND new.selected_override NOT IN (0, 1)
+BEGIN
+  SELECT RAISE(ABORT, 'import session selection override must be 0 or 1');
+END;
+CREATE TRIGGER import_session_item_selected_override_duplicate_guard
+BEFORE UPDATE OF selected_override ON import_session_item
+WHEN new.selected_override = 1 AND new.source_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM import_duplicate_candidate c JOIN import_duplicate_status_history h
+    ON h.ledger_id = c.ledger_id AND h.candidate_id = c.candidate_id
+  WHERE c.ledger_id = new.ledger_id AND c.subject_source_id = new.source_id
+    AND h.status = 'CONFIRMED_DUPLICATE'
+    AND h.sequence = (SELECT max(h2.sequence) FROM import_duplicate_status_history h2
+      WHERE h2.ledger_id = c.ledger_id AND h2.candidate_id = c.candidate_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'confirmed duplicate cannot be selected');
+END;

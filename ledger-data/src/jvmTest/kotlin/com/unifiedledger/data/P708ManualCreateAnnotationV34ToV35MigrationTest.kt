@@ -47,7 +47,7 @@ class P708ManualCreateAnnotationV34ToV35MigrationTest {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(40, LedgerDatabase.Schema.version)
+        assertEquals(41L, LedgerDatabase.Schema.version)
     }
 
     @Test

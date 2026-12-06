@@ -775,6 +775,8 @@ private data class ImportReviewRowColumns(
     // D-372 batch 3: the refund-income discriminator is the source funding rule, shared by all
     // five reads so a restored session (or a v40 row with no item row) still proves its origin.
     val source_funding_rule_id: String,
+    val session_selected_override: Long?,
+    val session_record_ordinal: Long?,
     val session_diagnostic_code: String?,
 )
 
@@ -815,6 +817,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedger.toColumns(): Imp
         session_format_id,
         session_default_selected,
         source_funding_rule_id,
+        session_selected_override,
+        session_record_ordinal,
         session_diagnostic_code,
     )
 
@@ -855,6 +859,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowForCandidate.toColumns(): I
         session_format_id,
         session_default_selected,
         source_funding_rule_id,
+        session_selected_override,
+        session_record_ordinal,
         session_diagnostic_code,
     )
 
@@ -901,6 +907,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedgerPage.toColumns():
         session_format_id,
         session_default_selected,
         source_funding_rule_id,
+        session_selected_override,
+        session_record_ordinal,
         session_diagnostic_code,
     )
 
@@ -947,6 +955,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForSessionPage.toColumns()
         session_format_id,
         session_default_selected,
         source_funding_rule_id,
+        session_selected_override,
+        session_record_ordinal,
         session_diagnostic_code,
     )
 
@@ -994,6 +1004,8 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForCandidates.toColumns():
         session_format_id,
         session_default_selected,
         source_funding_rule_id,
+        session_selected_override,
+        session_record_ordinal,
         session_diagnostic_code,
     )
 
@@ -1041,6 +1053,10 @@ private fun ImportReviewRowColumns.toImportReviewRow(
         candidateRule = candidate_rule.takeIf { it == "self_entry_v1" },
         sessionFormatId = session_format_id,
         sessionDefaultSelected = session_default_selected?.let { it != 0L },
+        // D-372 batch 5: the explicit override stays nullable so "never touched" (every pre-v41
+        // row) is distinct from an explicit false; the ordinal is the key of a selection write.
+        sessionSelectedOverride = session_selected_override?.let { it != 0L },
+        sessionRecordOrdinal = session_record_ordinal?.toInt(),
         // Only a `review:` marker is a review fact; any other stored diagnostic_code is a real
         // diagnostic and must never render as a review explanation.
         sessionReviewMarker = session_diagnostic_code?.takeIf { it.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX) },

@@ -8242,6 +8242,11 @@ CREATE TABLE import_session (
 -- Every physical source row of a session, including rows the parser rejected or that never
 -- reached the spine, so no row is silently dropped. candidate/source formal state stays owned by
 -- the spine; this table only records intake disposition and the user's selection.
+--
+-- D-372 batch 5 (v41, `40.sqm`): `selected_override` is the user's EXPLICIT selection, kept apart
+-- from `selected`, which is the intake writer's initial fact (a default, not a decision). NULL here
+-- means "the user never touched this row" — including every row that predates v41 — so a reopen
+-- can tell a default from an explicit choice. The store and the guard triggers write only 0/1.
 CREATE TABLE import_session_item (
   ledger_id TEXT NOT NULL,
   input_ref TEXT NOT NULL,
@@ -8254,6 +8259,7 @@ CREATE TABLE import_session_item (
   diagnostic_severity TEXT,
   diagnostic_scope TEXT,
   diagnostic_field_role TEXT,
+  selected_override INTEGER,
   PRIMARY KEY (ledger_id, input_ref, record_ordinal),
   FOREIGN KEY (ledger_id, input_ref) REFERENCES import_session(ledger_id, input_ref),
   FOREIGN KEY (ledger_id, intake_request_id) REFERENCES import_request(ledger_id, request_id),
@@ -8261,6 +8267,30 @@ CREATE TABLE import_session_item (
   CHECK (intake_disposition != 'intaken' OR (source_id IS NOT NULL AND intake_request_id IS NOT NULL))
 );
 CREATE INDEX import_session_item_by_source ON import_session_item(ledger_id, source_id);
+-- D-372 batch 5 (v41, `40.sqm`): the explicit selection is an override, so it may only hold
+-- 0/1 (the additive ALTER edge cannot carry a column-level CHECK on the new column) and it may
+-- never select a source whose latest duplicate verdict is CONFIRMED_DUPLICATE. The selection port
+-- checks both first and returns typed results; these triggers are the last line of defence
+-- against a direct write. Definitions match `40.sqm` byte for byte.
+CREATE TRIGGER import_session_item_selected_override_valid
+BEFORE UPDATE OF selected_override ON import_session_item
+WHEN new.selected_override IS NOT NULL AND new.selected_override NOT IN (0, 1)
+BEGIN
+  SELECT RAISE(ABORT, 'import session selection override must be 0 or 1');
+END;
+CREATE TRIGGER import_session_item_selected_override_duplicate_guard
+BEFORE UPDATE OF selected_override ON import_session_item
+WHEN new.selected_override = 1 AND new.source_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM import_duplicate_candidate c JOIN import_duplicate_status_history h
+    ON h.ledger_id = c.ledger_id AND h.candidate_id = c.candidate_id
+  WHERE c.ledger_id = new.ledger_id AND c.subject_source_id = new.source_id
+    AND h.status = 'CONFIRMED_DUPLICATE'
+    AND h.sequence = (SELECT max(h2.sequence) FROM import_duplicate_status_history h2
+      WHERE h2.ledger_id = c.ledger_id AND h2.candidate_id = c.candidate_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'confirmed duplicate cannot be selected');
+END;
 
 -- The user's route decision is an appended revision, never an in-place candidate edit: the
 -- original source facts, candidate kind and every prior revision stay readable. Each shape
@@ -8399,6 +8429,66 @@ BEFORE DELETE ON import_command_receipt
 BEGIN
   SELECT RAISE(ABORT, 'import_command_receipt is append-only');
 END;
+
+-- D-372 batch 5 (docs/IMPORT_ROUTING_PLAN.local.md, batch 4/5 boundary): the candidate-keyed
+-- decision draft, v40 -> v41. It is the mutable half of "a reopen restores the pending decision":
+-- the user's row selection and the provider-neutral mapping already live in import_session_item
+-- and import_mapping, while this table keeps the six editable decision shapes per candidate.
+--
+-- A draft stores user input only -- no authorization, no receipt, no formal accounting fact -- so
+-- it is mutable (never append-only) and can never satisfy a confirm gate by itself. Every value
+-- is a stable catalog id, an integer minor amount or the business confirmation instant; the
+-- source facts stay in their immutable owners, so no source free text enters this table.
+--
+-- The shape CHECK keeps the six shapes disjoint while still allowing a PARTIAL draft: a column
+-- the declared shape does not read must stay NULL, but the columns it does read may still be
+-- empty (an unfinished edit). Definitions here match 40.sqm byte for byte.
+CREATE TABLE import_candidate_decision_draft (
+  ledger_id TEXT NOT NULL,
+  candidate_id TEXT NOT NULL,
+  decision_shape TEXT NOT NULL CHECK (decision_shape IN ('ordinary_flow', 'transfer_flow', 'credit_expense', 'credit_expense_refund', 'credit_repayment', 'mixed_payment')),
+  draft_revision INTEGER NOT NULL CHECK (draft_revision >= 1),
+  category_id TEXT,
+  funding_account_id TEXT,
+  from_account_id TEXT,
+  to_account_id TEXT,
+  credit_liability_account_id TEXT,
+  asset_account_id TEXT,
+  original_transaction_id TEXT,
+  asset_leg_minor INTEGER CHECK (asset_leg_minor IS NULL OR asset_leg_minor >= 0),
+  credit_leg_minor INTEGER CHECK (credit_leg_minor IS NULL OR credit_leg_minor >= 0),
+  explicit_confirmed_at TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, candidate_id),
+  FOREIGN KEY (ledger_id, candidate_id) REFERENCES import_candidate(ledger_id, candidate_id),
+  FOREIGN KEY (original_transaction_id, ledger_id) REFERENCES ledger_transaction(transaction_id, ledger_id),
+  CHECK ((decision_shape = 'ordinary_flow'
+          AND from_account_id IS NULL AND to_account_id IS NULL
+          AND credit_liability_account_id IS NULL AND asset_account_id IS NULL
+          AND original_transaction_id IS NULL
+          AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'transfer_flow'
+             AND category_id IS NULL AND funding_account_id IS NULL
+             AND credit_liability_account_id IS NULL AND asset_account_id IS NULL
+             AND original_transaction_id IS NULL
+             AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'credit_expense'
+             AND funding_account_id IS NULL AND from_account_id IS NULL AND to_account_id IS NULL
+             AND asset_account_id IS NULL AND original_transaction_id IS NULL
+             AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'credit_expense_refund'
+             AND funding_account_id IS NULL AND from_account_id IS NULL AND to_account_id IS NULL
+             AND asset_account_id IS NULL
+             AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'credit_repayment'
+             AND category_id IS NULL AND funding_account_id IS NULL
+             AND from_account_id IS NULL AND to_account_id IS NULL
+             AND original_transaction_id IS NULL
+             AND asset_leg_minor IS NULL AND credit_leg_minor IS NULL AND explicit_confirmed_at IS NULL)
+         OR (decision_shape = 'mixed_payment'
+             AND funding_account_id IS NULL AND from_account_id IS NULL AND to_account_id IS NULL
+             AND original_transaction_id IS NULL))
+);
 
 -- P4-06 slice 1 (RL-05 credit, D-107 section 4): credit/mixed structures, all built
 -- by the v24 -> v25 migration in one additive step. mixed_payment_group and
@@ -9262,6 +9352,63 @@ SELECT count(*) FROM import_confirmation;
 countImportReceipts:
 SELECT count(*) FROM import_receipt;
 
+-- D-372 batch 5 draft owner. One mutable row per (ledger_id, candidate_id), so a draft can never
+-- be read or written across a ledger boundary and a candidate owns at most one pending decision.
+-- Every write projects the declared shape's columns and drops the rest (the table's CHECK keeps
+-- the six shapes disjoint); `draft_revision` is the caller's CAS token, never a business fact.
+-- The candidate-existence probe runs first in the same transaction: a candidate id from another
+-- ledger (or no candidate at all) must never leave a dangling draft behind.
+selectImportCandidateInLedger:
+SELECT candidate_id FROM import_candidate WHERE ledger_id = ? AND candidate_id = ?;
+
+insertImportDecisionDraft:
+INSERT INTO import_candidate_decision_draft(ledger_id, candidate_id, decision_shape, draft_revision, category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, updated_at)
+VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectImportDecisionDraftRevision:
+SELECT draft_revision FROM import_candidate_decision_draft WHERE ledger_id = ? AND candidate_id = ?;
+
+selectImportDecisionDraft:
+SELECT candidate_id, decision_shape, draft_revision, category_id, funding_account_id, from_account_id, to_account_id, credit_liability_account_id, asset_account_id, original_transaction_id, asset_leg_minor, credit_leg_minor, explicit_confirmed_at, updated_at
+FROM import_candidate_decision_draft
+WHERE ledger_id = ? AND candidate_id = ?;
+
+-- The CAS update only matches the revision the caller read; a stale editor matches no row and the
+-- port reports the conflict instead of clobbering a newer draft. `draft_revision` increments here.
+updateImportDecisionDraft:
+UPDATE import_candidate_decision_draft
+SET decision_shape = ?, draft_revision = draft_revision + 1, category_id = ?, funding_account_id = ?, from_account_id = ?, to_account_id = ?, credit_liability_account_id = ?, asset_account_id = ?, original_transaction_id = ?, asset_leg_minor = ?, credit_leg_minor = ?, explicit_confirmed_at = ?, updated_at = ?
+WHERE ledger_id = ? AND candidate_id = ? AND draft_revision = ?;
+
+deleteImportDecisionDraft:
+DELETE FROM import_candidate_decision_draft WHERE ledger_id = ? AND candidate_id = ? AND draft_revision = ?;
+
+-- D-372 batch 5: the explicit user selection of one physical session row. The read projection's
+-- default (an unresolved suspected duplicate starts unselected) is NOT the stored override:
+-- `selected` is the intake writer's initial fact and `selected_override` is the user's own choice,
+-- NULL until the user touches the row. Keeping the two columns apart is what lets a reopen tell a
+-- default from a decision. The UPDATE is keyed on the whole row identity, and the source fact is
+-- read first in the same transaction so a confirmed duplicate can be refused before any row
+-- changes (the table's guard trigger repeats the refusal for a direct write).
+selectImportSessionItemSelectionFacts:
+SELECT selected, selected_override, source_id FROM import_session_item WHERE ledger_id = ? AND input_ref = ? AND record_ordinal = ?;
+
+updateImportSessionItemSelected:
+UPDATE import_session_item SET selected_override = ? WHERE ledger_id = ? AND input_ref = ? AND record_ordinal = ?;
+
+-- D-372 batch 5: the provider-neutral mapping of one semantic family to one account or category.
+-- Update-then-insert keeps the upsert explicit (SQLDelight-safe) and both statements run in one
+-- transaction, so a concurrent writer can never observe a half-applied mapping.
+selectImportMappingForSemanticKey:
+SELECT account_id, category_id, updated_at FROM import_mapping WHERE ledger_id = ? AND dimension = ? AND semantic_key = ?;
+
+updateImportMappingForSemanticKey:
+UPDATE import_mapping SET account_id = ?, category_id = ?, updated_at = ? WHERE ledger_id = ? AND dimension = ? AND semantic_key = ?;
+
+insertImportMappingForSemanticKey:
+INSERT INTO import_mapping(ledger_id, dimension, semantic_key, account_id, category_id, updated_at)
+VALUES (?, ?, ?, ?, ?, ?);
+
 -- P4-08 reconciliation operation queries.
 claimP408ReconciliationRequest:
 INSERT INTO reconciliation_request(ledger_id, request_id, operation, input_fingerprint, outcome)
@@ -10066,6 +10213,10 @@ SELECT
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
   source.funding_rule_id AS source_funding_rule_id,
+  -- D-372 batch 5 (v41): the user's explicit override (NULL = never touched) and the physical
+  -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
+  session_item.selected_override AS session_selected_override,
+  session_item.record_ordinal AS session_record_ordinal,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10240,6 +10391,10 @@ SELECT
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
   source.funding_rule_id AS source_funding_rule_id,
+  -- D-372 batch 5 (v41): the user's explicit override (NULL = never touched) and the physical
+  -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
+  session_item.selected_override AS session_selected_override,
+  session_item.record_ordinal AS session_record_ordinal,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10434,6 +10589,10 @@ SELECT
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
   source.funding_rule_id AS source_funding_rule_id,
+  -- D-372 batch 5 (v41): the user's explicit override (NULL = never touched) and the physical
+  -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
+  session_item.selected_override AS session_selected_override,
+  session_item.record_ordinal AS session_record_ordinal,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10614,6 +10773,10 @@ SELECT
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
   source.funding_rule_id AS source_funding_rule_id,
+  -- D-372 batch 5 (v41): the user's explicit override (NULL = never touched) and the physical
+  -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
+  session_item.selected_override AS session_selected_override,
+  session_item.record_ordinal AS session_record_ordinal,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
@@ -10795,6 +10958,10 @@ SELECT
   intake_session.format_id AS session_format_id,
   session_item.selected AS session_default_selected,
   source.funding_rule_id AS source_funding_rule_id,
+  -- D-372 batch 5 (v41): the user's explicit override (NULL = never touched) and the physical
+  -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
+  session_item.selected_override AS session_selected_override,
+  session_item.record_ordinal AS session_record_ordinal,
   session_item.diagnostic_code AS session_diagnostic_code
 FROM import_candidate AS candidate
 JOIN import_source_record AS source

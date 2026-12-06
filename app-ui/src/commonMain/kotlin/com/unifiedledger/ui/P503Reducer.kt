@@ -1444,6 +1444,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -1563,6 +1565,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -1910,11 +1914,19 @@ class P503ReducerImpl(
                     candidateId = event.candidateId,
                     detail = event.detail,
                     duplicates = event.duplicates,
-                    form = state.importReview?.decisionDrafts?.get(event.candidateId) ?: ImportDecisionDraft(),
+                    form =
+                        state.importReview?.decisionDrafts?.get(event.candidateId)
+                            // D-372 batch 5: a persisted draft fills only a candidate this session
+                            // has not edited; an in-session edit always wins.
+                            ?: event.restoredDraft
+                            ?: ImportDecisionDraft(),
+                    mappingNotice = if (event.restoreReadFailed) ImportMappingNotice.READ_FAILED else null,
                 )
             // No detail is open on the overview; the form belongs to the detail state.
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             // The review submit lives only in the detail (table 6.2a: absorbed on the overview).
             is P503UiEvent.SubmitImportDuplicateReview,
             // D-372 batch 2c: the route append is initiated in the detail only.
@@ -2323,6 +2335,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -3994,6 +4008,25 @@ class P503ReducerImpl(
             P503UiEvent.Back -> closeImportCandidateDetail(state)
             is P503UiEvent.UpdateImportDecisionField ->
                 state.copy(form = state.form.withImportDecisionUpdate(event.update))
+            is P503UiEvent.ImportDraftSaveResult ->
+                if (event.candidateId == state.candidateId) {
+                    state.copy(importDraftConflict = event.conflict)
+                } else {
+                    state
+                }
+            is P503UiEvent.ImportMappingRememberResult ->
+                if (event.candidateId == state.candidateId) {
+                    state.copy(
+                        mappingNotice =
+                            if (event.saved) {
+                                ImportMappingNotice.REMEMBERED
+                            } else {
+                                ImportMappingNotice.WRITE_FAILED
+                            },
+                    )
+                } else {
+                    state
+                }
             is P503UiEvent.ToggleImportCandidateSelection -> {
                 val row =
                     (state.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
@@ -4447,6 +4480,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             -> state
             // D-372 / PRODUCT_REQUIREMENTS L103 (确认页逐项可见、可单独排除): the confirm page's
             // per-item 「本次不入账」 removes that item from the authorization set BEFORE it is
@@ -4616,6 +4651,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -5775,6 +5812,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -5973,6 +6012,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6151,6 +6192,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6279,6 +6322,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6656,6 +6701,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6804,6 +6851,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -6959,6 +7008,8 @@ class P503ReducerImpl(
             is P503UiEvent.SelectImportCandidate,
             P503UiEvent.CloseImportCandidateDetail,
             is P503UiEvent.UpdateImportDecisionField,
+            is P503UiEvent.ImportDraftSaveResult,
+            is P503UiEvent.ImportMappingRememberResult,
             is P503UiEvent.ToggleImportCandidateSelection,
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
@@ -7081,6 +7132,8 @@ class P503ReducerImpl(
                     is P503UiEvent.SelectImportCandidate,
                     P503UiEvent.CloseImportCandidateDetail,
                     is P503UiEvent.UpdateImportDecisionField,
+                    is P503UiEvent.ImportDraftSaveResult,
+                    is P503UiEvent.ImportMappingRememberResult,
                     is P503UiEvent.ToggleImportCandidateSelection,
                     is P503UiEvent.SubmitImportDuplicateReview,
                     is P503UiEvent.ImportDuplicateReviewResult,
@@ -7205,6 +7258,8 @@ class P503ReducerImpl(
                     is P503UiEvent.SelectImportCandidate,
                     P503UiEvent.CloseImportCandidateDetail,
                     is P503UiEvent.UpdateImportDecisionField,
+                    is P503UiEvent.ImportDraftSaveResult,
+                    is P503UiEvent.ImportMappingRememberResult,
                     is P503UiEvent.ToggleImportCandidateSelection,
                     is P503UiEvent.SubmitImportDuplicateReview,
                     is P503UiEvent.ImportDuplicateReviewResult,

@@ -1,5 +1,6 @@
 1	com.unifiedledger.data.CatalogV27ToV29MigrationTest
 1	com.unifiedledger.data.D372EffectiveRefundCapacityTest
+1	com.unifiedledger.data.D372ImportDecisionDraftMigrationV40ToV41Test
 1	com.unifiedledger.data.D372ImportRouteReplacementPreviewDataTest
 1	com.unifiedledger.data.D372ImportSessionMigrationV38ToV39Test
 1	com.unifiedledger.data.D372RouteRepairMigrationV39ToV40Test

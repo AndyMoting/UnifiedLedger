@@ -15,12 +15,15 @@ import com.unifiedledger.application.ExecuteManualIncomeSubmission
 import com.unifiedledger.application.ExecuteRestoreTransaction
 import com.unifiedledger.application.ExecuteTagMerchantCommand
 import com.unifiedledger.application.ExecuteVoidTransaction
+import com.unifiedledger.application.ImportDecisionDraftPort
 import com.unifiedledger.application.ImportFileIntakePort
 import com.unifiedledger.application.ImportIntakeSessionIdentity
+import com.unifiedledger.application.ImportMappingPort
 import com.unifiedledger.application.ImportPlatformKind
 import com.unifiedledger.application.ImportRouteReplacementIdSource
 import com.unifiedledger.application.ImportRouteReplacementPreviewReadPort
 import com.unifiedledger.application.ImportSessionManagementPort
+import com.unifiedledger.application.ImportSessionSelectionPort
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LendingPositionReadPort
 import com.unifiedledger.application.ManualExpenseOptionsProvider
@@ -293,6 +296,14 @@ class P503LedgerFacade(
     // exactly once per explicit confirm and never swaps the id afterwards.
     val importRouteReplacementRequestIdSource: (() -> String)? = null,
     val resolveRouteReplacementCommitStatus: ResolveImportRouteReplacementCommitStatus? = null,
+    // D-372 batch 5: the three persisted halves of a reopen. The composition roots wire the
+    // candidate-keyed draft, the explicit session-row selection override and the provider-neutral
+    // mapping. Plain null defaults keep legacy constructions (startup tests) compiling; the host
+    // restores and persists only when the corresponding port is present, so an unwired root keeps
+    // its in-memory behavior instead of pretending a write landed.
+    val importDecisionDraft: ImportDecisionDraftPort? = null,
+    val importSessionSelection: ImportSessionSelectionPort? = null,
+    val importMapping: ImportMappingPort? = null,
     // P7-05.B/C (D-156/D-158 slice 1b): the correction and void/restore product surface. The
     // composition roots wire the three execute use cases (correction, void, restore) over the
     // platform's commit ports and the two snapshot-aware unknown-commit resolvers; all nullable

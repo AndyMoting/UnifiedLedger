@@ -181,11 +181,16 @@ internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
     }
     // A candidate already bound to an existing entry must never be preselected for a new one.
     if (row.usedForReconciliation) return false
+    // A persisted explicit choice survives a reopen (D-372 batch 5). It is still subject to the
+    // duplicate authority and the route data gate above/below, but it beats the projection default
+    // and the route preselection: a user's deselection is a decision, not a default.
+    val explicit = row.sessionSelectedOverride
     // A resolved route can repair either an undecided pending row or the legacy incomplete one,
     // but only when the data gate can confirm that shape: a seeded credit/mixed route or a
     // NO_FUNDS row must never be preselected.
     if (row.route != null) {
         if (!importRouteProjectionDataGateAllows(row)) return false
+        if (explicit != null) return explicit
         return row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
     }
     if (row.fundingState == com.unifiedledger.application.ImportFundingState.NO_FUNDS) return false
@@ -194,7 +199,8 @@ internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
     if (importRowIsRefundFallbackCandidate(row)) return false
     // Without a route only a still-pending row the session started selected qualifies: an
     // unrepaired incomplete row must never be preselected from the persisted selected fact.
-    return row.candidateStatus == "pending_confirmation" && row.sessionDefaultSelected == true
+    // The explicit override wins over that intake default.
+    return row.candidateStatus == "pending_confirmation" && (explicit ?: row.sessionDefaultSelected) == true
 }
 
 /**
@@ -211,7 +217,7 @@ internal fun reseedImportRouteRowSelection(
     // A late refresh for a row outside the loaded range (another page/session) must not add a
     // selection with no corresponding row on screen.
     if (view.rows.none { it.candidateId == row.candidateId }) return view.selectedCandidateIds
-    if (row.candidateId in view.userTouchedCandidateIds) return view.selectedCandidateIds
+    if (row.candidateId in view.userTouchedCandidateIds || row.sessionSelectedOverride != null) return view.selectedCandidateIds
     return if (importReviewRowSelectedByDefault(row)) {
         view.selectedCandidateIds + row.candidateId
     } else {
@@ -237,6 +243,10 @@ internal fun reseedImportReviewSelection(
                 val candidateId = row.candidateId
                 when {
                     candidateId in view.userTouchedCandidateIds -> candidateId.takeIf { it in view.selectedCandidateIds }
+                    // D-372 batch 5: an explicit persisted choice restores across a restart even
+                    // when no session is being seeded; the intake default still seeds only its own
+                    // session (below), so a legacy default never masquerades as a decision.
+                    row.sessionSelectedOverride != null -> candidateId.takeIf { importReviewRowSelectedByDefault(row) }
                     sessionInputRef != null && row.sourceInputRef == sessionInputRef -> candidateId.takeIf { importReviewRowSelectedByDefault(row) }
                     else -> candidateId.takeIf { it in view.selectedCandidateIds }
                 }

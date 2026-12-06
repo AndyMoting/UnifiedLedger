@@ -26,7 +26,7 @@ class D372ImportSessionMigrationV38ToV39Test : MigrationTestSupport() {
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(40, LedgerDatabase.Schema.version)
+            assertEquals(41L, LedgerDatabase.Schema.version)
             listOf(
                 "import_session",
                 "import_session_item",

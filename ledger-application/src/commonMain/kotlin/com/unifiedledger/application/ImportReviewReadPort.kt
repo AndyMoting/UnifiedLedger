@@ -157,6 +157,21 @@ data class ImportReviewRow(
      */
     val sessionDefaultSelected: Boolean? = null,
     /**
+     * D-372 batch 5 (v41): the user's EXPLICIT selection override on the session row, or null when
+     * the user never touched the row (every pre-v41 row included). `null` is not `false`: the
+     * default in [sessionDefaultSelected] and the user's decision are different facts, so a reopen
+     * can tell them apart. The effective selection is the override when present, the default
+     * otherwise (still subject to the duplicate authority).
+     */
+    val sessionSelectedOverride: Boolean? = null,
+    /**
+     * D-372 batch 5: the physical `record_ordinal` of the owning session row, or null for a
+     * legacy/source-only row. The persisted selection is keyed on
+     * `(ledger, input_ref, record_ordinal)`, so a write from the list or the detail uses this
+     * authoritative ordinal instead of guessing it from the source.
+     */
+    val sessionRecordOrdinal: Int? = null,
+    /**
      * D-372 batch 2c: the session row's review marker, exposed ONLY when the stored
      * `diagnostic_code` carries the `review:` prefix. A real diagnostic code never lands here,
      * so a diagnostic can never render as a review explanation.

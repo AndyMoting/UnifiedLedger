@@ -36,8 +36,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.unifiedledger.application.BUDGET_CONFIGURED_CURRENCY
-import com.unifiedledger.application.BudgetCommandResult
+import com.unifiedledger.application.BUDGET_CONFIGURED_CURRENCYimport com.unifiedledger.application.BudgetCommandResult
 import com.unifiedledger.application.BudgetMonthViewResult
 import com.unifiedledger.application.BudgetTarget
 import com.unifiedledger.application.CatalogCommandResult
@@ -59,6 +58,8 @@ import com.unifiedledger.application.ImportDuplicateStatus
 import com.unifiedledger.application.ImportFileIntakeInput
 import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportFormatId
+import com.unifiedledger.application.ImportMappingDimension
+import com.unifiedledger.application.ImportMappingRecord
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRowsPageResult
 import com.unifiedledger.application.ImportReviewRowsResult
@@ -164,6 +165,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.YearMonth
 import com.unifiedledger.application.MonthlyActivityResult as ApplicationMonthlyActivityResult
@@ -746,6 +749,24 @@ private fun P503AppContent(
     // P7-04.C: the decision-form validation over the shared parse facade (P503DraftValidation
     // pattern; the detail screen renders its one-shot errors).
     val importDecisionValidation = remember(ledger) { P503ImportDecisionValidation(ledger.parseAmount) }
+    // D-372 batch 5: the last decision-draft revision this process read or wrote per candidate.
+    // It is touched only on the main dispatcher; a stale value becomes a typed RevisionConflict and
+    // the save re-reads the current revision once before giving up, so the cache can never force a
+    // lost update.
+    val importDraftRevisions = remember { mutableMapOf<ImportCandidateId, Long>() }
+    // D-372 batch 5: one draft write at a time per process. Serializing by arrival keeps the
+    // revision CAS deterministic (a stale expected revision retries once against the current row)
+    // and stops two in-flight keystrokes from landing out of order.
+    val importDraftSaveMutex = remember { Mutex() }
+    // D-372 batch 5: one selection write at a time; the write re-reads the UI's CURRENT choice
+    // under the lock, so a rapid second toggle can never be overwritten by the first one landing
+    // late.
+    val importSelectionSaveMutex = remember { Mutex() }
+    // D-372 batch 5: the single-detail epoch. Every detail open increments it, so a result from
+    // the first A (epoch 1) can never land on a later A (epoch 3) after A→B→A.
+    val currentImportDetailEpoch = remember { mutableStateOf(0) }
+    // D-372 batch 5: one explicit "remember mapping" write at a time.
+    val importMappingSaveMutex = remember { Mutex() }
 
     /** The visible held request on the live surface: the reducer's slot, else the host fallback. */
     fun visibleHeldNavigation(): PendingExternalNavigation? = state.pendingExternalNavigationSlot() ?: hostHeldNavigation
@@ -3456,21 +3477,364 @@ private fun P503AppContent(
         }
     }
 
-    /** P7-04.C: reads the candidate detail + duplicate comparison (off the UI thread), then opens the detail state (main dispatcher). */
+    /**
+     * P7-04.C: reads the candidate detail + duplicate comparison (off the UI thread), then opens
+     * the detail state (main dispatcher). D-372 batch 5 adds the persisted decision draft AND the
+     * explicitly remembered mapping to the SAME lease. The mapping only fills blanks, only for
+     * targets still present in the current catalog and serviceable by the row's actual direction,
+     * and never for a row that already carries a route. Every landing is also checked against the
+     * single-detail epoch so a result for an earlier detail cannot appear on a later one.
+     */
     fun selectImportCandidate(candidateId: ImportCandidateId) {
+        val detailEpoch = currentImportDetailEpoch.value + 1
+        currentImportDetailEpoch.value = detailEpoch
+        val allowedAssetAccounts =
+            cachedCatalogSnapshot?.manageableAccounts
+                ?.asSequence()
+                ?.filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
+                ?.map { it.accountId }
+                ?.toSet()
+                ?: emptySet()
+        val allowedExpenseCategories = options.expenseCategories.map { it.categoryId }.toSet()
+        val allowedIncomeCategories = incomeOptions.incomeCategories.map { it.categoryId }.toSet()
         scope.launch(Dispatchers.Default) {
             // P7-06 06.1 (spec 4.3/4.4): one lease over the detail + duplicate reads.
             val outcome =
                 ledger.leased { facade, _ ->
                     val detailQuery = facade.queryImportCandidateDetail ?: return@leased null
                     val duplicatesQuery = facade.queryImportDuplicateReviews ?: return@leased null
-                    detailQuery.query(ledger.ledgerId, candidateId) to duplicatesQuery.query(ledger.ledgerId, candidateId)
+                    val detail = detailQuery.query(ledger.ledgerId, candidateId)
+                    val duplicates = duplicatesQuery.query(ledger.ledgerId, candidateId)
+                    var restoreReadFailed = false
+                    val found = detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found
+                    val restored =
+                        found?.let { detailFound ->
+                            val row = detailFound.detail.row
+                            val stored =
+                                try {
+                                    facade.importDecisionDraft?.let { port ->
+                                        when (val read = port.load(ledger.ledgerId, candidateId)) {
+                                            is com.unifiedledger.application.ImportDecisionDraftReadResult.Found ->
+                                                importDecisionDraftFormForRow(row, read.draft.input, row.currencyPrecision)
+                                                    ?.let { form -> ImportRestoredDraft(form = form, revision = read.draft.revision) }
+                                            else -> null
+                                        }
+                                    }
+                                } catch (failure: kotlinx.coroutines.CancellationException) {
+                                    throw failure
+                                } catch (_: Exception) {
+                                    restoreReadFailed = true
+                                    null
+                                }
+                            fun mapping(
+                                dimension: ImportMappingDimension,
+                                key: String?,
+                            ): ImportMappingRecord? {
+                                if (key == null) return null
+                                val port = facade.importMapping ?: return null
+                                return try {
+                                    port.readMapping(ledger.ledgerId, dimension, key)
+                                } catch (failure: kotlinx.coroutines.CancellationException) {
+                                    throw failure
+                                } catch (_: Exception) {
+                                    restoreReadFailed = true
+                                    null
+                                }
+                            }
+                            val base = stored?.form ?: ImportDecisionDraft()
+                            val withMapping =
+                                if (row.route != null || stored != null) {
+                                    // The stored route and a restored draft are both stronger than a
+                                    // mapping: the route is the authoritative decision and the
+                                    // draft is a real edit, so a mapping only fills a truly fresh
+                                    // form.
+                                    base
+                                } else {
+                                    var form = base
+                                    form =
+                                        applyImportMappingToDraft(
+                                            row,
+                                            form,
+                                            mapping(
+                                                ImportMappingDimension.FUNDING_ACCOUNT,
+                                                importMappingSemanticKey(row, ImportMappingDimension.FUNDING_ACCOUNT),
+                                            ),
+                                            accountAllowed = { it in allowedAssetAccounts },
+                                        )
+                                    val categoryDimension = importMappingDimensionForCategory(row)
+                                    if (categoryDimension != null) {
+                                        val categoryAllowed: (CategoryId) -> Boolean = { categoryId ->
+                                            categoryId in allowedExpenseCategories || categoryId in allowedIncomeCategories
+                                        }
+                                        form =
+                                            applyImportMappingToDraft(
+                                                row,
+                                                form,
+                                                mapping(
+                                                    categoryDimension,
+                                                    importMappingSemanticKey(row, categoryDimension),
+                                                ),
+                                                categoryAllowed = categoryAllowed,
+                                            )
+                                    }
+                                    form
+                                }
+                            if (stored == null && withMapping == ImportDecisionDraft()) {
+                                null
+                            } else {
+                                ImportRestoredDraft(form = withMapping, revision = stored?.revision)
+                            }
+                        }
+                    ImportDetailRestore(
+                        detail = detail,
+                        duplicates = duplicates,
+                        draft = restored,
+                        restoreReadFailed = restoreReadFailed,
+                    )
                 }
             scope.launch {
                 if (outcome !is LeaseOutcome.Completed) return@launch
                 if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
+                if (currentImportDetailEpoch.value != detailEpoch) return@launch
                 val payload = outcome.value ?: return@launch
-                dispatch(P503UiEvent.SelectImportCandidate(candidateId, payload.first, payload.second))
+                payload.draft?.revision?.let { revision ->
+                    // Serialize with saves: a revision read before an in-flight save must not
+                    // replace the newer revision that save just wrote.
+                    importDraftSaveMutex.withLock {
+                        val existing = importDraftRevisions[candidateId]
+                        if (existing == null || revision > existing) {
+                            importDraftRevisions[candidateId] = revision
+                        }
+                    }
+                }
+                dispatch(
+                    P503UiEvent.SelectImportCandidate(
+                        candidateId = candidateId,
+                        detail = payload.detail,
+                        duplicates = payload.duplicates,
+                        restoredDraft = payload.draft?.form,
+                        restoreReadFailed = payload.restoreReadFailed,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 5: the explicit "记住账户／分类映射" action. It is only reachable from the
+     * visible button and stores exactly the values validated at click time:
+     * - a funding account only when the row's shape reads a funding account and the id is a real,
+     *   active ASSET account in the current catalog;
+     * - a category only when its direction-matched dimension is available and the id is in the
+     *   current authoritative category options.
+     * A credit-liability leg is never passed here, so it can never become an ordinary mapping, and
+     * no provider-specific default is inferred. The route, draft and confirmation rows are never
+     * touched. A read/write failure leaves the previous mapping unchanged and is surfaced.
+     */
+    fun rememberImportMapping(
+        fundingAccountId: AccountId?,
+        categoryId: CategoryId?,
+    ) {
+        val detailState = latestState.value as? P503AppState.ImportCandidateDetail ?: return
+        val row = (detailState.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)?.detail?.row ?: return
+        val request = ImportMappingRememberRequest(fundingAccountId = fundingAccountId, categoryId = categoryId)
+        if (request.fundingAccountId == null && request.categoryId == null) return
+        val allowedAssetAccounts =
+            cachedCatalogSnapshot?.manageableAccounts
+                ?.asSequence()
+                ?.filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
+                ?.map { it.accountId }
+                ?.toSet()
+                ?: emptySet()
+        // Keep the two category dimensions apart: an income row may only use the income set and
+        // an expense row only the expense set (never a union).
+        val allowedExpenseCategories = options.expenseCategories.map { it.categoryId }.toSet()
+        val allowedIncomeCategories = incomeOptions.incomeCategories.map { it.categoryId }.toSet()
+        val generation = ledger.activeGenerationForLanding() ?: return
+        val detailEpoch = currentImportDetailEpoch.value
+        val candidateId = row.candidateId
+        scope.launch(Dispatchers.Default) {
+            importMappingSaveMutex.withLock {
+                val outcome =
+                    try {
+                        ledger.leased { facade, leaseGeneration ->
+                            if (leaseGeneration != generation) return@leased null
+                            // The write must still belong to the detail instance the user clicked in.
+                            if (currentImportDetailEpoch.value != detailEpoch) return@leased null
+                            // Re-read the live row: a route may have landed while this click was
+                            // queued, and an existing route always outranks a mapping.
+                            val liveRow =
+                                ((latestState.value as? P503AppState.ImportCandidateDetail)?.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
+                                    ?.detail
+                                    ?.row
+                                    ?: return@leased null
+                            if (liveRow.candidateId != row.candidateId || liveRow.route != null) return@leased null
+                            val port = facade.importMapping ?: return@leased null
+                            // One clock sample and one definitive list for the whole click. An invalid
+                            // requested family invalidates the sibling too, so the caller can never
+                            // save one and claim the pair succeeded.
+                            val plan =
+                                planImportMappingRemember(
+                                    row = liveRow,
+                                    request = request,
+                                    updatedAt = ledger.ledgerClock.now().toString(),
+                                    assetAccountAllowed = { it in allowedAssetAccounts },
+                                    expenseCategoryAllowed = { it in allowedExpenseCategories },
+                                    incomeCategoryAllowed = { it in allowedIncomeCategories },
+                                )
+                            if (plan.invalidRequested) {
+                                return@leased com.unifiedledger.application.ImportMappingWriteResult.InvalidTarget
+                            }
+                            if (plan.records.isEmpty()) return@leased null
+                            // Exactly one batch call: both families share one transaction.
+                            port.recordMappings(ledger.ledgerId, plan.records)
+                        }
+                    } catch (failure: kotlinx.coroutines.CancellationException) {
+                        throw failure
+                    } catch (_: Exception) {
+                        // A thrown write (including a trigger/DB failure) is a typed failure to the
+                        // user; the batch transaction has rolled back both families.
+                        null
+                    }
+                scope.launch {
+                    if (!ledger.isCurrentGeneration(generation)) return@launch
+                    if (currentImportDetailEpoch.value != detailEpoch) return@launch
+                    val saved =
+                        outcome is LeaseOutcome.Completed &&
+                            outcome.value == com.unifiedledger.application.ImportMappingWriteResult.Recorded
+                    dispatch(P503UiEvent.ImportMappingRememberResult(candidateId, saved))
+                }
+                Unit
+            }
+        }
+    }
+
+    /** The row behind a candidate on the current surface (overview list or the open detail). */
+    fun importReviewRowForCandidate(candidateId: ImportCandidateId): com.unifiedledger.application.ImportReviewRow? =
+        when (val current = latestState.value) {
+            is P503AppState.OverviewEmpty -> current.importReview?.rows?.firstOrNull { it.candidateId == candidateId }
+            is P503AppState.ImportCandidateDetail -> {
+                val detailRow = (current.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)?.detail?.row
+                if (detailRow?.candidateId == candidateId) {
+                    detailRow
+                } else {
+                    current.overview.importReview?.rows?.firstOrNull { it.candidateId == candidateId }
+                }
+            }
+            else -> null
+        }
+
+    /** The current selection set of the surface that owns the candidate. */
+    fun importSelectionContains(candidateId: ImportCandidateId): Boolean =
+        when (val current = latestState.value) {
+            is P503AppState.OverviewEmpty -> current.importReview?.selectedCandidateIds?.contains(candidateId) == true
+            is P503AppState.ImportCandidateDetail -> current.overview.importReview?.selectedCandidateIds?.contains(candidateId) == true
+            else -> false
+        }
+
+    /**
+     * D-372 batch 5: toggles one row in the UI and persists the user's EXPLICIT choice. The reducer
+     * runs first (the UI must answer immediately); the write then records
+     * `(ledger, input_ref, record_ordinal)` inside a lease. A row with no session ordinal (legacy
+     * source-only row) or an unwired port keeps the in-memory behavior — nothing pretends to be
+     * saved. The write can never select a confirmed duplicate (the store and its trigger refuse).
+     */
+    fun toggleImportCandidateSelection(candidateId: ImportCandidateId) {
+        dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
+        val generation = ledger.activeGenerationForLanding() ?: return
+        scope.launch(Dispatchers.Default) {
+            importSelectionSaveMutex.withLock {
+                // Re-read under the lock: the persisted value is the user's latest visible choice,
+                // never a stale value captured before a second toggle.
+                val row = importReviewRowForCandidate(candidateId) ?: return@withLock
+                val ordinal = row.sessionRecordOrdinal ?: return@withLock
+                val inputRef = row.sourceInputRef
+                val selected = importSelectionContains(candidateId)
+                ledger.leased { facade, leaseGeneration ->
+                    if (leaseGeneration != generation) return@leased null
+                    facade.importSessionSelection?.recordSelection(ledger.ledgerId, inputRef, ordinal, selected)
+                }
+                Unit
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 5: one typed decision-field edit. The reducer owns the form; this wrapper also
+     * persists the resulting draft inside a lease. A failed save is not destructive: the form stays
+     * on screen with every field, so the user can retry (only a landed `Saved` advances the token).
+     */
+    fun updateImportDecisionField(update: ImportDecisionFieldUpdate) {
+        dispatch(P503UiEvent.UpdateImportDecisionField(update))
+        persistImportDecisionDraft()
+    }
+
+    /**
+     * Persists the open candidate's draft from the CURRENT form. The draft is user input only, so
+     * this never authorizes anything: the confirm gate still decides. Only the six expressible
+     * shapes are saved; an amount that does not parse exactly simply stays absent (a partial draft
+     * is legal). A stale revision is retried once against the current row before the typed failure
+     * is left as "keep the form".
+     */
+    fun persistImportDecisionDraft() {
+        val detailState = latestState.value as? P503AppState.ImportCandidateDetail ?: return
+        // A real conflict means another editor advanced the stored revision. Keep the local form
+        // and stop auto-saving until the user explicitly reopens; a blind revision retry would
+        // overwrite that external edit.
+        if (detailState.importDraftConflict) return
+        val row = (detailState.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)?.detail?.row ?: return
+        // Only the mixed shape needs exact leg parsing; the other five persist their ids without a
+        // currency, so a missing precision never blocks the rest of the draft.
+        val currency = importDraftCurrencyForRow(row)
+        val input = importDecisionDraftInputForRow(row, detailState.form, ledger.parseAmount, currency) ?: return
+        val generation = ledger.activeGenerationForLanding() ?: return
+        val detailEpoch = currentImportDetailEpoch.value
+        val candidateId = row.candidateId
+        scope.launch(Dispatchers.Default) {
+            var outcome: LeaseOutcome<com.unifiedledger.application.ImportDecisionDraftWriteResult?>? = null
+            var ticket: ImportDraftPersistenceTicket? = null
+            importDraftSaveMutex.withLock {
+                // Read the expected revision INSIDE the serialized section: a preceding save of
+                // this same form has already advanced the cache, so rapid typing does not look
+                // like an external conflict. A genuinely external edit still fails the CAS.
+                val expectedRevision = importDraftRevisions[candidateId]
+                ticket = ImportDraftPersistenceTicket(ledger.ledgerId, candidateId, generation, detailEpoch, expectedRevision)
+                val result =
+                    ledger.leased { facade, leaseGeneration ->
+                        if (leaseGeneration != generation) return@leased null
+                        val port = facade.importDecisionDraft ?: return@leased null
+                        port.save(
+                            ledger.ledgerId,
+                            candidateId,
+                            input,
+                            expectedRevision,
+                            ledger.ledgerClock.now().toString(),
+                        )
+                    }
+                outcome = result
+                if (result is LeaseOutcome.Completed) {
+                    val landed = result.value
+                    if (landed is com.unifiedledger.application.ImportDecisionDraftWriteResult.Saved) {
+                        importDraftRevisions[candidateId] = landed.revision
+                    }
+                }
+            }
+            scope.launch {
+                val currentOutcome = outcome ?: return@launch
+                val currentTicket = ticket ?: return@launch
+                if (currentOutcome !is LeaseOutcome.Completed) return@launch
+                if (!ledger.isCurrentGeneration(currentOutcome.generation)) return@launch
+                if (currentImportDetailEpoch.value != detailEpoch) return@launch
+                val landed = currentOutcome.value ?: return@launch
+                val stillShown = (latestState.value as? P503AppState.ImportCandidateDetail)?.candidateId == candidateId
+                if (!importDraftResultMayLand(currentTicket, ledger.ledgerId, currentOutcome.generation, detailEpoch, ledger.isCurrentGeneration(currentOutcome.generation), stillShown)) {
+                    return@launch
+                }
+                // A real conflict: do NOT re-read and overwrite. Keep the local form; the reducer
+                // shows the explicit reopen prompt and auto-saving pauses.
+                if (landed is com.unifiedledger.application.ImportDecisionDraftWriteResult.RevisionConflict) {
+                    dispatch(P503UiEvent.ImportDraftSaveResult(candidateId, conflict = true))
+                }
             }
         }
     }
@@ -6744,9 +7108,7 @@ private fun P503AppContent(
                                             null
                                         },
                                     onSelectCandidate = ::selectImportCandidate,
-                                    onToggleSelection = { candidateId ->
-                                        dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
-                                    },
+                                    onToggleSelection = { candidateId -> toggleImportCandidateSelection(candidateId) },
                                     onGroupDisposition = ::startImportDuplicateGroupDisposition,
                                     onGroupConfirm = ::confirmImportDuplicateGroupDisposition,
                                     onGroupClose = { dispatch(P503UiEvent.CloseImportDuplicateGroupDisposition) },
@@ -7208,15 +7570,15 @@ private fun P503AppContent(
                             // The direction itself lives on the candidate detail row the screen already
                             // holds, so only the options cross this call site.
                             incomeCategories = incomeOptions.incomeCategories,
-                            onUpdateDecisionField = { update -> dispatch(P503UiEvent.UpdateImportDecisionField(update)) },
-                            onToggleSelection = { candidateId ->
-                                dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
-                            },
+                            onUpdateDecisionField = { update -> updateImportDecisionField(update) },
+                            onToggleSelection = { candidateId -> toggleImportCandidateSelection(candidateId) },
                             // D-372 batch 2c: the route repair action (explicit button inside the
                             // detail; the host guards the wiring and re-checks the row).
                             routeRepairWired = ledger.surfaces.importRouteRepair,
                             onSubmitImportRoute = ::submitImportRoute,
                             onReloadImportRouteDetail = ::reloadImportRouteDetail,
+                            onRememberImportMapping = ::rememberImportMapping,
+                            onReopenImportCandidate = { selectImportCandidate(current.candidateId) },
                             onSubmitDuplicateReview = { decision ->
                                 // P704C-QUAL-04 call-site guard: the wiring/target precondition runs
                                 // BEFORE the reducer marks the detail reviewPending — with an unwired

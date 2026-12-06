@@ -142,12 +142,15 @@ import com.unifiedledger.data.SqlDelightCounterpartyStore
 import com.unifiedledger.data.SqlDelightCreationEntryBatchReader
 import com.unifiedledger.data.SqlDelightEntryPreferenceStore
 import com.unifiedledger.data.SqlDelightEvidenceProjectionStore
+import com.unifiedledger.data.SqlDelightImportDecisionDraftStore
+import com.unifiedledger.data.SqlDelightImportMappingStore
 import com.unifiedledger.data.SqlDelightImportReviewReadAdapter
 import com.unifiedledger.data.SqlDelightImportRouteReplacementCommitStatusAdapter
 import com.unifiedledger.data.SqlDelightImportRouteReplacementPreviewAdapter
 import com.unifiedledger.data.SqlDelightImportRouteReplacementStore
 import com.unifiedledger.data.SqlDelightImportRouteStore
 import com.unifiedledger.data.SqlDelightImportSessionItemStore
+import com.unifiedledger.data.SqlDelightImportSessionSelectionStore
 import com.unifiedledger.data.SqlDelightImportSpineStore
 import com.unifiedledger.data.SqlDelightLedgerCurrentStateReadAdapter
 import com.unifiedledger.data.SqlDelightManualRefundCandidatesReadAdapter
@@ -288,7 +291,7 @@ internal class DesktopRestoreUseCases(
  * migration 34 -> 35 plus validation is proven (`P708ManualCreateAnnotationV34ToV35MigrationTest`)
  * and its A04 round-trip-equivalence leg is delivered by the 08.D restore round-trip test
  * (`P708RestoreRoundtripEquivalenceTest`), with the final admission registration staying with the
- * main agent's acceptance. The current schema version (38 since the D-348 evidence-probe index edge)
+ * main agent's acceptance. The current schema version (`LedgerDatabase.Schema.version`)
  * passes through WITHOUT consulting this set (`needsMigration == false`), so this set names only
  * old versions that must be migrated.
  *
@@ -300,10 +303,13 @@ internal class DesktopRestoreUseCases(
  * `33.sqm` migration, mirroring the v32 preservation the 07.B slice relied on; the 08.B-1 slice
  * extends it to `{1, 31, 32, 33, 34}` (D-221) on the same immediately-preceding-version
  * preservation; the P7-05 transfer slice extends it to `{1, 31, 32, 33, 34, 35}` (D-228) on the
- * same immediately-preceding-version preservation. The set remains a spec-recognised EXPLICIT set,
+ * same immediately-preceding-version preservation; the D-372 v41 decision-draft slice extends it to
+ * `{1, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}` — v40's own version was missing from the v40 batch's
+ * set, so a v40 backup was typed-rejected until this slice closed the gap (the same omission the
+ * v39 batch repaired for v39). The set remains a spec-recognised EXPLICIT set,
  * never automatically derived.
  */
-internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L)
+internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L)
 
 /**
  * The product's fixed single-ledger identity. F-8: ONE constant, used both by [buildLedgerGraph]
@@ -1126,6 +1132,13 @@ internal fun buildLedgerGraph(
         ResolveImportRouteReplacementCommitStatus(
             SqlDelightImportRouteReplacementCommitStatusAdapter(database, driver),
         )
+    // D-372 batch 5: the three persisted halves of a reopen over the same connection — the
+    // candidate decision draft, the explicit session-row selection override and the
+    // provider-neutral mapping. Nullable facade fields keep this root testable; all three are real
+    // here so the shared host persists and restores.
+    val importDecisionDraftStore = SqlDelightImportDecisionDraftStore(database)
+    val importSessionSelectionStore = SqlDelightImportSessionSelectionStore(database)
+    val importMappingStore = SqlDelightImportMappingStore(database)
     // P7-04.D (D-146; spec section 9 P7-04.D row): the per-kind ConfirmImportCandidate wiring
     // over the same spine store — commitPort = the spine store, an ImportCommitIds mint with the
     // kind's frozen posting count (the shape-gated 3/2 split), the existing per-kind formal
@@ -1357,6 +1370,9 @@ internal fun buildLedgerGraph(
             importRouteReplacementIdSource = importRouteReplacementIdSource,
             importRouteReplacementRequestIdSource = { importRouteReplacementRequestIdGenerator.next() },
             resolveRouteReplacementCommitStatus = resolveRouteReplacementCommitStatus,
+            importDecisionDraft = importDecisionDraftStore,
+            importSessionSelection = importSessionSelectionStore,
+            importMapping = importMappingStore,
             // A-PERF: the shared intake-completion statistics refresh (spec section 2.1) — the
             // composition root hands the graph's controlled driver entry to the shared host
             // pipeline, which runs it off the UI thread right after the intake transaction.
