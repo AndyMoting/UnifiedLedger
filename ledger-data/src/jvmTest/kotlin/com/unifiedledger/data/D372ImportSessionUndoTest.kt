@@ -1,7 +1,9 @@
 package com.unifiedledger.data
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.unifiedledger.application.CatalogAdmissionReader
 import com.unifiedledger.application.ConfirmationId
+import com.unifiedledger.application.ExecuteRestoreTransaction
 import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.ImportSessionUndoBlock
 import com.unifiedledger.application.ImportSessionUndoBlockKind
@@ -14,9 +16,25 @@ import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.ImportSessionUndoVoidIds
 import com.unifiedledger.application.LedgerClock
+import com.unifiedledger.application.QueryRecycleBin
+import com.unifiedledger.application.RecycleBinResult
+import com.unifiedledger.application.RecycleBinRow
 import com.unifiedledger.application.RequestId
+import com.unifiedledger.application.VoidTransactionRequest
+import com.unifiedledger.application.VoidTransactionResult
 import com.unifiedledger.data.db.LedgerDatabase
+import com.unifiedledger.domain.Account
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.domain.DomainResult
+import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.P705FailureCode
+import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.domain.TransactionVoidFactKind
+import com.unifiedledger.domain.VoidReason
+import com.unifiedledger.domain.VoidReasonCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -31,8 +49,10 @@ import kotlin.time.Instant
  * candidate, creation confirmation, transaction/version/posting) so the undo path is exercised
  * without the parser or the confirmation use cases. The assertions cover member enumeration of a
  * partially successful session, the fixed void reason, current history untouched, equivalent
- * replay, every blocking dependency, fail-closed refund seam, and all-or-nothing rollback when a
- * member write fails after earlier members already wrote inside the transaction.
+ * replay, every blocking dependency, fail-closed refund seam, the write transaction's member-set
+ * CAS, all-or-nothing rollback when a member write fails after earlier members already wrote
+ * inside the transaction, and the product-written undo → recycle-bin → restore chain of an
+ * import refund.
  */
 class D372ImportSessionUndoTest {
     private val ledgerId = LedgerId("ledger-import-undo")
@@ -536,6 +556,202 @@ class D372ImportSessionUndoTest {
             }
     }
 
+    /**
+     * QR-01 fixture: one import session holding a confirmed `EXPENSE` member and the canonical
+     * `REFUND_RECEIPT` the import spine links to it (one positive arrival leg on the refund's credit
+     * liability account, one negative mirror on the original's inherited expense account). Both
+     * sources, intaken items and creation confirmations live under [sessionRef], so the undo store
+     * enumerates exactly these two members and the refund relation names a member (no external
+     * dependency). The rows are the same named writes the product writers use; only the test-local
+     * session shell is assembled here.
+     */
+    private fun seedBatchUndoRefundSession(
+        harness: P705Database,
+        sessionRef: String,
+        originalTransactionId: String,
+        refundTransactionId: String,
+        refundAmountMinor: Long,
+    ) {
+        val ledger = P705Fixture.ledgerId
+        harness.database.ledgerQueries.insertImportSession(
+            ledger.value,
+            sessionRef,
+            "wechat_xlsx",
+            2L,
+            P705Fixture.marchStatistics.toString(),
+        )
+        harness.insertOrdinaryExpense(originalTransactionId, amountMinor = 10_000L)
+        harness.insertImportCreationConfirmation(
+            originalTransactionId,
+            inputRef = sessionRef,
+            recordOrdinal = 0L,
+        )
+
+        val refundSuffix = refundTransactionId.removePrefix("tx-")
+        val postingSetId = "$refundTransactionId-posting-set-1"
+        val versionId = "$refundTransactionId-version-1"
+        val liabilityAccountId = "liability-p705-$refundSuffix"
+        harness.database.ledgerQueries.insertTransaction(
+            refundTransactionId,
+            ledger.value,
+            TransactionKind.REFUND_RECEIPT.name,
+        )
+        harness.database.ledgerQueries.insertPostingSet(postingSetId, ledger.value)
+        harness.database.ledgerQueries.insertTransactionVersion(
+            versionId,
+            refundTransactionId,
+            ledger.value,
+            1L,
+            postingSetId,
+            P705Fixture.marchStatistics.toString(),
+            P705Fixture.marchStatistics.toString(),
+            P705Fixture.marchStatistics.toString(),
+            "refund receipt",
+        )
+        listOf(
+            liabilityAccountId to refundAmountMinor,
+            P705Fixture.expenseAccount.value to -refundAmountMinor,
+        ).forEachIndexed { index, (accountId, amountMinor) ->
+            harness.database.ledgerQueries.insertPosting(
+                "$refundTransactionId-posting-$index",
+                postingSetId,
+                ledger.value,
+                index.toLong(),
+                accountId,
+                amountMinor,
+                P705Fixture.cny.code,
+                P705Fixture.cny.precision.toLong(),
+            )
+        }
+        harness.database.ledgerQueries.insertTransactionCurrentVersion(refundTransactionId, ledger.value, versionId)
+        harness.insertImportCreationConfirmation(
+            refundTransactionId,
+            inputRef = sessionRef,
+            recordOrdinal = 1L,
+            recordKind = "credit_expense_source",
+            contractVersion = 3L,
+            candidateKind = "credit_expense",
+        )
+        harness.database.ledgerQueries.insertImportCandidatePaymentProfile(
+            ledger_id = ledger.value,
+            candidate_id = "candidate-p705-$refundSuffix",
+            variant = "credit_expense_refund",
+            asset_leg_kind_token = null,
+            credit_leg_kind_token = "credit",
+        )
+        // The legacy creation snapshot (route 0) is the shape the batch-3 effective-refund relation
+        // reads: that arm only counts a decision whose route_sequence is 0.
+        harness.database.ledgerQueries.insertImportDecisionSnapshot(
+            ledger_id = ledger.value,
+            request_id = "request-p705-$refundSuffix",
+            decision = "confirm",
+            candidate_id = "candidate-p705-$refundSuffix",
+            expected_content_hash = "content-hash-p705",
+            category_id = P705Fixture.food.value,
+            funding_account_id = null,
+            from_account_id = null,
+            to_account_id = null,
+            credit_liability_account_id = liabilityAccountId,
+            asset_account_id = null,
+            original_transaction_id = originalTransactionId,
+            asset_leg_minor = null,
+            credit_leg_minor = null,
+            explicit_confirmed_at = P705Fixture.marchStatistics.toString(),
+            route_sequence = 0L,
+        )
+
+        // The items mirror each source's physical ordinal and owner request, which is what the undo
+        // precheck compares to decide that each claim proves the very source row it names.
+        val originalSuffix = originalTransactionId.removePrefix("tx-")
+        harness.database.ledgerQueries.insertImportSessionItem(
+            ledger.value,
+            sessionRef,
+            0L,
+            "request-p705-$originalSuffix",
+            "source-p705-$originalSuffix",
+            "intaken",
+            1L,
+            null,
+            null,
+            null,
+            null,
+        )
+        harness.database.ledgerQueries.insertImportSessionItem(
+            ledger.value,
+            sessionRef,
+            1L,
+            "request-p705-$refundSuffix",
+            "source-p705-$refundSuffix",
+            "intaken",
+            1L,
+            null,
+            null,
+            null,
+            null,
+        )
+    }
+
+    private fun qr01Catalog(liabilityAccountId: AccountId): LedgerCatalog {
+        val fixture = P705Fixture.catalog()
+        return when (
+            val result =
+                LedgerCatalog.create(
+                    accounts =
+                        fixture.accounts +
+                            Account(
+                                liabilityAccountId,
+                                P705Fixture.ledgerId,
+                                AccountKind.LIABILITY,
+                                P705Fixture.cny,
+                                ownedByUser = true,
+                                realAccount = true,
+                                name = "退款信用",
+                            ),
+                    categories = fixture.categories,
+                )
+        ) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> error("the QR-01 refund restore catalog must be valid")
+        }
+    }
+
+    private fun restoreTransaction(
+        harness: P705Database,
+        ledger: LedgerId,
+        ids: P705Ids,
+        transactionId: String,
+        catalog: LedgerCatalog,
+    ): VoidTransactionResult =
+        ExecuteRestoreTransaction(
+            harness.voidPort,
+            ids.voidSource,
+            fixedClock(Instant.parse("2026-12-04T00:00:00Z")),
+            CatalogAdmissionReader { catalog },
+        ).execute(
+            VoidTransactionRequest(
+                ledgerId = ledger,
+                requestId = ids.requestId(),
+                transactionId = TransactionId(transactionId),
+                reason = VoidReason(VoidReasonCode.VOIDED_IN_ERROR, "restore after batch undo"),
+                confirmation = ExplicitManualSave,
+            ),
+        )
+
+    private fun recycleBinRows(
+        harness: P705Database,
+        ledger: LedgerId,
+        catalog: LedgerCatalog,
+    ): List<RecycleBinRow> =
+        assertIs<RecycleBinResult.Success>(QueryRecycleBin(harness.readAdapter, ledger, catalog).query()).rows
+
+    private fun voidFactKinds(
+        harness: P705Database,
+        transactionId: String,
+    ): List<String> =
+        harness.ledgerQueryTexts(
+            "SELECT fact_kind FROM transaction_void_fact WHERE transaction_id = '$transactionId' ORDER BY sequence",
+        )
+
     @Test
     fun previewEnumeratesOnlyFormalMembersOfAPartiallySuccessfulSession() {
         val database = newDatabase()
@@ -909,6 +1125,48 @@ class D372ImportSessionUndoTest {
     }
 
     @Test
+    fun anEditedMemberSnapshotIsRejectedWithZeroWritesAndItsClaimRollsBack() {
+        val database = newDatabase()
+        seedHeader(database, 1)
+        seedMember(database, 0, MemberSeed("cas"))
+        val store = store(database, knownRefundReader())
+        val preview = assertIs<ImportSessionUndoPreviewResult.Available>(store.preview(ledgerId, inputRef))
+        val authorized = requestOf(preview, "undo-cas")
+        // Same request id and same single member; only the authorizing route sequence is edited. The
+        // write transaction re-enumerates the real member (route 0, no blocks) and must refuse the
+        // edited snapshot instead of voiding the transaction this caller did not authorize.
+        val edited =
+            authorized.copy(
+                members = authorized.members.map { it.copy(authorizedRouteSequence = it.authorizedRouteSequence + 1L) },
+            )
+
+        val rejected = store.commitOnce(edited) { count -> SequentialIdSource().next(count) }
+
+        // The cursor below is the member-set CAS itself. Delete the `precheck.members != ordered`
+        // comparison at SqlDelightImportSessionUndoStore.kt:145 (or the throw under it) and this case
+        // turns red: the real member is voided even though the authorized snapshot does not match it.
+        assertEquals(
+            ImportSessionUndoResult.Rejected(ImportSessionUndoRejectionCode.MEMBER_SET_CHANGED),
+            rejected,
+        )
+        // The claim is written before the comparison and must roll back with the rejected batch, so
+        // no command row, item row or void fact survives the attempt.
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandRequests(ledgerId.value).executeAsOne())
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandItems(ledgerId.value).executeAsOne())
+        assertEquals(0, database.ledgerQueries.countTransactionVoidFacts().executeAsOne())
+        assertEquals(
+            1L,
+            database.ledgerQueries.transactionEffectiveState(ledgerId.value, "transaction-cas").executeAsOne(),
+        )
+
+        // A rolled-back claim leaves the request id free: the exact authorized snapshot still commits.
+        assertIs<ImportSessionUndoResult.Created>(
+            store.commitOnce(authorized) { count -> SequentialIdSource().next(count) },
+        )
+        assertEquals(1, database.ledgerQueries.countTransactionVoidFacts().executeAsOne())
+    }
+
+    @Test
     fun recoveredSourceAndReceiptMemberIsIncludedEvenWithoutASessionItem() {
         val database = newDatabase()
         seedHeader(database, 2)
@@ -1203,5 +1461,118 @@ class D372ImportSessionUndoTest {
                 .transactionEffectiveState(ledgerId.value, "transaction-bulk-0")
                 .executeAsOne(),
         )
+    }
+
+    /**
+     * QR-01: the end-to-end chain the restore-face vectors only simulate with a raw void fact.
+     *
+     * One real batch undo writes both void facts; the recycle bin reads that product-written void
+     * state; restoring the original then the refund brings the session back without rewriting a
+     * version, a posting, a confirmation or a void history.
+     */
+    @Test
+    fun batchUndoOfAnImportRefundFeedsTheRecycleBinWithAnOriginalFirstRestoreChain() {
+        P705Database.create("d372-qr01-").use { harness ->
+            val ledger = P705Fixture.ledgerId
+            val sessionRef = "session-qr01"
+            val originalId = "tx-qr01-original"
+            val refundId = "tx-qr01-refund"
+            val liabilityAccountId = AccountId("liability-p705-qr01-refund")
+            val catalog = qr01Catalog(liabilityAccountId)
+            seedBatchUndoRefundSession(
+                harness = harness,
+                sessionRef = sessionRef,
+                originalTransactionId = originalId,
+                refundTransactionId = refundId,
+                refundAmountMinor = 3_000L,
+            )
+            // The refund-restore evidence reads the DB-side catalog rows the product joins.
+            harness.seedRefundRestoreCatalog()
+            val originalPostingsBefore = harness.currentPostings(originalId)
+            val refundPostingsBefore = harness.currentPostings(refundId)
+            val entriesBefore = harness.readAdapter.loadLedgerEntryRows(ledger).size
+            assertEquals(2, entriesBefore)
+            assertEquals(true, harness.readAdapter.hasEffectiveRefundLink(ledger, TransactionId(originalId)))
+
+            // The real batch-3 refund relation: the in-batch refund is a member, so it is voided with
+            // its original instead of blocking the batch as an external dependency.
+            val store =
+                SqlDelightImportSessionUndoStore(
+                    harness.database,
+                    sessionUndoRefundDependencyReader(SqlDelightEffectiveRefunds(harness.database)),
+                    clock,
+                )
+            val preview = assertIs<ImportSessionUndoPreviewResult.Available>(store.preview(ledger, sessionRef))
+            assertEquals(
+                setOf("candidate-p705-qr01-original", "candidate-p705-qr01-refund"),
+                preview.members.map { it.candidateId }.toSet(),
+            )
+            assertEquals(emptyList<ImportSessionUndoBlock>(), preview.blocks)
+            val request =
+                ImportSessionUndoRequest(
+                    ledgerId = ledger,
+                    requestId = RequestId("undo-qr01"),
+                    inputRef = preview.scopeId,
+                    members = preview.members,
+                    confirmation = ExplicitManualSave,
+                )
+
+            val receipt =
+                assertIs<ImportSessionUndoResult.Created>(
+                    store.commitOnce(request) { count -> SequentialIdSource().next(count) },
+                ).receipt
+            assertEquals(setOf(originalId, refundId), receipt.voidedTransactionIds.toSet())
+            assertEquals(2L, harness.ledgerQueryCount("SELECT count(*) FROM transaction_void_fact"))
+            assertEquals(0, harness.readAdapter.loadLedgerEntryRows(ledger).size)
+
+            // Both members are voided by the same batch, so the refund's reverse evidence cannot be
+            // proven yet: the original is in the bin too and `selectManualRefundableOriginal` demands
+            // an effective original. The refund row therefore reads the frozen rejection here, NOT
+            // null; restoring the original first is the product constraint this chain freezes. If a
+            // batch undo ever left the original alive, this assertion is the one that turns red.
+            val bin = recycleBinRows(harness, ledger, catalog)
+            assertEquals(2, bin.size)
+            val originalRow = bin.single { it.voided.transactionId == TransactionId(originalId) }
+            val refundRow = bin.single { it.voided.transactionId == TransactionId(refundId) }
+            assertEquals(TransactionKind.REFUND_RECEIPT, refundRow.voided.kind)
+            assertEquals(null, originalRow.restoreRejectionCode)
+            assertEquals(P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE, refundRow.restoreRejectionCode)
+            // The refund is voided, so the original currently backs no EFFECTIVE refund link.
+            assertEquals(false, originalRow.hasEffectiveRefundLink)
+
+            val ids = P705Ids("d372-qr01")
+            val restoredOriginal =
+                assertIs<VoidTransactionResult.Created>(restoreTransaction(harness, ledger, ids, originalId, catalog))
+            assertEquals(TransactionVoidFactKind.RESTORE, restoredOriginal.receipt.factKind)
+            // The original is effective again; the still-voided refund still backs no link.
+            assertEquals(false, harness.readAdapter.hasEffectiveRefundLink(ledger, TransactionId(originalId)))
+            assertEquals(
+                null,
+                recycleBinRows(harness, ledger, catalog).single { it.voided.transactionId == TransactionId(refundId) }.restoreRejectionCode,
+            )
+
+            val restoredRefund =
+                assertIs<VoidTransactionResult.Created>(restoreTransaction(harness, ledger, ids, refundId, catalog))
+            assertEquals(TransactionVoidFactKind.RESTORE, restoredRefund.receipt.factKind)
+            assertEquals(true, harness.readAdapter.hasEffectiveRefundLink(ledger, TransactionId(originalId)))
+
+            // The restore chain appends exactly one RESTORE fact per member and rewrites nothing:
+            // the current entries return to the pre-undo baseline, and every version, posting,
+            // kind and confirmation is byte-identical to the pre-undo fixture.
+            assertEquals(entriesBefore, harness.readAdapter.loadLedgerEntryRows(ledger).size)
+            assertEquals(listOf(1L, 2L), harness.ledgerQueryLongs("SELECT sequence FROM transaction_void_fact WHERE transaction_id = '$originalId' ORDER BY sequence"))
+            assertEquals(listOf(1L, 2L), harness.ledgerQueryLongs("SELECT sequence FROM transaction_void_fact WHERE transaction_id = '$refundId' ORDER BY sequence"))
+            assertEquals(listOf("void", "restore"), voidFactKinds(harness, originalId))
+            assertEquals(listOf("void", "restore"), voidFactKinds(harness, refundId))
+            assertEquals(originalPostingsBefore, harness.currentPostings(originalId))
+            assertEquals(refundPostingsBefore, harness.currentPostings(refundId))
+            assertEquals(1L, harness.versionCount(originalId))
+            assertEquals(1L, harness.versionCount(refundId))
+            assertEquals(
+                "REFUND_RECEIPT",
+                harness.ledgerQueryText("SELECT kind FROM ledger_transaction WHERE transaction_id = '$refundId'"),
+            )
+            assertEquals(2L, harness.ledgerQueryCount("SELECT count(*) FROM import_confirmation"))
+        }
     }
 }
