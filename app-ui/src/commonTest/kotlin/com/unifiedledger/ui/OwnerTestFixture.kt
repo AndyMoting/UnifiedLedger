@@ -13,6 +13,7 @@ import com.unifiedledger.application.CurrentVersionRow
 import com.unifiedledger.application.ExecuteConfirmedManualExpense
 import com.unifiedledger.application.ExecuteManualExpenseSave
 import com.unifiedledger.application.ExecuteManualExpenseSubmission
+import com.unifiedledger.application.ImportRouteReplacementPreviewReadPort
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.ManualExpenseCommitRecord
@@ -48,6 +49,12 @@ internal fun minimalP503LedgerFacade(
     // P8-06 foundation: the shared catalog session the facade's session-only P806 getters read;
     // null keeps every existing call site on the unwired P806 surface (no fallback, no root change).
     catalogSession: CatalogConsumerSession? = null,
+    // D-372 batch 4: the read-only route-replacement preview port, defaulted null so every existing
+    // call site keeps the entry absent; a surfaces-probe test passes a stub to prove the wiring.
+    importRouteReplacementPreview: ImportRouteReplacementPreviewReadPort? = null,
+    // D-372 batch 4: the transfer-options provider wiring probe; null proves the UNWIRED route (the
+    // facade's empty fallback is not wiring), a real provider proves the wired route.
+    baseTransferOptionsProvider: com.unifiedledger.application.ManualTransferOptionsProvider? = null,
 ): P503LedgerFacade {
     val ledgerId = LedgerId("ledger-local-test")
     val currency = CurrencyUnit("CNY", 2)
@@ -117,5 +124,7 @@ internal fun minimalP503LedgerFacade(
         importConfirmUseCases = importConfirmUseCases,
         tagMerchantCatalogReader = tagMerchantCatalogReader,
         catalogSession = catalogSession,
+        importRouteReplacementPreview = importRouteReplacementPreview,
+        baseTransferOptionsProvider = baseTransferOptionsProvider,
     )
 }

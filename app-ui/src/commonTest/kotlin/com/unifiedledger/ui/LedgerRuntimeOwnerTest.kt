@@ -2,6 +2,9 @@ package com.unifiedledger.ui
 
 import com.unifiedledger.application.CollectDraft
 import com.unifiedledger.application.ExpenseDraft
+import com.unifiedledger.application.ImportRouteReplacementPreviewReadPort
+import com.unifiedledger.application.ImportRouteReplacementPreviewReason
+import com.unifiedledger.application.ImportRouteReplacementPreviewResult
 import com.unifiedledger.application.IncomeDraft
 import com.unifiedledger.application.LendDraft
 import com.unifiedledger.application.ManualCollectSubmissionResult
@@ -685,6 +688,31 @@ class LedgerRuntimeOwnerTest {
                 newToken = { "token" },
             )
         assertTrue(exportScope.surfaces.backupExport, "a wired use case must report the export surface")
+    }
+
+    @Test
+    fun theRouteReplacementPreviewProbeReportsOnlyTheWiredFacadeField() {
+        // D-372 batch 4: the read-only route-replacement preview is a pure facade null probe. An
+        // unwired facade reports false (the transaction detail renders no replacement entry); a
+        // wired port reports true WITHOUT being invoked (the probe must never read the ledger
+        // outside the detail's operation lease, and the preview is never commit permission).
+        val unwired = LedgerLeaseScope(ownerFor(minimalP503LedgerFacade())).surfaces
+        assertFalse(unwired.importRouteReplacementPreview)
+
+        var invoked = false
+        val port =
+            ImportRouteReplacementPreviewReadPort { _, _ ->
+                invoked = true
+                ImportRouteReplacementPreviewResult.NotOffered(
+                    ImportRouteReplacementPreviewReason.NOT_IMPORT_CREATED,
+                )
+            }
+        val wired =
+            LedgerLeaseScope(
+                ownerFor(minimalP503LedgerFacade(importRouteReplacementPreview = port)),
+            ).surfaces
+        assertTrue(wired.importRouteReplacementPreview, "a wired preview port must report the surface")
+        assertFalse(invoked, "the surfaces probe must never invoke the preview port")
     }
 
     private fun ownerFor(facade: P503LedgerFacade): LedgerRuntimeOwner<Graph> {

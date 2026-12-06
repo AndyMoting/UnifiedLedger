@@ -49,6 +49,20 @@ class QueryTransactionDetail(
             } catch (failure: Exception) {
                 return TransactionDetailResult.Unavailable
             }
+        // D-372 batch 4: only an import-created record carries an edit-eligibility answer; every
+        // other lineage keeps the neutral `false`, so a manual/unmarked detail never consults the
+        // admission read. A database failure surfaces as the typed `Unavailable`, never as a
+        // silently hidden entry.
+        val importFieldCorrectionEligible =
+            if (creationEntry == CreationEntry.IMPORT_CREATED) {
+                try {
+                    readPort.isImportFieldCorrectionEligible(ledgerId, transactionId)
+                } catch (failure: Exception) {
+                    return TransactionDetailResult.Unavailable
+                }
+            } else {
+                false
+            }
         val reconciliationLegRows =
             try {
                 readPort.loadTransactionReconciliationLegs(ledgerId, transactionId).associateBy { it.postingId }
@@ -87,6 +101,7 @@ class QueryTransactionDetail(
                 legs = legs,
                 creationEntry = creationEntry,
                 reconciliation = reconciliation,
+                importFieldCorrectionEligible = importFieldCorrectionEligible,
             ),
         )
     }
@@ -161,6 +176,14 @@ data class TransactionDetail(
     val legs: List<TransactionDetailLeg>,
     val creationEntry: CreationEntry,
     val reconciliation: TransactionReconciliationProjection,
+    /**
+     * D-372 batch 4: whether this `IMPORT_CREATED` record's creation lineage qualifies for a field
+     * correction ([LedgerCurrentStateReadPort.isImportFieldCorrectionEligible]). It is false for
+     * every other lineage and defaults false, so pre-batch detail constructions keep compiling and
+     * render no extra entry. The detail page opens only the EDIT half from it; the void half stays
+     * on the manual lineage.
+     */
+    val importFieldCorrectionEligible: Boolean = false,
 )
 
 sealed interface TransactionDetailResult {

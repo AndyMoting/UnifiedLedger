@@ -2,6 +2,7 @@ package com.unifiedledger.ui
 
 import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.CorrectTransactionVersionResult
+import com.unifiedledger.application.CreationEntry
 import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.ExplicitlyConfirmedTransactionCorrection
 import com.unifiedledger.application.LedgerClock
@@ -95,11 +96,21 @@ internal sealed interface TransactionEditEntrance {
     ) : TransactionEditEntrance
 }
 
-/** The entrance decision of one detail page; `null` means the entry cannot be offered honestly. */
+/**
+ * The entrance decision of one detail page; `null` means the entry cannot be offered honestly.
+ *
+ * D-372 batch 4: an import-created record has no edit entrance unless the detail payload's single
+ * eligibility fact says so. The fact comes from the data layer's one admission read
+ * ([com.unifiedledger.application.LedgerCurrentStateReadPort.isImportFieldCorrectionEligible]), so
+ * this file never restates provider fields, and the open path here uses the same criterion as the
+ * detail page's rendered gate ([detailCorrectionAffordancesVisible]). The void path is untouched:
+ * it never routes through this function.
+ */
 internal fun transactionEditEntrance(
     detail: TransactionDetail,
     snapshot: CatalogSnapshotView,
 ): TransactionEditEntrance? {
+    if (detail.creationEntry == CreationEntry.IMPORT_CREATED && !detail.importFieldCorrectionEligible) return null
     transferCorrectionOriginFromDetail(detail, snapshot)?.let { return TransactionEditEntrance.Transfer(it) }
     if (detail.kind == TransactionKind.ACCOUNT_TRANSFER) return null
     val ordinary = transactionEditOriginFromDetail(detail, snapshot) ?: return null

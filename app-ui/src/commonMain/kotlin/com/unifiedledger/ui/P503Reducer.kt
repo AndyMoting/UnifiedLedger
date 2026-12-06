@@ -43,6 +43,7 @@ import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.TransactionId
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.minus
 import kotlinx.datetime.plus
@@ -115,6 +116,8 @@ class P503ReducerImpl(
         if (calendarEventAbsorbed(effective, event)) return effective
         if (reconciliationEventAbsorbed(effective, event)) return effective
         if (refundEntryEventAbsorbed(effective, event)) return effective
+        // D-372 batch 4: the route-replacement family's central guard (the refund family's shape).
+        if (routeReplacementEventAbsorbed(effective, event)) return effective
         if (listScrollRestoredEventAbsorbed(effective, event)) return effective
         if (importRouteEventAbsorbed(effective, event)) return effective
         // D-369 B (spec section 7.1): the ACCOUNTS 账户与分类管理 route family — the same central
@@ -137,6 +140,7 @@ class P503ReducerImpl(
                 is P503AppState.ImportBatchSubmitting -> reduceImportBatchSubmitting(effective, event)
                 is P503AppState.TransactionEdit -> reduceTransactionEdit(effective, event)
                 is P503AppState.TransferEdit -> reduceTransferEdit(effective, event)
+                is P503AppState.RouteReplacement -> reduceRouteReplacement(effective, event)
                 is P503AppState.TransactionAnnotationEdit -> reduceTransactionAnnotationEdit(effective, event)
                 is P503AppState.VoidConfirm -> reduceVoidConfirm(effective, event)
                 is P503AppState.RecycleBin -> reduceRecycleBin(effective, event)
@@ -364,6 +368,79 @@ class P503ReducerImpl(
             is P503UiEvent.RefundCandidatesLoaded -> state !is P503AppState.Editing
             else -> false
         }
+
+    /**
+     * D-372 batch 4 (recovery §14-15): the route-replacement event family is state-preserving
+     * outside its designed states (the refund/search central-guard shape). The two detail-shaped
+     * events — the preview landing and the open intent — act only on the MATCHING open detail; every
+     * other member of the family acts only on [P503AppState.RouteReplacement]. A late/stale dispatch
+     * is therefore absorbed everywhere else and can never reach `unhandled` (the D-222 V3 lesson).
+     *
+     * The preview landing is id-guarded exactly like the annotation/version history landings: a
+     * landing for a different transaction, a non-Success detail payload, or any other state is
+     * absorbed whole, so a preview can never attach to the wrong detail. The read-back landing is
+     * guarded by the surface's own frozen transaction id for the same reason.
+     */
+    private fun routeReplacementEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            is P503UiEvent.RouteReplacementPreviewLanded -> {
+                val surface = state as? P503AppState.TransactionDetail
+                val detail = surface?.detail
+                surface == null ||
+                    // HOME-only: a secondary read-only detail never carries this preview.
+                    surface.returnTo != null ||
+                    detail !is com.unifiedledger.application.TransactionDetailResult.Success ||
+                    detail.detail.transactionId != event.transactionId
+            }
+            is P503UiEvent.OpenRouteReplacement ->
+                // HOME-only: a secondary read-only detail (`returnTo != null`) never opens this
+                // surface, and no preview means nothing to offer.
+                state !is P503AppState.TransactionDetail ||
+                    state.returnTo != null ||
+                    state.routeReplacementPreview == null
+            // Every asynchronous outcome is bound to BOTH the transaction and the surface token: a
+            // late page/refresh/result/read-back minted for another replacement is absorbed whole.
+            is P503UiEvent.RouteReplacementRefundCandidatesLanded ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RouteReplacementTargetOptionsLanded ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RouteReplacementResult ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RouteReplacementCommitUnresolved ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RouteReplacementCommitNotSent ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RouteReplacementLostGeneration ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RouteReplacementReadbackLanded ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RouteReplacementReadbackFailed ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RouteReplacementPreviewRefreshed ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            is P503UiEvent.RetryRouteReplacementStatusCheck ->
+                !routeReplacementSurfaceMatches(state, event.transactionId, event.surfaceToken)
+            P503UiEvent.CloseRouteReplacement,
+            is P503UiEvent.SelectRouteReplacementDestinationAccount,
+            is P503UiEvent.SelectRouteReplacementOriginal,
+            P503UiEvent.RequestRouteReplacementRefundCandidatesMore,
+            is P503UiEvent.ConfirmRouteReplacement,
+            -> state !is P503AppState.RouteReplacement
+            else -> false
+        }
+
+    /** Whether an asynchronous outcome still belongs to the OPEN replacement page instance. */
+    private fun routeReplacementSurfaceMatches(
+        state: P503AppState,
+        transactionId: TransactionId,
+        surfaceToken: Long,
+    ): Boolean {
+        val surface = state as? P503AppState.RouteReplacement ?: return false
+        return surface.transactionId == transactionId && surface.surfaceToken == surfaceToken
+    }
 
     /**
      * P7-08 08.D (spec section 3.5): the annotation-history landing is state-preserving everywhere
@@ -2265,6 +2342,37 @@ class P503ReducerImpl(
                     overview = state.overview,
                     transactionId = event.transactionId,
                 )
+            // D-372 batch 4: the READ-ONLY route-replacement preview landing (the central guard has
+            // already matched the transaction id). Display data only — the field authorizes nothing;
+            // a null preview is the honest "nothing offered" and renders no entry.
+            is P503UiEvent.RouteReplacementPreviewLanded ->
+                state.copy(
+                    routeReplacementPreview = event.preview,
+                    routeReplacementTargetOptions = event.targetOptions,
+                    routeReplacementGraphGeneration = event.graphGeneration,
+                )
+            // D-372 batch 4: the entry opens only with an available preview (the central guard has
+            // already checked that), carrying the preserved overview and the read payload. The
+            // read-only detail itself stays read-only: this is the ONLY detail transition that
+            // leaves for a write surface other than correction/void/annotation.
+            is P503UiEvent.OpenRouteReplacement ->
+                state.routeReplacementPreview?.let { preview ->
+                    P503AppState.RouteReplacement(
+                        overview = state.overview,
+                        transactionId = state.transactionId,
+                        surfaceToken = event.surfaceToken,
+                        graphGeneration = state.routeReplacementGraphGeneration,
+                        preview = preview,
+                        // The transfer picker starts LOADING here (the HOME detail never read the
+                        // catalog projection); the linked-refund shape has no account picker at all.
+                        targetOptions =
+                            if (preview.offer is com.unifiedledger.application.ImportRouteReplacementPreviewOffer.CompleteOwnTransfer) {
+                                RouteReplacementTargetOptions.NotLoaded
+                            } else {
+                                RouteReplacementTargetOptions.Unavailable
+                            },
+                    )
+                } ?: state
             // The bin also opens from the detail (the detail offers the effective surfaces'
             // bin affordance); the detail's own overview is the preserved back-target.
             is P503UiEvent.OpenRecycleBin ->
@@ -4634,6 +4742,338 @@ class P503ReducerImpl(
                 state.copy(submitting = false, notice = P705Notice.RequestIdentityConflict(result.identity.requestId))
             is com.unifiedledger.application.CorrectTransactionVersionResult.Rejected ->
                 state.copy(submitting = false, notice = P705Notice.Rejected(result.code))
+        }
+
+    /**
+     * D-372 batch 4 (recovery §14-15): the route-replacement surface. It carries the READ-ONLY
+     * preview it was opened with plus the user's choice of the MISSING side; the fixed side always
+     * comes from the preview.
+     *
+     * Disciplines this transition pins:
+     * - the explicit confirm freezes the host-minted [P503UiEvent.ConfirmRouteReplacement.requestId]
+     *   for that ONE intent; a duplicate confirm while submitting is absorbed, and nothing here ever
+     *   mints, swaps or reuses an id;
+     * - a determinate success records the receipt and waits for the host's success re-read, so the
+     *   page never shows a stale detail as if it were fresh; the success re-read failing keeps this
+     *   surface with its request/receipt and disables a second commit;
+     * - an Unknown outcome dispatches no result, so the submitting marker stays and the live draft is
+     *   never re-derived into a second attempt (the UnknownCommit discipline, shared by shape only);
+     * - a typed STALE rejection marks the preview stale and CLEARS the request, so the only way
+     *   forward is an explicit preview re-read followed by a NEW explicit confirmation;
+     * - Close/Back return to the exact preserved overview, never for a surface with a commit in
+     *   flight (提交中不得离开).
+     */
+    private fun reduceRouteReplacement(
+        state: P503AppState.RouteReplacement,
+        event: P503UiEvent,
+    ): P503AppState =
+        when (event) {
+            P503UiEvent.CloseRouteReplacement,
+            P503UiEvent.Back,
+            -> if (state.submitting) state else state.overview
+            is P503UiEvent.SelectRouteReplacementDestinationAccount -> {
+                // MEMBERSHIP is the authorization rule: only an account from the CURRENT loaded,
+                // currency-filtered, observed-excluded projection may become the target.
+                val preview = state.preview
+                val eligible =
+                    preview != null &&
+                        event.accountId in routeReplacementEligibleTransferAccountIds(preview, state.targetOptions)
+                if (!eligible) {
+                    state
+                } else {
+                    state.copy(target = RouteReplacementTargetDraft.Transfer(event.accountId), notice = state.notice.clearedForNewChoice())
+                }
+            }
+            is P503UiEvent.SelectRouteReplacementOriginal -> {
+                // The same membership rule against the CURRENT loaded + capacity-filtered candidates.
+                val preview = state.preview
+                val eligible =
+                    preview != null &&
+                        event.transactionId in routeReplacementEligibleOriginalIds(preview, state.refundCandidates.rows)
+                if (!eligible) {
+                    state
+                } else {
+                    state.copy(target = RouteReplacementTargetDraft.LinkedRefund(event.transactionId), notice = state.notice.clearedForNewChoice())
+                }
+            }
+            P503UiEvent.RequestRouteReplacementRefundCandidatesMore ->
+                // Single flight; the first read is allowed from the untouched page (offset 0), while a
+                // page that already answered `hasMore = false` never asks again.
+                if (state.refundCandidates.loading) {
+                    state
+                } else if (state.refundCandidates.pageOffset > 0 && !state.refundCandidates.hasMore) {
+                    state
+                } else {
+                    state.copy(refundCandidates = state.refundCandidates.copy(loading = true, unavailable = false))
+                }
+            is P503UiEvent.RouteReplacementRefundCandidatesLanded ->
+                if (event.readEpoch < state.acceptedReadEpoch) {
+                    // An OLDER read (e.g. a page started before the latest refresh) is dropped whole.
+                    state
+                } else if (event.pageOffset < state.refundCandidates.pageOffset) {
+                    state
+                } else {
+                    val landed =
+                        state.copy(
+                            refundCandidates =
+                                RouteReplacementRefundCandidatePage(
+                                    // A failed read keeps every already-loaded row; a retry of the SAME
+                                    // offset replaces its own page; a newer offset appends.
+                                    rows =
+                                        when {
+                                            event.unavailable -> state.refundCandidates.rows
+                                            event.pageOffset == state.refundCandidates.pageOffset -> event.rows
+                                            else -> state.refundCandidates.rows + event.rows
+                                        },
+                                    pageOffset = event.pageOffset,
+                                    hasMore = event.hasMore,
+                                    loading = false,
+                                    unavailable = event.unavailable,
+                                ),
+                            acceptedReadEpoch = event.readEpoch,
+                        )
+                    landed.withEligibleTargetOrNone()
+                }
+            // The transfer options projection landed (read AFTER the explicit surface open). The token
+            // guard already matched; the EPOCH decides which overlapping read wins (an older answer is
+            // dropped), and a stale selection that is no longer a member is cleared.
+            is P503UiEvent.RouteReplacementTargetOptionsLanded ->
+                if (event.readEpoch < state.acceptedReadEpoch) {
+                    state
+                } else {
+                    val landed =
+                        state.copy(
+                            targetOptions = event.options,
+                            acceptedReadEpoch = event.readEpoch,
+                        )
+                    landed.withEligibleTargetOrNone()
+                }
+            is P503UiEvent.ConfirmRouteReplacement ->
+                // 提交中不重入; a surface that already landed, went stale, failed its read-back or has
+                // no completed target never starts a second commit. The id is stored verbatim — the
+                // reducer never re-mints one. A NEW confirm clears any still-unknown marker.
+                if (!routeReplacementCanConfirm(state)) {
+                    state
+                } else {
+                    state.copy(
+                        requestId = event.requestId,
+                        submitting = true,
+                        submitUnknown = false,
+                        notice = null,
+                        checkOutcome = RouteReplacementCheckOutcome.NONE,
+                    )
+                }
+            is P503UiEvent.RouteReplacementResult -> routeReplacementResult(state, event.result)
+            // A lost commit: the SAME request stays, the submitting marker stays, and THIS is the one
+            // state in which the manual re-check is offered (a pending submit is not checkable).
+            is P503UiEvent.RouteReplacementCommitUnresolved ->
+                if (!state.submitting || state.receipt != null) {
+                    state
+                } else {
+                    state.copy(submitUnknown = true)
+                }
+            // The captured generation is gone BEFORE anything was sent: nothing to re-check, discard
+            // the frozen request and require a refreshed preview + a new explicit confirmation. A
+            // submit that is already UNKNOWN must NEVER be cleared this way (the write may have
+            // landed; only the status re-check may resolve it).
+            is P503UiEvent.RouteReplacementLostGeneration ->
+                if (state.receipt != null || state.submitUnknown) {
+                    state
+                } else {
+                    state.copy(
+                        submitting = false,
+                        submitUnknown = false,
+                        stale = true,
+                        requestId = null,
+                        notice = RouteReplacementNotice.GraphChanged,
+                        checkOutcome = RouteReplacementCheckOutcome.NONE,
+                    )
+                }
+            // A PROVEN no-write refusal (the lease never ran): exit the submitting marker WITHOUT
+            // claiming Unknown, release the frozen request and allow a new explicit confirmation. A
+            // submit that is already UNKNOWN must NEVER be cleared this way: the same attempt may have
+            // landed, so only the status re-check may resolve it.
+            is P503UiEvent.RouteReplacementCommitNotSent ->
+                if (state.receipt != null || state.submitUnknown) {
+                    state
+                } else {
+                    state.copy(
+                        submitting = false,
+                        submitUnknown = false,
+                        requestId = null,
+                        notice = RouteReplacementNotice.NotSent,
+                        checkOutcome = RouteReplacementCheckOutcome.NONE,
+                    )
+                }
+            // The host's success re-read landed: ONE transition into a fresh read-only detail whose
+            // payload/history/preview were all read AFTER the replacement under a new lease in the
+            // same generation.
+            is P503UiEvent.RouteReplacementReadbackLanded ->
+                P503AppState.TransactionDetail(
+                    overview = state.overview,
+                    originTab = state.overview.selectedTab,
+                    transactionId = event.transactionId,
+                    detail = event.detail,
+                    annotationHistory = event.annotationHistory,
+                    versionHistory = event.versionHistory,
+                    returnTo = null,
+                    routeReplacementPreview = event.preview,
+                    routeReplacementTargetOptions = event.targetOptions,
+                    // The verified read-back's generation becomes the fresh detail's captured preview
+                    // generation, so a preview it carries stays confirmable on the same graph.
+                    routeReplacementGraphGeneration = event.graphGeneration,
+                )
+            // The success re-read failed its completeness check: keep the request AND the receipt,
+            // disable a second commit, and show the read-only check state.
+            is P503UiEvent.RouteReplacementReadbackFailed ->
+                state.copy(
+                    submitting = false,
+                    submitUnknown = false,
+                    readbackFailed = true,
+                    notice = RouteReplacementNotice.ReadbackFailed,
+                )
+            // The manual re-check: only a still-UNKNOWN outcome may be re-checked; a REQUEST (NONE)
+            // mutates nothing; a determinate hit lands as the result event through the host.
+            is P503UiEvent.RetryRouteReplacementStatusCheck ->
+                when {
+                    !state.submitUnknown -> state
+                    event.outcome == RouteReplacementCheckOutcome.NONE -> state
+                    else -> state.copy(checkOutcome = event.outcome)
+                }
+            // The explicit preview re-read: the OLD frozen request and target are discarded whole; a
+            // null preview means nothing is offered any more, so confirm stays disabled. Its epoch is
+            // the BARRIER of the re-read: every options/candidate read started before this landing is
+            // older and is dropped by the epoch gates above; reads it triggers get larger epochs. A
+            // refresh never overwrites a submitted/landed surface.
+            is P503UiEvent.RouteReplacementPreviewRefreshed ->
+                if (state.receipt != null || state.submitting || state.submitUnknown) {
+                    state
+                } else {
+                    state.copy(
+                        preview = event.preview,
+                        targetOptions = event.targetOptions,
+                        refundCandidates = event.refundCandidates,
+                        target = RouteReplacementTargetDraft.None,
+                        requestId = null,
+                        receipt = null,
+                        stale = false,
+                        readbackFailed = false,
+                        checkOutcome = RouteReplacementCheckOutcome.NONE,
+                        acceptedReadEpoch = maxOf(state.acceptedReadEpoch, event.readEpoch),
+                        notice = if (event.preview == null) RouteReplacementNotice.PreviewUnavailable else null,
+                    )
+                }
+            // D-372 batch 4 (R4): this surface CARRIES the preserved overview (it is registered in
+            // [P503AppState.carriedBudgetMonthOverview]), so a budget-month landing behind it is
+            // APPLIED to that overview — the same write-back the TransactionDetail shape performs.
+            // Without this branch the event reached the unhandled fallback and threw.
+            is P503UiEvent.BudgetMonthLanded ->
+                state.copy(overview = state.overview.copy(budgetView = event.result))
+            else -> absorbPreExisting(state, event)
+        }
+
+    /**
+     * D-372 batch 4 (review): drops a chosen target that is no longer a MEMBER of the surface's
+     * current eligible set — after an options/candidate landing replaced the loaded projection, a
+     * previously valid pick must not stay confirmable.
+     */
+    private fun P503AppState.RouteReplacement.withEligibleTargetOrNone(): P503AppState.RouteReplacement {
+        val preview = preview ?: return this
+        return when (preview.offer) {
+            is com.unifiedledger.application.ImportRouteReplacementPreviewOffer.CompleteOwnTransfer -> {
+                val draft = target as? RouteReplacementTargetDraft.Transfer ?: return this
+                if (draft.destinationAccountId in routeReplacementEligibleTransferAccountIds(preview, targetOptions)) {
+                    this
+                } else {
+                    copy(target = RouteReplacementTargetDraft.None)
+                }
+            }
+            is com.unifiedledger.application.ImportRouteReplacementPreviewOffer.LinkedRefund -> {
+                val draft = target as? RouteReplacementTargetDraft.LinkedRefund ?: return this
+                if (draft.originalTransactionId in routeReplacementEligibleOriginalIds(preview, refundCandidates.rows)) {
+                    this
+                } else {
+                    copy(target = RouteReplacementTargetDraft.None)
+                }
+            }
+        }
+    }
+
+    /** D-372 batch 4: maps the command's typed result family onto the replacement surface. */
+    private fun routeReplacementResult(
+        state: P503AppState.RouteReplacement,
+        result: com.unifiedledger.application.ImportRouteReplacementResult,
+    ): P503AppState =
+        when (result) {
+            // Determinate success: the FIRST receipt is recorded; a duplicate/late determinate landing
+            // on the same surface is absorbed whole so the host's effective-refresh + success re-read
+            // side effects can only ever be armed once per request. `submitting` clears so the page
+            // shows its "已提交，正在回读" state, while `receipt != null` keeps a second commit
+            // impossible.
+            is com.unifiedledger.application.ImportRouteReplacementResult.Replaced ->
+                if (state.receipt != null) {
+                    state
+                } else {
+                    state.copy(
+                        submitting = false,
+                        submitUnknown = false,
+                        receipt = result.receipt,
+                        notice = null,
+                        checkOutcome = RouteReplacementCheckOutcome.NONE,
+                    )
+                }
+            is com.unifiedledger.application.ImportRouteReplacementResult.NoChange ->
+                if (state.receipt != null) {
+                    state
+                } else {
+                    state.copy(
+                        submitting = false,
+                        submitUnknown = false,
+                        receipt = result.receipt,
+                        notice = null,
+                        checkOutcome = RouteReplacementCheckOutcome.NONE,
+                    )
+                }
+            is com.unifiedledger.application.ImportRouteReplacementResult.Rejected -> {
+                val code = result.diagnostic.code
+                if (result.diagnostic.severity == ROUTE_REPLACEMENT_STALE_SEVERITY) {
+                    // A stale rejection wrote nothing: keep the surface, drop the frozen request, and
+                    // require an explicit preview re-read + a NEW confirmation.
+                    state.copy(
+                        submitting = false,
+                        submitUnknown = false,
+                        stale = true,
+                        requestId = null,
+                        notice = RouteReplacementNotice.Stale(code),
+                        checkOutcome = RouteReplacementCheckOutcome.NONE,
+                    )
+                } else if (code == ROUTE_REPLACEMENT_IDENTITY_CONFLICT_CODE) {
+                    // The conflicting identity is shown, but the frozen route basis can never be
+                    // re-confirmed: mark the preview stale so ONLY an explicit preview re-read can
+                    // start the next authorization flow.
+                    state.copy(
+                        submitting = false,
+                        submitUnknown = false,
+                        stale = true,
+                        requestId = null,
+                        notice =
+                            RouteReplacementNotice.RequestIdentityConflict(
+                                result.diagnostic.location.requestId
+                                    ?: state.requestId
+                                    ?: com.unifiedledger.application.ImportRequestId(""),
+                            ),
+                    )
+                } else {
+                    // Zero writes; the safe diagnostic/detail codes are shown and the user may correct
+                    // the choice (or reload the preview) and confirm again with a NEW request id.
+                    state.copy(
+                        submitting = false,
+                        submitUnknown = false,
+                        requestId = null,
+                        notice = RouteReplacementNotice.Rejected(code, result.detailCode),
+                    )
+                }
+            }
         }
 
     /**

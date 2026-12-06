@@ -1,0 +1,255 @@
+-- D-372 batch 4: route replacement owner. Zero DDL - every statement below writes or reads the
+-- frozen v39/v40 command, route-revision and formal-version tables. The new SELECTs are the
+-- verifiable binding between ONE successful route_replace command/receipt and the route revision
+-- it appended plus the SAME import-created transaction that the confirmation created. The shared
+-- effective-refund read keeps its single definition in `selectEffectiveRefundLinks` (Ledger.sq),
+-- where the batch-4 `route_replacement` UNION member now lives; it is deliberately not restated
+-- here, so a voided replacement refund releases capacity exactly like the other three owners.
+
+insertRouteReplacementCommandRequest:
+INSERT INTO import_command_request(ledger_id, request_id, kind, scope_id, request_fingerprint, created_at)
+VALUES (:ledger_id, :request_id, 'route_replace', :scope_id, :request_fingerprint, :created_at);
+
+insertRouteReplacementCommandItem:
+INSERT INTO import_command_item(
+  ledger_id, request_id, item_index, member_request_id, candidate_id, transaction_id,
+  expected_route_sequence, expected_content_hash, expected_current_version_id, expected_void_sequence
+) VALUES (
+  :ledger_id, :request_id, 0, :member_request_id, :candidate_id, :transaction_id,
+  :expected_route_sequence, :expected_content_hash, :expected_current_version_id, NULL
+);
+
+insertRouteReplacementCommandItemResult:
+INSERT INTO import_command_item_result(
+  ledger_id, request_id, item_index, result_kind, diagnostic_code, member_receipt_request_id, transaction_id
+) VALUES (:ledger_id, :request_id, 0, :result_kind, :diagnostic_code, :member_receipt_request_id, :transaction_id);
+
+insertRouteReplacementCommandReceipt:
+INSERT INTO import_command_receipt(ledger_id, request_id, outcome, created_at)
+VALUES (:ledger_id, :request_id, 'accepted', :created_at);
+
+-- The refund/replacement revision carries `original_transaction_id`; the pre-batch owner query
+-- pins that column to NULL, so this owner writes its own INSERT instead of widening the old one.
+insertRouteReplacementRouteRevision:
+INSERT INTO import_candidate_route_revision(
+  ledger_id, candidate_id, sequence, request_id, previous_sequence, route_kind,
+  expected_content_hash, category_id, funding_account_id, from_account_id, to_account_id,
+  original_transaction_id, review_flags, created_at
+) VALUES (
+  :ledger_id, :candidate_id, :sequence, :request_id, :previous_sequence, :route_kind,
+  :expected_content_hash, NULL, :funding_account_id, :from_account_id, :to_account_id,
+  :original_transaction_id, NULL, :created_at
+);
+
+-- D-372 batch 4 is the ONLY writer allowed to move `kind`; the mapping is byte-for-byte the
+-- insertTransaction CASE pair (legacy `kind` column + canonical_kind), and the expected effective
+-- kind makes the pair update a CAS of its own. A second replacement sees the new kind and cannot
+-- pass the same expected value. The membership test is the equality chain insertTransaction uses:
+-- SQLDelight infers `:canonical_kind IN (...)` as a boolean placeholder, while the equality form
+-- keeps it TEXT.
+updateRouteReplacementTransactionKindPair:
+UPDATE ledger_transaction
+SET kind = CASE
+    WHEN :canonical_kind = 'REFUND_RECEIPT'
+      OR :canonical_kind = 'BALANCE_ADJUSTMENT'
+      OR :canonical_kind = 'BALANCE_ADJUSTMENT_REVERSAL'
+      OR :canonical_kind = 'STORED_VALUE_RECHARGE'
+      OR :canonical_kind = 'STORED_VALUE_SPEND'
+      OR :canonical_kind = 'STORED_VALUE_EXPIRY_LOSS'
+      OR :canonical_kind = 'STORED_VALUE_PRE_ACTIVATION_BALANCE_ADJUSTMENT'
+      OR :canonical_kind = 'LEND'
+      OR :canonical_kind = 'COLLECT'
+      OR :canonical_kind = 'PREPAID_PURCHASE'
+      OR :canonical_kind = 'PREPAID_RECOGNITION' THEN 'EXPENSE'
+    ELSE :canonical_kind
+  END,
+  canonical_kind = CASE
+    WHEN :canonical_kind = 'REFUND_RECEIPT'
+      OR :canonical_kind = 'BALANCE_ADJUSTMENT'
+      OR :canonical_kind = 'BALANCE_ADJUSTMENT_REVERSAL'
+      OR :canonical_kind = 'STORED_VALUE_RECHARGE'
+      OR :canonical_kind = 'STORED_VALUE_SPEND'
+      OR :canonical_kind = 'STORED_VALUE_EXPIRY_LOSS'
+      OR :canonical_kind = 'STORED_VALUE_PRE_ACTIVATION_BALANCE_ADJUSTMENT'
+      OR :canonical_kind = 'LEND'
+      OR :canonical_kind = 'COLLECT'
+      OR :canonical_kind = 'PREPAID_PURCHASE'
+      OR :canonical_kind = 'PREPAID_RECOGNITION' THEN :canonical_kind
+    ELSE NULL
+  END
+WHERE transaction_id = :transaction_id
+  AND ledger_id = :ledger_id
+  AND COALESCE(canonical_kind, kind) = :expected_current_kind;
+
+-- D-372 batch 4 exposes no replaceable time, amount or note: the appended version copies
+-- occurred_at, effective_at, note AND statistics_at (with its epoch projection) from the observed
+-- current version bound by the statement-level CAS. Route replacement therefore cannot authorize
+-- a field edit disguised as a replacement (plan line 138); only the posting set and, after the
+-- separate pair update, the kind change.
+copyRouteReplacementVersionWithNewPostingSet:
+INSERT INTO transaction_version(
+  version_id, transaction_id, ledger_id, version_number, posting_set_id,
+  occurred_at, statistics_at, effective_at, note, statistics_at_epoch_nanos
+)
+SELECT :version_id, version.transaction_id, version.ledger_id, version.version_number + 1,
+  :new_posting_set_id, version.occurred_at, version.statistics_at, version.effective_at,
+  version.note, version.statistics_at_epoch_nanos
+FROM transaction_version AS version
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.transaction_id = version.transaction_id
+ AND current_version.ledger_id = version.ledger_id
+ AND current_version.current_version_id = version.version_id
+WHERE version.transaction_id = :transaction_id
+  AND version.ledger_id = :ledger_id
+  AND version.version_id = :expected_current_version_id;
+
+-- One import-created chain: confirmation -> candidate/source, the formal transaction, its current
+-- version and the confirmation's OWN authorized route sequence. `authorized_route_sequence` is the
+-- decision snapshot's value, never the latest revision: a later unconfirmed revision cannot become
+-- the fact a replacement relies on.
+selectRouteReplacementTarget:
+SELECT
+  confirmation.request_id AS confirmation_request_id,
+  confirmation.transaction_id AS transaction_id,
+  candidate.candidate_kind AS candidate_kind,
+  candidate.rule AS candidate_rule,
+  source.content_hash AS content_hash,
+  source.source_id AS source_id,
+  -- The source's OWN session-item coordinates. The writer binds the format proof to this triple;
+  -- a same-`source_id` item replayed under another session can never stand in for it.
+  source.input_ref AS input_ref,
+  source.record_ordinal AS record_ordinal,
+  source.amount_minor AS amount_minor,
+  source.currency_code AS currency_code,
+  source.currency_precision AS currency_precision,
+  source.occurred_at AS occurred_at,
+  source.direction_token AS direction_token,
+  source.status_token AS status_token,
+  source.funding_rule_id AS funding_rule_id,
+  tx.kind AS legacy_kind,
+  tx.canonical_kind AS canonical_kind,
+  current_version.current_version_id AS current_version_id,
+  version.version_number AS version_number,
+  version.occurred_at AS version_occurred_at,
+  version.statistics_at AS version_statistics_at,
+  version.effective_at AS version_effective_at,
+  version.note AS version_note,
+  effective.is_effective AS is_effective,
+  decision.route_sequence AS authorized_route_sequence
+FROM import_confirmation AS confirmation
+JOIN import_candidate AS candidate
+  ON candidate.ledger_id = confirmation.ledger_id
+ AND candidate.candidate_id = confirmation.candidate_id
+JOIN import_source_record AS source
+  ON source.ledger_id = candidate.ledger_id
+ AND source.source_id = candidate.source_id
+JOIN import_candidate_decision_snapshot AS decision
+  ON decision.ledger_id = confirmation.ledger_id
+ AND decision.request_id = confirmation.request_id
+ AND decision.candidate_id = confirmation.candidate_id
+ AND decision.decision = 'confirm'
+JOIN ledger_transaction AS tx
+  ON tx.ledger_id = confirmation.ledger_id
+ AND tx.transaction_id = confirmation.transaction_id
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = tx.ledger_id
+ AND current_version.transaction_id = tx.transaction_id
+JOIN transaction_version AS version
+  ON version.ledger_id = current_version.ledger_id
+ AND version.transaction_id = current_version.transaction_id
+ AND version.version_id = current_version.current_version_id
+JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = tx.ledger_id
+ AND effective.transaction_id = tx.transaction_id
+WHERE confirmation.ledger_id = :ledger_id
+  AND confirmation.candidate_id = :candidate_id;
+
+-- Server-side provider scope (D-372 batch 4): the format is read from the ledger-scoped session
+-- that actually intook THIS source, never inferred from the parser rule and never from the UI.
+-- The binding is the source's OWN triple (`input_ref` + `record_ordinal` + `source_id`) against
+-- one intaken session item in the SAME session: another session's replayed item carrying the same
+-- `source_id`, or a bare header with no matching item, proves nothing. A pre-v39 source without a
+-- session header, or a session whose item does not own this source, returns no row and the writer
+-- rejects with SESSION_FORMAT_UNVERIFIED. CMB/CCB sessions return their own non-whitelisted format
+-- and are rejected with SESSION_FORMAT_NOT_ALLOWED.
+selectRouteReplacementSessionFormat:
+SELECT session.format_id AS format_id
+FROM import_source_record AS source
+JOIN import_session_item AS item
+  ON item.ledger_id = source.ledger_id
+ AND item.input_ref = source.input_ref
+ AND item.record_ordinal = source.record_ordinal
+ AND item.source_id = source.source_id
+JOIN import_session AS session
+  ON session.ledger_id = item.ledger_id
+ AND session.input_ref = item.input_ref
+WHERE item.ledger_id = :ledger_id
+  AND item.input_ref = :input_ref
+  AND item.record_ordinal = :record_ordinal
+  AND item.source_id = :source_id
+  AND item.intake_disposition = 'intaken';
+
+-- Check ownership before interpreting a missing route replacement binding.
+selectImportCommandKind:
+SELECT kind FROM import_command_request WHERE ledger_id = ? AND request_id = ?;
+
+-- The verifiable binding of ONE route_replace command: the accepted receipt, the single frozen
+-- item, the accepted item result, the revision the command appended (matched by its request id),
+-- the confirmation of the SAME candidate and the SAME transaction, and the version appended after
+-- the expected current version (version_number + 1 is unique per transaction). Every join is
+-- INNER: a route_replace key whose binding is incomplete returns no row, so the resolver answers
+-- typed identity conflict instead of replaying a half snapshot. A fully rolled-back attempt has no
+-- shared command key and is distinguished by `selectImportCommandKind` as `Absent`.
+selectRouteReplacementBinding:
+SELECT
+  command.kind AS command_kind,
+  command.scope_id AS scope_id,
+  command.request_fingerprint AS request_fingerprint,
+  command.created_at AS command_created_at,
+  item.candidate_id AS candidate_id,
+  item.transaction_id AS transaction_id,
+  item.expected_route_sequence AS expected_route_sequence,
+  item.expected_content_hash AS expected_content_hash,
+  item.expected_current_version_id AS expected_current_version_id,
+  item.member_request_id AS member_request_id,
+  receipt.request_id AS receipt_request_id,
+  item_result.result_kind AS result_kind,
+  item_result.member_receipt_request_id AS member_receipt_request_id,
+  route.sequence AS route_sequence,
+  route.route_kind AS route_kind,
+  route.category_id AS route_category_id,
+  route.funding_account_id AS route_funding_account_id,
+  route.from_account_id AS route_from_account_id,
+  route.to_account_id AS route_to_account_id,
+  route.original_transaction_id AS route_original_transaction_id,
+  confirmation.transaction_id AS created_transaction_id,
+  expected.version_number AS expected_version_number,
+  replacement.version_id AS replacement_version_id
+FROM import_command_request AS command
+JOIN import_command_receipt AS receipt
+  ON receipt.ledger_id = command.ledger_id
+ AND receipt.request_id = command.request_id
+JOIN import_command_item AS item
+  ON item.ledger_id = command.ledger_id
+ AND item.request_id = command.request_id
+ AND item.item_index = 0
+JOIN import_command_item_result AS item_result
+  ON item_result.ledger_id = command.ledger_id
+ AND item_result.request_id = command.request_id
+ AND item_result.item_index = 0
+JOIN import_candidate_route_revision AS route
+  ON route.ledger_id = command.ledger_id
+ AND route.request_id = command.request_id
+ AND route.candidate_id = item.candidate_id
+JOIN import_confirmation AS confirmation
+  ON confirmation.ledger_id = command.ledger_id
+ AND confirmation.candidate_id = item.candidate_id
+JOIN transaction_version AS expected
+  ON expected.ledger_id = item.ledger_id
+ AND expected.version_id = item.expected_current_version_id
+JOIN transaction_version AS replacement
+  ON replacement.ledger_id = item.ledger_id
+ AND replacement.transaction_id = item.transaction_id
+ AND replacement.version_number = expected.version_number + 1
+WHERE command.ledger_id = :ledger_id
+  AND command.request_id = :request_id;

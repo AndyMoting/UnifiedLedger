@@ -4,12 +4,6 @@ import app.cash.sqldelight.db.SqlDriver
 import com.unifiedledger.application.ConfirmationId
 import com.unifiedledger.application.CorrectTransactionVersionCommitPort
 import com.unifiedledger.application.CorrectTransactionVersionResult
-import com.unifiedledger.application.P408CorrectLinkRequest
-import com.unifiedledger.application.P408CorrectionCommitPort
-import com.unifiedledger.application.P408CorrectionReason
-import com.unifiedledger.application.P408CorrectionResultState
-import com.unifiedledger.application.P408EvidenceResponsibility
-import com.unifiedledger.application.P408ReconciliationResult
 import com.unifiedledger.application.TransactionCorrectionPlan
 import com.unifiedledger.application.TransactionCorrectionReceipt
 import com.unifiedledger.application.TransactionCorrectionRequestIdentity
@@ -31,7 +25,6 @@ import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.TransactionVoidFact
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.TransactionVoidState
-import com.unifiedledger.domain.affectedFundingLegs
 import com.unifiedledger.domain.isP705CorrectionSupportedKind
 
 /**
@@ -50,36 +43,51 @@ import com.unifiedledger.domain.isP705CorrectionSupportedKind
  * only `statistics_at` follows the request. Lending and import owners are never touched; the
  * reconciliation/evidence owners are touched exactly by the narrowed DP-10 composition below.
  *
- * DP-10 narrowed (D-228 J3 rendering): an affected funding leg - a real-account leg of the
- * new version whose `(accountId, amount, currency)` changed - is no longer a rejection. The
- * frozen `affectedFundingLegs` derivation decides, mirrored onto the old side to find the
- * replaced postings that carry the reconciliation rows:
+ * DP-10 narrowed + batch-4 evidence inheritance (D-228 J3): a version switch no longer rejects
+ * when own real legs carry reconciliation matches. `SqlDelightVersionCorrectionReconciliation`
+ * compares the old and the planned own real legs on account, signed amount and the full currency
+ * (code + precision), gated by the P801 kind-neutral current-effective real-leg query:
  *
- * - a replaced old leg with an *active* evidence link has that link invalidated through the
- *   reused D-113 `SqlDelightCorrectionStore` (invalidation-only: `POSTING_REPLACED` reason,
- *   `MISSING` result state, the posting's existing reconciliation id), inside this same
- *   transaction and *before* the version append - `selectP408PostingIntegrity` only resolves
- *   current-version postings, so the order is forced, and the correction itself succeeds;
- * - a replaced old leg with only a `PENDING` placeholder row (or no reconciliation row at
- *   all) has no invalidation object and proceeds untouched - it is never rejected and never
- *   reported through `P408_INVALIDATE_LINK_NOT_ACTIVE`;
- * - an empty affected set (note-only/statistics-only corrections) is never rejected
- *   (D-158 fourth residual, T-12) and changes no reconciliation or evidence row.
+ * - a changed/removed old leg with an active evidence link is invalidated through the internal
+ *   D-113 entry (`POSTING_REPLACED`, `MISSING`, the posting's existing reconciliation id)
+ *   *before* the version append - the old posting is still current there, which the P801 gate
+ *   requires;
+ * - an unchanged old leg in a rebuilt posting set is deferred and re-proved *after* the CAS as a
+ *   `CHECKED` successor pointing at the new posting, with the projection re-expressed from the
+ *   same evidence and the original source time/window proof unchanged;
+ * - any link whose current record is ambiguous, whose ownership/identity does not match, or
+ *   whose v2 authority is missing fails the whole correction closed - the request snapshot for
+ *   a directly confirmed link, its own correction snapshot for a D-113 successor (the authority
+ *   class the link already owns, never a fabricated confirmation snapshot).
+ *   `CHECKED` is never silently downgraded to `MISSING` or replaced by a guess;
+ * - a replaced old leg with only a `PENDING` placeholder row (or no reconciliation row at all)
+ *   has no invalidation object and proceeds untouched; an empty affected set (note-only /
+ *   statistics-only corrections) is never rejected (D-158 fourth residual, T-12);
+ * - batch 4 (D-372) no longer refuses import-created transactions wholesale: the ONE creation
+ *   confirmation must resolve through its candidate and source to an approved WeChat/Alipay
+ *   intake session, and the immutable provenance must show an ordinary/own-asset shape (no v3
+ *   payment profile, no credit/mixed candidate kind, no proprietary target leg, no liability leg
+ *   in the current posting set). Everything else keeps `P705_CREATION_LINEAGE_NOT_SUPPORTED`
+ *   (bank/legacy/credit/mixed shapes stay fail-closed), and an effective linked refund restricts
+ *   the correction to a provably note/statistics-only change.
  *
  * `P705_MATCHED_FUNDING_LEG_CHANGED` stays in the frozen failure-code family but has no
- * trigger point left in this port. Fail-closed: when a link genuinely needs invalidation but
- * no D-113 store is wired (the platform-configured factory cannot construct one driverless),
- * the correction is rejected through the constraint backstop rather than silently leaving a
- * stale match - today that gap is unreachable on the platform path because no product writer
- * creates evidence links there.
+ * trigger point left in this port. Both factories wire the D-113 store, so no construction
+ * path leaves an invalidation without an owner: the driverless
+ * `SqlDelightCorrectionStore.forPlatformConfiguredDatabase` factory shares the platform's
+ * already-configured connection without re-issuing the JDBC `configureSqliteConnection`
+ * PRAGMAs (the Android `executeForChangedRowCount` path rejects the row-returning
+ * `busy_timeout` statement).
  */
 class SqlDelightTransactionCorrectionCommitPort private constructor(
     private val database: LedgerDatabase,
-    private val reconciliationCorrection: P408CorrectionCommitPort?,
+    private val effectiveRefunds: SqlDelightEffectiveRefunds,
+    private val versionReconciliation: SqlDelightVersionCorrectionReconciliation,
 ) : CorrectTransactionVersionCommitPort {
     constructor(database: LedgerDatabase, driver: SqlDriver) : this(
         database,
-        SqlDelightCorrectionStore(database, driver),
+        SqlDelightEffectiveRefunds(database),
+        SqlDelightVersionCorrectionReconciliation.create(database, SqlDelightCorrectionStore(database, driver)),
     ) {
         configureSqliteConnection(driver)
     }
@@ -88,20 +96,35 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
         /**
          * Platform-configured factory (the `forPlatformConfiguredDatabase` precedent of the four
          * manual commit ports): for a database whose connection the platform already configured —
-         * the Android `ForeignKeysCallback` path, which intentionally sets no JDBC busy timeout —
-         * this factory skips the JDBC-only `configureSqliteConnection` PRAGMA setup and only
-         * constructs the port. Internal like its precedents: the platform data-assembly handle
-         * (ledger-data androidMain) calls it; app composition roots never see the driver
-         * (P7-05 slice 1b wiring, D-156/D-158).
+         * the Android `ForeignKeysCallback` path, which intentionally sets no JDBC busy timeout and
+         * already enables foreign keys — this factory skips the JDBC-only
+         * `configureSqliteConnection` PRAGMA setup and only constructs the port. Internal like its
+         * precedents: the platform data-assembly handle (ledger-data androidMain) calls it; app
+         * composition roots never see the driver (P7-05 slice 1b wiring, D-156/D-158).
          *
-         * The D-113 invalidation store is not wired on this path (its driverless constructor is
-         * private to the store), so a correction that would need an invalidation is the
-         * fail-closed constraint rejection described on the class - unreachable while no product
-         * writer creates evidence links on the platform.
+         * Precondition: the platform connection already enforces foreign keys and carries the
+         * platform's own configuration. Skipping `configureSqliteConnection` also skips
+         * `PRAGMA foreign_keys = ON`, so this factory must never be used on a connection where the
+         * caller has not enabled FK enforcement (the Android driver's callback is the only such
+         * path). A JDBC connection opened without it stays unconfigured and the database guards
+         * intended to fail closed would be bypassed.
+         *
+         * The D-113 invalidation owner and the version-switch evidence-inheritance composition are
+         * wired here through their own platform-configured factory, which reuses the same shared
+         * connection without re-issuing the JDBC PRAGMAs, so the narrowed DP-10 composition
+         * (D-228 J3) is live on the platform path.
          */
         internal fun forPlatformConfiguredDatabase(
             database: LedgerDatabase,
-        ): SqlDelightTransactionCorrectionCommitPort = SqlDelightTransactionCorrectionCommitPort(database, null)
+        ): SqlDelightTransactionCorrectionCommitPort =
+            SqlDelightTransactionCorrectionCommitPort(
+                database,
+                SqlDelightEffectiveRefunds(database),
+                SqlDelightVersionCorrectionReconciliation.create(
+                    database,
+                    SqlDelightCorrectionStore.forPlatformConfiguredDatabase(database),
+                ),
+            )
     }
 
     override fun commitOnce(
@@ -157,8 +180,20 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
                 requestRowShapeRejection(kind, requestSnapshot)?.let { shapeRejection ->
                     return@transactionWithResult reject(identity, shapeRejection)
                 }
-                if (importCreationConfirmationCount(requestSnapshot) > 0L) {
-                    return@transactionWithResult reject(identity, P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+                // Batch 4 (D-372) import-created edit admission. The decision is the single
+                // shared helper below, which the detail read port calls too, so the UI never
+                // restates provider fields and the button and the commit can never disagree. An
+                // import-created transaction is admitted only when its ONE creation confirmation
+                // resolves to the approved WeChat/Alipay session format and the immutable
+                // provenance shows an ordinary/own-asset shape; the helper's liability-leg probe
+                // refuses the mixed/credit shapes that ride a supported EXPENSE kind, while the
+                // kind matrix above already refuses CREDIT_REPAYMENT / REFUND_RECEIPT.
+                when (val admission = importCorrectionAdmission(database, identity.ledgerId.value, requestSnapshot.transactionId.value)) {
+                    is ImportCorrectionAdmission.Rejected ->
+                        return@transactionWithResult reject(identity, admission.code)
+                    ImportCorrectionAdmission.Eligible,
+                    ImportCorrectionAdmission.NotImportCreated,
+                    -> Unit
                 }
                 if (!voidState(requestSnapshot).isEffective) {
                     return@transactionWithResult reject(identity, P705FailureCode.P705_TRANSACTION_VOIDED)
@@ -192,16 +227,43 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
                         ) {
                             return@transactionWithResult reject(identity, P705FailureCode.P705_CONSTRAINT_VIOLATION)
                         }
-                        // DP-10 narrowed + D-113 composition (D-228 J3): the frozen affected-leg
-                        // derivation decides which replaced old postings carry matches to
-                        // invalidate - before the version append, inside this same transaction.
-                        // A failure inside the composition throws the rollback signal carrying
-                        // the typed rejection, so the whole transaction - claim and every
-                        // invalidation write already applied - rolls back (all-or-nothing: a
-                        // rejected correction can never leave a partially invalidated state
-                        // behind; the D-113 store additionally rolled its own nested writes
-                        // back to its savepoint).
-                        invalidateReplacedFundingLegMatches(identity, requestSnapshot, oldPostings, planned.postings)
+                        // Batch 4 (D-372) refund-inheritance guard: an original with an effective
+                        // linked refund may only be corrected when the change is provably
+                        // note/statistics-only - the leg multiset is unchanged (so amount,
+                        // accounts and currency are exact) AND the requested category equals the
+                        // category the transaction was created with (the refund inherited it, and
+                        // its amount must stay within the original). The guard reads the ONE
+                        // effective-refund relation, so a manual, credit-import, C1 route
+                        // confirmation or batch-4 route replacement link all block alike; the
+                        // capacity relaxation is a separate decision and not part of this slice.
+                        effectiveRefundCorrectionRejection(
+                            identity,
+                            requestSnapshot,
+                            planned.reuseCurrentPostingSet,
+                        )?.let { return@transactionWithResult reject(identity, it) }
+                        // DP-10 narrowed + D-113 composition (D-228 J3): changed/removed matched
+                        // real legs are invalidated before the version append, unchanged matched
+                        // legs are deferred to their CHECKED successor after the CAS - all inside
+                        // this same transaction. Any failure rolls the whole transaction back
+                        // (claim, invalidations and the version append), so a rejected correction
+                        // can never leave a partially reconciled state behind.
+                        val invalidationPass =
+                            versionReconciliation.invalidateChangedLegs(
+                                identity,
+                                requestSnapshot,
+                                oldPostings,
+                                planned.postings,
+                                planned.reuseCurrentPostingSet,
+                            )
+                        val pendingSuccessors =
+                            when (invalidationPass) {
+                                is SqlDelightVersionCorrectionReconciliation.InvalidationPass.Proceed ->
+                                    invalidationPass.pendingSuccessors
+                                is SqlDelightVersionCorrectionReconciliation.InvalidationPass.Rejected ->
+                                    throw RollbackSignal(
+                                        CorrectTransactionVersionResult.Rejected(P705FailureCode.P705_CONSTRAINT_VIOLATION),
+                                    )
+                            }
                         // Frozen write form (spec section 3.2): a correction whose
                         // (accountId, amount, currency) leg set is unchanged keeps the current
                         // posting set, so posting identity — and with it the basis of "unchanged
@@ -268,6 +330,15 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
                         check(database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() == 1L) {
                             "Correction CAS must advance exactly one current-version row"
                         }
+                        // Unchanged matched legs get their CHECKED successor after the CAS: the new
+                        // posting is current now, so the P801 gate and the D-113 posting checks can
+                        // resolve it. A failure rolls the entire correction back.
+                        val successorFailure = versionReconciliation.inheritUnchangedLegs(pendingSuccessors)
+                        if (successorFailure != null) {
+                            throw RollbackSignal(
+                                CorrectTransactionVersionResult.Rejected(P705FailureCode.P705_CONSTRAINT_VIOLATION),
+                            )
+                        }
                         database.ledgerQueries.insertTransactionCorrectionReceipt(
                             ledger_id = identity.ledgerId.value,
                             request_id = identity.requestId.value,
@@ -297,90 +368,49 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
     }
 
     /**
-     * The narrowed DP-10 gate and D-113 composition (D-228 J3 candidate (a)), executed after the
-     * plan validates and before the version append. Returns normally to proceed - including the
-     * no-object rows B/C of the behavior matrix - and throws [RollbackSignal] carrying the
-     * fail-closed rejection when the composition fails, so every invalidation write already
-     * applied for earlier legs rolls back with the transaction.
+     * Batch 4 (D-372) refund-inheritance guard. `null` means the correction is admissible; a
+     * code means an effective linked refund makes this change violate the refund's inherited
+     * category or the original amount capacity.
      *
-     * The old-side replaced legs come from the frozen [affectedFundingLegs] derivation applied
-     * with swapped sides (new as the matched-against set): that mirror returns exactly the old
-     * real-account postings whose `(accountId, amount, currency)` tuple did not survive into the
-     * new version - the postings that can carry reconciliation rows - without duplicating the
-     * derivation's logic. The real-account id set is read from the same authoritative
-     * `catalog_account` rows the admission reader loads (`selectCatalogAccounts`).
+     * The ONE effective-refund relation read ([SqlDelightEffectiveRefunds]) answers whether an
+     * effective linked refund exists — manual receipt, credit-import confirmation, C1 route
+     * confirmation or batch-4 route replacement. A rejected relation read counts as "a dependency
+     * exists" (fail closed), so an abnormal relation is never read as zero refunds. When a link
+     * exists, only a provably note/statistics-only change is admitted: the leg multiset must be
+     * unchanged (exact amount/account/currency, so capacity is preserved) and the requested
+     * category must equal the stored CREATION category (the category the refund inherited). The
+     * frozen failure-code family has no refund-correction token; the batch ruling reports this
+     * through `P705_FIELD_NOT_SUPPORTED`, the same discipline the frozen field set uses for values
+     * it has no dedicated token for.
+     *
+     * Relieving the capacity half is a separate decision outside this slice: here the shared read
+     * replaces the pre-merge existence seam, so every effective link retains the conservative
+     * note/statistics-only contract.
      */
-    private fun invalidateReplacedFundingLegMatches(
+    private fun effectiveRefundCorrectionRejection(
         identity: TransactionCorrectionRequestIdentity,
-        requestSnapshot: TransactionCorrectionRequestSnapshot,
-        oldPostings: List<Posting>,
-        newPostings: List<Posting>,
-    ) {
-        val realAccountIds =
-            database.ledgerQueries
-                .selectCatalogAccounts(identity.ledgerId.value) { accountId, _, _, _, _, _, realAccount, _, _, _ ->
-                    accountId to realAccount
-                }.executeAsList()
-                .filter { (_, realAccount) -> realAccount == 1L }
-                .mapTo(HashSet()) { (accountId, _) -> AccountId(accountId) }
-        val replacedOldLegs = affectedFundingLegs(newPostings, oldPostings, realAccountIds)
-        for (replacedLeg in replacedOldLegs) {
-            // Row B zero-row case: no reconciliation row on the posting, nothing to invalidate.
-            val reconciliation =
-                database.ledgerQueries
-                    .selectP408PostingReconciliation(identity.ledgerId.value, replacedLeg.id.value)
-                    .executeAsOneOrNull()
-                    ?: continue
-            val activeLinks =
-                P408EvidenceResponsibility.entries
-                    .flatMap { responsibility ->
-                        database.ledgerQueries
-                            .selectP408ActiveLinksForPostingResponsibility(
-                                identity.ledgerId.value,
-                                replacedLeg.id.value,
-                                responsibility.storageValue,
-                            ).executeAsList()
-                    }.sortedBy { activeLink -> activeLink.link_id }
-            for (activeLink in activeLinks) {
-                val correctionStore =
-                    reconciliationCorrection
-                        ?: throw RollbackSignal(CorrectTransactionVersionResult.Rejected(P705FailureCode.P705_CONSTRAINT_VIOLATION))
-                val invalidation =
-                    P408CorrectLinkRequest(
-                        ledgerId = identity.ledgerId.value,
-                        // Derived from the correction's own fresh request identity, so every
-                        // invalidation request id is unique per committed correction and a
-                        // replayed correction never reaches this fresh path.
-                        requestId = "${identity.requestId.value}:invalidate:${activeLink.link_id}",
-                        evidenceId = activeLink.evidence_id,
-                        previousLinkId = activeLink.link_id,
-                        reason = P408CorrectionReason.POSTING_REPLACED,
-                        affectedPostingId = replacedLeg.id.value,
-                        // Invalidation-only: the replaced posting goes back to unmatched material
-                        // (`MISSING`); the CHECKED successor re-proof is a later slice. The
-                        // posting's existing reconciliation id is mandatory - the store's
-                        // insert-or-ignore plus id comparison pins it.
-                        resultState = P408CorrectionResultState.MISSING,
-                        confirmedAt = requestSnapshot.statisticsAt.toString(),
-                        reconciliationId = reconciliation.reconciliation_id,
-                    )
-                if (correctionStore.correct(invalidation) !is P408ReconciliationResult.Accepted) {
-                    // The D-113 store rolled its nested writes back to its savepoint; throwing
-                    // here rolls back the correction's own transaction too, so a rejection can
-                    // never leave an earlier leg's successful invalidation in effect
-                    // (all-or-nothing; the correctness gap the non-composing reading would leave).
-                    throw RollbackSignal(CorrectTransactionVersionResult.Rejected(P705FailureCode.P705_CONSTRAINT_VIOLATION))
-                }
+        snapshot: TransactionCorrectionRequestSnapshot,
+        reuseCurrentPostingSet: Boolean,
+    ): P705FailureCode? {
+        val links =
+            when (val linked = effectiveRefunds.linkedRefunds(identity.ledgerId, snapshot.transactionId)) {
+                is EffectiveRefundLinksResult.Links -> linked.links
+                is EffectiveRefundLinksResult.Rejected -> return P705FailureCode.P705_FIELD_NOT_SUPPORTED
             }
+        if (links.isEmpty()) return null
+        if (!reuseCurrentPostingSet) return P705FailureCode.P705_FIELD_NOT_SUPPORTED
+        val creationCategories =
+            database.versionCorrectionReconciliationQueries
+                .transactionCreationCategory(identity.ledgerId.value, snapshot.transactionId.value)
+                .executeAsList()
+        if (creationCategories.size != 1) return P705FailureCode.P705_FIELD_NOT_SUPPORTED
+        val creation = creationCategories.single()
+        val creationCategoryId = if (creation.category_present == 1L) creation.category_id else null
+        if (snapshot.categoryId?.value != creationCategoryId) {
+            return P705FailureCode.P705_FIELD_NOT_SUPPORTED
         }
+        return null
     }
-
-    private fun importCreationConfirmationCount(requestSnapshot: TransactionCorrectionRequestSnapshot): Long =
-        database.ledgerQueries
-            .importCreationConfirmationCountForTransaction(
-                requestSnapshot.ledgerId.value,
-                requestSnapshot.transactionId.value,
-            ).executeAsOne()
 
     /**
      * The spec section 8.3 write-time row-shape invariants by kind (fail-closed): a transfer row
@@ -513,6 +543,97 @@ class SqlDelightTransactionCorrectionCommitPort private constructor(
 }
 
 private const val EXPLICIT_MANUAL_SAVE_MARKER = "explicit_manual_save"
+
+/** The two approved consumer session formats admitted for field edits (D-372 batch 4). */
+private val ADMITTED_IMPORT_EDIT_FORMATS: Set<String> = setOf("wechat-xlsx", "alipay-csv")
+
+/** The import candidate kinds whose shapes have no field-correction form in batch 4. */
+private val PROPRIETARY_IMPORT_CANDIDATE_KINDS: Set<String> =
+    setOf("credit_expense", "credit_repayment", "mixed_payment")
+
+/**
+ * D-372 batch 4: the ONE import-creation edit admission. Both the correction commit port and the
+ * detail read port ([com.unifiedledger.data.SqlDelightLedgerCurrentStateReadAdapter]) call this
+ * function, so there is no second UI/data copy of the provider rules.
+ *
+ * [NotImportCreated] keeps the manual/unmarked path untouched (the caller's first-slice behaviour).
+ * [Rejected] carries the frozen failure code the commit must return; the read side only asks
+ * whether the result is [Eligible]. The decision is fail-closed on immutable creation facts:
+ * exactly one creation confirmation; its candidate/source/session chain proving one of the two
+ * approved consumer formats (a pre-session legacy row has no provider evidence and is refused —
+ * a reconstructed legacy session carrying that format is the explicit evidence that admits an
+ * older row); no payment profile; no credit/mixed candidate kind; no proprietary target leg on
+ * the decision snapshot; and no LIABILITY leg in the current posting set.
+ *
+ * The refund-capacity half is not part of this read: it stays the commit port's conservative
+ * existing-seam guard until the shared effective-refund read is unified at final merge (no
+ * placeholder for that read is declared here).
+ */
+internal sealed interface ImportCorrectionAdmission {
+    data object NotImportCreated : ImportCorrectionAdmission
+
+    data object Eligible : ImportCorrectionAdmission
+
+    data class Rejected(
+        val code: P705FailureCode,
+    ) : ImportCorrectionAdmission
+}
+
+internal fun importCorrectionAdmission(
+    database: LedgerDatabase,
+    ledgerId: String,
+    transactionId: String,
+): ImportCorrectionAdmission {
+    // The creation-confirmation count is the authoritative "is this import-created" fact; the
+    // admission read then proves the provider/shape. A count above one, or a confirmation whose
+    // candidate/source join does not resolve, fails closed instead of silently admitting.
+    val creationConfirmations =
+        database.ledgerQueries
+            .importCreationConfirmationCountForTransaction(ledgerId, transactionId)
+            .executeAsOne()
+    if (creationConfirmations > 0L) {
+        val confirmations =
+            database.versionCorrectionReconciliationQueries
+                .importCreationEditAdmission(ledgerId, transactionId)
+                .executeAsList()
+        if (creationConfirmations != 1L || confirmations.size != 1) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+        val confirmation = confirmations.single()
+        val formatId = confirmation.session_format_id
+        if (formatId == null || formatId !in ADMITTED_IMPORT_EDIT_FORMATS) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+        if (confirmation.candidate_kind in PROPRIETARY_IMPORT_CANDIDATE_KINDS) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+        if (confirmation.payment_profile_variant != null) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+        if (confirmation.credit_liability_account_id != null ||
+            confirmation.asset_account_id != null ||
+            confirmation.asset_leg_minor != null ||
+            confirmation.credit_leg_minor != null
+        ) {
+            return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED)
+        }
+    }
+    // The data-level backstop applies to every transaction: a supported EXPENSE/INCOME leg set
+    // carrying a LIABILITY account is a proprietary credit/mixed shape, never an ordinary asset
+    // correction target.
+    val liabilityLegs =
+        database.versionCorrectionReconciliationQueries
+            .transactionProprietaryLegCount(ledgerId, transactionId)
+            .executeAsOne()
+    if (liabilityLegs > 0L) {
+        return ImportCorrectionAdmission.Rejected(P705FailureCode.P705_KIND_NOT_SUPPORTED)
+    }
+    return if (creationConfirmations > 0L) {
+        ImportCorrectionAdmission.Eligible
+    } else {
+        ImportCorrectionAdmission.NotImportCreated
+    }
+}
 
 /**
  * Control-flow signal of the zero-write exits: thrown where the transaction must roll back in

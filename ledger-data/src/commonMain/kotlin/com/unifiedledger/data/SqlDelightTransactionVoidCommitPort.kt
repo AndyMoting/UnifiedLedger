@@ -170,7 +170,8 @@ class SqlDelightTransactionVoidCommitPort private constructor(
 
     /**
      * DP-13's effective linked-refund probe of the product path, now the single shared relation
-     * read (manual receipt, credit confirmation and C1 route confirmation). Any evidence anomaly —
+     * read (manual receipt, credit confirmation, C1 route confirmation and route replacement). Any
+     * evidence anomaly —
      * malformed link or a failed relation read — counts as linked here: void must fail closed, not
      * treat an unprovable relation as "no refund" and release the original.
      */

@@ -90,7 +90,7 @@ fork PR 的 fallback 与同仓两片使用同一 AVD 固定配置，并以同一
 
 触发条件：`pull_request` 覆盖 `android-app/**`、`app-ui/**`、`ledger-data/**`、`ledger-application/**`、`ledger-domain/**`、根 Gradle 构建/settings/properties、wrapper 脚本与 `gradle/**`，以及本 workflow、普通测试清单、分片清单、APK 来源校验工具及其测试；另支持手动触发，不设定时运行。无关文档变动不启动设备。
 
-`tools/ci/android-instrumented-inventory.txt` 是显式用例清单（当前 61 例 / 17 类），`tools/ci/android-instrumented-shards.txt` 是权威分片清单（每行 `shard<TAB>完整类名`；两片并集等于清单、互不重叠）。producer 在构建前核对源码中的类/方法集合与清单一致，并静态证明分片划分；每片跑完后 `tools/ci/android-instrumented-cloud.py validate` 重新解析原始 `am instrument` 转录、该片 JUnit XML、设备配置与导出的 logcat，要求实际执行的 `class#method` 集合精确等于该片清单子集，且无 failure/error/skip/缺失。缺报告、零执行、重复、遗漏、多余用例、失败或跳过均失败；新增、删除或改名用例必须同步清单与分片文件。普通回归排除 `ImportScaleTraversalInstrumentedTest`、`AndroidScaleLongInstrumentedTest` 与专用 `AndroidScalePreflightInstrumentedTest`；`P807Q2Flow2ReconciliationInstrumentedTest` 同样不在清单与分片内，它走下方的专用 Q2 rig。
+`tools/ci/android-instrumented-inventory.txt` 是显式用例清单（当前 62 例 / 18 类），`tools/ci/android-instrumented-shards.txt` 是权威分片清单（每行 `shard<TAB>完整类名`；两片并集等于清单、互不重叠）。producer 在构建前核对源码中的类/方法集合与清单一致，并静态证明分片划分；每片跑完后 `tools/ci/android-instrumented-cloud.py validate` 重新解析原始 `am instrument` 转录、该片 JUnit XML、设备配置与导出的 logcat，要求实际执行的 `class#method` 集合精确等于该片清单子集，且无 failure/error/skip/缺失。缺报告、零执行、重复、遗漏、多余用例、失败或跳过均失败；新增、删除或改名用例必须同步清单与分片文件。普通回归排除 `ImportScaleTraversalInstrumentedTest`、`AndroidScaleLongInstrumentedTest` 与专用 `AndroidScalePreflightInstrumentedTest`；`P807Q2Flow2ReconciliationInstrumentedTest` 同样不在清单与分片内，它走下方的专用 Q2 rig。
 
 手动派发的 `instrumentation_extra_args` 是 D7-13 的按需读数通道。普通 PR、fork PR 和空参数手动派发均执行普通回归。传入一个 `KEY=VALUE` 时，`tools/python/android_scale/instrumented.py` 的 `ON_DEMAND_HOSTS` 为已登记参数指定唯一宿主类。只有该类所在的分片将参数作为单个 `-e KEY VALUE` 传给 `am instrument`。宿主类缺席时在占用设备前失败。
 

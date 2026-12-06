@@ -96,6 +96,8 @@ class P503CorrectionHostTest {
     private fun detail(
         currency: CurrencyUnit = cny,
         amountMinor: Long = 10000L,
+        creationEntry: CreationEntry = CreationEntry.MANUAL_CREATED,
+        importFieldCorrectionEligible: Boolean = false,
     ): TransactionDetail =
         TransactionDetail(
             ledgerId = ledgerId,
@@ -110,8 +112,9 @@ class P503CorrectionHostTest {
                     TransactionDetailLeg(PostingId("posting-expense"), AccountId("expense-account"), "餐饮", Money.ofMinor(-amountMinor, currency), "餐饮"),
                     TransactionDetailLeg(PostingId("posting-asset"), AccountId("asset-payment"), "零钱", Money.ofMinor(amountMinor, currency), null),
                 ),
-            creationEntry = CreationEntry.MANUAL_CREATED,
+            creationEntry = creationEntry,
             reconciliation = TransactionReconciliationProjection(legs = emptyList(), rollup = null),
+            importFieldCorrectionEligible = importFieldCorrectionEligible,
         )
 
     // ---- the edit-entrance decision (transfer shape first, never a transfer fallback) ----
@@ -460,6 +463,41 @@ class P503CorrectionHostTest {
             ),
         )
         assertTrue(!shouldRefreshAfterP705Commit(VoidTransactionResult.Rejected(P705FailureCode.P705_VOID_CYCLE_EXHAUSTED)))
+    }
+
+    // ---- Batch 4 (D-372): the host open path uses the detail's single eligibility fact ---------
+
+    /**
+     * The open path and the rendered gate share one criterion: the detail payload's
+     * `importFieldCorrectionEligible`, read from the data layer's one admission. An import-created
+     * record with the fact false resolves no entrance (the page can render no dead edit button);
+     * the same record with the fact true opens its ordinary/transfer surface. The manual path is
+     * unchanged, and the void path never routes through this function.
+     */
+    @Test
+    fun anImportCreatedRecordHasNoEditEntranceUnlessTheEligibilityFactIsTrue() {
+        assertNull(transactionEditEntrance(detail(creationEntry = CreationEntry.IMPORT_CREATED), snapshot()))
+        assertIs<TransactionEditEntrance.Ordinary>(
+            transactionEditEntrance(
+                detail(creationEntry = CreationEntry.IMPORT_CREATED, importFieldCorrectionEligible = true),
+                snapshot(),
+            ),
+        )
+        // A qualified import transfer opens its transfer surface; an unqualified one does not.
+        assertIs<TransactionEditEntrance.Transfer>(
+            transactionEditEntrance(
+                transferDetail().copy(creationEntry = CreationEntry.IMPORT_CREATED, importFieldCorrectionEligible = true),
+                transferSnapshot(),
+            ),
+        )
+        assertNull(
+            transactionEditEntrance(
+                transferDetail().copy(creationEntry = CreationEntry.IMPORT_CREATED),
+                transferSnapshot(),
+            ),
+        )
+        // Manual detail keeps its entrance regardless of the (false) import fact.
+        assertIs<TransactionEditEntrance.Ordinary>(transactionEditEntrance(detail(), snapshot()))
     }
 
     // ---- V-19 (D-173): the manual re-check uses the RETAINED snapshot, never the live draft ----

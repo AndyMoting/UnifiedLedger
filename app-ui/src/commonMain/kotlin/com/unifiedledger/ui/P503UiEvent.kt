@@ -1398,6 +1398,227 @@ sealed interface P503UiEvent {
         val update: TransferCorrectionFieldUpdate,
     ) : P503UiEvent
 
+    // ---- D-372 batch 4 (recovery §14-15) route-replacement events ----
+    // A self-contained family with its own top-level state: it deliberately shares no event, request
+    // or result type with the P7-05 correction/void family or the batch-2c route append, so the two
+    // write models can never be confused. Each event has its designed effect only in its designed
+    // state and is absorbed in every other state (the central-guard discipline, table 6.2a).
+
+    /**
+     * D-372 batch 4: the READ-ONLY route-replacement preview (and the transfer target options read
+     * in the SAME operation lease) landing on the open detail. [transactionId] is the guard: a
+     * landing for another transaction, a non-Success detail, or any other state is absorbed whole,
+     * so a late/stale preview can never attach to the wrong detail.
+     *
+     * A `null` [preview] is the honest "nothing is offered" answer (not import-created, not one of
+     * the two approved shapes, or the read could not PROVE eligibility). It renders no entry and is
+     * never presented as "no eligible target account". This event carries DISPLAY data only: it is
+     * never commit permission.
+     */
+    data class RouteReplacementPreviewLanded(
+        val transactionId: TransactionId,
+        val preview: com.unifiedledger.application.ImportRouteReplacementPreview? = null,
+        val targetOptions: RouteReplacementTargetOptions = RouteReplacementTargetOptions.Unavailable,
+        /** The ledger generation the read ran on (null = no preview read / unwired). */
+        val graphGeneration: Generation? = null,
+    ) : P503UiEvent
+
+    /**
+     * Opens the route-replacement surface from a HOME-entered transaction detail (the detail's own
+     * read-only payload already carries the preview and the target options, so no payload rides this
+     * event). [surfaceToken] is the host-minted monotonic identity of THIS page instance; every later
+     * asynchronous result carries it, so a stale result can never mutate another replacement.
+     * Effect only on TransactionDetail with an available preview; absorbed everywhere else.
+     */
+    data class OpenRouteReplacement(
+        val surfaceToken: Long,
+        /** The generation the preview was read on; the submit must run on exactly this graph. */
+        val graphGeneration: Generation? = null,
+    ) : P503UiEvent
+
+    /** Closes the route-replacement surface back to the exact preserved overview. Effect only on
+     * RouteReplacement; absorbed everywhere else. */
+    data object CloseRouteReplacement : P503UiEvent
+
+    /**
+     * One user choice of the transfer shape's OTHER endpoint (the observed leg is fixed by the
+     * preview). Effect only on RouteReplacement's transfer offer; absorbed everywhere else.
+     */
+    data class SelectRouteReplacementDestinationAccount(
+        val accountId: com.unifiedledger.domain.AccountId,
+    ) : P503UiEvent
+
+    /**
+     * One user choice of the linked-refund shape's original expense (the arrival leg is fixed by the
+     * preview). Effect only on RouteReplacement's linked-refund offer; absorbed everywhere else.
+     */
+    data class SelectRouteReplacementOriginal(
+        val transactionId: TransactionId,
+    ) : P503UiEvent
+
+    /**
+     * The transfer target-options projection, read only AFTER the explicit transfer surface open
+     * (the HOME detail preview read never touches the catalog projection). Bound to the surface
+     * instance like every other asynchronous outcome; the reducer applies it only to the matching
+     * page. [options] may be [RouteReplacementTargetOptions.Loaded] (with a possibly empty account
+     * list) or [RouteReplacementTargetOptions.Unavailable].
+     */
+    data class RouteReplacementTargetOptionsLanded(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+        val options: RouteReplacementTargetOptions,
+        /** The read epoch this answer belongs to; an older epoch is dropped by the reducer. */
+        val readEpoch: Long = 0L,
+    ) : P503UiEvent
+
+    /**
+     * Asks for the NEXT bounded page of the refundable-original candidates. Effect only on a
+     * RouteReplacement offering the linked-refund shape; a request while a page is in flight is
+     * absorbed (single flight).
+     */
+    data object RequestRouteReplacementRefundCandidatesMore : P503UiEvent
+
+    /**
+     * One landed candidate page, bound to the surface instance it was read for: [transactionId] +
+     * [surfaceToken] must still match the open page, a late page from another replacement is
+     * absorbed. [rows] is the RAW page the port returned (the same-currency / remaining-capacity
+     * filter is a display rule), [pageOffset] is the RAW row offset consumed by this read, and
+     * [hasMore] is the read's own lookahead answer. [unavailable] is a typed read failure: the
+     * reducer keeps the already-loaded rows and surfaces the retryable failure, never an empty page.
+     */
+    data class RouteReplacementRefundCandidatesLanded(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+        val rows: List<com.unifiedledger.application.ManualRefundCandidate>,
+        val pageOffset: Int,
+        val hasMore: Boolean,
+        val unavailable: Boolean = false,
+        /** The read epoch this page belongs to; an older epoch is dropped by the reducer. */
+        val readEpoch: Long = 0L,
+    ) : P503UiEvent
+
+    /**
+     * The user's explicit confirmation of ONE replacement. [requestId] is minted by the HOST for
+     * this one intent (a single UUIDv7; never re-minted, never reused across intents) and freezes
+     * the request identity. Effect only on RouteReplacement: an already-submitting surface absorbs a
+     * duplicate confirm (提交中不重入), and the frozen request id stays untouched until the result
+     * lands.
+     */
+    data class ConfirmRouteReplacement(
+        val requestId: com.unifiedledger.application.ImportRequestId,
+    ) : P503UiEvent
+
+    /**
+     * The commit's typed result ([com.unifiedledger.application.ImportRouteReplacementResult]),
+     * stamped with the surface instance it belongs to. Effect only on the matching RouteReplacement.
+     * A determinate success records the receipt and awaits the host's success re-read; a typed
+     * rejection keeps the surface with its safe code (a stale code additionally marks the preview
+     * stale); an identity conflict is terminal. A lost commit dispatches
+     * [RouteReplacementCommitUnresolved] instead — no result, the same request.
+     */
+    data class RouteReplacementResult(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+        val result: com.unifiedledger.application.ImportRouteReplacementResult,
+    ) : P503UiEvent
+
+    /**
+     * The submitted command's outcome could not be proven (`Absent`/`Unavailable` after a lost
+     * commit). Effect only on the matching RouteReplacement: the surface keeps its request, its
+     * submitting marker and — uniquely for this state — enables the manual re-check. A still-pending
+     * submit (`submitting` without this event) is NOT checkable.
+     */
+    data class RouteReplacementCommitUnresolved(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+    ) : P503UiEvent
+
+    /**
+     * The ledger generation captured at the explicit confirm is no longer the leased one: NOTHING
+     * was submitted. Effect only on the matching RouteReplacement: the stale preview must be re-read
+     * and confirmed again; the frozen request is discarded. It is REFUSED once the submit is Unknown
+     * (a lost write must never be cleared by a pre-write conclusion).
+     */
+    data class RouteReplacementLostGeneration(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+    ) : P503UiEvent
+
+    /**
+     * A PROVEN no-write outcome: the runtime refused the lease, so the command never ran. Effect only
+     * on the matching RouteReplacement: the submitting marker clears WITHOUT claiming Unknown (the
+     * outcome is known: nothing was sent), the request id is cleared, the frozen request is released
+     * and a new explicit confirmation is permitted.
+     */
+    data class RouteReplacementCommitNotSent(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 4: the success re-read performed under a NEW lease in the SAME generation. It
+     * lands the complete fresh detail payload (detail + annotation history + version history +
+     * preview + target options) as ONE state transition, so the user returns to a detail whose
+     * current version, history and effective surface are read AFTER the replacement. The event is
+     * id-guarded by [transactionId].
+     */
+    data class RouteReplacementReadbackLanded(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+        val detail: com.unifiedledger.application.TransactionDetailResult,
+        val annotationHistory: List<com.unifiedledger.application.TransactionAnnotationHistoryEntry>? = null,
+        val versionHistory: com.unifiedledger.application.TransactionVersionHistoryResult? = null,
+        val preview: com.unifiedledger.application.ImportRouteReplacementPreview? = null,
+        val targetOptions: RouteReplacementTargetOptions = RouteReplacementTargetOptions.Unavailable,
+        /**
+         * The generation the verified read-back ran on. It becomes the fresh detail's captured
+         * preview generation, so a preview carried by the read-back is confirmable on the same graph.
+         */
+        val graphGeneration: Generation? = null,
+    ) : P503UiEvent
+
+    /**
+     * The success re-read failed (or the runtime is no longer on the same generation). Effect only
+     * on RouteReplacement: the surface KEEPS the frozen request and the receipt, disables a second
+     * commit and shows the read-only check state. Never an automatic retry and never a silent
+     * return to a stale detail.
+     */
+    data class RouteReplacementReadbackFailed(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 4: the manual lost-commit re-check (the `RetryP705CommitStatusCheck` twin, on this
+     * surface's OWN flag and request). A REQUEST is the default [RouteReplacementCheckOutcome.NONE]
+     * dispatch and mutates nothing; the host then re-reads the stored command binding against the
+     * frozen request and dispatches this event with the still-unknown outcome when the resolver
+     * answers `Absent`/`Unavailable`. It never auto-retries, never mints a new requestId and never
+     * reuses the old one for a new attempt.
+     */
+    data class RetryRouteReplacementStatusCheck(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+        val outcome: RouteReplacementCheckOutcome = RouteReplacementCheckOutcome.NONE,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 4: the explicit preview re-read offered after a typed STALE rejection (or at the
+     * user's own request). It DISCARDS the old frozen request and the old target: nothing about the
+     * previous attempt survives, so the user must explicitly confirm again to mint a NEW request id
+     * against the refreshed snapshot. A `null` [preview] means the re-read no longer proves an
+     * approved replacement: the surface keeps its place, says so and keeps confirm disabled.
+     */
+    data class RouteReplacementPreviewRefreshed(
+        val transactionId: TransactionId,
+        val surfaceToken: Long,
+        val preview: com.unifiedledger.application.ImportRouteReplacementPreview?,
+        val targetOptions: RouteReplacementTargetOptions = RouteReplacementTargetOptions.Unavailable,
+        val refundCandidates: RouteReplacementRefundCandidatePage = RouteReplacementRefundCandidatePage(),
+        /** The read epoch this refreshed preview belongs to; an older epoch is dropped. */
+        val readEpoch: Long = 0L,
+    ) : P503UiEvent
+
     // ---- P7-08 08.B-2 annotation-edit events (D-221 §8 open item R-221-1; spec section 4.4) ----
     // Same discipline as the P7-05 family above: each has its designed effect only in its designed
     // state, is absorbed in every other state and never throws (table 6.2a).
