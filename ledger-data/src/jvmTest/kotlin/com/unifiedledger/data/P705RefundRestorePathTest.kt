@@ -170,7 +170,7 @@ class P705RefundRestorePathTest {
             assertEquals(listOf("void", "restore"), factKinds(harness, refundId))
             assertEquals(1L, harness.versionCount(refundId))
             assertEquals(postingsBefore, harness.currentPostings(refundId))
-            assertEquals(true, harness.readAdapter.hasEffectiveRefundLink(TransactionId(originalId)))
+            assertEquals(true, harness.readAdapter.hasEffectiveRefundLink(ledgerId, TransactionId(originalId)))
             assertEquals(2, harness.readAdapter.loadLedgerEntryRows(ledgerId).size)
         }
     }
