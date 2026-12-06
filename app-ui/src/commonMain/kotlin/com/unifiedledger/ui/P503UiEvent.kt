@@ -1295,6 +1295,44 @@ sealed interface P503UiEvent {
     data class ImportDuplicateGroupDispositionResult(
         val outcomes: List<ImportDuplicateGroupItemOutcome>,
         val rows: com.unifiedledger.application.ImportReviewRowsResult?,
+        /**
+         * D-372 batch 5 (plan L145): which group decision produced these outcomes. The default keeps
+         * the frozen 整组标记 loop and every pre-batch construction byte-identical.
+         */
+        val decision: ImportDuplicateGroupDecision = ImportDuplicateGroupDecision.MARK_DUPLICATE,
+        /**
+         * D-372 batch 5: the session handle the run was authorized for. A landing whose handle is not
+         * the open page's is absorbed — a group result can never land on another session's card.
+         * Null is the pre-batch/"does not track the session" form.
+         */
+        val inputRef: String? = null,
+        /**
+         * D-372 batch 5: the scope epoch the run was captured under. A landing from an earlier visit
+         * to the same session is absorbed (the A→B→A rule of the review list), so an old whole-ledger
+         * refresh can never rewrite another scope's rows or selection. Null = pre-batch form.
+         */
+        val scopeEpoch: Long? = null,
+        /**
+         * D-372 batch 5: which authorized keep-importing intent this landing belongs to
+         * ([ImportDuplicateGroupDispositionPage.keepImportIntentId]). A landing whose id is not the
+         * card's current intent is absorbed, so a result from an earlier tap can never be merged
+         * into a later one. Null is the 整组标记 form / pre-batch construction.
+         */
+        val keepImportIntentId: Long? = null,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5 (plan L145): the explicit 整组「仍然导入」 decision on the OPEN group card.
+     *
+     * The reducer authorizes it only when the card's session is the ACTIVE one
+     * ([activeImportSessionInputRef]) at the CURRENT scope epoch ([ImportReviewView.sessionScopeEpoch])
+     * and the WHOLE counted group is visible — a half-landed group, a stale epoch or another
+     * session's card absorbs the request (no state change, so the host launches nothing). The
+     * effect itself is the host's per-item review loop with the retaining verdict.
+     */
+    data class RequestImportGroupKeepImport(
+        val inputRef: String,
+        val scopeEpoch: Long,
     ) : P503UiEvent
 
     /** Closes the group disposition page (already-disposed items stay disposed core-side). */

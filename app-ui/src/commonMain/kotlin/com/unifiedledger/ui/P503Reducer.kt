@@ -125,6 +125,10 @@ class P503ReducerImpl(
         // page or a stale detail can never open a panel on a surface that is not the import list
         // (the same central-guard shape as the families above, and no new `unhandled` combination).
         if (importSessionEventAbsorbed(effective, event)) return effective
+        // D-372 batch 5 (plan L145): the 整组「仍然导入」 intent. Its one designed effect is the
+        // open group card on the IMPORT overview; every other surface absorbs it here (the same
+        // central-guard shape), so the new event adds no `unhandled` combination.
+        if (importGroupKeepImportEventAbsorbed(effective, event)) return effective
         // D-369 B (spec section 7.1): the ACCOUNTS 账户与分类管理 route family — the same central
         // guard shape as the families above. Its only designed effect is the two OverviewEmpty
         // transitions below; every other state absorbs both intents, so no dispatch can become an ISE.
@@ -1002,6 +1006,20 @@ class P503ReducerImpl(
             P503UiEvent.ReturnToAllImportSessions,
             is P503UiEvent.ImportSessionDetailLanded,
             -> state !is P503AppState.OverviewEmpty
+            else -> false
+        }
+
+    /**
+     * D-372 batch 5 (plan L145): the 整组「仍然导入」 family's central guard. Only the IMPORT overview
+     * carries the group card, so every other surface absorbs the intent instead of reaching
+     * `unhandled`.
+     */
+    private fun importGroupKeepImportEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            is P503UiEvent.RequestImportGroupKeepImport -> state !is P503AppState.OverviewEmpty
             else -> false
         }
 
@@ -1989,6 +2007,11 @@ class P503ReducerImpl(
                 } ?: state
             }
             is P503UiEvent.ImportDuplicateGroupDispositionResult -> reduceImportGroupDispositionResult(state, event)
+            // D-372 batch 5 (plan L145): the open card's explicit 整组「仍然导入」 decision. The
+            // reducer authorizes it against the ACTIVE session, the CURRENT scope epoch and the
+            // whole-group visibility gate; an unauthorized request changes nothing, so the host
+            // (which reads the marker back) launches no loop.
+            is P503UiEvent.RequestImportGroupKeepImport -> requestImportGroupKeepImport(state, event)
             P503UiEvent.CloseImportDuplicateGroupDisposition -> {
                 // D-329 diagnostic: the card closes in the reducer — pairs with the round-end
                 // seam's typed close-out.
@@ -3951,6 +3974,22 @@ class P503ReducerImpl(
     ): P503AppState {
         val view = state.importReview ?: return state
         val page = view.groupDisposition ?: return state
+        // D-372 batch 5 (plan L145): the run is bound to ONE session at ONE scope epoch. A landing
+        // whose handle is not the open card's, or whose epoch is an earlier visit's, belongs to a
+        // list/card that no longer exists: absorbing it is what keeps an old whole-ledger refresh
+        // from rewriting another scope's rows, outcomes or selection.
+        if (event.inputRef != null && event.inputRef != page.inputRef) return state
+        if (event.scopeEpoch != null && event.scopeEpoch != view.sessionScopeEpoch) return state
+        // D-372 batch 5: a keep-importing landing must belong to the AUTHORIZED intent. A result
+        // from an earlier tap — or from a round whose authorization was superseded — is absorbed
+        // instead of being merged, so `keepImportRequested`/`keepImportRun` can never be advanced by
+        // the wrong round.
+        if (event.decision == ImportDuplicateGroupDecision.KEEP_IMPORTING &&
+            event.keepImportIntentId != null &&
+            event.keepImportIntentId != page.keepImportIntentId
+        ) {
+            return state
+        }
         val updatedItems =
             page.items.map { itemState ->
                 val outcome = event.outcomes.firstOrNull { it.duplicateCandidateId == itemState.item.duplicateCandidateId }
@@ -3978,12 +4017,105 @@ class P503ReducerImpl(
                 is com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> ImportReviewNotice.ReviewReadFailed
                 else -> null
             }
+        // D-372 batch 5 (plan L145): the 整组「仍然导入」 landing. Only a member whose per-item core
+        // verdict RETAINS the row ([importDuplicateStatusRetainsImport]) may be ticked by the
+        // explicit action — a rejected member and a member the core already holds as a confirmed
+        // duplicate stay exactly where the duplicate gate put them (unselected, blocked). The
+        // retained ids are also pinned as user-touched, so no later page/refresh reseeding can undo
+        // the user's decision, and they still must pass the separate batch authorization.
+        val keepRun =
+            if (event.decision == ImportDuplicateGroupDecision.KEEP_IMPORTING) {
+                val retained =
+                    event.outcomes
+                        .mapNotNull { outcome ->
+                            val reviewed = outcome.result as? ImportDuplicateGroupItemResult.Reviewed
+                            val verdict = reviewed?.outcome
+                            if (verdict != null && importDuplicateStatusRetainsImport(verdict)) {
+                                page.items
+                                    .firstOrNull { it.item.duplicateCandidateId == outcome.duplicateCandidateId }
+                                    ?.item
+                                    ?.candidateId
+                            } else {
+                                null
+                            }
+                        }.toSet()
+                val confirmed =
+                    updatedItems.count {
+                        (it.outcome as? ImportDuplicateGroupItemResult.Reviewed)?.outcome ==
+                            com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DUPLICATE
+                    }
+                ImportGroupKeepImportRun(
+                    retainedCandidateIds = retained,
+                    rejectedCount = event.outcomes.count { it.result is ImportDuplicateGroupItemResult.Rejected },
+                    confirmedDuplicateCount = confirmed,
+                    totalCount = page.totalCount,
+                    inputRef = page.inputRef,
+                    scopeEpoch = event.scopeEpoch ?: view.sessionScopeEpoch,
+                    intentId = page.keepImportIntentId,
+                )
+            } else {
+                page.keepImportRun
+            }
+        val retainedSelection =
+            keepRun
+                ?.takeIf { event.decision == ImportDuplicateGroupDecision.KEEP_IMPORTING }
+                ?.let { run ->
+                    view.selectedCandidateIds + run.retainedCandidateIds
+                } ?: view.selectedCandidateIds
+        val retainedTouched =
+            keepRun
+                ?.takeIf { event.decision == ImportDuplicateGroupDecision.KEEP_IMPORTING }
+                ?.let { run ->
+                    view.userTouchedCandidateIds + run.retainedCandidateIds
+                } ?: view.userTouchedCandidateIds
         return state.copy(
             importReview =
                 view.copy(
                     rows = nextRows,
                     notice = notice,
-                    groupDisposition = page.copy(items = updatedItems),
+                    selectedCandidateIds = retainedSelection,
+                    userTouchedCandidateIds = retainedTouched,
+                    groupDisposition =
+                        page.copy(items = updatedItems, keepImportRun = keepRun),
+                ),
+        )
+    }
+
+    /**
+     * D-372 batch 5 (plan L145): authorizes the open card's 整组「仍然导入」 decision.
+     *
+     * Three gates, all checked here (the pure state machine, never the UI): the card's session must
+     * be the ACTIVE one ([activeImportSessionInputRef] — the explicitly opened handle, else the last
+     * pick), the request must carry the CURRENT scope epoch, and the WHOLE counted group must be
+     * visible ([ImportDuplicateGroupDispositionPage.isWholeGroupVisible] — no half group, no running
+     * enumeration). A refused request returns the state unchanged, which is also how the host knows
+     * not to launch the per-item loop.
+     */
+    private fun requestImportGroupKeepImport(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.RequestImportGroupKeepImport,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val page = view.groupDisposition ?: return state
+        if (page.inputRef != event.inputRef) return state
+        if (activeImportSessionInputRef(view) != event.inputRef) return state
+        if (view.sessionScopeEpoch != event.scopeEpoch) return state
+        if (view.groupEnumerationInProgress || !page.isWholeGroupVisible) return state
+        if (page.keepImportRequested || page.keepImportRun != null) return state
+        // Every member is already resolved: there is nothing this decision could keep.
+        if (page.items.none { it.outcome == null }) return state
+        return state.copy(
+            importReview =
+                view.copy(
+                    groupDisposition =
+                        page.copy(
+                            keepImportRequested = true,
+                            // D-372 batch 5: every authorization gets a NEW intent id. The host
+                            // captures the id before dispatching and requires it to advance, so a
+                            // `keepImportRequested` left true by an earlier attempt can never be
+                            // read as this tap's grant; the landing echoes the id back.
+                            keepImportIntentId = page.keepImportIntentId + 1L,
+                        ),
                 ),
         )
     }

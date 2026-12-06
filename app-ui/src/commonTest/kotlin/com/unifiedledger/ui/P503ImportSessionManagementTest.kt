@@ -2,6 +2,7 @@ package com.unifiedledger.ui
 
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
+import com.unifiedledger.application.ImportDuplicateCandidateId
 import com.unifiedledger.application.ImportDuplicateStatus
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportReviewRow
@@ -160,6 +161,442 @@ class P503ImportSessionManagementTest {
         rows: List<ImportReviewRow>,
     ): P503AppState.OverviewEmpty =
         overview(view(rows = rows).copy(openSessionInputRef = handle))
+
+    // ------------------------------------------------- 整组仍然导入 (D-372 batch 5, plan L145)
+
+    private fun groupMember(
+        duplicateId: String,
+        candidateId: String,
+    ): ImportDuplicateGroupDispositionItem =
+        ImportDuplicateGroupDispositionItem(
+            candidateId = ImportCandidateId(candidateId),
+            duplicateCandidateId = ImportDuplicateCandidateId(duplicateId),
+            comparisonSnapshot = "{\"amount_minor\":3580}",
+            expectedComparisonFingerprint = "sha256:fixed-$duplicateId",
+        )
+
+    private fun itemState(
+        duplicateId: String,
+        candidateId: String,
+        outcome: ImportDuplicateGroupItemResult? = null,
+        ordinal: Int = 1,
+    ): ImportDuplicateGroupItemState =
+        ImportDuplicateGroupItemState(
+            item = groupMember(duplicateId, candidateId),
+            outcome = outcome,
+            ordinal = ordinal,
+        )
+
+    private fun groupCardState(
+        items: List<ImportDuplicateGroupItemState>,
+        totalCount: Int = items.size,
+        inputRef: String = "session-a",
+        scopeEpoch: Long = 0L,
+        keepImportRequested: Boolean = false,
+        keepImportRun: ImportGroupKeepImportRun? = null,
+    ): P503AppState.OverviewEmpty =
+        overview(
+            view(
+                rows =
+                    items.map { item -> row(item.item.candidateId.value, inputRef) },
+            ).copy(
+                // The session is the EXPLICITLY opened handle: `lastIntakeSession` stays null, the
+                // restored-session shape this batch has to make actionable.
+                openSessionInputRef = inputRef,
+                sessionScopeEpoch = scopeEpoch,
+                groupDisposition =
+                    ImportDuplicateGroupDispositionPage(
+                        inputRef = inputRef,
+                        items = items,
+                        totalCount = totalCount,
+                        keepImportRequested = keepImportRequested,
+                        keepImportRun = keepImportRun,
+                    ),
+            ),
+        )
+
+    /**
+     * PLAN L145 / acceptance 1: 整组「仍然导入」 is enabled only once the WHOLE counted group is on
+     * screen — a card holding the first page of two can never authorize a half group — and then it
+     * keeps exactly the members the core RETAINED, in the explicit selection the batch grant needs.
+     */
+    @Test
+    fun theKeepImportActionWaitsForTheWholeGroupThenKeepsOnlyRetainedMembers() {
+        val pageOneOnly = groupCardState(items = listOf(itemState("dup-1", "candidate-1")), totalCount = 2)
+        val blockedHalfGroup = assertNotNull(importGroupKeepImportState(pageOneOnly.importReview))
+        assertFalse(blockedHalfGroup.enabled)
+        assertEquals(ImportGroupKeepImportBlock.GROUP_INCOMPLETE, blockedHalfGroup.block)
+        assertEquals(1, blockedHalfGroup.retainableCount)
+        // The request is REFUSED while the group is half-visible: the state is unchanged, so the
+        // host launches nothing.
+        assertSame(
+            pageOneOnly,
+            reducer.reduce(pageOneOnly, P503UiEvent.RequestImportGroupKeepImport("session-a", 0L)),
+        )
+
+        // The card's SECOND page lands (the enumeration's keyset continuation).
+        val wholeGroup =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    pageOneOnly,
+                    P503UiEvent.ImportGroupEnumerationPageLanded(
+                        inputRef = "session-a",
+                        items = listOf(groupMember("dup-2", "candidate-2")),
+                        firstOrdinal = 2,
+                    ),
+                ),
+            )
+        val affordance = assertNotNull(importGroupKeepImportState(wholeGroup.importReview))
+        assertTrue(affordance.enabled, affordance.block?.name.orEmpty())
+        assertEquals(2, affordance.retainableCount)
+        assertEquals(0, affordance.confirmedDuplicateCount)
+
+        val authorized =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(wholeGroup, P503UiEvent.RequestImportGroupKeepImport("session-a", 0L)),
+            )
+        assertTrue(assertNotNull(authorized.importReview?.groupDisposition).keepImportRequested)
+        // One action per session: a second tap is absorbed.
+        assertSame(authorized, reducer.reduce(authorized, P503UiEvent.RequestImportGroupKeepImport("session-a", 0L)))
+
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    authorized,
+                    P503UiEvent.ImportDuplicateGroupDispositionResult(
+                        outcomes =
+                            listOf(
+                                ImportDuplicateGroupItemOutcome(
+                                    ImportDuplicateCandidateId("dup-1"),
+                                    ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.DISMISSED_LOOKALIKE),
+                                ),
+                                ImportDuplicateGroupItemOutcome(
+                                    ImportDuplicateCandidateId("dup-2"),
+                                    ImportDuplicateGroupItemResult.Rejected("SPINE_DUPLICATE_NOT_PENDING"),
+                                ),
+                            ),
+                        rows = null,
+                        decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                        inputRef = "session-a",
+                        scopeEpoch = 0L,
+                    ),
+                ),
+            )
+        val run = assertNotNull(assertNotNull(landed.importReview?.groupDisposition).keepImportRun)
+        assertEquals(setOf(ImportCandidateId("candidate-1")), run.retainedCandidateIds)
+        assertEquals(1, run.rejectedCount)
+        assertEquals(
+            setOf(ImportCandidateId("candidate-1")),
+            landed.importReview?.selectedCandidateIds,
+            "only the retained member is ticked",
+        )
+        // Being retained is not an authorization: the batch result is untouched, so the separate
+        // 确认入账 grant is still ahead of any posting.
+        assertNull(landed.importReview?.batchResult)
+        assertTrue(importGroupKeepImportRunText(run).contains("仍需在批量确认中明确授权"))
+    }
+
+    /** Acceptance 2: a member the core already holds as a confirmed duplicate is never retained. */
+    @Test
+    fun aConfirmedDuplicateInTheGroupIsNeverRetainedOrTicked() {
+        val confirmed =
+            itemState(
+                "dup-1",
+                "candidate-1",
+                outcome = ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.CONFIRMED_DUPLICATE),
+            )
+        val pending = itemState("dup-2", "candidate-2", ordinal = 2)
+        val state = groupCardState(items = listOf(confirmed, pending), totalCount = 2)
+
+        val affordance = assertNotNull(importGroupKeepImportState(state.importReview))
+        assertEquals(1, affordance.retainableCount, "the confirmed member is not a keep-importing target")
+        assertEquals(1, affordance.confirmedDuplicateCount)
+        assertTrue(affordance.enabled)
+
+        val authorized =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(state, P503UiEvent.RequestImportGroupKeepImport("session-a", 0L)),
+            )
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    authorized,
+                    P503UiEvent.ImportDuplicateGroupDispositionResult(
+                        outcomes =
+                            listOf(
+                                // A defensive synthetic payload: even if the run reports the
+                                // confirmed member, a non-retaining verdict can never tick it.
+                                ImportDuplicateGroupItemOutcome(
+                                    ImportDuplicateCandidateId("dup-1"),
+                                    ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.CONFIRMED_DUPLICATE),
+                                ),
+                                ImportDuplicateGroupItemOutcome(
+                                    ImportDuplicateCandidateId("dup-2"),
+                                    ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.DISMISSED_LOOKALIKE),
+                                ),
+                            ),
+                        rows = null,
+                        decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                        inputRef = "session-a",
+                        scopeEpoch = 0L,
+                    ),
+                ),
+            )
+        val run = assertNotNull(assertNotNull(landed.importReview?.groupDisposition).keepImportRun)
+        assertEquals(setOf(ImportCandidateId("candidate-2")), run.retainedCandidateIds)
+        assertEquals(1, run.confirmedDuplicateCount)
+        assertEquals(setOf(ImportCandidateId("candidate-2")), landed.importReview?.selectedCandidateIds)
+        assertFalse(ImportCandidateId("candidate-1") in landed.importReview!!.selectedCandidateIds)
+    }
+
+    /** Acceptance 3: partial success is visible per item, and only successes are ticked. */
+    @Test
+    fun aPartialKeepImportKeepsEveryPerItemResultAndTicksOnlyTheSuccesses() {
+        val state =
+            groupCardState(
+                items = listOf(itemState("dup-1", "candidate-1"), itemState("dup-2", "candidate-2", ordinal = 2)),
+                totalCount = 2,
+            )
+        val authorized =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(state, P503UiEvent.RequestImportGroupKeepImport("session-a", 0L)),
+            )
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    authorized,
+                    P503UiEvent.ImportDuplicateGroupDispositionResult(
+                        outcomes =
+                            listOf(
+                                ImportDuplicateGroupItemOutcome(
+                                    ImportDuplicateCandidateId("dup-1"),
+                                    ImportDuplicateGroupItemResult.Rejected("SPINE_DUPLICATE_STALE_FINGERPRINT"),
+                                ),
+                                ImportDuplicateGroupItemOutcome(
+                                    ImportDuplicateCandidateId("dup-2"),
+                                    ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.CONFIRMED_DISTINCT),
+                                ),
+                            ),
+                        rows = null,
+                        decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                        inputRef = "session-a",
+                        scopeEpoch = 0L,
+                    ),
+                ),
+            )
+        val page = assertNotNull(landed.importReview?.groupDisposition)
+        // Both per-item results are retained on the card (visible partial success).
+        assertEquals(
+            ImportDuplicateGroupItemResult.Rejected("SPINE_DUPLICATE_STALE_FINGERPRINT"),
+            page.items.first { it.item.duplicateCandidateId.value == "dup-1" }.outcome,
+        )
+        assertEquals(
+            ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.CONFIRMED_DISTINCT),
+            page.items.first { it.item.duplicateCandidateId.value == "dup-2" }.outcome,
+        )
+        assertEquals(setOf(ImportCandidateId("candidate-2")), page.keepImportRun?.retainedCandidateIds)
+        assertEquals(1, page.keepImportRun?.rejectedCount)
+        assertEquals(setOf(ImportCandidateId("candidate-2")), landed.importReview?.selectedCandidateIds)
+    }
+
+    /** Acceptance 4: a keep-importing landing for another session or an earlier visit is absorbed. */
+    @Test
+    fun aKeepImportLandingFromAnotherSessionOrEarlierEpochIsAbsorbed() {
+        val state =
+            groupCardState(
+                items = listOf(itemState("dup-1", "candidate-1")),
+                totalCount = 1,
+                scopeEpoch = 2L,
+            )
+        val authorized =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(state, P503UiEvent.RequestImportGroupKeepImport("session-a", 2L)),
+            )
+        val outcomes =
+            listOf(
+                ImportDuplicateGroupItemOutcome(
+                    ImportDuplicateCandidateId("dup-1"),
+                    ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.DISMISSED_LOOKALIKE),
+                ),
+            )
+
+        // Another session's run.
+        assertSame(
+            authorized,
+            reducer.reduce(
+                authorized,
+                P503UiEvent.ImportDuplicateGroupDispositionResult(
+                    outcomes = outcomes,
+                    rows = null,
+                    decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                    inputRef = "session-b",
+                    scopeEpoch = 2L,
+                ),
+            ),
+        )
+        // The same session, but an EARLIER visit's epoch (the A→B→A rule).
+        assertSame(
+            authorized,
+            reducer.reduce(
+                authorized,
+                P503UiEvent.ImportDuplicateGroupDispositionResult(
+                    outcomes = outcomes,
+                    rows = null,
+                    decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                    inputRef = "session-a",
+                    scopeEpoch = 1L,
+                ),
+            ),
+        )
+        // A request for another session, or for a stale epoch, is refused outright.
+        assertSame(authorized, reducer.reduce(authorized, P503UiEvent.RequestImportGroupKeepImport("session-b", 2L)))
+        assertSame(authorized, reducer.reduce(authorized, P503UiEvent.RequestImportGroupKeepImport("session-a", 1L)))
+
+        // The CURRENT binding lands.
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    authorized,
+                    P503UiEvent.ImportDuplicateGroupDispositionResult(
+                        outcomes = outcomes,
+                        rows = null,
+                        decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                        inputRef = "session-a",
+                        scopeEpoch = 2L,
+                    ),
+                ),
+            )
+        assertEquals(
+            setOf(ImportCandidateId("candidate-1")),
+            assertNotNull(landed.importReview?.groupDisposition).keepImportRun?.retainedCandidateIds,
+        )
+    }
+
+    /** No card open: there is no affordance at all (never a dead action). */
+    @Test
+    fun theKeepImportAffordanceExistsOnlyWhileTheGroupCardIsOpen() {
+        assertNull(importGroupKeepImportState(null))
+        assertNull(importGroupKeepImportState(ImportReviewView()))
+        assertNull(importGroupKeepImportState(overview(view()).importReview))
+        ImportGroupKeepImportBlock.entries.forEach { block ->
+            assertTrue(importGroupKeepImportBlockText(block).isNotEmpty(), block.name)
+        }
+    }
+
+    /**
+     * PLAN L145's binding rule: the session the group card acts on is the EXPLICITLY OPENED handle,
+     * and only without one does the last pick in this process apply. A restored session (no
+     * `lastIntakeSession` after a restart) is therefore actionable through the management entry.
+     */
+    @Test
+    fun theActiveSessionIsTheOpenedHandleAndOtherwiseTheLastPick() {
+        val lastPick =
+            ImportIntakeSessionSummary(
+                displayName = "synthetic-bill.csv",
+                inputRef = "pick-handle-9",
+                outcome = ImportIntakePipelineOutcome.ReadExceedsLimit(17_000_000L),
+            )
+        assertNull(activeImportSessionInputRef(ImportReviewView()))
+        assertEquals(
+            "pick-handle-9",
+            activeImportSessionInputRef(ImportReviewView(lastIntakeSession = lastPick)),
+        )
+        assertEquals(
+            "session-a",
+            activeImportSessionInputRef(
+                ImportReviewView(lastIntakeSession = lastPick).copy(openSessionInputRef = "session-a"),
+            ),
+            "the explicitly opened session wins over the last pick",
+        )
+    }
+
+    /**
+     * The tap/round gates the host relies on, pinned where they are decided.
+     *
+     * `keepImportIntentId` is what makes "this tap was authorized" observable: a marker left true by
+     * an earlier attempt keeps the id, so a second tap can neither queue a second round nor be read
+     * as a fresh grant; and a landing for another id is absorbed instead of advancing the card. The
+     * round gate then refuses to REVIEW or LAND on a graph that is not the one captured at the tap
+     * (ledger switch / reopen between the tap and the lease).
+     */
+    @Test
+    fun aKeepImportIntentMustAdvanceAndOnlyTheTapsGraphMayReviewAndLand() {
+        val state =
+            groupCardState(
+                items = listOf(itemState("dup-1", "candidate-1"), itemState("dup-2", "candidate-2", ordinal = 2)),
+                totalCount = 2,
+                scopeEpoch = 0L,
+            )
+        val before = assertNotNull(state.importReview?.groupDisposition).keepImportIntentId
+
+        val authorized =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(state, P503UiEvent.RequestImportGroupKeepImport("session-a", 0L)),
+            )
+        val afterAuthorization = assertNotNull(authorized.importReview?.groupDisposition)
+        assertTrue(afterAuthorization.keepImportRequested)
+        assertEquals(before + 1L, afterAuthorization.keepImportIntentId, "one authorization, one new intent id")
+
+        // Same tap / duplicate evaluation: the card already holds an intent, so nothing advances.
+        val secondTap =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(authorized, P503UiEvent.RequestImportGroupKeepImport("session-a", 0L)),
+            )
+        assertEquals(
+            afterAuthorization.keepImportIntentId,
+            assertNotNull(secondTap.importReview?.groupDisposition).keepImportIntentId,
+            "a second tap can never queue another round",
+        )
+
+        // A landing that names an EARLIER intent than the authorized one is absorbed.
+        val outcomes =
+            listOf(
+                ImportDuplicateGroupItemOutcome(
+                    ImportDuplicateCandidateId("dup-1"),
+                    ImportDuplicateGroupItemResult.Reviewed(ImportDuplicateStatus.DISMISSED_LOOKALIKE),
+                ),
+            )
+        assertSame(
+            secondTap,
+            reducer.reduce(
+                secondTap,
+                P503UiEvent.ImportDuplicateGroupDispositionResult(
+                    outcomes = outcomes,
+                    rows = null,
+                    decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                    inputRef = "session-a",
+                    scopeEpoch = 0L,
+                    keepImportIntentId = before,
+                ),
+            ),
+        )
+
+        // The authorized intent lands and records the id it ran under.
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    secondTap,
+                    P503UiEvent.ImportDuplicateGroupDispositionResult(
+                        outcomes = outcomes,
+                        rows = null,
+                        decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                        inputRef = "session-a",
+                        scopeEpoch = 0L,
+                        keepImportIntentId = afterAuthorization.keepImportIntentId,
+                    ),
+                ),
+            )
+        val run = assertNotNull(assertNotNull(landed.importReview?.groupDisposition).keepImportRun)
+        assertEquals(afterAuthorization.keepImportIntentId, run.intentId)
+        assertEquals(setOf(ImportCandidateId("candidate-1")), run.retainedCandidateIds)
+
+        // The graph gate itself (the host calls this at the lease entry AND on the landing hop): a
+        // tap captured on generation 1 may neither review nor land on generation 2.
+        assertTrue(importGroupKeepImportRoundLands(1, 1))
+        assertFalse(importGroupKeepImportRoundLands(1, 2), "a reopen between the tap and the lease voided the click")
+        assertFalse(importGroupKeepImportRoundLands(null, 1), "a tap taken before Ready has no graph")
+        assertFalse(importGroupKeepImportRoundLands(1, null))
+    }
 
     // ------------------------------------------------- opening one session = the filter
 

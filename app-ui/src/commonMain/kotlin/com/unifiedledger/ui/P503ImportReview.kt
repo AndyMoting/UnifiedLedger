@@ -186,7 +186,91 @@ data class ImportDuplicateGroupDispositionPage(
      * whole-group total explicitly.
      */
     val totalCount: Int = items.size,
+    /**
+     * D-372 batch 5 (plan L145 整组「仍然导入」): true once the explicit keep-all-importing action
+     * was authorized for THIS card. It makes the action one-per-session: a second tap is absorbed
+     * by the reducer and the affordance renders disabled, so one group never runs two decisions.
+     */
+    val keepImportRequested: Boolean = false,
+    /**
+     * D-372 batch 5: the IDENTITY of the last authorized keep-importing intent, bumped only when the
+     * reducer really authorizes one. The host captures it before the tap's dispatch and requires it
+     * to ADVANCE before it reviews anything, so a `keepImportRequested` already true from an earlier
+     * attempt can never be mistaken for this tap's authorization; the landing then carries the id
+     * back, so a result from another intent is absorbed instead of merged.
+     */
+    val keepImportIntentId: Long = 0L,
+    /**
+     * The retained-success set of that action, or null while it has not run. This is the ONE
+     * recognizable payload the later persisted-selection slice picks up
+     * ([ImportGroupKeepImportRun.retainedCandidateIds]); this batch persists nothing.
+     */
+    val keepImportRun: ImportGroupKeepImportRun? = null,
+) {
+    /** D-372 batch 5: the group is FULLY visible — every counted member is landed and no round is running. */
+    val isWholeGroupVisible: Boolean get() = totalCount > 0 && items.size >= totalCount
+}
+
+/**
+ * D-372 batch 5 (plan L145): the outcome of one 整组「仍然导入」 run, in the only shape the UI (and a
+ * later persisted-selection layer) needs — which members the core actually RETAINED.
+ *
+ * [retainedCandidateIds] holds the subject candidates of the members whose per-item review returned a
+ * retaining verdict ([importDuplicateStatusRetainsImport]). A member whose review was rejected, and a
+ * member the core already holds as `CONFIRMED_DUPLICATE`, is never in this set: the explicit action
+ * may tick only what the core proved retainable, and everything else stays where the duplicate gate
+ * put it. Being retained is not an authorization — the batch confirm (still an explicit user grant)
+ * is what produces postings.
+ */
+data class ImportGroupKeepImportRun(
+    val retainedCandidateIds: Set<ImportCandidateId>,
+    /** Members whose per-item review came back rejected (typed code kept on the item itself). */
+    val rejectedCount: Int,
+    /** Members the action skipped because the core already holds them as confirmed duplicates. */
+    val confirmedDuplicateCount: Int,
+    /** The whole-group total the run was authorized for. */
+    val totalCount: Int,
+    /** The session handle the run was bound to. */
+    val inputRef: String,
+    /** The scope epoch the run was bound to (the landing guard's other half). */
+    val scopeEpoch: Long,
+    /** The authorized intent this run belongs to ([ImportDuplicateGroupDispositionPage.keepImportIntentId]). */
+    val intentId: Long,
 )
+
+/**
+ * D-372 batch 5 (plan L145): which group decision one per-item review loop submits.
+ *
+ * [MARK_DUPLICATE] is the frozen 整组标记为重复 (CONFIRMED_DUPLICATE, blocking). [KEEP_IMPORTING] is
+ * this batch's 整组「仍然导入」: every still-DEFERRED member is reviewed with
+ * [IMPORT_GROUP_KEEP_IMPORT_DECISION], so the member becomes retainable and importable, while an
+ * already-confirmed duplicate is never touched.
+ */
+enum class ImportDuplicateGroupDecision {
+    MARK_DUPLICATE,
+    KEEP_IMPORTING,
+}
+
+/**
+ * D-372 batch 5: the ONE retaining verdict the 整组「仍然导入」 action submits.
+ *
+ * `DISMISSED_LOOKALIKE` states exactly what the action means — the resemblance was reviewed and is
+ * deliberately not treated as a duplicate, so the row may be imported. The stronger
+ * `CONFIRMED_DISTINCT` ("不是重复") stays the single-pair detail decision: a group of
+ * `EXACT_BUSINESS_TUPLE` matches does not become "not the same tuple" because the user chose to
+ * import it. Both are RETAIN verdicts for the gate ([importDuplicateStatusRetainsImport]); core
+ * refuses to review a pair that is no longer `DEFERRED` (`candidateNotPending`), so this action can
+ * never resurrect an already-confirmed duplicate, and `CONFIRMED_DUPLICATE` is never a retain.
+ */
+internal val IMPORT_GROUP_KEEP_IMPORT_DECISION: com.unifiedledger.application.ImportDuplicateStatus =
+    com.unifiedledger.application.ImportDuplicateStatus.DISMISSED_LOOKALIKE
+
+/** Whether one per-item core verdict RETAINS the member for import. */
+internal fun importDuplicateStatusRetainsImport(
+    status: com.unifiedledger.application.ImportDuplicateStatus,
+): Boolean =
+    status == com.unifiedledger.application.ImportDuplicateStatus.DISMISSED_LOOKALIKE ||
+        status == com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DISTINCT
 
 /**
  * D-372 batch 5: the explicit scope one review-list read was issued under.
@@ -532,6 +616,12 @@ internal fun P503ImportScreen(
      * [onUseForReconciliation].
      */
     sessions: ImportSessionManagementWiring? = null,
+    /**
+     * D-372 batch 5 (plan L145): the 整组「仍然导入」 intent — the explicit keep-all action on the
+     * OPEN group card. Null when the composition wired no duplicate review, and the card then
+     * renders only the frozen 整组标记 action (never a dead button).
+     */
+    onGroupKeepImport: (() -> Unit)? = null,
 ) {
     // A-VIS (J1/J4, R1; D-330 Q3 re-anchor): the 整组确认页's comparison payloads still default
     // to fully expanded — one R1 product decision the re-anchoring keeps — and one card-level
@@ -562,6 +652,9 @@ internal fun P503ImportScreen(
             ?.items
             ?.map { it.item.duplicateCandidateId }
             .orEmpty()
+    // D-372 batch 5 (plan L145): the open card's 整组「仍然导入」 affordance, computed ONCE per
+    // composition from the pure state function (enabled only on a fully visible group).
+    val groupKeepImport = importGroupKeepImportState(view)
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
     ) {
@@ -617,6 +710,8 @@ internal fun P503ImportScreen(
                 onRequestBatchConfirm = onRequestBatchConfirm,
                 onCheckUnknownItem = onCheckUnknownItem,
                 onUseForReconciliation = onUseForReconciliation,
+                onGroupKeepImport = onGroupKeepImport,
+                groupKeepImport = groupKeepImport,
             )
         }
     }
@@ -651,6 +746,10 @@ private fun ImportReviewOverviewItem(
     onRequestBatchConfirm: () -> Unit,
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
     onUseForReconciliation: ((String) -> Unit)? = null,
+    /** D-372 batch 5 (plan L145): the open group card's 整组「仍然导入」 intent; null = unwired. */
+    onGroupKeepImport: (() -> Unit)? = null,
+    /** D-372 batch 5: the keep-import affordance of the open card (enabled/blocked + counts). */
+    groupKeepImport: ImportGroupKeepImportState? = null,
 ) {
     when (item) {
         ImportReviewRenderItem.TitleBar ->
@@ -911,7 +1010,38 @@ private fun ImportReviewOverviewItem(
                         },
                 ) { Text(groupDispositionCardFooterConfirmText()) }
                 Spacer(Modifier.width(8.dp))
+                // D-372 batch 5 (plan L145): 整组「仍然导入」 — the ONE explicit action that keeps the
+                // whole reviewed group importable. It sits beside the frozen 整组标记 action and
+                // changes nothing about it. The action is enabled only when the WHOLE group is
+                // visible ([ImportGroupKeepImportState.enabled]: every counted member landed, no
+                // enumeration round running, no earlier decision on this card), so a half-landed
+                // group can never be authorized; the disabled face says WHY (no dead button).
+                if (onGroupKeepImport != null && groupKeepImport != null) {
+                    OutlinedButton(
+                        onClick = onGroupKeepImport,
+                        enabled = groupKeepImport.enabled,
+                        modifier =
+                            Modifier.semantics {
+                                contentDescription = groupKeepImportContentDescription(groupKeepImport)
+                            },
+                    ) {
+                        Text(importGroupKeepImportActionText(groupKeepImport))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
                 OutlinedButton(onClick = onGroupClose) { Text(groupDispositionCardFooterCloseText()) }
+            }
+            groupKeepImport?.let { state ->
+                state.block?.let { block ->
+                    Text(
+                        importGroupKeepImportBlockText(block),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                state.run?.let { run ->
+                    Text(importGroupKeepImportRunText(run), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
         is ImportReviewRenderItem.BatchConfirmButton -> {

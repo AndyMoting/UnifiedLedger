@@ -4240,7 +4240,11 @@ private fun P503AppContent(
     fun startImportDuplicateGroupDisposition() {
         val overviewState = latestState.value as? P503AppState.OverviewEmpty ?: return
         val view = overviewState.importReview ?: return
-        val sessionInputRef = view.lastIntakeSession?.inputRef ?: return
+        // D-372 batch 5 (plan L145): the group binds to the ACTIVE session — the explicitly opened
+        // handle, else the last pick in this process. Without this a session restored from the
+        // management entry (which has no `lastIntakeSession` after a restart) could open a card
+        // for the wrong session, or none at all.
+        val sessionInputRef = activeImportSessionInputRef(view) ?: return
         // B6 group-card paging batch (D-280, review R2-7): the exhaustion bound reads the SAME
         // value the pages are cut with - captured from the implementation through the leased
         // facade below (the raw facade is lease-gated by design). The constant is only the
@@ -4593,11 +4597,15 @@ private fun P503AppContent(
      * left DEFERRED and no longer appear).
      */
     fun confirmImportDuplicateGroupDisposition() {
-        val page =
-            (latestState.value as? P503AppState.OverviewEmpty)
-                ?.importReview
-                ?.groupDisposition ?: return
+        val overviewState = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val view = overviewState.importReview ?: return
+        val page = view.groupDisposition ?: return
         if (!ledger.surfaces.importDuplicateReview) return
+        // D-372 batch 5 (plan L145): the run is bound to the card's session AND the scope epoch it
+        // was authorized under; the landing carries both, so an old result can never rewrite another
+        // session's card or a later visit's rows.
+        val runInputRef = page.inputRef
+        val runScopeEpoch = view.sessionScopeEpoch
         // B6 group-card paging batch (D-280, spec §3.4): the confirm action authorizes the
         // WHOLE group. With the paging enumeration still landing pages, the card shows only
         // the landed prefix — the two single-flight gates (enumeration and confirm loop)
@@ -4719,7 +4727,14 @@ private fun P503AppContent(
                             // Stale generation: discard the disposition payload entirely.
                             return@launch
                         }
-                        dispatch(P503UiEvent.ImportDuplicateGroupDispositionResult(outcomes.toList(), null))
+                        dispatch(
+                            P503UiEvent.ImportDuplicateGroupDispositionResult(
+                                outcomes.toList(),
+                                null,
+                                inputRef = runInputRef,
+                                scopeEpoch = runScopeEpoch,
+                            ),
+                        )
                     }
                     scope.launch(Dispatchers.Default) {
                         val rows =
@@ -4731,9 +4746,172 @@ private fun P503AppContent(
                                 // Stale generation: discard the rows landing entirely.
                                 return@launch
                             }
-                            dispatch(P503UiEvent.ImportDuplicateGroupDispositionResult(emptyList(), rows))
+                            dispatch(
+                                P503UiEvent.ImportDuplicateGroupDispositionResult(
+                                    emptyList(),
+                                    rows,
+                                    inputRef = runInputRef,
+                                    scopeEpoch = runScopeEpoch,
+                                ),
+                            )
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 5 (plan L145): the open card's explicit 整组「仍然导入」 decision.
+     *
+     * Reuses the ONE mechanism the frozen 整组标记 already uses — the session-level enumeration and
+     * the sequential per-item core `ReviewImportDuplicateCandidate` loop with a fresh
+     * requestId/reviewId per item, visible partial success and per-item results retained — and
+     * changes only the verdict: a still-DEFERRED member is reviewed with the retaining
+     * [IMPORT_GROUP_KEEP_IMPORT_DECISION], never with `CONFIRMED_DUPLICATE`, so an already-confirmed
+     * duplicate is not even a target (core refuses a non-DEFERRED pair with `candidateNotPending`).
+     *
+     * Three gates keep a stray tap from producing a half round:
+     *
+     * 1. the enumeration slot must be free (the group is not still arriving);
+     * 2. the single-flight slot is taken BEFORE the intent is dispatched, so a tap that loses it
+     *    changes nothing — no marker, no second round;
+     * 3. the reducer authorizes the intent against the ACTIVE session, the CURRENT scope epoch and
+     *    the whole-group visibility, and it must ADVANCE the card's intent id — a
+     *    `keepImportRequested` left true by an earlier attempt is therefore never read as this
+     *    tap's grant.
+     *
+     * The round then reviews only on the graph captured at the tap ([intentGeneration], matched at
+     * the LEASE ENTRY before the first review and again on the landing hop) and lands with the
+     * authorized intent id + session handle + scope epoch, so a round from a superseded graph or tap
+     * neither reviews nor dispatches.
+     */
+    fun confirmImportGroupKeepImport() {
+        val overviewState = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val view = overviewState.importReview ?: return
+        val page = view.groupDisposition ?: return
+        if (!ledger.surfaces.importDuplicateReview) return
+        if (coordinator.isImportGroupEnumerationRunning()) return
+        val runInputRef = page.inputRef
+        val runScopeEpoch = view.sessionScopeEpoch
+        // D-372 batch 5: the CLICK-time intent generation (the backup-export capture precedent).
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        // Non-targets are never re-submitted: a member whose card verdict is already resolved (this
+        // session's 整组标记, an earlier keep-importing round) is not a target, and this captured
+        // list is what the round reviews.
+        val targets = page.items.filter { it.outcome == null }
+        if (targets.isEmpty()) return
+        var authorized = false
+        var intentId = page.keepImportIntentId
+        val started =
+            coordinator.confirmImportDuplicateGroupDispositionOnce {
+                dispatch(P503UiEvent.RequestImportGroupKeepImport(runInputRef, runScopeEpoch))
+                (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.groupDisposition?.let { after ->
+                    authorized = after.keepImportRequested && after.keepImportIntentId > page.keepImportIntentId
+                    intentId = after.keepImportIntentId
+                }
+            }
+        // A lost slot or a refused intent releases everything it touched: the slot is released here
+        // (the reducer's refusal changed no state) and nothing is reviewed.
+        if (!started) return
+        if (!authorized) {
+            coordinator.importGroupDispositionCompleted()
+            return
+        }
+        scope.launch(Dispatchers.Default) {
+            val outcomes = mutableListOf<ImportDuplicateGroupItemOutcome>()
+            var loopGeneration: Generation? = null
+            // Whether THIS round may review and land: the graph captured at the tap is the graph its
+            // lease actually ran on.
+            var roundLands = false
+            try {
+                val run =
+                    ledger.leased { facade, generation ->
+                        loopGeneration = generation
+                        // INTENT MATCH at the LEASE ENTRY, before the first per-item review: a ledger
+                        // switch or reopen between the tap and the lease means the click belongs to a
+                        // dead graph, so nothing is reviewed there.
+                        roundLands = importGroupKeepImportRoundLands(intentGeneration, generation)
+                        if (!roundLands) {
+                            emptyList()
+                        } else {
+                            // forEach + immediate append: a mid-loop throw keeps the already reviewed
+                            // members' outcomes (可见部分成功).
+                            targets.forEach { itemState ->
+                                val item = itemState.item
+                                val ids = ledger.importDuplicateReviewIds()
+                                outcomes +=
+                                    if (ids == null) {
+                                        ImportDuplicateGroupItemOutcome(
+                                            item.duplicateCandidateId,
+                                            ImportDuplicateGroupItemResult.Rejected("IMPORT_REVIEW_IDS_UNAVAILABLE"),
+                                        )
+                                    } else {
+                                        val now = ledger.ledgerClock.now().toString()
+                                        val request =
+                                            ImportDuplicateReviewRequest(
+                                                identity = ImportRequestIdentity(ledger.ledgerId, ids.requestId),
+                                                candidateId = item.duplicateCandidateId,
+                                                expectedComparisonFingerprint = item.expectedComparisonFingerprint,
+                                                decision = IMPORT_GROUP_KEEP_IMPORT_DECISION,
+                                                reasonToken = IMPORT_DUPLICATE_REVIEW_REASON_TOKEN,
+                                                reviewerReference = IMPORT_DUPLICATE_REVIEWER_REFERENCE,
+                                                reviewedAt = now,
+                                                generatedAt = now,
+                                                reviewId = ids.reviewId,
+                                                historyId = ids.historyId,
+                                            )
+                                        when (val result = facade.importDuplicateReview!!.execute(request)) {
+                                            is com.unifiedledger.application.ImportDuplicateReviewResult.Accepted ->
+                                                ImportDuplicateGroupItemOutcome(
+                                                    item.duplicateCandidateId,
+                                                    ImportDuplicateGroupItemResult.Reviewed(result.receipt.outcome),
+                                                )
+                                            is com.unifiedledger.application.ImportDuplicateReviewResult.NoChange ->
+                                                ImportDuplicateGroupItemOutcome(
+                                                    item.duplicateCandidateId,
+                                                    ImportDuplicateGroupItemResult.Reviewed(result.receipt.outcome),
+                                                )
+                                            is com.unifiedledger.application.ImportDuplicateReviewResult.Rejected ->
+                                                ImportDuplicateGroupItemOutcome(
+                                                    item.duplicateCandidateId,
+                                                    ImportDuplicateGroupItemResult.Rejected(result.diagnostic.code),
+                                                )
+                                        }
+                                    }
+                            }
+                            outcomes
+                        }
+                    }
+                if (run is LeaseOutcome.NotReady) {
+                    // The lease never ran: nothing was reviewed, so nothing may land.
+                    outcomes.clear()
+                    roundLands = false
+                }
+            } finally {
+                // The slot releases with the OUTCOMES hop (never with a slow row re-read). Only the
+                // round that really got the gate dispatches, and its landing is matched on the tap's
+                // generation AND the authorized intent id.
+                scope.launch {
+                    coordinator.importGroupDispositionCompleted()
+                    if (!roundLands || !importGroupKeepImportRoundLands(intentGeneration, loopGeneration)) {
+                        return@launch
+                    }
+                    dispatch(
+                        P503UiEvent.ImportDuplicateGroupDispositionResult(
+                            outcomes.toList(),
+                            null,
+                            decision = ImportDuplicateGroupDecision.KEEP_IMPORTING,
+                            inputRef = runInputRef,
+                            scopeEpoch = runScopeEpoch,
+                            keepImportIntentId = intentId,
+                        ),
+                    )
+                    // The visible list refresh is the BOUNDED, scope-aware window re-read
+                    // ([requestImportReviewRowsRead]): the retained members' rows now read
+                    // "已忽略相似", and a whole-list read would break the session scope the card was
+                    // decided under. Only a landed round pays this read.
+                    requestImportReviewRowsRead()
                 }
             }
         }
@@ -7112,6 +7290,15 @@ private fun P503AppContent(
                                     onGroupDisposition = ::startImportDuplicateGroupDisposition,
                                     onGroupConfirm = ::confirmImportDuplicateGroupDisposition,
                                     onGroupClose = { dispatch(P503UiEvent.CloseImportDuplicateGroupDisposition) },
+                                    // D-372 batch 5 (plan L145): 整组「仍然导入」 — wired only when the
+                                    // duplicate review surface exists, so an unwired composition renders
+                                    // no dead action (the null-wire convention).
+                                    onGroupKeepImport =
+                                        if (ledger.surfaces.importDuplicateReview) {
+                                            ::confirmImportGroupKeepImport
+                                        } else {
+                                            null
+                                        },
                                     onRequestBatchConfirm = ::requestImportBatchConfirm,
                                     onCheckUnknownItem = ::checkImportUnknownItem,
                                     // P8-01a i3a (spec sections 2.2 entry B / 2.7): the derived

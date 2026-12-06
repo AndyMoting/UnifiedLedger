@@ -1058,6 +1058,129 @@ internal fun groupDispositionCardFooterInFlightDescription(): String = "轮次�
 /** The close-button copy of the open card footer (frozen verbatim from the pre-windowing card). */
 internal fun groupDispositionCardFooterCloseText(): String = "关闭"
 
+// ------------------------------------------------------- 整组「仍然导入」 (D-372 batch 5, plan L145)
+
+/**
+ * The session the import surface is acting on: the explicitly OPENED handle, else the last pick in
+ * this process.
+ *
+ * Opening a session from the management entry is what makes a RESTORED pick actionable again: after
+ * a restart `lastIntakeSession` is null, and the group card (and its two decisions) must still bind
+ * to the session the user opened. The order is deliberate — the explicit open handle wins, so a
+ * restored session's group is never conflated with a newer pick's.
+ */
+internal fun activeImportSessionInputRef(view: ImportReviewView): String? =
+    view.openSessionInputRef ?: view.lastIntakeSession?.inputRef
+
+/** Why the 整组「仍然导入」 action is not enabled right now. */
+enum class ImportGroupKeepImportBlock {
+    /** The whole counted group is not on screen yet (pages still landing) — never a half-group decision. */
+    GROUP_INCOMPLETE,
+
+    /** The enumeration round is still running; its pages are the group. */
+    ENUMERATION_IN_PROGRESS,
+
+    /** This card already ran its keep-importing decision (one action per session). */
+    ALREADY_DECIDED,
+
+    /** Every member is either already retained or already confirmed — nothing left to keep. */
+    NO_DEFERRED_MEMBER,
+}
+
+/**
+ * The 整组「仍然导入」 affordance of the OPEN card: whether it is enabled, why not, and the counts
+ * the user is deciding on. `null` means there is nothing to offer — no card is open.
+ *
+ * Enabled requires ALL of: the whole counted group is visible ([ImportDuplicateGroupDispositionPage
+ * .isWholeGroupVisible] — "只有完整总组显现后启用", never a half group), no enumeration round running,
+ * no earlier keep-importing decision on this card, and at least one member the core can still review
+ * (a member whose outcome is already `Reviewed` is not re-reviewed; a confirmed duplicate is never a
+ * target).
+ */
+data class ImportGroupKeepImportState(
+    val enabled: Boolean,
+    val block: ImportGroupKeepImportBlock?,
+    /** Members this action would submit for a retaining review. */
+    val retainableCount: Int,
+    /** Members the core already holds as confirmed duplicates — never touched, never importable. */
+    val confirmedDuplicateCount: Int,
+    /** The recognized outcome of a completed run, or null before it ran. */
+    val run: ImportGroupKeepImportRun? = null,
+)
+
+/** One open card's affordance; null when no card is open. */
+internal fun importGroupKeepImportState(view: ImportReviewView?): ImportGroupKeepImportState? {
+    val current = view ?: return null
+    val page = current.groupDisposition ?: return null
+    val confirmed =
+        page.items.count {
+            (it.outcome as? ImportDuplicateGroupItemResult.Reviewed)?.outcome ==
+                com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DUPLICATE
+        }
+    val retainable = page.items.count { it.outcome == null }
+    val block =
+        when {
+            page.keepImportRun != null || page.keepImportRequested -> ImportGroupKeepImportBlock.ALREADY_DECIDED
+            current.groupEnumerationInProgress -> ImportGroupKeepImportBlock.ENUMERATION_IN_PROGRESS
+            !page.isWholeGroupVisible -> ImportGroupKeepImportBlock.GROUP_INCOMPLETE
+            retainable == 0 -> ImportGroupKeepImportBlock.NO_DEFERRED_MEMBER
+            else -> null
+        }
+    return ImportGroupKeepImportState(
+        enabled = block == null,
+        block = block,
+        retainableCount = retainable,
+        confirmedDuplicateCount = confirmed,
+        run = page.keepImportRun,
+    )
+}
+
+/** The visible label of the keep-importing action (names how many members it decides). */
+internal fun importGroupKeepImportActionText(state: ImportGroupKeepImportState): String = "整组仍然导入（${state.retainableCount} 项）"
+
+/** The `contentDescription` of the keep-importing action: what it does, and the blocking reason. */
+internal fun groupKeepImportContentDescription(state: ImportGroupKeepImportState): String =
+    when (val block = state.block) {
+        null -> "整组仍然导入：逐条核对后保留 ${state.retainableCount} 条疑似重复，入账仍需另行确认"
+        else -> "整组仍然导入不可用：${importGroupKeepImportBlockText(block)}"
+    }
+
+/** Why the action is blocked, in the user's words. */
+internal fun importGroupKeepImportBlockText(block: ImportGroupKeepImportBlock): String =
+    when (block) {
+        ImportGroupKeepImportBlock.GROUP_INCOMPLETE -> "整组尚未完整显示，暂不可整组决定；请等待剩余成员显示后重试。"
+        ImportGroupKeepImportBlock.ENUMERATION_IN_PROGRESS -> "正在整理重复组，完成后可整组决定。"
+        ImportGroupKeepImportBlock.ALREADY_DECIDED -> "本次会话已做过整组决定，不能重复执行。"
+        ImportGroupKeepImportBlock.NO_DEFERRED_MEMBER -> "没有待核对的疑似重复成员可保留。"
+    }
+
+/**
+ * The run's result line: what the core RETAINED (the only members the action may tick), and what it
+ * refused. It never claims a posting: retained members still need the separate batch authorization.
+ */
+internal fun importGroupKeepImportRunText(run: ImportGroupKeepImportRun): String {
+    val retained = run.retainedCandidateIds.size
+    val base = "整组仍然导入：已保留 $retained 条，仍需在批量确认中明确授权后入账"
+    val refused = run.rejectedCount + run.confirmedDuplicateCount
+    return if (refused == 0) base else "$base；$refused 条未保留（已确认重复或判定失败）"
+}
+
+/**
+ * D-372 batch 5: whether a keep-importing round may REVIEW members and LAND its result.
+ *
+ * The graph generation is captured at the tap (`LedgerLeaseScope.activeGenerationForLanding`, the
+ * backup-export precedent) and must equal the generation the lease actually ran on — checked at the
+ * lease ENTRY, before the first per-item review, and again on the landing hop. A ledger switch or a
+ * reopen between the tap and the lease means the click belongs to a dead graph: reviewing there
+ * would post decisions into the NEW graph under an old click and then land them onto a state that
+ * never asked for them, so such a round neither reviews nor lands. A null capture ("the runtime was
+ * not Ready at the tap") is refused for the same reason.
+ */
+internal fun importGroupKeepImportRoundLands(
+    intentGeneration: Generation?,
+    leaseGeneration: Generation?,
+): Boolean = intentGeneration != null && leaseGeneration == intentGeneration
+
 /**
  * D-330 (Q1 案 C), recoupled by D-331 (恒默认零行不记忆): the production initial member-row form
  * of the open 整组确认页 card — always the ZERO-MEMBER-ROW shape (header + the 查看全部 entry +
@@ -1661,7 +1784,10 @@ internal fun importReviewRenderItems(
     // and hides the button (null ≠ 0). The count and the NoCandidatesEmptyState (which
     // describes the LOADED window) are independent intents and may co-render per D-4.
     if (view != null) {
-        val sessionInputRef = view.lastIntakeSession?.inputRef
+        // D-372 batch 5 (plan L145): the group entry binds to the ACTIVE session — the explicitly
+        // opened handle, else the last pick — so a restored session's group card (and its two
+        // decisions) is reachable after a restart, where `lastIntakeSession` is null.
+        val sessionInputRef = activeImportSessionInputRef(view)
         // D-322 D-3: two explicit arms, NOT an elvis-with-comparison — `Long?` and `Int` have no
         // common numeric supertype to compare against (the elvis infers `Number & Comparable<*>`,
         // whose star projection rejects `compareTo`; observed as MEMBER_PROJECTED_OUT on CI).
