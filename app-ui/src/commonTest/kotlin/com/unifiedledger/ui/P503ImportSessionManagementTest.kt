@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportDuplicateCandidateId
@@ -14,9 +15,17 @@ import com.unifiedledger.application.ImportSessionItemRecord
 import com.unifiedledger.application.ImportSessionListItem
 import com.unifiedledger.application.ImportSessionListPage
 import com.unifiedledger.application.ImportSessionRecovery
+import com.unifiedledger.application.ImportSessionUndoBlock
+import com.unifiedledger.application.ImportSessionUndoBlockKind
+import com.unifiedledger.application.ImportSessionUndoMember
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoReceipt
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.ImportSessionUnprovenRow
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.ParseManualExpenseAmount
+import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import kotlin.test.Test
@@ -27,6 +36,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 /**
  * D-372 batch 5 (task-19 continuation): the import-session management entry and the session-scoped
@@ -211,6 +221,83 @@ class P503ImportSessionManagementTest {
                         totalCount = totalCount,
                         keepImportRequested = keepImportRequested,
                         keepImportRun = keepImportRun,
+                    ),
+            ),
+        )
+
+    // ------------------------------------------------- whole-session undo fixtures (D-372 batch 5)
+
+    private fun undoMember(
+        candidateId: String,
+        transactionId: String = "tx-$candidateId",
+    ): ImportSessionUndoMember =
+        ImportSessionUndoMember(
+            candidateId = candidateId,
+            transactionId = transactionId,
+            initialVersionId = "version-1-$candidateId",
+            authorizedRouteSequence = 0L,
+            voidSequence = 0L,
+        )
+
+    private fun undoRequest(
+        requestId: String = "undo-request-1",
+        inputRef: String = "session-a",
+        members: List<ImportSessionUndoMember> = listOf(undoMember("candidate-a")),
+    ): ImportSessionUndoRequest =
+        ImportSessionUndoRequest(
+            ledgerId = ledgerId,
+            requestId = RequestId(requestId),
+            inputRef = inputRef,
+            members = members,
+            confirmation = ExplicitManualSave,
+        )
+
+    private fun availablePreview(
+        scopeId: String = "session-a",
+        members: List<ImportSessionUndoMember> = listOf(undoMember("candidate-a")),
+        blocks: List<ImportSessionUndoBlock> = emptyList(),
+    ): ImportSessionUndoPreviewResult.Available =
+        ImportSessionUndoPreviewResult.Available(
+            scopeId = scopeId,
+            fingerprint = "sha256:test",
+            members = members,
+            blocks = blocks,
+        )
+
+    private fun undoView(
+        requestId: Long = 1L,
+        inputRef: String = "session-a",
+        scopeEpoch: Long = 3L,
+        phase: ImportSessionUndoPhase = ImportSessionUndoPhase.PREVIEWING,
+        preview: ImportSessionUndoPreviewResult? = null,
+        pending: ImportSessionUndoRequest? = null,
+        rechecking: Boolean = false,
+    ): ImportSessionUndoView =
+        ImportSessionUndoView(
+            requestId = requestId,
+            inputRef = inputRef,
+            scopeEpoch = scopeEpoch,
+            phase = phase,
+            preview = preview,
+            pending = pending,
+            rechecking = rechecking,
+        )
+
+    /** The IMPORT overview with one opened session at scope epoch 3 and the given undo round. */
+    private fun openedSession(
+        undo: ImportSessionUndoView,
+        handle: String = "session-a",
+        epoch: Long = 3L,
+    ): P503AppState.OverviewEmpty =
+        overview(
+            ImportReviewView(
+                openSessionInputRef = handle,
+                sessionScopeEpoch = epoch,
+                sessionManagement =
+                    ImportSessionManagementView(
+                        openedDetailInputRef = handle,
+                        detailRequestId = 1L,
+                        undo = undo,
                     ),
             ),
         )
@@ -1137,8 +1224,303 @@ class P503ImportSessionManagementTest {
                 P503UiEvent.OpenImportSession("session-a"),
                 P503UiEvent.ReturnToAllImportSessions,
                 P503UiEvent.ImportSessionDetailLanded(1L, "session-a", ImportSessionDetailLoad.Absent),
+                // D-372 batch 5: the whole-batch undo family belongs to the same IMPORT surface.
+                P503UiEvent.RequestImportSessionUndoPreview("session-a"),
+                P503UiEvent.ImportSessionUndoPreviewLanded(1L, "session-a", 0L, ImportSessionUndoPreviewLoad.Unavailable),
+                P503UiEvent.AuthorizeImportSessionUndo(undoRequest()),
+                P503UiEvent.RecheckImportSessionUndo,
+                P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 0L, ImportSessionUndoCommitLoad.NotRun),
             )
         events.forEach { event -> assertSame(ready, reducer.reduce(ready, event), "absorbed: $event") }
+    }
+
+    // ------------------------------------------------- session undo: gate, freeze, replay (D-372 b5)
+
+    @Test
+    fun aBlockedOrEmptyPreviewCannotAuthorizeAnyWrite() {
+        val members = listOf(undoMember("candidate-a"), undoMember("candidate-b"))
+        val blocked =
+            openedSession(
+                undoView(
+                    phase = ImportSessionUndoPhase.BLOCKED,
+                    preview =
+                        availablePreview(
+                            members = members,
+                            blocks = listOf(ImportSessionUndoBlock(ImportSessionUndoBlockKind.LATER_VERSION, candidateId = "candidate-b")),
+                        ),
+                ),
+            )
+        val blockedUndo = blocked.importReview?.sessionManagement?.undo
+        assertFalse(importSessionUndoAuthorizationAllowed(blockedUndo, "session-a"))
+        assertSame(
+            blocked,
+            reducer.reduce(blocked, P503UiEvent.AuthorizeImportSessionUndo(undoRequest(members = members))),
+            "a blocked preview must absorb the authorization (zero execute)",
+        )
+        assertNull(blocked.importReview?.sessionManagement?.undo?.pending)
+
+        val emptyMembers = openedSession(undoView(phase = ImportSessionUndoPhase.READY, preview = availablePreview(members = emptyList())))
+        assertFalse(importSessionUndoAuthorizationAllowed(emptyMembers.importReview?.sessionManagement?.undo, "session-a"))
+        assertSame(
+            emptyMembers,
+            reducer.reduce(emptyMembers, P503UiEvent.AuthorizeImportSessionUndo(undoRequest(members = emptyList()))),
+            "an empty member set can never be authorized",
+        )
+
+        val otherScope = openedSession(undoView(phase = ImportSessionUndoPhase.READY, preview = availablePreview(scopeId = "session-b")))
+        assertFalse(
+            importSessionUndoAuthorizationAllowed(otherScope.importReview?.sessionManagement?.undo, "session-a"),
+            "the preview must name the opened handle, not just any scope",
+        )
+
+        val ready = openedSession(undoView(phase = ImportSessionUndoPhase.READY, preview = availablePreview()))
+        assertTrue(importSessionUndoAuthorizationAllowed(ready.importReview?.sessionManagement?.undo, "session-a"))
+    }
+
+    @Test
+    fun previewAndCommitLandingsAreBoundToRoundHandleAndEpoch() {
+        val previewing = openedSession(undoView(requestId = 1L))
+        val landing = ImportSessionUndoPreviewLoad.Result(availablePreview())
+
+        // A→B→A: the same handle at an earlier epoch is a DIFFERENT visit and must not land.
+        assertSame(
+            previewing,
+            reducer.reduce(previewing, P503UiEvent.ImportSessionUndoPreviewLanded(1L, "session-a", 2L, landing)),
+        )
+        assertSame(
+            previewing,
+            reducer.reduce(previewing, P503UiEvent.ImportSessionUndoPreviewLanded(2L, "session-a", 3L, landing)),
+            "a preview for another round is a late round",
+        )
+        assertSame(
+            previewing,
+            reducer.reduce(previewing, P503UiEvent.ImportSessionUndoPreviewLanded(1L, "session-b", 3L, landing)),
+            "a preview for another handle can never authorize this opened session",
+        )
+
+        val readied =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(previewing, P503UiEvent.ImportSessionUndoPreviewLanded(1L, "session-a", 3L, landing)),
+            )
+        assertEquals(ImportSessionUndoPhase.READY, readied.importReview?.sessionManagement?.undo?.phase)
+
+        val request = undoRequest()
+        val submitting =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(readied, P503UiEvent.AuthorizeImportSessionUndo(request)),
+            )
+        assertEquals(ImportSessionUndoPhase.SUBMITTING, submitting.importReview?.sessionManagement?.undo?.phase)
+        assertEquals(request, submitting.importReview?.sessionManagement?.undo?.pending)
+
+        val receipt =
+            ImportSessionUndoReceipt(
+                requestId = request.requestId,
+                voidedTransactionIds = listOf("tx-candidate-a"),
+                createdAt = Instant.parse("2026-12-03T00:00:00Z"),
+            )
+        val created = ImportSessionUndoCommitLoad.Result(ImportSessionUndoResult.Created(receipt))
+        assertSame(
+            submitting,
+            reducer.reduce(submitting, P503UiEvent.ImportSessionUndoCommitted("other-request", "session-a", 3L, created)),
+            "an outcome for another request id must never land",
+        )
+        assertSame(
+            submitting,
+            reducer.reduce(submitting, P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 2L, created)),
+            "an outcome captured in an earlier visit must not land after the scope epoch moved",
+        )
+        assertSame(
+            submitting,
+            reducer.reduce(submitting, P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-b", 3L, created)),
+        )
+
+        val succeeded =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(submitting, P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 3L, created)),
+            )
+        assertEquals(ImportSessionUndoPhase.SUCCEEDED, succeeded.importReview?.sessionManagement?.undo?.phase)
+        assertEquals(receipt, succeeded.importReview?.sessionManagement?.undo?.receipt)
+    }
+
+    @Test
+    fun oneExplicitAuthorizationFreezesThePreviewedMembersAndIsSingleFlight() {
+        val members = listOf(undoMember("candidate-a"), undoMember("candidate-b"))
+        val readied = openedSession(undoView(phase = ImportSessionUndoPhase.READY, preview = availablePreview(members = members)))
+
+        // Any added, dropped or edited member is a different (unauthorized) batch.
+        assertSame(
+            readied,
+            reducer.reduce(
+                readied,
+                P503UiEvent.AuthorizeImportSessionUndo(undoRequest(members = listOf(undoMember("candidate-a")))),
+            ),
+        )
+
+        val request = undoRequest(members = members)
+        val submitting =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(readied, P503UiEvent.AuthorizeImportSessionUndo(request)),
+            )
+        assertEquals(request, submitting.importReview?.sessionManagement?.undo?.pending)
+        assertEquals(members, submitting.importReview?.sessionManagement?.undo?.pending?.members)
+
+        // A second tap — even a fresh request id over the same members — is single-flight absorbed.
+        val second = undoRequest(requestId = "undo-request-2", members = members)
+        assertSame(submitting, reducer.reduce(submitting, P503UiEvent.AuthorizeImportSessionUndo(second)))
+        assertEquals(
+            request.requestId,
+            submitting.importReview?.sessionManagement?.undo?.pending?.requestId,
+            "one round produces exactly one request id",
+        )
+
+        // The host's pre-landing re-check accepts only the frozen request on the frozen round.
+        val undo = assertNotNull(submitting.importReview?.sessionManagement?.undo)
+        assertTrue(importSessionUndoCommitLandingAdmits(undo, request, "session-a", 3L))
+        assertFalse(importSessionUndoCommitLandingAdmits(undo, second, "session-a", 3L))
+        assertFalse(importSessionUndoCommitLandingAdmits(undo.copy(phase = ImportSessionUndoPhase.READY), request, "session-a", 3L))
+        assertFalse(importSessionUndoCommitLandingAdmits(undo, request, "session-a", 4L))
+    }
+
+    @Test
+    fun unknownRecheckReusesTheSameRequestAndANotRunRecheckKeepsIt() {
+        val request = undoRequest()
+        val readied = openedSession(undoView(phase = ImportSessionUndoPhase.READY, preview = availablePreview()))
+        val submitting = reducer.reduce(readied, P503UiEvent.AuthorizeImportSessionUndo(request))
+
+        val unknown =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(submitting, P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 3L, ImportSessionUndoCommitLoad.Unknown)),
+            )
+        assertEquals(ImportSessionUndoPhase.UNKNOWN, unknown.importReview?.sessionManagement?.undo?.phase)
+        assertEquals(request, unknown.importReview?.sessionManagement?.undo?.pending)
+
+        // No automatic retry: a fresh preview cannot replace the frozen round while the outcome is unknown.
+        assertSame(unknown, reducer.reduce(unknown, P503UiEvent.RequestImportSessionUndoPreview("session-a")))
+
+        val rechecking =
+            assertIs<P503AppState.OverviewEmpty>(reducer.reduce(unknown, P503UiEvent.RecheckImportSessionUndo))
+        assertEquals(ImportSessionUndoPhase.SUBMITTING, rechecking.importReview?.sessionManagement?.undo?.phase)
+        assertTrue(assertNotNull(rechecking.importReview?.sessionManagement?.undo).rechecking)
+
+        // The recheck never ran (no lease / use case not invoked): keep the SAME pending request and
+        // stay UNKNOWN — never fall back to READY, which would mint a second authorization id.
+        val stillUnknown =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    rechecking,
+                    P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 3L, ImportSessionUndoCommitLoad.NotRun),
+                ),
+            )
+        val stillUnknownUndo = assertNotNull(stillUnknown.importReview?.sessionManagement?.undo)
+        assertEquals(ImportSessionUndoPhase.UNKNOWN, stillUnknownUndo.phase)
+        assertEquals(request, stillUnknownUndo.pending)
+        assertTrue(stillUnknownUndo.rechecking)
+        assertSame(stillUnknown, reducer.reduce(stillUnknown, P503UiEvent.RequestImportSessionUndoPreview("session-a")))
+
+        // A FIRST attempt that never ran did not authorize or write anything, so READY is honest.
+        val notRunFirst =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    submitting,
+                    P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 3L, ImportSessionUndoCommitLoad.NotRun),
+                ),
+            )
+        val firstUndo = assertNotNull(notRunFirst.importReview?.sessionManagement?.undo)
+        assertEquals(ImportSessionUndoPhase.READY, firstUndo.phase)
+        assertNull(firstUndo.pending)
+        assertFalse(firstUndo.rechecking)
+
+        // An explicit recheck that reaches a determinate outcome succeeds with the same id.
+        val recheckAgain = reducer.reduce(stillUnknown, P503UiEvent.RecheckImportSessionUndo)
+        val receipt =
+            ImportSessionUndoReceipt(
+                requestId = request.requestId,
+                voidedTransactionIds = listOf("tx-candidate-a"),
+                createdAt = Instant.parse("2026-12-03T00:00:00Z"),
+            )
+        val succeeded =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    recheckAgain,
+                    P503UiEvent.ImportSessionUndoCommitted(
+                        "undo-request-1",
+                        "session-a",
+                        3L,
+                        ImportSessionUndoCommitLoad.Result(ImportSessionUndoResult.NoChange(receipt)),
+                    ),
+                ),
+            )
+        val succeededUndo = assertNotNull(succeeded.importReview?.sessionManagement?.undo)
+        assertEquals(ImportSessionUndoPhase.SUCCEEDED, succeededUndo.phase)
+        assertEquals(receipt, succeededUndo.receipt)
+        assertNull(succeededUndo.pending)
+    }
+
+    @Test
+    fun aDeterminateSuccessKeepsTheScopedFilterAndIgnoresARepeatedLanding() {
+        val request = undoRequest()
+        val scoped =
+            overview(
+                ImportReviewView(
+                    rows = listOf(row("candidate-a", "session-a")),
+                    openSessionInputRef = "session-a",
+                    sessionScopeEpoch = 3L,
+                    sessionManagement =
+                        ImportSessionManagementView(
+                            openedDetailInputRef = "session-a",
+                            detailRequestId = 1L,
+                            undo =
+                                undoView(
+                                    phase = ImportSessionUndoPhase.SUBMITTING,
+                                    preview = availablePreview(),
+                                    pending = request,
+                                ),
+                        ),
+                ),
+            )
+        val created =
+            ImportSessionUndoCommitLoad.Result(
+                ImportSessionUndoResult.Created(
+                    ImportSessionUndoReceipt(
+                        requestId = request.requestId,
+                        voidedTransactionIds = listOf("tx-candidate-a"),
+                        createdAt = Instant.parse("2026-12-03T00:00:00Z"),
+                    ),
+                ),
+            )
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(scoped, P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 3L, created)),
+            )
+        assertEquals("session-a", landed.importReview?.openSessionInputRef, "the scoped filter survives the undo")
+        assertEquals(listOf("candidate-a"), landed.importReview?.rows?.map { it.candidateId.value })
+        assertEquals(ImportSessionUndoPhase.SUCCEEDED, landed.importReview?.sessionManagement?.undo?.phase)
+
+        // A duplicated landing (a replay hop) is absorbed: the receipt is presented exactly once.
+        assertSame(
+            landed,
+            reducer.reduce(landed, P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 3L, created)),
+        )
+    }
+
+    @Test
+    fun everyBlockKindHasAVisibleReason() {
+        ImportSessionUndoBlockKind.entries.forEach { kind ->
+            val text =
+                importSessionUndoBlockText(
+                    ImportSessionUndoBlock(kind = kind, candidateId = "candidate-a", transactionId = "tx-candidate-a"),
+                )
+            assertTrue(text.isNotBlank(), "no visible reason for $kind")
+            assertTrue(text.contains("候选 candidate-a"), "reason must name the candidate: $text")
+            assertTrue(text.contains("账目 tx-candidate-a"), "reason must name the transaction: $text")
+        }
+    }
+
+    @Test
+    fun anUndoIntentRunsOnlyOnTheGraphGenerationItWasClickedUnder() {
+        assertTrue(importSessionUndoGenerationAdmits(4, 4))
+        assertFalse(importSessionUndoGenerationAdmits(4, 5), "a reopened runtime is a different database")
+        assertFalse(importSessionUndoGenerationAdmits(4, 3))
     }
 
     private companion object {

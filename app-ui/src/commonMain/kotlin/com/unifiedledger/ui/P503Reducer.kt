@@ -10,6 +10,9 @@ import com.unifiedledger.application.EntryFieldRetention
 import com.unifiedledger.application.EntryType
 import com.unifiedledger.application.ExpenseDraft
 import com.unifiedledger.application.IncomeDraft
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LendDraft
 import com.unifiedledger.application.ManualCollectSaveResult
@@ -1005,6 +1008,11 @@ class P503ReducerImpl(
             is P503UiEvent.OpenImportSession,
             P503UiEvent.ReturnToAllImportSessions,
             is P503UiEvent.ImportSessionDetailLanded,
+            is P503UiEvent.RequestImportSessionUndoPreview,
+            is P503UiEvent.ImportSessionUndoPreviewLanded,
+            is P503UiEvent.AuthorizeImportSessionUndo,
+            P503UiEvent.RecheckImportSessionUndo,
+            is P503UiEvent.ImportSessionUndoCommitted,
             -> state !is P503AppState.OverviewEmpty
             else -> false
         }
@@ -1923,6 +1931,14 @@ class P503ReducerImpl(
             is P503UiEvent.OpenImportSession -> openImportSession(state, event.inputRef)
             P503UiEvent.ReturnToAllImportSessions -> returnToAllImportSessions(state)
             is P503UiEvent.ImportSessionDetailLanded -> reduceImportSessionDetailLanded(state, event)
+            // D-372 batch 5: the opened session's whole-batch undo. The reads and the commit are
+            // the host's; every transition below is pure (and a landing that does not match the
+            // frozen scope/epoch/request is absorbed).
+            is P503UiEvent.RequestImportSessionUndoPreview -> requestImportSessionUndoPreview(state, event.inputRef)
+            is P503UiEvent.ImportSessionUndoPreviewLanded -> reduceImportSessionUndoPreviewLanded(state, event)
+            is P503UiEvent.AuthorizeImportSessionUndo -> authorizeImportSessionUndo(state, event.request)
+            P503UiEvent.RecheckImportSessionUndo -> recheckImportSessionUndo(state)
+            is P503UiEvent.ImportSessionUndoCommitted -> reduceImportSessionUndoCommitted(state, event)
             is P503UiEvent.SelectImportCandidate ->
                 // Effect (the UI affords it only on IMPORT rows): enter the detail with the exact
                 // overview preserved as the back-target payload and the same candidate's in-session
@@ -3721,6 +3737,9 @@ class P503ReducerImpl(
                     openedDetail = null,
                     detailRequestId = management.detailRequestId + 1L,
                     notice = null,
+                    // An undo authorization belongs to exactly one handle/visit; opening a session
+                    // (including a re-entry) drops any previous round's frozen request.
+                    undo = null,
                 )
             }
         return state.copy(
@@ -3760,6 +3779,8 @@ class P503ReducerImpl(
                     openedDetailInputRef = null,
                     openedDetail = null,
                     detailRequestId = management.detailRequestId + 1L,
+                    // 切回全部 leaves the session scope, so its undo round goes with it.
+                    undo = null,
                 )
             }
         return state.copy(
@@ -3822,6 +3843,243 @@ class P503ReducerImpl(
                         ),
                 )
         }
+    }
+
+    /**
+     * D-372 batch 5: starts one NEW preview round for the opened session. The round token advances
+     * (`(previous round) + 1`), the captured scope epoch pins the visit, and the previous round's
+     * members/blocks/authorization are discarded — a preview never authorizes anything by itself.
+     *
+     * Absorbed unless the panel has this very handle open in this very visit, and refused while a
+     * commit is in flight or its outcome is unknown: a possibly-written batch must be rechecked
+     * with its frozen request, never replaced by a second authorization.
+     */
+    private fun requestImportSessionUndoPreview(
+        state: P503AppState.OverviewEmpty,
+        inputRef: String,
+    ): P503AppState {
+        if (inputRef.isEmpty()) return state
+        val view = state.importReview ?: return state
+        if (view.openSessionInputRef != inputRef) return state
+        val management = view.sessionManagement ?: return state
+        if (management.openedDetailInputRef != inputRef) return state
+        when (management.undo?.phase) {
+            ImportSessionUndoPhase.SUBMITTING, ImportSessionUndoPhase.UNKNOWN -> return state
+            else -> Unit
+        }
+        val round = (management.undo?.requestId ?: 0L) + 1L
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement =
+                        management.copy(
+                            undo =
+                                ImportSessionUndoView(
+                                    requestId = round,
+                                    inputRef = inputRef,
+                                    scopeEpoch = view.sessionScopeEpoch,
+                                    phase = ImportSessionUndoPhase.PREVIEWING,
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    /**
+     * The undo preview landed. Absorbed unless the landing names the SAME round, handle and scope
+     * epoch the round was started under, and the view is still on that opened session — a preview
+     * read for another session, another visit (A→B→A), or an older round cannot land. A READY
+     * round is exactly "real scope + non-empty members + zero blocks"; everything else is BLOCKED
+     * with its reasons (or with the failed-read marker) visible.
+     */
+    private fun reduceImportSessionUndoPreviewLanded(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ImportSessionUndoPreviewLanded,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        if (view.openSessionInputRef != event.inputRef) return state
+        if (management.openedDetailInputRef != event.inputRef) return state
+        val undo = management.undo ?: return state
+        if (undo.requestId != event.requestId) return state
+        if (undo.inputRef != event.inputRef) return state
+        if (undo.scopeEpoch != event.scopeEpoch) return state
+        if (view.sessionScopeEpoch != event.scopeEpoch) return state
+        if (undo.phase != ImportSessionUndoPhase.PREVIEWING) return state
+        val nextUndo =
+            when (val load = event.load) {
+                is ImportSessionUndoPreviewLoad.Result -> {
+                    val preview = load.preview
+                    // The preview's own scope id must be this handle; a preview that names another
+                    // scope is a failed round, never an authorization for the visible session.
+                    val ready =
+                        preview is ImportSessionUndoPreviewResult.Available &&
+                            preview.scopeId == event.inputRef &&
+                            preview.members.isNotEmpty() &&
+                            preview.blocks.isEmpty()
+                    undo.copy(
+                        preview = preview,
+                        previewUnavailable = false,
+                        phase = if (ready) ImportSessionUndoPhase.READY else ImportSessionUndoPhase.BLOCKED,
+                        failure = null,
+                    )
+                }
+                ImportSessionUndoPreviewLoad.Unavailable ->
+                    undo.copy(
+                        preview = null,
+                        previewUnavailable = true,
+                        phase = ImportSessionUndoPhase.BLOCKED,
+                        failure = null,
+                    )
+            }
+        return state.copy(importReview = view.copy(sessionManagement = management.copy(undo = nextUndo)))
+    }
+
+    /**
+     * The user's explicit authorization. Accepted ONLY on a READY round whose preview names this
+     * opened handle and whose members equals the frozen list exactly — no added, dropped or edited
+     * member, and an empty member set can never be authorized. The request (with its single request
+     * id) is frozen for the commit; a second authorization while submitting is absorbed, so one
+     * round produces at most one request id.
+     */
+    private fun authorizeImportSessionUndo(
+        state: P503AppState.OverviewEmpty,
+        request: ImportSessionUndoRequest,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        val undo = management.undo ?: return state
+        if (undo.phase != ImportSessionUndoPhase.READY) return state
+        val preview = undo.preview as? ImportSessionUndoPreviewResult.Available ?: return state
+        if (preview.scopeId != undo.inputRef || request.inputRef != undo.inputRef) return state
+        if (view.openSessionInputRef != undo.inputRef) return state
+        if (management.openedDetailInputRef != undo.inputRef) return state
+        if (undo.scopeEpoch != view.sessionScopeEpoch) return state
+        if (preview.members.isEmpty() || preview.blocks.isNotEmpty()) return state
+        if (request.members != preview.members) return state
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement =
+                        management.copy(
+                            undo =
+                                undo.copy(
+                                    phase = ImportSessionUndoPhase.SUBMITTING,
+                                    pending = request,
+                                    failure = null,
+                                    receipt = null,
+                                    rechecking = false,
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    /**
+     * 重新核对: allowed only for an UNKNOWN outcome, and reuses the frozen [ImportSessionUndoView.pending]
+     * request verbatim. The reducer mints nothing — the same request id is what makes the replay idempotent.
+     */
+    private fun recheckImportSessionUndo(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        val undo = management.undo ?: return state
+        if (undo.phase != ImportSessionUndoPhase.UNKNOWN) return state
+        if (undo.pending == null) return state
+        return state.copy(
+            importReview =
+                view.copy(
+                    sessionManagement =
+                        management.copy(undo = undo.copy(phase = ImportSessionUndoPhase.SUBMITTING, rechecking = true)),
+                ),
+        )
+    }
+
+    /**
+     * The commit landed for the frozen request. Absorbed unless the request id, handle and scope
+     * epoch are the frozen ones and the round is still submitting — a late landing (or a landing
+     * after the user left the session) can never be presented as this session's result.
+     *
+     * Created/NoChange is the only success (the batch is voided as one transaction). A typed
+     * rejection keeps its code and the freshly re-run blocks visible and drops the authorization —
+     * a stale authorization is never reused. A RequestIdentityConflict is a terminal failure. An
+     * unreadable outcome keeps the frozen request for 重新核对. A not-run attempt (no lease, or the
+     * use case was never invoked) restores the READY round for a FIRST authorization because
+     * nothing executed, but a not-run 重新核对 keeps the original pending request and stays
+     * UNKNOWN — the round must never turn into a second request id.
+     */
+    private fun reduceImportSessionUndoCommitted(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ImportSessionUndoCommitted,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val management = view.sessionManagement ?: return state
+        val undo = management.undo ?: return state
+        if (view.openSessionInputRef != event.inputRef) return state
+        if (management.openedDetailInputRef != event.inputRef) return state
+        if (undo.inputRef != event.inputRef) return state
+        if (undo.scopeEpoch != event.scopeEpoch) return state
+        if (view.sessionScopeEpoch != event.scopeEpoch) return state
+        if (undo.phase != ImportSessionUndoPhase.SUBMITTING) return state
+        if (undo.pending?.requestId?.value != event.requestId) return state
+        val nextUndo =
+            when (val load = event.load) {
+                is ImportSessionUndoCommitLoad.Result ->
+                    when (val result = load.result) {
+                        is ImportSessionUndoResult.Created ->
+                            undo.copy(
+                                phase = ImportSessionUndoPhase.SUCCEEDED,
+                                pending = null,
+                                preview = null,
+                                previewUnavailable = false,
+                                failure = null,
+                                receipt = result.receipt,
+                            )
+                        is ImportSessionUndoResult.NoChange ->
+                            undo.copy(
+                                phase = ImportSessionUndoPhase.SUCCEEDED,
+                                pending = null,
+                                preview = null,
+                                previewUnavailable = false,
+                                failure = null,
+                                receipt = result.receipt,
+                            )
+                        is ImportSessionUndoResult.Rejected ->
+                            undo.copy(
+                                phase = ImportSessionUndoPhase.FAILED,
+                                pending = null,
+                                failure = ImportSessionUndoFailure.Rejected(result.code, result.blocks),
+                                // A commit-time recheck reports its own blocks; they replace the
+                                // preview's, so the visible reason list is the one that blocked it.
+                                preview =
+                                    if (result.blocks.isEmpty()) {
+                                        undo.preview
+                                    } else {
+                                        (undo.preview as? ImportSessionUndoPreviewResult.Available)
+                                            ?.copy(blocks = result.blocks)
+                                            ?: undo.preview
+                                    },
+                            )
+                        is ImportSessionUndoResult.RequestIdentityConflict ->
+                            undo.copy(
+                                phase = ImportSessionUndoPhase.FAILED,
+                                pending = null,
+                                failure = ImportSessionUndoFailure.IdentityConflict,
+                            )
+                    }
+                ImportSessionUndoCommitLoad.Unknown -> undo.copy(phase = ImportSessionUndoPhase.UNKNOWN)
+                ImportSessionUndoCommitLoad.NotRun ->
+                    // A first attempt that never ran authorized nothing, so the READY round (with a
+                    // new explicit confirmation) is still the right surface; a 重新核对 that never
+                    // ran must keep the ORIGINAL pending request and stay UNKNOWN — returning it to
+                    // READY would let the next click mint a second request id for a batch whose
+                    // earlier attempt may already have been written.
+                    if (undo.rechecking) {
+                        undo.copy(phase = ImportSessionUndoPhase.UNKNOWN)
+                    } else {
+                        undo.copy(phase = ImportSessionUndoPhase.READY, pending = null)
+                    }
+            }
+        return state.copy(importReview = view.copy(sessionManagement = management.copy(undo = nextUndo)))
     }
 
     /**

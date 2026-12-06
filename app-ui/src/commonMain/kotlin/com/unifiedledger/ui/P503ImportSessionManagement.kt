@@ -19,6 +19,13 @@ import com.unifiedledger.application.ImportSessionListPage
 import com.unifiedledger.application.ImportSessionListItem
 import com.unifiedledger.application.ImportSessionManagementPort
 import com.unifiedledger.application.ImportSessionRecovery
+import com.unifiedledger.application.ImportSessionUndoBlock
+import com.unifiedledger.application.ImportSessionUndoBlockKind
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoReceipt
+import com.unifiedledger.application.ImportSessionUndoRejectionCode
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.domain.LedgerId
 
 /*
@@ -76,6 +83,108 @@ data class ImportSessionManagementView(
     val openedDetail: ImportSessionDetail? = null,
     val detailRequestId: Long = 0,
     val notice: ImportSessionManagementNotice? = null,
+    /**
+     * D-372 batch 5: the opened session's whole-batch undo attempt; null until the user asks for
+     * one. It is dropped on every scope transition (opening another session, 切回全部), because an
+     * undo authorization belongs to exactly one session handle.
+     */
+    val undo: ImportSessionUndoView? = null,
+)
+
+/**
+ * D-372 batch 5: the state machine of one 「删除本次导入」 attempt.
+ *
+ * Only [READY] (a real scope, a non-empty member set, zero blocks) admits the explicit
+ * confirmation. [BLOCKED] and [FAILED] are terminal for that round and re-read the preview for a
+ * new attempt; [UNKNOWN] keeps the frozen request so the user's 「重新核对」 replays the SAME
+ * request instead of silently opening a second authorization.
+ */
+enum class ImportSessionUndoPhase {
+    /** The preview read is in flight. */
+    PREVIEWING,
+
+    /** The preview proved an undoable batch: the explicit confirmation is offered. */
+    READY,
+
+    /** The preview found at least one block, an empty member set, or no session at all. */
+    BLOCKED,
+
+    /** The frozen request is being committed (single-flight). */
+    SUBMITTING,
+
+    /** The commit produced no readable outcome; the same frozen request may be rechecked. */
+    UNKNOWN,
+
+    /** The commit landed Created or NoChange — the batch is voided as one transaction. */
+    SUCCEEDED,
+
+    /** The commit returned a typed rejection or an identity conflict; nothing was written. */
+    FAILED,
+}
+
+/** The typed outcome of one preview read; [Unavailable] is a failed read, never "no members". */
+sealed interface ImportSessionUndoPreviewLoad {
+    data class Result(
+        val preview: ImportSessionUndoPreviewResult,
+    ) : ImportSessionUndoPreviewLoad
+
+    data object Unavailable : ImportSessionUndoPreviewLoad
+}
+
+/**
+ * The typed outcome of one commit. [Unknown] means the outcome could not be read (the commit
+ * threw): nothing is claimed about the ledger, so the SAME request is recheckable. [NotRun] means
+ * the lease was never acquired or the use case was not invoked (the block did not run); a first
+ * attempt is still fresh, while a recheck keeps its frozen request and stays UNKNOWN.
+ */
+sealed interface ImportSessionUndoCommitLoad {
+    data class Result(
+        val result: ImportSessionUndoResult,
+    ) : ImportSessionUndoCommitLoad
+
+    data object Unknown : ImportSessionUndoCommitLoad
+
+    data object NotRun : ImportSessionUndoCommitLoad
+}
+
+/** Why one undo attempt ended without a void, in the reducer's own vocabulary. */
+sealed interface ImportSessionUndoFailure {
+    data class Rejected(
+        val code: ImportSessionUndoRejectionCode,
+        val blocks: List<ImportSessionUndoBlock> = emptyList(),
+    ) : ImportSessionUndoFailure
+
+    /** The request id was already used for a different member snapshot (identity conflict). */
+    data object IdentityConflict : ImportSessionUndoFailure
+}
+
+/**
+ * One attempt to delete one import session as a whole.
+ *
+ * [requestId]/[inputRef]/[scopeEpoch] are the round triple the preview was read under: the
+ * landing must match all three, so a preview read for another session, or for an earlier visit to
+ * the same session, can never authorize anything here. [pending] is the FROZEN authorization —
+ * the exact handle, member snapshot and request id the user confirmed; a recheck reuses it
+ * verbatim and never mints a second id.
+ */
+data class ImportSessionUndoView(
+    val requestId: Long = 0,
+    val inputRef: String = "",
+    val scopeEpoch: Long = 0,
+    val phase: ImportSessionUndoPhase = ImportSessionUndoPhase.PREVIEWING,
+    val preview: ImportSessionUndoPreviewResult? = null,
+    /** The preview read itself failed (typed read refused or threw) — visible, never an empty batch. */
+    val previewUnavailable: Boolean = false,
+    val pending: ImportSessionUndoRequest? = null,
+    val failure: ImportSessionUndoFailure? = null,
+    val receipt: ImportSessionUndoReceipt? = null,
+    /**
+     * True while the current submitting round is a 重新核对 of the frozen request. It selects the
+     * NotRun semantics: a recheck that never ran stays UNKNOWN with its original pending request
+     * (no new id may be minted), while a first attempt that never ran returns to READY because
+     * nothing was authorized or written.
+     */
+    val rechecking: Boolean = false,
 )
 
 /**
@@ -208,6 +317,167 @@ internal fun importSessionScopeText(inputRef: String): String =
     "已筛选会话 $inputRef：清单只显示该会话的候选，直到「切回全部」。"
 
 /**
+ * The ONE admission gate of the explicit whole-batch confirmation, shared by the host and the
+ * panel so a click can never reach a write the preview did not prove.
+ *
+ * All three conditions must hold: the preview is [ImportSessionUndoPreviewResult.Available] for the
+ * OPENED handle ([openedInputRef] — a "real scope", never "whatever list happens to be visible"), the
+ * member set is non-empty, and the preview lists ZERO blocks. A blocked, empty, not-found or
+ * failed preview therefore offers no confirmation at all — the reason lines are the only output.
+ */
+internal fun importSessionUndoAuthorizationAllowed(
+    undo: ImportSessionUndoView?,
+    openedInputRef: String?,
+): Boolean {
+    if (undo == null || openedInputRef == null) return false
+    if (undo.phase != ImportSessionUndoPhase.READY) return false
+    if (undo.inputRef != openedInputRef) return false
+    val preview = undo.preview as? ImportSessionUndoPreviewResult.Available ?: return false
+    if (preview.scopeId != openedInputRef) return false
+    return preview.members.isNotEmpty() && preview.blocks.isEmpty()
+}
+
+/** The member count the preview froze for authorization; null when the preview holds none. */
+internal fun importSessionUndoMemberCount(undo: ImportSessionUndoView): Int? =
+    (undo.preview as? ImportSessionUndoPreviewResult.Available)?.members?.size
+
+/**
+ * D-372 batch 5: whether one undo read/commit may execute on, or present its outcome from, the
+ * graph generation the user clicked under. The runtime generation is the graph identity, not the
+ * ledger id: a reopened runtime (same ledger) is a NEW generation and a DIFFERENT database
+ * connection. An intent captured on generation A therefore must never execute on B (it would void
+ * against whatever database B opened) and must never present B's outcome as A's result.
+ */
+internal fun importSessionUndoGenerationAdmits(
+    intentGeneration: Generation,
+    actualGeneration: Generation,
+): Boolean = intentGeneration == actualGeneration
+
+/**
+ * The pre-landing re-check the host runs on the main hop before it dispatches a commit outcome:
+ * the frozen [request] must STILL be this round's pending authorization, on the same opened handle
+ * and the same scope epoch. A landing that fails this check is dropped — a write may have landed,
+ * but its outcome cannot be presented as another visit's (the reducer re-checks independently).
+ */
+internal fun importSessionUndoCommitLandingAdmits(
+    undo: ImportSessionUndoView?,
+    request: ImportSessionUndoRequest,
+    openedInputRef: String?,
+    currentScopeEpoch: Long,
+): Boolean {
+    if (undo == null || openedInputRef == null) return false
+    if (undo.phase != ImportSessionUndoPhase.SUBMITTING) return false
+    if (undo.inputRef != openedInputRef || request.inputRef != openedInputRef) return false
+    if (undo.scopeEpoch != currentScopeEpoch) return false
+    return undo.pending == request
+}
+
+/**
+ * Every reason the whole batch cannot be undone, as one readable line each. The reason list is
+ * exhaustive over [ImportSessionUndoBlockKind], so a new block kind cannot land silently without a
+ * user-visible explanation.
+ */
+internal fun importSessionUndoBlockText(block: ImportSessionUndoBlock): String {
+    val target =
+        listOfNotNull(
+            block.candidateId?.let { "候选 $it" },
+            block.transactionId?.let { "账目 $it" },
+        ).joinToString(" ")
+    val reason =
+        when (block.kind) {
+            ImportSessionUndoBlockKind.MEMBER_NOT_CREATED -> "无法读取本次导入创建的初始版本"
+            ImportSessionUndoBlockKind.LATER_VERSION -> "导入后已被后续修改版本"
+            ImportSessionUndoBlockKind.ROUTE_SEQUENCE_CHANGED -> "导入后的路由已变更"
+            ImportSessionUndoBlockKind.ANNOTATION_ADDED -> "导入后另存了商户或标签标注"
+            ImportSessionUndoBlockKind.ALREADY_VOIDED -> "该账目已作废或已恢复"
+            ImportSessionUndoBlockKind.MEMBER_EVIDENCE_UNPROVEN -> "无法证明该成员属于本次导入"
+            ImportSessionUndoBlockKind.MEMBER_STATE_INCOMPLETE -> "无法读取该成员的当前正式状态"
+            ImportSessionUndoBlockKind.MEMBER_CLAIM_CONFLICT -> "成员归属与其他会话或既有作废冲突"
+            ImportSessionUndoBlockKind.RECONCILIATION_DEPENDENCY -> "存在有效对账证据或人工处置"
+            ImportSessionUndoBlockKind.EXTERNAL_REFUND_DEPENDENCY -> "存在本批之外的关联退款"
+            ImportSessionUndoBlockKind.REFUND_DEPENDENCY_UNAVAILABLE -> "无法核对退款关系（依赖读取不可用）"
+        }
+    return if (target.isEmpty()) reason else "$reason：$target"
+}
+
+/** The typed failure of one attempt, as one readable line (never a bare code alone). */
+internal fun importSessionUndoFailureText(failure: ImportSessionUndoFailure): String =
+    when (failure) {
+        is ImportSessionUndoFailure.Rejected ->
+            when (failure.code) {
+                ImportSessionUndoRejectionCode.SESSION_NOT_FOUND -> "撤销被拒绝：该会话在当前账本中不存在。"
+                ImportSessionUndoRejectionCode.NOTHING_TO_UNDO -> "撤销被拒绝：本次导入没有可撤销的正式账目。"
+                ImportSessionUndoRejectionCode.MEMBER_SET_CHANGED ->
+                    "撤销被拒绝：会话成员在预检后发生变化，整批零写入；请重新预检并再次明确授权。"
+                ImportSessionUndoRejectionCode.BLOCKED_BY_DEPENDENCIES ->
+                    "撤销被拒绝：存在阻塞依赖，整批零写入；请按上述原因处理后重新预检。"
+                ImportSessionUndoRejectionCode.CONSTRAINT_VIOLATION ->
+                    "撤销被拒绝：并发或约束冲突，整批回滚；请重新预检后再次明确授权。"
+            }
+        ImportSessionUndoFailure.IdentityConflict ->
+            "撤销被拒绝：该请求 ID 已用于另一次不同的撤销授权。"
+    }
+
+/**
+ * The opened session's undo area: what the preview proved, every block it found, and the ONE
+ * action the phase allows.
+ *
+ * A blocked/failed round offers 重新预检 (a new preview round); an unknown outcome offers 重新核对
+ * (the SAME frozen request, never a second authorization); only a READY round with a real scope,
+ * a non-empty member set and zero blocks renders the explicit confirmation.
+ */
+internal fun importSessionUndoLines(undo: ImportSessionUndoView): List<String> =
+    buildList {
+        add("删除本次导入（整批逻辑作废，零物理删除）")
+        when (val preview = undo.preview) {
+            is ImportSessionUndoPreviewResult.Available -> {
+                add("本次导入共 ${preview.members.size} 条正式账目")
+                if (preview.blocks.isEmpty()) {
+                    if (preview.members.isEmpty()) {
+                        add("没有可撤销的正式账目：本会话没有正式入账成员。")
+                    } else {
+                        add("预检未发现阻塞：整批作废这 ${preview.members.size} 条账目后不可逐条撤回。")
+                    }
+                } else {
+                    add("阻塞 ${preview.blocks.size} 项（整批零写入）：")
+                    preview.blocks.forEach { block -> add("· " + importSessionUndoBlockText(block)) }
+                }
+            }
+            ImportSessionUndoPreviewResult.NothingToUndo -> add("本次导入没有可撤销的正式账目。")
+            is ImportSessionUndoPreviewResult.SessionNotFound -> add("该会话在当前账本中不存在，无法撤销。")
+            null ->
+                if (undo.previewUnavailable) {
+                    add("撤销预检读取失败：未获得成员与阻塞原因，请重试。")
+                } else {
+                    add("正在预检本次导入的撤销范围……")
+                }
+        }
+        when (undo.phase) {
+            ImportSessionUndoPhase.PREVIEWING -> add("正在读取整批撤销预检……")
+            ImportSessionUndoPhase.READY -> add("预检通过：需要你明确确认后才提交整批撤销。")
+            ImportSessionUndoPhase.BLOCKED -> add("整批撤销不可用：上列任一阻塞都会使全批零写入。")
+            ImportSessionUndoPhase.SUBMITTING -> add("正在提交整批撤销：不会自动重试。")
+            ImportSessionUndoPhase.UNKNOWN ->
+                add("撤销结果未知：请「重新核对」，使用同一请求与同一成员快照，不会再生成第二个请求 ID。")
+            ImportSessionUndoPhase.SUCCEEDED -> {
+                val voided = undo.receipt?.voidedTransactionIds?.size
+                add("已撤销本次导入${voided?.let { " $it 条账目" }.orEmpty()}。")
+            }
+            ImportSessionUndoPhase.FAILED -> undo.failure?.let { add(importSessionUndoFailureText(it)) }
+        }
+    }
+
+/** The callbacks the composition supplies for the opened session's undo; null = unwired. */
+class ImportSessionUndoWiring(
+    /** Starts one NEW preview round for the opened handle. */
+    val begin: (String) -> Unit,
+    /** Commits the frozen authorization (the only path that can write). */
+    val confirm: () -> Unit,
+    /** Rechecks an UNKNOWN outcome with the SAME frozen request. */
+    val recheck: () -> Unit,
+)
+
+/**
  * The callbacks the composition supplies. A null instance in [P503ImportScreen] means the
  * management read is unwired, and the surface then renders neither the entry nor a dead button
  * (the no-dead-affordance convention every optional import port follows).
@@ -220,7 +490,13 @@ class ImportSessionManagementWiring(
     val openSession: (String) -> Unit,
     val returnToAll: () -> Unit,
     val retryDetail: (String) -> Unit,
+    /**
+     * D-372 batch 5: the opened session's whole-batch undo. Null when the composition wired no
+     * undo preview/commit pair, in which case no undo affordance is rendered at all.
+     */
+    val undo: ImportSessionUndoWiring? = null,
 )
+
 
 /**
  * The management panel: the opened session's authoritative counts (or just the list when none is
@@ -265,6 +541,9 @@ internal fun ImportSessionManagementPanel(
             } else {
                 Text("正在读取会话 $openedHandle 的权威计数……", style = MaterialTheme.typography.bodySmall)
             }
+            // D-372 batch 5: the opened session's whole-batch undo, rendered only when the
+            // composition wired the preview/commit pair (no dead affordance otherwise).
+            wiring.undo?.let { undoWiring -> ImportSessionUndoArea(management, openedHandle, undoWiring) }
         }
         if (management.sessions.isEmpty()) {
             if (management.notice == null) {
@@ -299,6 +578,50 @@ internal fun ImportSessionManagementPanel(
         }
     }
     HorizontalDivider()
+}
+
+/**
+ * The opened session's undo area: the preview's member count and EVERY block, then the one action
+ * the phase allows (delete / confirm / recheck / new preview). The confirmation button is driven by
+ * [importSessionUndoAuthorizationAllowed] — the same gate the host checks — so a blocked, empty,
+ * unpreviewed or stale round literally cannot render it.
+ */
+@Composable
+private fun ImportSessionUndoArea(
+    management: ImportSessionManagementView,
+    openedHandle: String,
+    wiring: ImportSessionUndoWiring,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        val undo = management.undo
+        if (undo == null) {
+            TextButton(onClick = { wiring.begin(openedHandle) }) { Text("删除本次导入") }
+            return@Column
+        }
+        importSessionUndoLines(undo).forEachIndexed { index, line ->
+            Text(
+                line,
+                style =
+                    if (index == 0) {
+                        MaterialTheme.typography.titleSmall
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+            )
+        }
+        when (undo.phase) {
+            ImportSessionUndoPhase.PREVIEWING, ImportSessionUndoPhase.SUBMITTING, ImportSessionUndoPhase.SUCCEEDED -> Unit
+            ImportSessionUndoPhase.READY -> {
+                if (importSessionUndoAuthorizationAllowed(undo, openedHandle)) {
+                    val count = importSessionUndoMemberCount(undo) ?: 0
+                    TextButton(onClick = wiring.confirm) { Text("确认删除本次导入（$count 条账目）") }
+                }
+            }
+            ImportSessionUndoPhase.UNKNOWN -> TextButton(onClick = wiring.recheck) { Text("重新核对") }
+            ImportSessionUndoPhase.BLOCKED, ImportSessionUndoPhase.FAILED ->
+                TextButton(onClick = { wiring.begin(openedHandle) }) { Text("重新预检") }
+        }
+    }
 }
 
 /** The filtered-list banner: the open session plus its one explicit exit (切回全部). */

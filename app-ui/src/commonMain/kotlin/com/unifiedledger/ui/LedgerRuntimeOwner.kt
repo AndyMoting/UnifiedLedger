@@ -624,6 +624,14 @@ class LedgerLeaseScope(
     val importConfirmRequestIdSource: (() -> String)?
         get() = owner.facade?.importConfirmRequestIdSource
 
+    /**
+     * D-372 b5: the fresh request id of ONE explicit whole-batch undo authorization. Lease-free
+     * like the other id mints (it mints a UUIDv7 and touches no ledger); the commit itself runs
+     * inside the undo host's lease.
+     */
+    val importSessionUndoRequestIdSource: (() -> String)?
+        get() = owner.facade?.importSessionUndoRequestIdSource
+
     val importPickResultChannel: ImportFilePickResultChannel?
         get() = owner.facade?.importPickResultChannel
 
@@ -885,6 +893,13 @@ class LedgerLeaseScope(
                 // the session rows. A pure null check, never an invocation; unwired keeps the entry
                 // absent instead of dead.
                 importSessionManagement = facade.importSessionManagement != null,
+                // D-372 batch 5: the opened session's whole-batch undo needs the SAME-lease
+                // preview, the commit use case and the fresh request-id mint together. A pure
+                // null check (never an invocation); unwired renders no undo affordance at all.
+                importSessionUndo =
+                    facade.importSessionUndoPreview != null &&
+                        facade.importSessionUndoCommit != null &&
+                        facade.importSessionUndoRequestIdSource != null,
                 incomeCommitStatus = facade.resolveIncomeCommitStatus != null,
                 transferCommitStatus = facade.resolveTransferCommitStatus != null,
                 lendingCommitStatus = facade.resolveLendingCommitStatus != null,
@@ -1166,6 +1181,8 @@ data class LedgerSurfaces(
     val importReviewRows: Boolean = false,
     /** D-372 batch 5: the import-session management read (keyset page + one opened session) is wired. */
     val importSessionManagement: Boolean = false,
+    /** D-372 batch 5: the opened session's whole-batch undo (preview + commit + request-id mint) is wired. */
+    val importSessionUndo: Boolean = false,
     val incomeCommitStatus: Boolean = false,
     val transferCommitStatus: Boolean = false,
     val lendingCommitStatus: Boolean = false,

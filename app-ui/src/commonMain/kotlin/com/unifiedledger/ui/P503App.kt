@@ -67,6 +67,9 @@ import com.unifiedledger.application.ImportRouteReplacementPreview
 import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
 import com.unifiedledger.application.ImportRouteReplacementRequest
 import com.unifiedledger.application.ImportRouteReplacementResult
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.IncomeDraft
 import com.unifiedledger.application.LedgerCurrentStateResult
 import com.unifiedledger.application.LedgerFlowPageResult
@@ -161,6 +164,7 @@ import com.unifiedledger.ui.theme.LocalP8Palette
 import com.unifiedledger.ui.theme.p8DarkPalette
 import com.unifiedledger.ui.theme.p8LightPalette
 import com.unifiedledger.ui.theme.remapMaterialScheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1133,6 +1137,269 @@ private fun P503AppContent(
                 dispatch(P503UiEvent.ImportSessionDetailLanded(requestId, inputRef, load))
             }
         }
+    }
+
+    // ------------------------------------------------- D-372 b5: whole-session undo host surface
+    // The undo surface follows the session-management host's own discipline: every read and the one
+    // commit run OFF the UI thread under ONE lease, each landing names the generation it was read
+    // under (a result captured by a superseded graph is discarded), and the landing hops dispatch
+    // back on the composition's main dispatcher. The reducer re-checks the frozen round/scope/epoch;
+    // the host additionally re-checks the same frozen request before it dispatches an outcome.
+    //
+    // Authorization is frozen HERE, at the user's explicit click: one fresh request id and the exact
+    // preview member snapshot go into the request, the reducer stores it as the round's pending
+    // authorization, and the commit receives that very object. A 重新核对 replays the SAME object —
+    // nothing on that path mints an id. The store stamps the audit time inside the commit
+    // transaction (the request carries no timestamp), so a client cannot choose it.
+    //
+    // Kotlin forbids a local function from capturing a local declared later, so the successful
+    // undo's effective-surface refresh reaches the host coordinator through this forward slot (the
+    // [landingHopCoordinator] precedent below). Assignment happens immediately after the
+    // coordinator's construction; a real undo needs a user click, which is always post-wiring, so
+    // the slot is never observed null by a genuine landing.
+    var undoRefreshCoordinator: P503HostCoordinator? = null
+
+    /**
+     * 删除本次导入: starts one NEW preview round for the opened handle and reads it. Refused while a
+     * commit is in flight or its outcome is unknown — a possibly-written batch is rechecked, never
+     * re-authorized under a second id.
+     */
+    fun beginImportSessionUndo(inputRef: String) {
+        if (!ledger.surfaces.importSessionUndo) return
+        val view = (latestState.value as? P503AppState.OverviewEmpty)?.importReview ?: return
+        if (view.openSessionInputRef != inputRef) return
+        val management = view.sessionManagement ?: return
+        if (management.openedDetailInputRef != inputRef) return
+        when (management.undo?.phase) {
+            ImportSessionUndoPhase.SUBMITTING, ImportSessionUndoPhase.UNKNOWN -> return
+            else -> Unit
+        }
+        // The click-time graph generation: the preview may only read this graph (a reopened
+        // runtime is a different database connection even under the same ledger id).
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        dispatch(P503UiEvent.RequestImportSessionUndoPreview(inputRef))
+        readImportSessionUndoPreview(inputRef, intentGeneration)
+    }
+
+    /**
+     * One preview read under the round the reducer just started and under the graph generation the
+     * click observed. The read is bound to that intent generation: a lease acquired on another
+     * generation refuses to run the read at all, and the landing is dropped unless its generation is
+     * the intent one (a preview of another graph's database is never presented here). A refused
+     * lease or a throwing read lands as [ImportSessionUndoPreviewLoad.Unavailable] — a failed read
+     * is never an empty batch.
+     */
+    fun readImportSessionUndoPreview(
+        inputRef: String,
+        intentGeneration: Generation,
+    ) {
+        if (!ledger.surfaces.importSessionUndo) return
+        val undo =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+                ?: return
+        if (undo.inputRef != inputRef || undo.phase != ImportSessionUndoPhase.PREVIEWING) return
+        val requestId = undo.requestId
+        val scopeEpoch = undo.scopeEpoch
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                ledger.leased { facade, generation ->
+                    if (!importSessionUndoGenerationAdmits(intentGeneration, generation)) {
+                        // Not the clicked graph: do not read its database (the landing is dropped
+                        // below, and the round stays retryable via a fresh click on the new graph).
+                        return@leased null
+                    }
+                    try {
+                        facade.importSessionUndoPreview?.execute(ledger.ledgerId, inputRef)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            scope.launch {
+                if (outcome is LeaseOutcome.Completed) {
+                    if (outcome.generation != intentGeneration) return@launch
+                    if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
+                }
+                val preview = (outcome as? LeaseOutcome.Completed)?.value
+                val load =
+                    if (preview == null) {
+                        ImportSessionUndoPreviewLoad.Unavailable
+                    } else {
+                        ImportSessionUndoPreviewLoad.Result(preview)
+                    }
+                dispatch(P503UiEvent.ImportSessionUndoPreviewLanded(requestId, inputRef, scopeEpoch, load))
+            }
+        }
+    }
+
+    /**
+     * The ONE explicit confirmation. Gated by [importSessionUndoAuthorizationAllowed] (READY round,
+     * the opened handle, a non-empty member set and ZERO blocks) — a blocked or stale round cannot
+     * reach the commit. The fresh request id and the exact preview members are frozen NOW; the
+     * reducer accepts them only if they still match its READY round, and only once.
+     */
+    fun confirmImportSessionUndo() {
+        if (!ledger.surfaces.importSessionUndo) return
+        val state = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val management = state.importReview?.sessionManagement ?: return
+        val opened = management.openedDetailInputRef ?: return
+        val undo = management.undo ?: return
+        if (!importSessionUndoAuthorizationAllowed(undo, opened)) return
+        val preview = undo.preview as? ImportSessionUndoPreviewResult.Available ?: return
+        val requestIdSource = ledger.importSessionUndoRequestIdSource ?: return
+        // The click-time graph generation rides the request into the lease: the commit may only run
+        // on this graph, and its outcome may only be presented for it.
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        val request =
+            ImportSessionUndoRequest(
+                ledgerId = ledger.ledgerId,
+                requestId = RequestId(requestIdSource()),
+                inputRef = preview.scopeId,
+                members = preview.members,
+                confirmation = ExplicitManualSave,
+            )
+        dispatch(P503UiEvent.AuthorizeImportSessionUndo(request))
+        // The reducer is the admission gate: run ONLY the authorization it accepted, so an absorbed
+        // click (a second tap, a changed round) can never execute a write.
+        val frozen =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+        if (frozen?.pending?.requestId != request.requestId) return
+        runImportSessionUndo(request, intentGeneration)
+    }
+
+    /**
+     * 重新核对: replays the SAME frozen request after an UNKNOWN outcome. No new id, no new member
+     * snapshot; a recheck that never ran therefore stays UNKNOWN with the original pending request
+     * instead of allowing a second authorization. Its intent generation is the click's graph, so a
+     * replay can never execute against a reopened runtime's database.
+     */
+    fun recheckImportSessionUndo() {
+        if (!ledger.surfaces.importSessionUndo) return
+        val undo =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+                ?: return
+        if (undo.phase != ImportSessionUndoPhase.UNKNOWN) return
+        val pending = undo.pending ?: return
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        dispatch(P503UiEvent.RecheckImportSessionUndo)
+        val frozen =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+        if (frozen?.phase != ImportSessionUndoPhase.SUBMITTING || frozen.pending != pending) return
+        runImportSessionUndo(pending, intentGeneration)
+    }
+
+    /**
+     * Commits [request] in ONE lease, ONLY on the graph generation the click observed
+     * ([intentGeneration]). A lease acquired on another generation (the runtime was reopened between
+     * the click and the coroutine) returns [ImportSessionUndoCommitLoad.NotRun] WITHOUT invoking the
+     * use case, and its outcome is then dropped at landing because it does not carry the intent
+     * generation — a reopened runtime is a different database connection even under the same ledger
+     * id, so the frozen request must never void against it.
+     *
+     * The outcome is either the store's typed result or an honest
+     * [ImportSessionUndoCommitLoad.Unknown] (the commit threw); a cancellation is never mapped to
+     * Unknown — it is rethrown so the coroutine's structured cancellation keeps working. Before
+     * dispatching, the host re-checks that the frozen request is still the round's pending
+     * authorization on this handle/epoch; a determinate Created/NoChange then fires the EXISTING
+     * effective-surface refresh and re-reads the SAME session, so the scoped list and its filter
+     * survive.
+     */
+    private fun runImportSessionUndo(
+        request: ImportSessionUndoRequest,
+        intentGeneration: Generation,
+    ) {
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                ledger.leased { facade, generation ->
+                    if (!importSessionUndoGenerationAdmits(intentGeneration, generation)) {
+                        // Not the clicked graph: refuse to execute the frozen request here.
+                        ImportSessionUndoCommitLoad.NotRun
+                    } else {
+                        val execute = facade.importSessionUndoCommit
+                        if (execute == null) {
+                            ImportSessionUndoCommitLoad.NotRun
+                        } else {
+                            try {
+                                ImportSessionUndoCommitLoad.Result(execute.execute(request))
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                ImportSessionUndoCommitLoad.Unknown
+                            }
+                        }
+                    }
+                }
+            scope.launch {
+                if (outcome is LeaseOutcome.Completed) {
+                    // The presented outcome must belong to the intent's graph, not merely to the
+                    // graph that happens to be current when the hop lands.
+                    if (!importSessionUndoGenerationAdmits(intentGeneration, outcome.generation)) return@launch
+                    if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
+                }
+                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionUndoCommitLoad.NotRun
+                val state = latestState.value as? P503AppState.OverviewEmpty
+                val management = state?.importReview?.sessionManagement
+                val undo = management?.undo
+                if (
+                    state != null &&
+                    management != null &&
+                    undo != null &&
+                    importSessionUndoCommitLandingAdmits(
+                        undo,
+                        request,
+                        management.openedDetailInputRef,
+                        state.importReview?.sessionScopeEpoch ?: 0L,
+                    )
+                ) {
+                    dispatch(
+                        P503UiEvent.ImportSessionUndoCommitted(
+                            requestId = request.requestId.value,
+                            inputRef = request.inputRef,
+                            scopeEpoch = undo.scopeEpoch,
+                            load = load,
+                        ),
+                    )
+                }
+                val determined = load is ImportSessionUndoCommitLoad.Result &&
+                    (load.result is ImportSessionUndoResult.Created || load.result is ImportSessionUndoResult.NoChange)
+                if (determined) {
+                    // The write is authoritative even if the user left this session (or closed the
+                    // panel) while the commit ran, so the EXISTING P7-05 effective-surface seam
+                    // always fires: detail/flow/monthly/report/widget all follow it and the arm
+                    // bookkeeping is its own. The scoped import list is then re-read through the
+                    // SAME session scope — never 切回全部, never a new pick — and both reads no-op
+                    // when the filter has already moved.
+                    undoRefreshCoordinator?.onP705EffectiveSurfaceChanged()
+                    reReadImportSessionUndoScope(request.inputRef)
+                }
+            }
+        }
+    }
+
+    /**
+     * After a determinate undo, re-reads the SAME opened session: its authoritative counts and its
+     * scoped candidate page. Only run while the view is still filtered to that handle — a user who
+     * already left keeps the surface they chose, and both reads carry their own round/scope so a
+     * late landing is absorbed instead of clobbering a newer view.
+     */
+    private fun reReadImportSessionUndoScope(inputRef: String) {
+        val view = (latestState.value as? P503AppState.OverviewEmpty)?.importReview ?: return
+        if (view.openSessionInputRef != inputRef) return
+        readImportSessionDetail(inputRef)
+        readImportReviewScopeFirstPage(ImportReviewScope.Session(inputRef))
     }
 
     // P5-04.2: system back only intercepts while the editor flow is on screen and carries the
@@ -3095,6 +3362,8 @@ private fun P503AppContent(
     landingHopCoordinator = coordinator
     // P8-06 batch b: the same late wiring for the report region's retained period.
     reportCoordinator = coordinator
+    // D-372 b5: the same late wiring for the undo's post-success effective-surface refresh.
+    undoRefreshCoordinator = coordinator
 
     // P7-03.C: month selection dispatches first, then re-requests the monthly payload
     // unconditionally (trigger (b), including the failure-recovery path: re-selecting the same
@@ -7326,6 +7595,19 @@ private fun P503AppContent(
                                                 openSession = ::openImportSession,
                                                 returnToAll = ::returnToAllImportSessions,
                                                 retryDetail = ::retryImportSessionDetail,
+                                                // D-372 batch 5: the opened session's whole-batch
+                                                // undo. Null unless preview + commit + id mint are
+                                                // all wired, so no dead undo button is rendered.
+                                                undo =
+                                                    if (ledger.surfaces.importSessionUndo) {
+                                                        ImportSessionUndoWiring(
+                                                            begin = ::beginImportSessionUndo,
+                                                            confirm = ::confirmImportSessionUndo,
+                                                            recheck = ::recheckImportSessionUndo,
+                                                        )
+                                                    } else {
+                                                        null
+                                                    },
                                             )
                                         } else {
                                             null

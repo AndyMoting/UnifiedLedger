@@ -6,6 +6,7 @@ import com.unifiedledger.application.CatalogCommandResult
 import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.EntryPinTarget
 import com.unifiedledger.application.EntryType
+import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.ManualEntryCommitResolution
 import com.unifiedledger.application.ManualEntrySubmissionResult
@@ -1122,6 +1123,55 @@ sealed interface P503UiEvent {
         val requestId: Long,
         val inputRef: String,
         val load: ImportSessionDetailLoad,
+    ) : P503UiEvent
+
+    /**
+     * D-372 batch 5: 删除本次导入 starts one NEW preview round for the opened handle. The reducer
+     * bumps the preview round token and clears any previous round's evidence; the host then reads
+     * the authoritative preview under that round. Absorbed while a commit is in flight or its
+     * outcome is unknown — a possibly-written batch must be rechecked, not re-authorized.
+     */
+    data class RequestImportSessionUndoPreview(
+        val inputRef: String,
+    ) : P503UiEvent
+
+    /**
+     * The undo preview landed. [requestId]/[inputRef]/[scopeEpoch] are the round triple it was read
+     * under; a landing for another session, another visit, or an older round is absorbed. Every
+     * member count and block the preview reported is kept for display.
+     */
+    data class ImportSessionUndoPreviewLanded(
+        val requestId: Long,
+        val inputRef: String,
+        val scopeEpoch: Long,
+        val load: ImportSessionUndoPreviewLoad,
+    ) : P503UiEvent
+
+    /**
+     * The user's explicit confirmation: [request] is the FROZEN authorization (the exact handle,
+     * member snapshot and request id). The reducer only accepts it on a READY round whose preview
+     * members equal this list, and only once — a second tap while submitting is absorbed.
+     */
+    data class AuthorizeImportSessionUndo(
+        val request: ImportSessionUndoRequest,
+    ) : P503UiEvent
+
+    /**
+     * 重新核对: replays the SAME frozen request after an unknown outcome. No new request id is
+     * minted, so a replay can never become a second authorization.
+     */
+    data object RecheckImportSessionUndo : P503UiEvent
+
+    /**
+     * The commit landed for [requestId] (the frozen request's id). A landing whose request id,
+     * handle or scope epoch is not the frozen one is absorbed; a created/no-change result is the
+     * only success, and every other arm leaves the effective surfaces untouched.
+     */
+    data class ImportSessionUndoCommitted(
+        val requestId: String,
+        val inputRef: String,
+        val scopeEpoch: Long,
+        val load: ImportSessionUndoCommitLoad,
     ) : P503UiEvent
 
     /**

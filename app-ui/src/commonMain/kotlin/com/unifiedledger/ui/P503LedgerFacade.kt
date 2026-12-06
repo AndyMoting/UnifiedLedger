@@ -9,6 +9,7 @@ import com.unifiedledger.application.CounterpartyCommands
 import com.unifiedledger.application.EntryPreferenceStore
 import com.unifiedledger.application.ExecuteCatalogCommand
 import com.unifiedledger.application.ExecuteCorrectTransactionVersion
+import com.unifiedledger.application.ExecuteImportSessionUndo
 import com.unifiedledger.application.ExecuteManualEntrySubmission
 import com.unifiedledger.application.ExecuteManualExpenseSubmission
 import com.unifiedledger.application.ExecuteManualIncomeSubmission
@@ -44,6 +45,7 @@ import com.unifiedledger.application.P806DrilldownQuery
 import com.unifiedledger.application.P806ReportQuery
 import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.ParseManualExpenseOccurredAt
+import com.unifiedledger.application.PreviewImportSessionUndo
 import com.unifiedledger.application.QueryBudgetMonth
 import com.unifiedledger.application.QueryImportCandidateDetail
 import com.unifiedledger.application.QueryImportDuplicateReviews
@@ -181,6 +183,15 @@ class P503LedgerFacade(
     // with the entry simply absent, per the same no-dead-affordance discipline as the rest of the
     // import surface; both product roots pass the store that already writes the session rows.
     val importSessionManagement: ImportSessionManagementPort? = null,
+    // D-372 batch 5: the opened session's whole-batch undo — the same-lease read that proves the
+    // member snapshot and every block, the commit use case behind the one explicit authorization,
+    // and the fresh-request-id mint for that authorization. All plain nullable defaults so every
+    // legacy construction keeps compiling with the undo affordance simply absent. The commit's
+    // void ids are minted by the composition root's ImportSessionUndoIdSource; the request id is
+    // minted ONCE per explicit confirmation and reused verbatim by a 重新核对.
+    val importSessionUndoPreview: PreviewImportSessionUndo? = null,
+    val importSessionUndoCommit: ExecuteImportSessionUndo? = null,
+    val importSessionUndoRequestIdSource: (() -> String)? = null,
     // P8-04 i4 (D-18 supply seam; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`):
     // the per-dispatch authoritative catalog for the SELF_ENTRY intake arm's name matching —
     // D-18's supply seam, wired exactly like [tagMerchantCatalogReader]'s composition-root
