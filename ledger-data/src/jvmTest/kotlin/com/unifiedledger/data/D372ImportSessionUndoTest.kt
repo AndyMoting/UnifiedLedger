@@ -367,7 +367,28 @@ class D372ImportSessionUndoTest {
                     "reconciliation-$suffix",
                     initialPostingId,
                 )
+                // The projection's guard requires the history row for the sequence it claims, so the
+                // seed writes the same rows the reconciliation store writes before it moves the
+                // projection: the (1, PENDING) creation row, then the (2, target) transition.
+                database.ledgerQueries.insertP408PostingReconciliationHistory(
+                    ledgerId.value,
+                    "reconciliation-$suffix",
+                    1L,
+                    "PENDING",
+                    null,
+                    "reconciliation-request-$suffix",
+                    occurredAt,
+                )
                 if (status != "PENDING") {
+                    database.ledgerQueries.insertP408PostingReconciliationHistory(
+                        ledgerId.value,
+                        "reconciliation-$suffix",
+                        2L,
+                        status,
+                        null,
+                        "reconciliation-request-$suffix",
+                        occurredAt,
+                    )
                     database.ledgerQueries.updateP408PostingReconciliation(
                         status,
                         2L,
@@ -1113,7 +1134,17 @@ class D372ImportSessionUndoTest {
         seedHeader(database, 1)
         seedMember(database, 0, MemberSeed("pending-touched", reconciliationStatus = "PENDING"))
         // The initial row is sequence 1; a later disposition that keeps PENDING still proves a
-        // human touched the reconciliation and is a dependency.
+        // human touched the reconciliation and is a dependency. The projection guard requires the
+        // history row of the sequence it claims, so the disposition appends (2, PENDING) first.
+        database.ledgerQueries.insertP408PostingReconciliationHistory(
+            ledgerId.value,
+            "reconciliation-pending-touched",
+            2L,
+            "PENDING",
+            null,
+            "reconciliation-request-pending-touched",
+            occurredAt,
+        )
         database.ledgerQueries.updateP408PostingReconciliation(
             "PENDING",
             2L,

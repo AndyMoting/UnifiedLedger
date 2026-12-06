@@ -182,16 +182,20 @@ internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
     // A candidate already bound to an existing entry must never be preselected for a new one.
     if (row.usedForReconciliation) return false
     // A persisted explicit choice survives a reopen (D-372 batch 5). It is still subject to the
-    // duplicate authority and the route data gate above/below, but it beats the projection default
-    // and the route preselection: a user's deselection is a decision, not a default.
+    // duplicate authority, the route data gate and the route branch's unexecuted-status rule, but
+    // it beats the projection default and the route preselection: a user's deselection is a
+    // decision, not a default.
     val explicit = row.sessionSelectedOverride
     // A resolved route can repair either an undecided pending row or the legacy incomplete one,
     // but only when the data gate can confirm that shape: a seeded credit/mixed route or a
     // NO_FUNDS row must never be preselected.
     if (row.route != null) {
         if (!importRouteProjectionDataGateAllows(row)) return false
-        if (explicit != null) return explicit
-        return row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
+        // 已入账无需再授权: whatever the persisted override says, a row that already executed
+        // (any terminal status) is never preselected, so a reopen cannot re-authorize a formal entry.
+        val unexecuted = row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete"
+        if (explicit != null) return explicit && unexecuted
+        return unexecuted
     }
     if (row.fundingState == com.unifiedledger.application.ImportFundingState.NO_FUNDS) return false
     // D-372 batch 3 C1: a generic refund source is never preselected without a stored refund
@@ -620,7 +624,7 @@ internal fun importIntakeFailureText(failure: ImportIntakeBatchFailure): String 
         // path, or URI (D06).
         is ImportIntakeBatchFailure.StorageUnavailable ->
             "导入已中止；已成功的记录保留。"
-        // D-372 batch 5 (task-19): the handle already names a different session. Nothing was
+        // D-372 batch 5: the handle already names a different session. Nothing was
         // written, so the copy never borrows StorageUnavailable's "kept records" sentence, and it
         // offers no retry of this handle — only a fresh pick can produce a different session id.
         is ImportIntakeBatchFailure.SessionIdentityConflict ->
@@ -1058,7 +1062,7 @@ internal fun groupDispositionCardFooterInFlightDescription(): String = "轮次�
 /** The close-button copy of the open card footer (frozen verbatim from the pre-windowing card). */
 internal fun groupDispositionCardFooterCloseText(): String = "关闭"
 
-// ------------------------------------------------------- 整组「仍然导入」 (D-372 batch 5, plan L145)
+// ------------------------------------------------------- 整组「仍然导入」 (D-372 batch 5)
 
 /**
  * The session the import surface is acting on: the explicitly OPENED handle, else the last pick in
@@ -1784,7 +1788,7 @@ internal fun importReviewRenderItems(
     // and hides the button (null ≠ 0). The count and the NoCandidatesEmptyState (which
     // describes the LOADED window) are independent intents and may co-render per D-4.
     if (view != null) {
-        // D-372 batch 5 (plan L145): the group entry binds to the ACTIVE session — the explicitly
+        // D-372 batch 5: the group entry binds to the ACTIVE session — the explicitly
         // opened handle, else the last pick — so a restored session's group card (and its two
         // decisions) is reachable after a restart, where `lastIntakeSession` is null.
         val sessionInputRef = activeImportSessionInputRef(view)

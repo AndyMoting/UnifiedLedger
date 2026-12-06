@@ -948,24 +948,16 @@ private fun P503AppContent(
         requestSearchPage(cursor)
     }
 
-    /**
-     * P7-04.C: re-reads the ledger-scoped review list and returns it as
-     * [P503UiEvent.ImportReviewResult] (read off the UI thread, dispatched back on the main
-     * dispatcher — P704C-SPEC-01/QUAL-02).
-     *
-     * D-372 batch 5: the read follows the CURRENT scope. With a session open the first page comes
-     * from the existing session-scoped query ([QueryImportReviewRows.querySessionPage]) and the
-     * landing names that scope, so this refresh can never repopulate a filtered list with the whole
-     * ledger's rows.
-     */
-    fun requestImportReview() {
-        // Base behavior (P3-4): an unwired surface returns early and dispatches nothing; the
-        // typed Unavailable path is for a runtime refusal, not for a surface the composition
-        // never wired (a pure lease-free null check).
-        if (!ledger.surfaces.importReviewRows) return
-        dispatch(P503UiEvent.RefreshImportReview)
-        readImportReviewScopeFirstPage(landedImportReviewScope())
-    }
+    /** D-372 batch 5: the scope the landed overview shows — the opened session, else the whole ledger. */
+    fun landedImportReviewScope(): ImportReviewScope =
+        (latestState.value as? P503AppState.OverviewEmpty)
+            ?.importReview
+            ?.currentImportReviewScope()
+            ?: ImportReviewScope.All
+
+    /** D-372 batch 5: the landed view's scope epoch, captured with the read it belongs to. */
+    fun landedImportReviewEpoch(): Long =
+        (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.sessionScopeEpoch ?: 0L
 
     /**
      * P7-04.C: reads ONE bounded page of the review list under [reviewScope] and lands it as
@@ -1017,19 +1009,55 @@ private fun P503AppContent(
         }
     }
 
-    /** D-372 batch 5: the scope the landed overview shows — the opened session, else the whole ledger. */
-    fun landedImportReviewScope(): ImportReviewScope =
-        (latestState.value as? P503AppState.OverviewEmpty)
-            ?.importReview
-            ?.currentImportReviewScope()
-            ?: ImportReviewScope.All
-
-    /** D-372 batch 5: the landed view's scope epoch, captured with the read it belongs to. */
-    fun landedImportReviewEpoch(): Long =
-        (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.sessionScopeEpoch ?: 0L
+    /**
+     * P7-04.C: re-reads the ledger-scoped review list and returns it as
+     * [P503UiEvent.ImportReviewResult] (read off the UI thread, dispatched back on the main
+     * dispatcher — P704C-SPEC-01/QUAL-02).
+     *
+     * D-372 batch 5: the read follows the CURRENT scope. With a session open the first page comes
+     * from the existing session-scoped query ([QueryImportReviewRows.querySessionPage]) and the
+     * landing names that scope, so this refresh can never repopulate a filtered list with the whole
+     * ledger's rows.
+     */
+    fun requestImportReview() {
+        // Base behavior (P3-4): an unwired surface returns early and dispatches nothing; the
+        // typed Unavailable path is for a runtime refusal, not for a surface the composition
+        // never wired (a pure lease-free null check).
+        if (!ledger.surfaces.importReviewRows) return
+        dispatch(P503UiEvent.RefreshImportReview)
+        readImportReviewScopeFirstPage(landedImportReviewScope())
+    }
 
     /**
-     * D-372 batch 5 (task-19): the import-session management entry. Opening it starts a read round
+     * D-372 batch 5: reads one page of the management list under the round token the
+     * reducer currently holds, so a landing can only ever land in the round that asked for it.
+     */
+    fun readImportSessionPage(append: Boolean) {
+        if (!ledger.surfaces.importSessionManagement) return
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val management = overview.importReview?.sessionManagement ?: return
+        val cursor =
+            if (append) {
+                management.nextAfterInputRef ?: return
+            } else {
+                ""
+            }
+        val requestId = management.requestId
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                ledger.leased { facade, _ ->
+                    loadImportSessionPage(facade.importSessionManagement, ledger.ledgerId, IMPORT_SESSION_PAGE_SIZE, cursor)
+                }
+            scope.launch {
+                if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
+                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionPageLoad.Unavailable
+                dispatch(P503UiEvent.ImportSessionsLanded(requestId, load, append))
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 5: the import-session management entry. Opening it starts a read round
      * in the reducer and reads the round's first bounded page; every page comes from the facade's
      * session-management port, so the panel never assembles a session list out of the candidate
      * rows already in memory.
@@ -1059,35 +1087,33 @@ private fun P503AppContent(
     }
 
     /**
-     * D-372 batch 5 (task-19): reads one page of the management list under the round token the
-     * reducer currently holds, so a landing can only ever land in the round that asked for it.
+     * D-372 batch 5: reads the opened session's authoritative counts through the
+     * session-management port. The landing names the round and the handle, so counts read for one
+     * session can never be displayed as another's.
      */
-    fun readImportSessionPage(append: Boolean) {
+    fun readImportSessionDetail(inputRef: String) {
         if (!ledger.surfaces.importSessionManagement) return
-        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
-        val management = overview.importReview?.sessionManagement ?: return
-        val cursor =
-            if (append) {
-                management.nextAfterInputRef ?: return
-            } else {
-                ""
-            }
-        val requestId = management.requestId
+        val management =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?: return
+        val requestId = management.detailRequestId
         scope.launch(Dispatchers.Default) {
             val outcome =
                 ledger.leased { facade, _ ->
-                    loadImportSessionPage(facade.importSessionManagement, ledger.ledgerId, IMPORT_SESSION_PAGE_SIZE, cursor)
+                    loadImportSessionDetail(facade.importSessionManagement, ledger.ledgerId, inputRef)
                 }
             scope.launch {
                 if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
-                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionPageLoad.Unavailable
-                dispatch(P503UiEvent.ImportSessionsLanded(requestId, load, append))
+                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionDetailLoad.Unavailable
+                dispatch(P503UiEvent.ImportSessionDetailLanded(requestId, inputRef, load))
             }
         }
     }
 
     /**
-     * D-372 batch 5 (task-19): one explicit handle opened. The reducer owns the scope switch (the
+     * D-372 batch 5: one explicit handle opened. The reducer owns the scope switch (the
      * previous scope's rows, cursor and selection are dropped; nothing arrives pre-checked). The
      * host then reads the new scope's first page through the existing session-scoped query and the
      * opened session's authoritative counts. Both landings carry the scope/handle they were read
@@ -1114,32 +1140,6 @@ private fun P503AppContent(
         readImportSessionDetail(inputRef)
     }
 
-    /**
-     * D-372 batch 5 (task-19): reads the opened session's authoritative counts through the
-     * session-management port. The landing names the round and the handle, so counts read for one
-     * session can never be displayed as another's.
-     */
-    fun readImportSessionDetail(inputRef: String) {
-        if (!ledger.surfaces.importSessionManagement) return
-        val management =
-            (latestState.value as? P503AppState.OverviewEmpty)
-                ?.importReview
-                ?.sessionManagement
-                ?: return
-        val requestId = management.detailRequestId
-        scope.launch(Dispatchers.Default) {
-            val outcome =
-                ledger.leased { facade, _ ->
-                    loadImportSessionDetail(facade.importSessionManagement, ledger.ledgerId, inputRef)
-                }
-            scope.launch {
-                if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
-                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionDetailLoad.Unavailable
-                dispatch(P503UiEvent.ImportSessionDetailLanded(requestId, inputRef, load))
-            }
-        }
-    }
-
     // ------------------------------------------------- D-372 b5: whole-session undo host surface
     // The undo surface follows the session-management host's own discipline: every read and the one
     // commit run OFF the UI thread under ONE lease, each landing names the generation it was read
@@ -1159,28 +1159,6 @@ private fun P503AppContent(
     // coordinator's construction; a real undo needs a user click, which is always post-wiring, so
     // the slot is never observed null by a genuine landing.
     var undoRefreshCoordinator: P503HostCoordinator? = null
-
-    /**
-     * 删除本次导入: starts one NEW preview round for the opened handle and reads it. Refused while a
-     * commit is in flight or its outcome is unknown — a possibly-written batch is rechecked, never
-     * re-authorized under a second id.
-     */
-    fun beginImportSessionUndo(inputRef: String) {
-        if (!ledger.surfaces.importSessionUndo) return
-        val view = (latestState.value as? P503AppState.OverviewEmpty)?.importReview ?: return
-        if (view.openSessionInputRef != inputRef) return
-        val management = view.sessionManagement ?: return
-        if (management.openedDetailInputRef != inputRef) return
-        when (management.undo?.phase) {
-            ImportSessionUndoPhase.SUBMITTING, ImportSessionUndoPhase.UNKNOWN -> return
-            else -> Unit
-        }
-        // The click-time graph generation: the preview may only read this graph (a reopened
-        // runtime is a different database connection even under the same ledger id).
-        val intentGeneration = ledger.activeGenerationForLanding() ?: return
-        dispatch(P503UiEvent.RequestImportSessionUndoPreview(inputRef))
-        readImportSessionUndoPreview(inputRef, intentGeneration)
-    }
 
     /**
      * One preview read under the round the reducer just started and under the graph generation the
@@ -1235,6 +1213,28 @@ private fun P503AppContent(
                 dispatch(P503UiEvent.ImportSessionUndoPreviewLanded(requestId, inputRef, scopeEpoch, load))
             }
         }
+    }
+
+    /**
+     * 删除本次导入: starts one NEW preview round for the opened handle and reads it. Refused while a
+     * commit is in flight or its outcome is unknown — a possibly-written batch is rechecked, never
+     * re-authorized under a second id.
+     */
+    fun beginImportSessionUndo(inputRef: String) {
+        if (!ledger.surfaces.importSessionUndo) return
+        val view = (latestState.value as? P503AppState.OverviewEmpty)?.importReview ?: return
+        if (view.openSessionInputRef != inputRef) return
+        val management = view.sessionManagement ?: return
+        if (management.openedDetailInputRef != inputRef) return
+        when (management.undo?.phase) {
+            ImportSessionUndoPhase.SUBMITTING, ImportSessionUndoPhase.UNKNOWN -> return
+            else -> Unit
+        }
+        // The click-time graph generation: the preview may only read this graph (a reopened
+        // runtime is a different database connection even under the same ledger id).
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        dispatch(P503UiEvent.RequestImportSessionUndoPreview(inputRef))
+        readImportSessionUndoPreview(inputRef, intentGeneration)
     }
 
     /**
@@ -4030,16 +4030,6 @@ private fun P503AppContent(
     }
 
     /**
-     * D-372 batch 5: one typed decision-field edit. The reducer owns the form; this wrapper also
-     * persists the resulting draft inside a lease. A failed save is not destructive: the form stays
-     * on screen with every field, so the user can retry (only a landed `Saved` advances the token).
-     */
-    fun updateImportDecisionField(update: ImportDecisionFieldUpdate) {
-        dispatch(P503UiEvent.UpdateImportDecisionField(update))
-        persistImportDecisionDraft()
-    }
-
-    /**
      * Persists the open candidate's draft from the CURRENT form. The draft is user input only, so
      * this never authorizes anything: the confirm gate still decides. Only the six expressible
      * shapes are saved; an amount that does not parse exactly simply stays absent (a partial draft
@@ -4107,6 +4097,16 @@ private fun P503AppContent(
                 }
             }
         }
+    }
+
+    /**
+     * D-372 batch 5: one typed decision-field edit. The reducer owns the form; this wrapper also
+     * persists the resulting draft inside a lease. A failed save is not destructive: the form stays
+     * on screen with every field, so the user can retry (only a landed `Saved` advances the token).
+     */
+    fun updateImportDecisionField(update: ImportDecisionFieldUpdate) {
+        dispatch(P503UiEvent.UpdateImportDecisionField(update))
+        persistImportDecisionDraft()
     }
 
     /**
@@ -4220,7 +4220,7 @@ private fun P503AppContent(
         val routing = detailRow.refundRouting
         if (!importRouteAppendAllowed(detailState, row)) return
         // The append only creates the shape this row's verdict authorizes now — a first revision,
-        // or (plan L130) the explicit re-save of a stale refund revision. Never a second-ended
+        // or the explicit re-save of a stale refund revision. Never a second-ended
         // transfer and never a refund kind the relation verdict did not name.
         if (importRouteAuthorizedKind(row, routing) != kind) return
         val offer = importRefundRouteOffer(row, routing)
@@ -4257,7 +4257,7 @@ private fun P503AppContent(
                 originalTransactionId = originalTransactionId,
                 reviewFlags = importRouteRepairReviewFlags(row, routing),
                 // A first revision was authorized against no route (0); an explicit re-save
-                // (plan L130) CASes against the sequence THIS detail observed, so a concurrent
+                // CASes against the sequence THIS detail observed, so a concurrent
                 // writer still fails typed with SPINE_ROUTE_SEQUENCE_STALE instead of stacking a
                 // stale revision.
                 expectedLatestSequence = importRouteExpectedSequence(row),
@@ -4510,7 +4510,7 @@ private fun P503AppContent(
     fun startImportDuplicateGroupDisposition() {
         val overviewState = latestState.value as? P503AppState.OverviewEmpty ?: return
         val view = overviewState.importReview ?: return
-        // D-372 batch 5 (plan L145): the group binds to the ACTIVE session — the explicitly opened
+        // D-372 batch 5: the group binds to the ACTIVE session — the explicitly opened
         // handle, else the last pick in this process. Without this a session restored from the
         // management entry (which has no `lastIntakeSession` after a restart) could open a card
         // for the wrong session, or none at all.
@@ -4871,7 +4871,7 @@ private fun P503AppContent(
         val view = overviewState.importReview ?: return
         val page = view.groupDisposition ?: return
         if (!ledger.surfaces.importDuplicateReview) return
-        // D-372 batch 5 (plan L145): the run is bound to the card's session AND the scope epoch it
+        // D-372 batch 5: the run is bound to the card's session AND the scope epoch it
         // was authorized under; the landing carries both, so an old result can never rewrite another
         // session's card or a later visit's rows.
         val runInputRef = page.inputRef
@@ -5032,7 +5032,70 @@ private fun P503AppContent(
     }
 
     /**
-     * D-372 batch 5 (plan L145): the open card's explicit 整组「仍然导入」 decision.
+     * P7-04.D: re-reads the review list off the UI thread and dispatches the typed result.
+     *
+     * D-8 second slice (spec §14; D-321): the refresh reads the LOADED WINDOW's candidate ids, not
+     * the whole list. The review list is a candidate_id-ordered window (requestImportReview reads
+     * one page, 加载更多 appends keyset pages), so re-reading THE SAME id set and landing through
+     * the existing [P503UiEvent.ImportReviewResult] event replaces the window with rows in the same
+     * candidate-major order (the query's ORDER BY) — patch semantics with ZERO reducer change. The
+     * captured `nextAfterCandidateId` is passed through on `Rows` (reduceImportReviewResult sets it,
+     * P503Reducer.kt:2213) and an `Unavailable` keeps the previous rows AND cursor (P503Reducer.kt
+     * :2215-2216, F1), so a failed refresh can never shorten the window or restart 加载更多.
+     *
+     * An empty loaded window returns WITHOUT dispatching: there is nothing to refresh (registered
+     * in spec §14 as an implementation registration — the pre-D-8 code dispatched a read whose
+     * landing would have materialized an empty view, and the composition no longer pays that
+     * round-trip). The ids and the cursor are captured on the MAIN thread before the coroutine
+     * launches, so the read and the landing stay a consistent snapshot pair.
+     */
+    fun requestImportReviewRowsRead() {
+        // Base behavior (P3-4): an unwired surface returns early; the typed Unavailable path is
+        // for a runtime refusal, not for a surface the composition never wired.
+        if (!ledger.surfaces.importReviewRows) return
+        // Main-thread capture of the window the refresh will re-read (the pre-D-8 whole-list read
+        // needed no capture; the bounded one must know WHICH ids to read).
+        val overview = latestState.value as? P503AppState.OverviewEmpty
+        val importReview = overview?.importReview
+        val windowCandidateIds = importReview?.rows?.map { it.candidateId.value } ?: emptyList()
+        val windowCursor = importReview?.nextAfterCandidateId
+        // D-372 batch 5: the re-read is issued for the scope the window belongs to, so a refresh that
+        // lands after the user switched scope is absorbed instead of copying one scope's rows into
+        // another's list.
+        val windowScope = importReview?.currentImportReviewScope() ?: ImportReviewScope.All
+        // The epoch of the visit whose window this refresh re-reads: a refresh that lands after the
+        // scope was re-entered is absorbed (A→B→A), never copied into the new visit's list.
+        val windowEpoch = importReview?.sessionScopeEpoch ?: 0L
+        if (windowCandidateIds.isEmpty()) return
+        scope.launch(Dispatchers.Default) {
+            // P7-06 06.1 (spec 4.3/4.4): read under a lease; the landing hop discards a stale result.
+            val outcome =
+                ledger.leased { facade, _ ->
+                    facade.queryImportReviewRows?.queryRowsForCandidates(ledger.ledgerId, windowCandidateIds)
+                }
+            scope.launch {
+                if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
+                val result = (outcome as? LeaseOutcome.Completed)?.value ?: ImportReviewRowsResult.Unavailable
+                dispatch(
+                    when (result) {
+                        is ImportReviewRowsResult.Rows ->
+                            P503UiEvent.ImportReviewResult(result, nextAfterCandidateId = windowCursor, scope = windowScope, scopeEpoch = windowEpoch)
+                        ImportReviewRowsResult.Unavailable ->
+                            // The reducer keeps the previous rows AND cursor on Unavailable (F1):
+                            // the captured cursor is deliberately NOT passed on this branch.
+                            P503UiEvent.ImportReviewResult(
+                                ImportReviewRowsResult.Unavailable,
+                                scope = windowScope,
+                                scopeEpoch = windowEpoch,
+                            )
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * D-372 batch 5: the open card's explicit 整组「仍然导入」 decision.
      *
      * Reuses the ONE mechanism the frozen 整组标记 already uses — the session-level enumeration and
      * the sequential per-item core `ReviewImportDuplicateCandidate` loop with a fresh
@@ -5188,69 +5251,6 @@ private fun P503AppContent(
     }
 
     // ---------------------------------------------------------------- P7-04.D batch confirmation host surface
-
-    /**
-     * P7-04.D: re-reads the review list off the UI thread and dispatches the typed result.
-     *
-     * D-8 second slice (spec §14; D-321): the refresh reads the LOADED WINDOW's candidate ids, not
-     * the whole list. The review list is a candidate_id-ordered window (requestImportReview reads
-     * one page, 加载更多 appends keyset pages), so re-reading THE SAME id set and landing through
-     * the existing [P503UiEvent.ImportReviewResult] event replaces the window with rows in the same
-     * candidate-major order (the query's ORDER BY) — patch semantics with ZERO reducer change. The
-     * captured `nextAfterCandidateId` is passed through on `Rows` (reduceImportReviewResult sets it,
-     * P503Reducer.kt:2213) and an `Unavailable` keeps the previous rows AND cursor (P503Reducer.kt
-     * :2215-2216, F1), so a failed refresh can never shorten the window or restart 加载更多.
-     *
-     * An empty loaded window returns WITHOUT dispatching: there is nothing to refresh (registered
-     * in spec §14 as an implementation registration — the pre-D-8 code dispatched a read whose
-     * landing would have materialized an empty view, and the composition no longer pays that
-     * round-trip). The ids and the cursor are captured on the MAIN thread before the coroutine
-     * launches, so the read and the landing stay a consistent snapshot pair.
-     */
-    fun requestImportReviewRowsRead() {
-        // Base behavior (P3-4): an unwired surface returns early; the typed Unavailable path is
-        // for a runtime refusal, not for a surface the composition never wired.
-        if (!ledger.surfaces.importReviewRows) return
-        // Main-thread capture of the window the refresh will re-read (the pre-D-8 whole-list read
-        // needed no capture; the bounded one must know WHICH ids to read).
-        val overview = latestState.value as? P503AppState.OverviewEmpty
-        val importReview = overview?.importReview
-        val windowCandidateIds = importReview?.rows?.map { it.candidateId.value } ?: emptyList()
-        val windowCursor = importReview?.nextAfterCandidateId
-        // D-372 batch 5: the re-read is issued for the scope the window belongs to, so a refresh that
-        // lands after the user switched scope is absorbed instead of copying one scope's rows into
-        // another's list.
-        val windowScope = importReview?.currentImportReviewScope() ?: ImportReviewScope.All
-        // The epoch of the visit whose window this refresh re-reads: a refresh that lands after the
-        // scope was re-entered is absorbed (A→B→A), never copied into the new visit's list.
-        val windowEpoch = importReview?.sessionScopeEpoch ?: 0L
-        if (windowCandidateIds.isEmpty()) return
-        scope.launch(Dispatchers.Default) {
-            // P7-06 06.1 (spec 4.3/4.4): read under a lease; the landing hop discards a stale result.
-            val outcome =
-                ledger.leased { facade, _ ->
-                    facade.queryImportReviewRows?.queryRowsForCandidates(ledger.ledgerId, windowCandidateIds)
-                }
-            scope.launch {
-                if (outcome is LeaseOutcome.Completed && !ledger.isCurrentGeneration(outcome.generation)) return@launch
-                val result = (outcome as? LeaseOutcome.Completed)?.value ?: ImportReviewRowsResult.Unavailable
-                dispatch(
-                    when (result) {
-                        is ImportReviewRowsResult.Rows ->
-                            P503UiEvent.ImportReviewResult(result, nextAfterCandidateId = windowCursor, scope = windowScope, scopeEpoch = windowEpoch)
-                        ImportReviewRowsResult.Unavailable ->
-                            // The reducer keeps the previous rows AND cursor on Unavailable (F1):
-                            // the captured cursor is deliberately NOT passed on this branch.
-                            P503UiEvent.ImportReviewResult(
-                                ImportReviewRowsResult.Unavailable,
-                                scope = windowScope,
-                                scopeEpoch = windowEpoch,
-                            )
-                    },
-                )
-            }
-        }
-    }
 
     /** P7-04.D: opens the 授权快照确认页 (the reducer effect owns the transition; no host IO). */
     fun requestImportBatchConfirm() {
@@ -7560,7 +7560,7 @@ private fun P503AppContent(
                                     onGroupDisposition = ::startImportDuplicateGroupDisposition,
                                     onGroupConfirm = ::confirmImportDuplicateGroupDisposition,
                                     onGroupClose = { dispatch(P503UiEvent.CloseImportDuplicateGroupDisposition) },
-                                    // D-372 batch 5 (plan L145): 整组「仍然导入」 — wired only when the
+                                    // D-372 batch 5: 整组「仍然导入」 — wired only when the
                                     // duplicate review surface exists, so an unwired composition renders
                                     // no dead action (the null-wire convention).
                                     onGroupKeepImport =
@@ -7582,7 +7582,7 @@ private fun P503AppContent(
                                         } else {
                                             null
                                         },
-                                    // D-372 batch 5 (task-19): the session-management entry that
+                                    // D-372 batch 5: the session-management entry that
                                     // Android and desktop share. Null when the composition wired no
                                     // session-management read, so the surface renders neither the
                                     // entry nor a dead button (the no-dead-affordance convention).
@@ -8744,7 +8744,7 @@ private fun isBackEnabled(state: P503AppState): Boolean =
 private const val IMPORT_REVIEW_PAGE_SIZE = 50L
 
 /**
- * D-372 batch 5 (task-19): the import-session management list's page size in SESSIONS. The merged
+ * D-372 batch 5: the import-session management list's page size in SESSIONS. The merged
  * page is one keyset walk over headed sessions plus the header-less source groups, and each row
  * costs two index range probes for its counts, so the list stays bounded by this number instead of
  * materializing a ledger's whole session table.

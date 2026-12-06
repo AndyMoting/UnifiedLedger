@@ -190,7 +190,7 @@ enum class ImportSessionUndoRejectionCode {
  * Batch 3's `SqlDelightEffectiveRefunds.linkedRefundsForLedger(ledgerId)` is the one ledger-wide
  * read of `selectEffectiveRefundLinks`; the adapter must call it once per undo attempt and then
  * project the requested originals, never run one relation read per member. This batch deliberately
- * does not own a refund predicate, so the batch 3 worktree supplies the adapter when it lands.
+ * does not own a refund predicate, so the adapter in the data layer supplies it.
  *
  * [Known] must carry one entry for every requested original (an empty list means that original has
  * no effective linked refund). A map that omits a requested original cannot prove its dependency,

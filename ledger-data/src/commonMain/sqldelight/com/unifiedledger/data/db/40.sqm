@@ -1,5 +1,4 @@
--- D-372 batch 5 (docs/DECISIONS.md D-372; docs/IMPORT_ROUTING_PLAN.local.md, batch 4/5
--- boundary): the candidate-keyed decision draft plus the persisted explicit row selection,
+-- D-372 batch 5: the candidate-keyed decision draft plus the persisted explicit row selection,
 -- v40 -> v41.
 --
 -- Scope of this edge: one additive table and one additive column. The draft is the mutable half of
@@ -72,8 +71,10 @@ CREATE TABLE import_candidate_decision_draft (
 -- cannot carry a column-level CHECK on the new column (the SQLDelight ALTER parser rejects a CHECK
 -- that references it, the `38.sqm` precedent), so two guard triggers own the invariants: the value
 -- is 0/1 when present, and an explicit "select" can never override an authoritative
--- CONFIRMED_DUPLICATE. The selection port checks both first and returns typed results; these
--- triggers are the last line of defence. Definitions match fresh Ledger.sq byte for byte.
+-- CONFIRMED_DUPLICATE. The selection port checks both first and returns typed results. Each
+-- trigger fires only on an UPDATE that assigns `selected_override`, so the guard covers a direct
+-- UPDATE of that column and nothing else — an INSERT is not inspected. Definitions match fresh
+-- Ledger.sq byte for byte.
 ALTER TABLE import_session_item ADD COLUMN selected_override INTEGER;
 CREATE TRIGGER import_session_item_selected_override_valid
 BEFORE UPDATE OF selected_override ON import_session_item

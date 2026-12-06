@@ -8270,8 +8270,9 @@ CREATE INDEX import_session_item_by_source ON import_session_item(ledger_id, sou
 -- D-372 batch 5 (v41, `40.sqm`): the explicit selection is an override, so it may only hold
 -- 0/1 (the additive ALTER edge cannot carry a column-level CHECK on the new column) and it may
 -- never select a source whose latest duplicate verdict is CONFIRMED_DUPLICATE. The selection port
--- checks both first and returns typed results; these triggers are the last line of defence
--- against a direct write. Definitions match `40.sqm` byte for byte.
+-- checks both first and returns typed results. Each trigger fires only on an UPDATE that assigns
+-- `selected_override`, so the guard covers a direct UPDATE of that column and nothing else — an
+-- INSERT is not inspected. Definitions match `40.sqm` byte for byte.
 CREATE TRIGGER import_session_item_selected_override_valid
 BEFORE UPDATE OF selected_override ON import_session_item
 WHEN new.selected_override IS NOT NULL AND new.selected_override NOT IN (0, 1)
@@ -8430,7 +8431,7 @@ BEGIN
   SELECT RAISE(ABORT, 'import_command_receipt is append-only');
 END;
 
--- D-372 batch 5 (docs/IMPORT_ROUTING_PLAN.local.md, batch 4/5 boundary): the candidate-keyed
+-- D-372 batch 5: the candidate-keyed
 -- decision draft, v40 -> v41. It is the mutable half of "a reopen restores the pending decision":
 -- the user's row selection and the provider-neutral mapping already live in import_session_item
 -- and import_mapping, while this table keeps the six editable decision shapes per candidate.
@@ -9156,7 +9157,7 @@ LEFT JOIN import_confirmation AS confirmation
 WHERE source.ledger_id = ? AND source.input_ref = ?
 ORDER BY source.record_ordinal;
 
--- D-372 batch 5 (task-19): one page of the management list. Ordered by the opaque pick handle,
+-- D-372 batch 5: one page of the management list. Ordered by the opaque pick handle,
 -- which is a UUIDv7 and therefore sorts chronologically; `input_ref > ?` is the keyset (the caller
 -- passes '' for the first page, every real handle being non-empty). The two counts are index range
 -- probes on the session's own primary keys, never whole-table scans.
@@ -9171,7 +9172,7 @@ WHERE session.ledger_id = ? AND session.input_ref > ?
 ORDER BY session.input_ref
 LIMIT ?;
 
--- D-372 batch 5 (task-19): the header-less groups of the same page: pick handles that own source
+-- D-372 batch 5: the header-less groups of the same page: pick handles that own source
 -- rows but have no import_session row (pre-v39 data, or an intake interrupted before its header).
 -- Only facts are aggregated; no format and no physical-row count exists here, so the reader reports
 -- them as unknown instead of deriving a header it does not have.

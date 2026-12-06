@@ -807,6 +807,45 @@ class P503ImportBatchPresentationTest {
     }
 
     @Test
+    fun aRoutedRowIsPreselectedFromAPersistedOverrideOnlyWhileItIsUnexecuted() {
+        // 已入账无需再授权: a routed revision whose row already executed (confirmed) must never be
+        // reselected from the persisted override, or a reopen would re-authorize a formal entry.
+        assertFalse(
+            importReviewRowSelectedByDefault(
+                routedRow("c-routed-done", status = "confirmed").copy(sessionSelectedOverride = true),
+            ),
+        )
+        // The same explicit choice on a row that has not executed yet is the user's decision.
+        assertTrue(
+            importReviewRowSelectedByDefault(
+                routedRow("c-routed-pending", status = "pending_confirmation").copy(sessionSelectedOverride = true),
+            ),
+        )
+        assertTrue(
+            importReviewRowSelectedByDefault(
+                routedRow("c-routed-incomplete", status = "incomplete").copy(sessionSelectedOverride = true),
+            ),
+        )
+        // A deselection stays a deselection on any routed status.
+        assertFalse(
+            importReviewRowSelectedByDefault(
+                routedRow("c-routed-off", status = "pending_confirmation").copy(sessionSelectedOverride = false),
+            ),
+        )
+        // The reopen path itself (no seeding session) reads the same decision for the override.
+        val confirmed = routedRow("c-routed-done", status = "confirmed").copy(sessionSelectedOverride = true)
+        val reopened =
+            ImportReviewView(
+                rows = listOf(confirmed),
+                selectedCandidateIds = setOf(ImportCandidateId("c-routed-done")),
+            )
+        assertEquals(
+            emptySet<ImportCandidateId>(),
+            reseedImportReviewSelection(reopened, listOf(confirmed), null),
+        )
+    }
+
+    @Test
     fun selectionSeedingKeepsExplicitTogglesAndUnlandedSelectionsOnAnOrdinaryLoad() {
         val routed = routedRow("c-routed")
         val base =

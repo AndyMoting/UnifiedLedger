@@ -6,7 +6,7 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 
 /**
- * D-372 batch 5 (task-7): the ONE wiring of the batch-3 effective-refund relation into the
+ * D-372 batch 5: the ONE wiring of the batch-3 effective-refund relation into the
  * whole-batch undo seam, sitting next to [SqlDelightEffectiveRefunds] because
  * `linkedRefundsForLedger` is internal to this module.
  *

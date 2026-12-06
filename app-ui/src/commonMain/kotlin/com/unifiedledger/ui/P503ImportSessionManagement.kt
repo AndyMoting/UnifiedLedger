@@ -29,7 +29,7 @@ import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.domain.LedgerId
 
 /*
- * D-372 batch 5 (task-19 continuation): the import-session management entry — the ONE shared surface
+ * D-372 batch 5: the import-session management entry — the ONE shared surface
  * Android and desktop render from `app-ui/commonMain`, so both products read the same authoritative
  * rows through the same facade port.
  *

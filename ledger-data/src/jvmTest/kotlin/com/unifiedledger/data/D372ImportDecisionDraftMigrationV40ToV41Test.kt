@@ -117,6 +117,11 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
     fun aV40FileGainsTheEmptyTableAndKeepsItsImportRows() {
         val path = tempDatabase()
         try {
+            // A v40 file is a file the whole chain produced, so the edge is measured from the v1
+            // baseline DDL every earlier edge builds on (the chain test below uses the same prelude).
+            DriverManager.getConnection(urlOf(path)).use { connection ->
+                connection.createStatement().use { statement -> VERSION_ONE_STATEMENTS.forEach(statement::execute) }
+            }
             JdbcSqliteDriver(urlOf(path), migrationSqliteProperties()).use { driver ->
                 LedgerDatabase.Schema.migrate(driver, 1, 40)
                 seedImportWorld(driver)
@@ -938,8 +943,8 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                 assertEquals(300L, restored.input.assetLegMinor)
                 assertEquals(700L, restored.input.creditLegMinor)
                 assertEquals("2026-12-03T09:05:00+08:00", restored.input.explicitConfirmedAt)
-                // The identity sweep the preflight runs still observes exactly one ledger.
-                assertEquals(listOf("ledger-a"), readObservedLedgerIdsOn(driver))
+                // The identity sweep the preflight runs still observes every seeded ledger.
+                assertEquals(setOf("ledger-a", "ledger-b"), readObservedLedgerIdsOn(driver).toSet())
             }
         } finally {
             Files.deleteIfExists(path)
@@ -1113,11 +1118,41 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                 "VALUES ('ledger-a','duplicate-a','source-dup','source-existing','EXACT_BUSINESS_TUPLE','fingerprint-a','{}','synthetic','exact','p407_exact_business_tuple_v1',1,'$UPDATED_AT','request-duplicate-intake')",
             0,
         )
-        driver.execute(
-            null,
-            "INSERT INTO import_duplicate_status_history(ledger_id, candidate_id, sequence, history_id, status, request_id, operation_class) " +
-                "VALUES ('ledger-a','duplicate-a',1,'history-a','CONFIRMED_DUPLICATE','request-duplicate-intake','creation')",
-            0,
+        // The authoritative verdict is seeded through the append-only path the review store writes:
+        // the creation row is DEFERRED (sequence 1), the review request claims the decision, and the
+        // CONFIRMED verdict lands as the transition row (sequence 2) that the history, the receipt
+        // and the candidate's current-status projection all read back.
+        val duplicateDatabase = LedgerDatabase(driver)
+        duplicateDatabase.ledgerQueries.insertDuplicateStatus("ledger-a", "duplicate-a", "history-a-deferred", "request-duplicate-intake")
+        duplicateDatabase.ledgerQueries.claimDuplicateReviewRequest("ledger-a", "request-dup-review", "fingerprint-dup-review")
+        duplicateDatabase.ledgerQueries.insertDuplicateReviewSnapshot(
+            "ledger-a",
+            "request-dup-review",
+            "duplicate-a",
+            "fingerprint-a",
+            "CONFIRMED_DUPLICATE",
+            "exact_business_tuple_review",
+            UPDATED_AT,
+            "reviewer-a",
+            UPDATED_AT,
+            "review-a-confirmed",
+        )
+        duplicateDatabase.ledgerQueries.updateDuplicateReviewRequest("ledger-a", "request-dup-review")
+        duplicateDatabase.ledgerQueries.insertDuplicateReviewStatus(
+            "ledger-a",
+            "duplicate-a",
+            2L,
+            "history-a-confirmed",
+            "CONFIRMED_DUPLICATE",
+            "request-dup-review",
+        )
+        duplicateDatabase.ledgerQueries.insertDuplicateReviewReceipt(
+            "ledger-a",
+            "request-dup-review",
+            "duplicate-a",
+            "review-a-confirmed",
+            "history-a-confirmed",
+            "CONFIRMED_DUPLICATE",
         )
         driver.execute(
             null,

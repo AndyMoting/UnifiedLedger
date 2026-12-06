@@ -123,12 +123,12 @@ class P503ReducerImpl(
         if (routeReplacementEventAbsorbed(effective, event)) return effective
         if (listScrollRestoredEventAbsorbed(effective, event)) return effective
         if (importRouteEventAbsorbed(effective, event)) return effective
-        // D-372 batch 5 (task-19): the import-session management family. Its only designed effects
+        // D-372 batch 5: the import-session management family. Its only designed effects
         // are the OverviewEmpty transitions below; every other surface absorbs them here, so a late
         // page or a stale detail can never open a panel on a surface that is not the import list
         // (the same central-guard shape as the families above, and no new `unhandled` combination).
         if (importSessionEventAbsorbed(effective, event)) return effective
-        // D-372 batch 5 (plan L145): the 整组「仍然导入」 intent. Its one designed effect is the
+        // D-372 batch 5: the 整组「仍然导入」 intent. Its one designed effect is the
         // open group card on the IMPORT overview; every other surface absorbs it here (the same
         // central-guard shape), so the new event adds no `unhandled` combination.
         if (importGroupKeepImportEventAbsorbed(effective, event)) return effective
@@ -989,7 +989,7 @@ class P503ReducerImpl(
         }
 
     /**
-     * D-372 batch 5 (task-19): the import-session management family's central guard. Its seven
+     * D-372 batch 5: the import-session management family's central guard. Its twelve
      * events have a designed effect on the IMPORT overview only (the panel round, the opened
      * session's counts, and the scope switch that starts a session-scoped page read). Every other
      * surface absorbs them instead of reaching `unhandled`, which is what keeps a late page — or a
@@ -1018,7 +1018,7 @@ class P503ReducerImpl(
         }
 
     /**
-     * D-372 batch 5 (plan L145): the 整组「仍然导入」 family's central guard. Only the IMPORT overview
+     * D-372 batch 5: the 整组「仍然导入」 family's central guard. Only the IMPORT overview
      * carries the group card, so every other surface absorbs the intent instead of reaching
      * `unhandled`.
      */
@@ -1921,7 +1921,7 @@ class P503ReducerImpl(
             is P503UiEvent.ImportFileIntakeResult -> reduceImportFileIntakeResult(state, event)
             is P503UiEvent.ImportReviewResult -> reduceImportReviewResult(state, event)
             is P503UiEvent.AppendImportReviewPage -> reduceAppendImportReviewPage(state, event)
-            // D-372 batch 5 (task-19): the import-session management entry and the session-scoped
+            // D-372 batch 5: the import-session management entry and the session-scoped
             // list. All seven events are pure state transitions here; the reads are the host's.
             P503UiEvent.OpenImportSessionManagement -> openSessionManagement(state)
             P503UiEvent.CloseImportSessionManagement ->
@@ -2023,7 +2023,7 @@ class P503ReducerImpl(
                 } ?: state
             }
             is P503UiEvent.ImportDuplicateGroupDispositionResult -> reduceImportGroupDispositionResult(state, event)
-            // D-372 batch 5 (plan L145): the open card's explicit 整组「仍然导入」 decision. The
+            // D-372 batch 5: the open card's explicit 整组「仍然导入」 decision. The
             // reducer authorizes it against the ACTIVE session, the CURRENT scope epoch and the
             // whole-group visibility gate; an unauthorized request changes nothing, so the host
             // (which reads the marker back) launches no loop.
@@ -3434,7 +3434,7 @@ class P503ReducerImpl(
             outcome is ImportIntakePipelineOutcome.Intaken &&
                 outcome.outcome !is com.unifiedledger.application.ImportFileIntakeOutcome.Rejected
         val rowsResult = event.rows
-        // D-372 batch 5 (task-19): while the user is looking at ONE opened session, a fresh pick's
+        // D-372 batch 5: while the user is looking at ONE opened session, a fresh pick's
         // landing rows belong to the new session, not to it. The filter is only ever left by the
         // explicit 切回全部, so the visible rows, cursor and selection stay exactly as they were; the
         // landing still reports the new pick through the session summary, its drafts and its
@@ -3633,7 +3633,7 @@ class P503ReducerImpl(
     // ---------------------------------------------------------- import-session management (D-372 b5)
 
     /**
-     * D-372 batch 5 (task-19): opening the management panel starts a fresh read round. The round
+     * D-372 batch 5: opening the management panel starts a fresh read round. The round
      * token is bumped, so a page still in flight from a previous round can never land in the new
      * list, and nothing is assumed about what the ledger holds until that page reads back.
      */
@@ -3716,7 +3716,7 @@ class P503ReducerImpl(
     }
 
     /**
-     * D-372 batch 5 (task-19): one explicit handle opened. Opening a session is the scope switch, so
+     * D-372 batch 5: one explicit handle opened. Opening a session is the scope switch, so
      * the previous scope's rows, cursor and selection are dropped: a reopened session shows nothing
      * pre-checked, and its remaining rows therefore still need the user's explicit batch grant
      * (D-146 Q09.3/Q10.2). The first page and the authoritative counts are the host's reads.
@@ -4232,7 +4232,7 @@ class P503ReducerImpl(
     ): P503AppState {
         val view = state.importReview ?: return state
         val page = view.groupDisposition ?: return state
-        // D-372 batch 5 (plan L145): the run is bound to ONE session at ONE scope epoch. A landing
+        // D-372 batch 5: the run is bound to ONE session at ONE scope epoch. A landing
         // whose handle is not the open card's, or whose epoch is an earlier visit's, belongs to a
         // list/card that no longer exists: absorbing it is what keeps an old whole-ledger refresh
         // from rewriting another scope's rows, outcomes or selection.
@@ -4275,7 +4275,7 @@ class P503ReducerImpl(
                 is com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> ImportReviewNotice.ReviewReadFailed
                 else -> null
             }
-        // D-372 batch 5 (plan L145): the 整组「仍然导入」 landing. Only a member whose per-item core
+        // D-372 batch 5: the 整组「仍然导入」 landing. Only a member whose per-item core
         // verdict RETAINS the row ([importDuplicateStatusRetainsImport]) may be ticked by the
         // explicit action — a rejected member and a member the core already holds as a confirmed
         // duplicate stay exactly where the duplicate gate put them (unselected, blocked). The
@@ -4340,7 +4340,7 @@ class P503ReducerImpl(
     }
 
     /**
-     * D-372 batch 5 (plan L145): authorizes the open card's 整组「仍然导入」 decision.
+     * D-372 batch 5: authorizes the open card's 整组「仍然导入」 decision.
      *
      * Three gates, all checked here (the pure state machine, never the UI): the card's session must
      * be the ACTIVE one ([activeImportSessionInputRef] — the explicitly opened handle, else the last
@@ -4483,7 +4483,7 @@ class P503ReducerImpl(
                 val row = detailRow?.row
                 // D-372 batch 2c: one gate for the button, the reducer intent and the host — no
                 // append while one is in flight or while a maybe-landed append awaits confirmation.
-                // D-372 batch 3 C1 + plan L130: the intent must be the one route the detail read
+                // D-372 batch 3 C1: the intent must be the one route the detail read
                 // authorizes now (a first revision, or the explicit re-save of a stale refund
                 // revision), so a refund row can never be marked "saving" for a shape the
                 // relation verdict did not name.

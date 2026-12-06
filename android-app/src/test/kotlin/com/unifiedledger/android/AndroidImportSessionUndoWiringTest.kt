@@ -23,9 +23,10 @@ import kotlin.test.assertTrue
 class AndroidImportSessionUndoWiringTest {
     @Test
     fun theAndroidRootWiresTheWholeBatchUndoSurface() {
-        val source = repositoryFile("android-app/src/main/kotlin/com/unifiedledger/android/App.kt")
-            .toFile()
-            .readText()
+        val source =
+            repositoryFile("android-app/src/main/kotlin/com/unifiedledger/android/App.kt")
+                .toFile()
+                .readText()
         val lines = source.replace("\r\n", "\n").split("\n").map { it.trim() }
 
         assertTrue(
