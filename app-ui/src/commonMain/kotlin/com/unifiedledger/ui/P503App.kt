@@ -36,7 +36,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.unifiedledger.application.BUDGET_CONFIGURED_CURRENCYimport com.unifiedledger.application.BudgetCommandResult
+import com.unifiedledger.application.BUDGET_CONFIGURED_CURRENCY
+import com.unifiedledger.application.BudgetCommandResult
 import com.unifiedledger.application.BudgetMonthViewResult
 import com.unifiedledger.application.BudgetTarget
 import com.unifiedledger.application.CatalogCommandResult
