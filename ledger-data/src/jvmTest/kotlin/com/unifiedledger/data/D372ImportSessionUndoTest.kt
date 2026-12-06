@@ -741,8 +741,7 @@ class D372ImportSessionUndoTest {
         harness: P705Database,
         ledger: LedgerId,
         catalog: LedgerCatalog,
-    ): List<RecycleBinRow> =
-        assertIs<RecycleBinResult.Success>(QueryRecycleBin(harness.readAdapter, ledger, catalog).query()).rows
+    ): List<RecycleBinRow> = assertIs<RecycleBinResult.Success>(QueryRecycleBin(harness.readAdapter, ledger, catalog).query()).rows
 
     private fun voidFactKinds(
         harness: P705Database,
@@ -1490,6 +1489,7 @@ class D372ImportSessionUndoTest {
             harness.seedRefundRestoreCatalog()
             val originalPostingsBefore = harness.currentPostings(originalId)
             val refundPostingsBefore = harness.currentPostings(refundId)
+            val refundKindBefore = harness.ledgerQueryText("SELECT kind FROM ledger_transaction WHERE transaction_id = '$refundId'")
             val entriesBefore = harness.readAdapter.loadLedgerEntryRows(ledger).size
             assertEquals(2, entriesBefore)
             assertEquals(true, harness.readAdapter.hasEffectiveRefundLink(ledger, TransactionId(originalId)))
@@ -1568,8 +1568,9 @@ class D372ImportSessionUndoTest {
             assertEquals(refundPostingsBefore, harness.currentPostings(refundId))
             assertEquals(1L, harness.versionCount(originalId))
             assertEquals(1L, harness.versionCount(refundId))
+            // The batch undo and the restores never rewrite kind: this pins the pre-undo fixture value.
             assertEquals(
-                "REFUND_RECEIPT",
+                refundKindBefore,
                 harness.ledgerQueryText("SELECT kind FROM ledger_transaction WHERE transaction_id = '$refundId'"),
             )
             assertEquals(2L, harness.ledgerQueryCount("SELECT count(*) FROM import_confirmation"))
