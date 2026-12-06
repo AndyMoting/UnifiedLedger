@@ -346,14 +346,21 @@ class P705RestoreShapePathTest {
             )
             assertEquals(0L, harness.ledgerQueryCount("SELECT count(*) FROM transaction_void_fact"))
 
+            // Both rows are effective here: the import-created row under test and the never-voided
+            // probe above. The raw void fact must remove exactly the row under test from the
+            // effective set, which is what the baseline minus one pins.
+            val activeEntriesBeforeVoid = harness.readAdapter.loadLedgerEntryRows(ledgerId).size
             harness.insertRawVoidFact(transactionId = transactionId, sequence = 1L, factKind = "void")
+            assertEquals(activeEntriesBeforeVoid - 1, harness.readAdapter.loadLedgerEntryRows(ledgerId).size)
             val binned = recycleBinRow(harness)
             assertEquals(CreationEntry.IMPORT_CREATED, binned.creationEntry)
             assertEquals(null, binned.restoreRejectionCode)
 
             assertIs<VoidTransactionResult.Created>(restore(harness, ids, transactionId))
             assertRestoreOnlyAppendsOneFact(harness, transactionId, TransactionKind.EXPENSE, postingsBefore, versionBefore)
-            assertEquals(1, harness.readAdapter.loadLedgerEntryRows(ledgerId).size)
+            // The probe row never leaves the effective set; the restored row rejoins it, so the
+            // current-entry count returns to the pre-void baseline.
+            assertEquals(activeEntriesBeforeVoid, harness.readAdapter.loadLedgerEntryRows(ledgerId).size)
         }
     }
 }
