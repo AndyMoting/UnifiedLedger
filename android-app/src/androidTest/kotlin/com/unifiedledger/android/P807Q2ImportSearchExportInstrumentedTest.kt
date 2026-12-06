@@ -247,12 +247,16 @@ class P807Q2ImportSearchExportInstrumentedTest {
         // group must carry the imported candidate — its unique 7.77 CNY row and the ordinary_flow
         // kind (the seed candidate is a 12.34 transfer_flow). The authorize does not reliably
         // return the client to the review surface (the failing run still showed the batch page
-        // after the ledger had committed), so the return is explicit before any scrolling.
+        // after the ledger had committed), so the return is explicit. The return lands at the
+        // review surface's own TOP — the 导入 title and the format rows sit above the list —
+        // while the resolved group renders BELOW them: the upward scrollBackTo stopped at that
+        // top with marker=false stationary=true in the device run and never exposed the group,
+        // so the group is reached by seeking DOWN.
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the batch surface must return to the import review surface",
             ui.returnToReviewSurface(),
         )
-        ui.scrollBackTo(P807Q2Flow1Facts.RESOLVED_GROUP_ONE)
+        ui.seekApp(P807Q2Flow1Facts.RESOLVED_GROUP_ONE)
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} exactly one candidate may sit in the resolved group",
             ui.hasAppText(P807Q2Flow1Facts.RESOLVED_GROUP_ONE),
