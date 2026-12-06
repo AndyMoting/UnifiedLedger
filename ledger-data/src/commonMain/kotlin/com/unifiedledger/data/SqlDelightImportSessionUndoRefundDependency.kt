@@ -24,8 +24,7 @@ import com.unifiedledger.domain.TransactionId
  */
 fun sessionUndoRefundDependencyReader(
     refunds: SqlDelightEffectiveRefunds,
-): ImportSessionUndoRefundDependencyReader =
-    sessionUndoRefundDependencyReader { ledgerId -> refunds.linkedRefundsForLedger(ledgerId) }
+): ImportSessionUndoRefundDependencyReader = sessionUndoRefundDependencyReader { ledgerId -> refunds.linkedRefundsForLedger(ledgerId) }
 
 /**
  * The projection of one already-read ledger relation, split out so a test can count the reads
@@ -45,7 +44,8 @@ internal fun sessionUndoRefundDependencyReader(
                 } else {
                     ImportSessionUndoRefundDependency.Known(
                         originalTransactionIds.associateWith { original ->
-                            ledger.linksByOriginal[TransactionId(original)].orEmpty()
+                            ledger.linksByOriginal[TransactionId(original)]
+                                .orEmpty()
                                 .map { it.refundTransactionId.value }
                         },
                     )

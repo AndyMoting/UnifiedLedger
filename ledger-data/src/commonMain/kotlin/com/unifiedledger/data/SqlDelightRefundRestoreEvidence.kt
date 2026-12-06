@@ -12,7 +12,7 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * D-372 batch 5 C2-3: the one loader of a `REFUND_RECEIPT` restore's evidence (no DDL, schema stays
- * v40). Three reads compose it, each an existing single definition:
+ * v41). Three reads compose it, each an existing single definition:
  *
  * 1. `selectRefundOriginalCandidates` (the reverse direction of the four owners behind
  *    `selectEffectiveRefundLinks`) resolves the refund's original without the effective-predicate

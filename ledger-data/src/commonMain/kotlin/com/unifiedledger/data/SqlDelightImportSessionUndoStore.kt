@@ -439,7 +439,8 @@ class SqlDelightImportSessionUndoStore(
                         memberIds.forEach { originalTransactionId ->
                             // A refund that is itself a member is voided with its original and is
                             // not an external dependency; anything else blocks its original.
-                            refundsByOriginal.getValue(originalTransactionId)
+                            refundsByOriginal
+                                .getValue(originalTransactionId)
                                 .filter { it !in memberIds }
                                 .forEach { _ ->
                                     add(
@@ -492,8 +493,7 @@ class SqlDelightImportSessionUndoStore(
             voidSequence = row.void_sequence,
         )
 
-    private fun orderedMembers(members: List<ImportSessionUndoMember>): List<ImportSessionUndoMember> =
-        members.sortedWith(compareBy({ it.candidateId }, { it.transactionId }))
+    private fun orderedMembers(members: List<ImportSessionUndoMember>): List<ImportSessionUndoMember> = members.sortedWith(compareBy({ it.candidateId }, { it.transactionId }))
 
     private fun block(
         kind: ImportSessionUndoBlockKind,
@@ -512,8 +512,7 @@ class SqlDelightImportSessionUndoStore(
             transactionId = evidence?.transaction_id,
         )
 
-    private fun conflict(request: ImportSessionUndoRequest): ImportSessionUndoResult =
-        ImportSessionUndoResult.RequestIdentityConflict(request.ledgerId, request.requestId)
+    private fun conflict(request: ImportSessionUndoRequest): ImportSessionUndoResult = ImportSessionUndoResult.RequestIdentityConflict(request.ledgerId, request.requestId)
 }
 
 /**
