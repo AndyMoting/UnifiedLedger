@@ -9,10 +9,10 @@ import com.unifiedledger.application.EntryExpressionEvaluator
 import com.unifiedledger.application.EntryFieldRetention
 import com.unifiedledger.application.EntryType
 import com.unifiedledger.application.ExpenseDraft
-import com.unifiedledger.application.IncomeDraft
 import com.unifiedledger.application.ImportSessionUndoPreviewResult
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSessionUndoResult
+import com.unifiedledger.application.IncomeDraft
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LendDraft
 import com.unifiedledger.application.ManualCollectSaveResult

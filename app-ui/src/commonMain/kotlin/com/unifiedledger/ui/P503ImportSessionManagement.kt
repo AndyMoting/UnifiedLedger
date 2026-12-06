@@ -15,8 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.ImportSessionDetail
 import com.unifiedledger.application.ImportSessionItemDisposition
-import com.unifiedledger.application.ImportSessionListPage
 import com.unifiedledger.application.ImportSessionListItem
+import com.unifiedledger.application.ImportSessionListPage
 import com.unifiedledger.application.ImportSessionManagementPort
 import com.unifiedledger.application.ImportSessionRecovery
 import com.unifiedledger.application.ImportSessionUndoBlock
@@ -313,8 +313,7 @@ private fun recordedSessionDetailLines(recovery: ImportSessionRecovery): List<St
     }
 
 /** The one line above the filtered review list: which session is open, and how to leave it. */
-internal fun importSessionScopeText(inputRef: String): String =
-    "已筛选会话 $inputRef：清单只显示该会话的候选，直到「切回全部」。"
+internal fun importSessionScopeText(inputRef: String): String = "已筛选会话 $inputRef：清单只显示该会话的候选，直到「切回全部」。"
 
 /**
  * The ONE admission gate of the explicit whole-batch confirmation, shared by the host and the
@@ -338,8 +337,7 @@ internal fun importSessionUndoAuthorizationAllowed(
 }
 
 /** The member count the preview froze for authorization; null when the preview holds none. */
-internal fun importSessionUndoMemberCount(undo: ImportSessionUndoView): Int? =
-    (undo.preview as? ImportSessionUndoPreviewResult.Available)?.members?.size
+internal fun importSessionUndoMemberCount(undo: ImportSessionUndoView): Int? = (undo.preview as? ImportSessionUndoPreviewResult.Available)?.members?.size
 
 /**
  * D-372 batch 5: whether one undo read/commit may execute on, or present its outcome from, the
@@ -496,7 +494,6 @@ class ImportSessionManagementWiring(
      */
     val undo: ImportSessionUndoWiring? = null,
 )
-
 
 /**
  * The management panel: the opened session's authoritative counts (or just the list when none is

@@ -323,16 +323,14 @@ sealed interface ImportReviewScope {
 }
 
 /** The scope the current view is showing: [ImportReviewView.openSessionInputRef] decides. */
-internal fun ImportReviewView.currentImportReviewScope(): ImportReviewScope =
-    openSessionInputRef?.let { ImportReviewScope.Session(it) } ?: ImportReviewScope.All
+internal fun ImportReviewView.currentImportReviewScope(): ImportReviewScope = openSessionInputRef?.let { ImportReviewScope.Session(it) } ?: ImportReviewScope.All
 
 /**
  * Whether a landing read issued under [scope] may land on this view. A null scope is a dispatch
  * site that does not track scope (the coordinator's lease-never-ran failure path and every
  * pre-batch construction): it carries no rows from another session, so it lands as before.
  */
-internal fun ImportReviewScope?.admits(view: ImportReviewView): Boolean =
-    this == null || this == view.currentImportReviewScope()
+internal fun ImportReviewScope?.admits(view: ImportReviewView): Boolean = this == null || this == view.currentImportReviewScope()
 
 /**
  * Whether a landing read issued under [scope] at [scopeEpoch] may land on this view.

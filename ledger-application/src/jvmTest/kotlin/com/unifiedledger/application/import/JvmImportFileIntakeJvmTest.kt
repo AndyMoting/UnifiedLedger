@@ -697,8 +697,8 @@ class JvmImportFileIntakeJvmTest {
             )
 
         assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
-        val writtenSession = writer.calls.single()
-        val item = writtenSession.items.single()
+        val writtenItems = writer.progressBatches.single()
+        val item = writtenItems.single()
         assertEquals(ImportSessionItemDisposition.INTAKEN, item.disposition)
         assertEquals(false, item.selected)
         assertEquals("review:third-party-payment", item.reviewMarker)

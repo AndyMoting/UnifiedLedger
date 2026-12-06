@@ -17,7 +17,7 @@ import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 
-/**
+/*
  * D-372 batch 5: the pure bridge between the shared review UI and the persisted import ports.
  *
  * The three persisted halves of "a reopen restores the pending decision" are kept apart on purpose:
@@ -116,6 +116,8 @@ internal fun planImportMappingRemember(
             when (dimension) {
                 ImportMappingDimension.EXPENSE_CATEGORY -> expenseCategoryAllowed(categoryId)
                 ImportMappingDimension.INCOME_CATEGORY -> incomeCategoryAllowed(categoryId)
+                // A category request never targets the funding dimension.
+                ImportMappingDimension.FUNDING_ACCOUNT -> false
                 null -> false
             }
         if (ImportDecisionDraftField.CATEGORY !in editable || dimension == null || !allowed) {
@@ -219,6 +221,8 @@ internal fun importDecisionDraftShapeForRow(row: ImportReviewRow): ImportDecisio
             ImportRouteKind.REFUND_FALLBACK_INCOME,
             -> ImportDecisionDraftShape.ORDINARY_FLOW
             ImportRouteKind.ACCOUNT_TRANSFER -> ImportDecisionDraftShape.TRANSFER_FLOW
+            // The draft model cannot express a refund receipt, so it persists no draft.
+            ImportRouteKind.REFUND_RECEIPT -> null
         }
     }
     return when (row.candidateKind) {
@@ -310,6 +314,7 @@ internal fun importDecisionDraftFormForRow(
     currencyPrecision: Int?,
 ): ImportDecisionDraft? {
     if (input.shape != importDecisionDraftShapeForRow(row)) return null
+
     fun legText(minor: Long?): String = if (minor != null && currencyPrecision != null) formatMinorUnits(minor, currencyPrecision) else ""
     return when (input.shape) {
         ImportDecisionDraftShape.ORDINARY_FLOW ->

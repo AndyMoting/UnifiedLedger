@@ -1076,8 +1076,7 @@ internal fun groupDispositionCardFooterCloseText(): String = "关闭"
  * to the session the user opened. The order is deliberate — the explicit open handle wins, so a
  * restored session's group is never conflated with a newer pick's.
  */
-internal fun activeImportSessionInputRef(view: ImportReviewView): String? =
-    view.openSessionInputRef ?: view.lastIntakeSession?.inputRef
+internal fun activeImportSessionInputRef(view: ImportReviewView): String? = view.openSessionInputRef ?: view.lastIntakeSession?.inputRef
 
 /** Why the 整组「仍然导入」 action is not enabled right now. */
 enum class ImportGroupKeepImportBlock {

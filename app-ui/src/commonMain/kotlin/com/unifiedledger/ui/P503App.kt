@@ -956,8 +956,7 @@ private fun P503AppContent(
             ?: ImportReviewScope.All
 
     /** D-372 batch 5: the landed view's scope epoch, captured with the read it belongs to. */
-    fun landedImportReviewEpoch(): Long =
-        (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.sessionScopeEpoch ?: 0L
+    fun landedImportReviewEpoch(): Long = (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.sessionScopeEpoch ?: 0L
 
     /**
      * P7-04.C: reads ONE bounded page of the review list under [reviewScope] and lands it as
@@ -1322,8 +1321,9 @@ private fun P503AppContent(
                         ),
                     )
                 }
-                val determined = load is ImportSessionUndoCommitLoad.Result &&
-                    (load.result is ImportSessionUndoResult.Created || load.result is ImportSessionUndoResult.NoChange)
+                val determined =
+                    load is ImportSessionUndoCommitLoad.Result &&
+                        (load.result is ImportSessionUndoResult.Created || load.result is ImportSessionUndoResult.NoChange)
                 if (determined) {
                     // The write is authoritative even if the user left this session (or closed the
                     // panel) while the commit ran, so the EXISTING P7-05 effective-surface seam
@@ -3759,7 +3759,8 @@ private fun P503AppContent(
         val detailEpoch = currentImportDetailEpoch.value + 1
         currentImportDetailEpoch.value = detailEpoch
         val allowedAssetAccounts =
-            cachedCatalogSnapshot?.manageableAccounts
+            cachedCatalogSnapshot
+                ?.manageableAccounts
                 ?.asSequence()
                 ?.filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
                 ?.map { it.accountId }
@@ -3796,6 +3797,7 @@ private fun P503AppContent(
                                     restoreReadFailed = true
                                     null
                                 }
+
                             fun mapping(
                                 dimension: ImportMappingDimension,
                                 key: String?,
@@ -3910,7 +3912,8 @@ private fun P503AppContent(
         val request = ImportMappingRememberRequest(fundingAccountId = fundingAccountId, categoryId = categoryId)
         if (request.fundingAccountId == null && request.categoryId == null) return
         val allowedAssetAccounts =
-            cachedCatalogSnapshot?.manageableAccounts
+            cachedCatalogSnapshot
+                ?.manageableAccounts
                 ?.asSequence()
                 ?.filter { it.kind == com.unifiedledger.domain.AccountKind.ASSET && it.active }
                 ?.map { it.accountId }
@@ -3988,7 +3991,9 @@ private fun P503AppContent(
                 if (detailRow?.candidateId == candidateId) {
                     detailRow
                 } else {
-                    current.overview.importReview?.rows?.firstOrNull { it.candidateId == candidateId }
+                    current.overview.importReview
+                        ?.rows
+                        ?.firstOrNull { it.candidateId == candidateId }
                 }
             }
             else -> null
@@ -3998,7 +4003,10 @@ private fun P503AppContent(
     fun importSelectionContains(candidateId: ImportCandidateId): Boolean =
         when (val current = latestState.value) {
             is P503AppState.OverviewEmpty -> current.importReview?.selectedCandidateIds?.contains(candidateId) == true
-            is P503AppState.ImportCandidateDetail -> current.overview.importReview?.selectedCandidateIds?.contains(candidateId) == true
+            is P503AppState.ImportCandidateDetail ->
+                current.overview.importReview
+                    ?.selectedCandidateIds
+                    ?.contains(candidateId) == true
             else -> false
         }
 
@@ -4131,7 +4139,10 @@ private fun P503AppContent(
         // filter, so the captured session rows are handed back unchanged instead — the review's own
         // merge still updates the one row it changed, and no cross-scope payload ever lands.
         val carriedReviewScope = detailState.overview.importReview?.currentImportReviewScope() ?: ImportReviewScope.All
-        val carriedRows = detailState.overview.importReview?.rows.orEmpty()
+        val carriedRows =
+            detailState.overview.importReview
+                ?.rows
+                .orEmpty()
         val ids = ledger.importDuplicateReviewIds() ?: return
         val now = ledger.ledgerClock.now().toString()
         val request =
