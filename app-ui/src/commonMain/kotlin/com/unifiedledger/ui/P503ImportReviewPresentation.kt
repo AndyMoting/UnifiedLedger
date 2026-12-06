@@ -752,7 +752,7 @@ internal fun enumerateImportDuplicateGroupItems(
                                 duplicateCandidateId = reviewRow.duplicateCandidateId,
                                 comparisonSnapshot = reviewRow.comparisonSnapshot,
                                 expectedComparisonFingerprint = reviewRow.comparisonFingerprint,
-                                // R5M-04: the member's own session-row ordinal, so the keep-import
+                                // D-372 batch 5: the member's own session-row ordinal, so the keep-import
                                 // landing can persist its explicit selection without guessing it.
                                 sessionRecordOrdinal = row.sessionRecordOrdinal,
                             )

@@ -46,7 +46,7 @@ class SqlDelightTransactionVoidCommitPort private constructor(
 
     private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
 
-    /** D-372 batch 5 C2-3: the same loader the recycle bin reads refund restore evidence through. */
+    /** D-372 batch 5: the same loader the recycle bin reads refund restore evidence through. */
     private val refundRestoreEvidence: SqlDelightRefundRestoreEvidence = SqlDelightRefundRestoreEvidence(database)
 
     companion object {
@@ -95,9 +95,9 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                     return@transactionWithResult reject(identity, P705FailureCode.P705_TRANSACTION_NOT_FOUND)
                 }
                 val kind = TransactionKind.valueOf(target.kind)
-                // The two fact kinds carry different support matrices (D-372 batch 5 C2-2): VOID
+                // The two fact kinds carry different support matrices (D-372 batch 5): VOID
                 // uses the correction matrix, RESTORE the wider restore matrix that also admits
-                // CREDIT_REPAYMENT and — since C2-3 — REFUND_RECEIPT. The refund's extra evidence is
+                // CREDIT_REPAYMENT and — since D-372 batch 5 — REFUND_RECEIPT. The refund's extra evidence is
                 // loaded inside this same transaction further below, after the state gate.
                 val kindSupported =
                     if (requestSnapshot.factKind == TransactionVoidFactKind.VOID) {
@@ -110,7 +110,7 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                 }
                 // The import creation-lineage gate closes the single-transaction VOID of an
                 // import-created row only; the batch-undo store owns that void and a RESTORE of the
-                // same row must stay reachable (C2-2).
+                // same row must stay reachable (D-372 batch 5).
                 if (
                     requestSnapshot.factKind == TransactionVoidFactKind.VOID &&
                     importCreationConfirmationCount(identity.ledgerId.value, requestSnapshot.transactionId.value) > 0L
@@ -131,7 +131,7 @@ class SqlDelightTransactionVoidCommitPort private constructor(
                         P705FailureCode.P705_REFUND_LINKED_VOID_NOT_SUPPORTED,
                     )
                 }
-                // D-372 batch 5 C2-3: a refund restore additionally proves its original, inherited
+                // D-372 batch 5: a refund restore additionally proves its original, inherited
                 // category and same-currency remaining capacity, read here — after both state gates,
                 // so an effective refund still answers NOT_VOIDED with zero writes, and inside this
                 // transaction, so the evidence cannot drift between read and append. No other target

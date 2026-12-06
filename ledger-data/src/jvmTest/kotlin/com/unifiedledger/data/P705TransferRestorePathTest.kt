@@ -255,7 +255,7 @@ class P705TransferRestorePathTest {
             val ids = P705Ids("p705-t-restore-import")
             // The manual single-transaction VOID of an import-created transfer stays
             // lineage-rejected; the batch-undo store voids it, which the raw fact below stands in
-            // for, so the restore face is reachable (C2-2: the lineage gate gates VOID only).
+            // for, so the restore face is reachable (D-372 batch 5: the lineage gate gates VOID only).
             assertEquals(
                 VoidTransactionResult.Rejected(P705FailureCode.P705_CREATION_LINEAGE_NOT_SUPPORTED),
                 void(harness, ids, ids.requestId(), transactionId),

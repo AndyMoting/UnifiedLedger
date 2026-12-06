@@ -9124,7 +9124,7 @@ SELECT ledger_id, input_ref, format_id, session_origin, expected_record_count, c
 FROM import_session
 WHERE ledger_id = ? AND input_ref = ?;
 
--- D-372 batch 5 (R5M-03): the row's `selected` is the EFFECTIVE selection a reopened session
+-- D-372 batch 5: the row's `selected` is the EFFECTIVE selection a reopened session
 -- must honour — the user's explicit `selected_override` when it exists, otherwise the intake
 -- writer's `selected` default. The two columns stay stored apart (a default is not a decision);
 -- only the projection combines them, so the read model's `selected` never reports the untouched
@@ -12411,7 +12411,7 @@ LEFT JOIN posting AS posting
 ORDER BY deduped.original_transaction_id, deduped.refund_transaction_id, posting.posting_id
 LIMIT :row_limit;
 
--- D-372 batch 5 C2-3: the restore-evidence point read, REFUND transaction -> the original expense it
+-- D-372 batch 5: the restore-evidence point read, REFUND transaction -> the original expense it
 -- refunds, over the same four product ownership chains `selectEffectiveRefundLinks` reads forward.
 -- It deliberately does NOT join `transaction_effective_state`: a VOIDED refund still resolves its
 -- original, which is exactly the restore case, while everything else stays fail closed. The trail is

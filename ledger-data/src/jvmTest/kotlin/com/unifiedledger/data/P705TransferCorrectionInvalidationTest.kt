@@ -560,7 +560,7 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
     }
 
     /**
-     * Evidence inheritance (D-228 J3 / batch-4 task-17): a fee-category change rebuilds the
+     * Evidence inheritance (D-228 J3 / batch 4): a fee-category change rebuilds the
      * posting set while both real legs keep their `(account, signed amount, currency, precision)`
      * tuple. Each unchanged matched leg must gain a CHECKED successor pointing at its NEW posting,
      * with the predecessor invalidated in the same commit; the projection stays on the same
@@ -707,8 +707,8 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
     }
 
     /**
-     * Continuous inheritance across TWO posting-set rebuilds of the same transaction (batch-4
-     * task-3): each hop changes the fee category, so the posting set is rebound while both real
+     * Continuous inheritance across TWO posting-set rebuilds of the same transaction (batch 4):
+     * each hop changes the fee category, so the posting set is rebound while both real
      * legs keep their exact `(account, signed amount, currency, precision)` tuple. The second hop
      * can only continue if it reads the authority the target link ALREADY has - the D-113
      * correction snapshot written by the first hop - because a successor link never owns a
@@ -853,7 +853,7 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
     }
 
     /**
-     * Kind-neutral eligibility (batch-4 task-3, ②), run through the existing committed
+     * Kind-neutral eligibility (batch 4, ②), run through the existing committed
      * correction port: the transaction is an ordinary `EXPENSE` (never an `ACCOUNT_TRANSFER`
      * row). Changing the category to one with another non-real posting account rebinds the
      * posting set while the real funding leg keeps `(bankA, -10,000, CNY 2)`. The transfer-only
@@ -989,7 +989,7 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
     }
 
     /**
-     * Real boundary injection at the successor link (batch-4 task-3, ③): a test-only BEFORE
+     * Real boundary injection at the successor link (batch 4, ③): a test-only BEFORE
      * INSERT trigger on `evidence_link` aborts only when the inserted link's posting already
      * belongs to the CURRENT version, i.e. only after the version CAS advanced. Its other branch
      * raises a message the store deliberately does not classify as a constraint failure, so a

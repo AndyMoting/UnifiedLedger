@@ -120,7 +120,7 @@ sealed interface ImportIntakeBatchFailure {
     data object StorageUnavailable : ImportIntakeBatchFailure
 
     /**
-     * D-372 batch 5 (task-19): the pick handle already names a different session on this ledger
+     * D-372 batch 5: the pick handle already names a different session on this ledger
      * — the stored `import_session` header carries another format or another physical-record
      * count, so writing this pick's rows under it would make one session describe two files.
      *

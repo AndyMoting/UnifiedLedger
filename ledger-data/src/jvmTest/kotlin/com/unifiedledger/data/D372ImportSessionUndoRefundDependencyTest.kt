@@ -13,7 +13,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * D-372 batch 5 (task-7): the refund-dependency adapter that makes the whole-batch undo reachable
+ * D-372 batch 5: the refund-dependency adapter that makes the whole-batch undo reachable
  * on a real ledger.
  *
  * These tests pin the four properties the store relies on, without a database: the ledger-wide

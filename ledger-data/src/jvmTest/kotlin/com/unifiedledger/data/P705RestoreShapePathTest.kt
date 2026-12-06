@@ -28,7 +28,7 @@ import kotlin.test.assertIs
 import kotlin.time.Instant
 
 /**
- * Recycle-bin restore shape coverage (D-372 batch 5 C2-2): the import shapes the restore matrix
+ * Recycle-bin restore shape coverage (D-372 batch 5): the import shapes the restore matrix
  * newly admits - mixed and pure-credit `EXPENSE`, `CREDIT_REPAYMENT`, and the import-created
  * `EXPENSE` - restore through the one shared restore judgment, and the recycle-bin read face and
  * the commit port agree on it. (`INCOME` keeps the first slice's asset-only shape and is pinned
@@ -270,7 +270,7 @@ class P705RestoreShapePathTest {
             val versionBefore = harness.currentVersionId(transactionId)
             val ids = P705Ids("p705-restore-credit-repayment")
             // The correction matrix stays three-valued: the single-transaction VOID of a repayment
-            // is still a typed kind rejection with zero writes (C2-2 opens the restore face only).
+            // is still a typed kind rejection with zero writes (D-372 batch 5 opens the restore face only).
             assertEquals(
                 VoidTransactionResult.Rejected(P705FailureCode.P705_KIND_NOT_SUPPORTED),
                 void(harness, ids, transactionId),

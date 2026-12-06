@@ -178,7 +178,7 @@ class P503LedgerFacade(
     val importFileIntake: ImportFileIntakePort? = null,
     val importPlatformKind: ImportPlatformKind? = null,
     val importIntakeSessionFactory: () -> ImportIntakeSessionIdentity? = { null },
-    // D-372 batch 5 (task-19): the import-session management read (keyset page + one opened
+    // D-372 batch 5: the import-session management read (keyset page + one opened
     // session). Plain nullable default keeps every legacy construction (startup tests) compiling
     // with the entry simply absent, per the same no-dead-affordance discipline as the rest of the
     // import surface; both product roots pass the store that already writes the session rows.

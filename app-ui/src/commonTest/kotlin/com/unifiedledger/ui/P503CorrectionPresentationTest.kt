@@ -388,7 +388,7 @@ class P503CorrectionPresentationTest {
 
     @Test
     fun restoreVerdictNeverPresentsTheVoidOnlyRefundCode() {
-        // C2-2: QueryRecycleBin now reports the shared restore judgment directly, so it no longer
+        // QueryRecycleBin now reports the shared restore judgment directly, so it no longer
         // produces the void-only P705_REFUND_LINKED_VOID_NOT_SUPPORTED on this field. The
         // presentation discipline still holds if such a row ever reaches it: the void-only refund
         // code is never shown as a restore verdict, the row falls back to the admissible

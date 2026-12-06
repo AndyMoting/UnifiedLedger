@@ -202,7 +202,7 @@ data class ImportSessionItemRecord(
     val diagnosticFieldRole: String? = null,
     val provenance: ImportSessionItemProvenance = ImportSessionItemProvenance.PERSISTED,
     /**
-     * D-372 batch 5 (task-19): the formal creation effect this row already produced, or null when
+     * D-372 batch 5: the formal creation effect this row already produced, or null when
      * it has none yet. Read from `import_confirmation` (one creation confirmation per candidate),
      * never from a draft or a selection, so a restored session says what the ledger actually
      * holds: a row carrying a transaction needs no re-authorization, and every other intaken row
@@ -311,7 +311,7 @@ interface ImportSessionRecoveryPort {
 }
 
 /**
- * D-372 batch 5 (task-19): one entry of the import-session management list.
+ * D-372 batch 5: one entry of the import-session management list.
  *
  * A header-backed session carries the header's own format, expected count and creation time. A
  * pick that predates v39, or one interrupted before its header landed, has only source rows:
@@ -348,7 +348,7 @@ data class ImportSessionListPage(
 )
 
 /**
- * D-372 batch 5 (task-19): one session opened from the management list.
+ * D-372 batch 5: one session opened from the management list.
  *
  * [Recorded] is a headed session and hands back the frozen [ImportSessionRecovery] projection,
  * which already separates what is confirmed (by receipt) from what still needs the user's explicit
@@ -371,7 +371,7 @@ sealed interface ImportSessionDetail {
 }
 
 /**
- * D-372 batch 5 (task-19): the read side of the import-session management entry.
+ * D-372 batch 5: the read side of the import-session management entry.
  *
  * Both reads are ledger-scoped and run in one read transaction each, so a page or a detail is one
  * stable snapshot; both are keyset-bounded, so a ledger with many picks never materializes its

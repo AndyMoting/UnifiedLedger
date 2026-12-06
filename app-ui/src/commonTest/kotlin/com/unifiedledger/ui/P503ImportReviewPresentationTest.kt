@@ -766,7 +766,7 @@ class P503ImportReviewPresentationTest {
     }
 
     /**
-     * D-372 batch 5 (task-19): the session-identity conflict is a pre-dispatch rejection, so its
+     * D-372 batch 5: the session-identity conflict is a pre-dispatch rejection, so its
      * copy may claim the zero-write truth ("未写入任何记录") that the mid-batch storage failure must
      * never claim, and it sends the user back to a fresh pick instead of offering a retry of the
      * handle that already names another session.

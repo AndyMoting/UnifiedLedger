@@ -42,7 +42,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /**
- * D-372 batch 5 (task-19 continuation): the import-session management entry and the session-scoped
+ * D-372 batch 5: the import-session management entry and the session-scoped
  * review list.
  *
  * What these tests pin, and nothing else:
@@ -58,7 +58,7 @@ import kotlin.time.Instant
  * - management paging is round-tokened (a late page cannot land in a later round), appends dedupe
  *   by handle, and a failed read keeps the rows with a visible retry;
  * - the whole-group keep-importing landing persists exactly the retained members' explicit
- *   selection (R5M-04), and a reopened member is still ticked from that persisted override;
+ *   selection (D-372 batch 5), and a reopened member is still ticked from that persisted override;
  * - the whole family is absorbed on every other surface instead of throwing (no new ISE path).
  */
 class P503ImportSessionManagementTest {
@@ -176,7 +176,7 @@ class P503ImportSessionManagementTest {
         rows: List<ImportReviewRow>,
     ): P503AppState.OverviewEmpty = overview(view(rows = rows).copy(openSessionInputRef = handle))
 
-    // ------------------------------------------------- 整组仍然导入 (D-372 batch 5, plan L145)
+    // ------------------------------------------------- 整组仍然导入 (D-372 batch 5)
 
     private fun groupMember(
         duplicateId: String,
@@ -307,7 +307,7 @@ class P503ImportSessionManagementTest {
         )
 
     /**
-     * PLAN L145 / acceptance 1: 整组「仍然导入」 is enabled only once the WHOLE counted group is on
+     * The keep-all-importing clause / acceptance 1: 整组「仍然导入」 is enabled only once the WHOLE counted group is on
      * screen — a card holding the first page of two can never authorize a half group — and then it
      * keeps exactly the members the core RETAINED, in the explicit selection the batch grant needs.
      */
@@ -575,7 +575,7 @@ class P503ImportSessionManagementTest {
     }
 
     /**
-     * PLAN L145's binding rule: the session the group card acts on is the EXPLICITLY OPENED handle,
+     * The keep-all-importing binding rule: the session the group card acts on is the EXPLICITLY OPENED handle,
      * and only without one does the last pick in this process apply. A restored session (no
      * `lastIntakeSession` after a restart) is therefore actionable through the management entry.
      */
@@ -689,7 +689,7 @@ class P503ImportSessionManagementTest {
         assertFalse(importGroupKeepImportRoundLands(1, null))
     }
 
-    // ------------------------------------------------- persisted keep-import selection (R5M-04)
+    // ------------------------------------------------- persisted keep-import selection (D-372 batch 5)
 
     /** Records every selection write the keep-import seam issues, in order. */
     private class RecordingSelectionPort : ImportSessionSelectionPort {
@@ -713,7 +713,7 @@ class P503ImportSessionManagementTest {
     }
 
     /**
-     * R5M-04 acceptance 1: the keep-import host persists EXACTLY the retained members' explicit
+     * D-372 batch 5 acceptance 1: the keep-import host persists EXACTLY the retained members' explicit
      * selection, each keyed by the member's session record ordinal. The `@Composable` host has no
      * JVM harness (the `importPickDecisionEvent` precedent), so the order-sensitive write decision
      * lives in [recordImportGroupKeepImportSelection] and is pinned here through a recording port;
@@ -755,7 +755,7 @@ class P503ImportSessionManagementTest {
     }
 
     /**
-     * R5M-04 acceptance 2: after a reopen the retained member is still ticked, because the
+     * D-372 batch 5 acceptance 2: after a reopen the retained member is still ticked, because the
      * explicit override — not its intake default — drives the review page's default selection and
      * the list seeding. The row's status is the keep-import landing's `DISMISSED_LOOKALIKE`, whose
      * intake default is unselected.
@@ -788,7 +788,7 @@ class P503ImportSessionManagementTest {
         )
 
         // Without the persisted override the same retained member reopens unticked: that is the
-        // state R5M-04's write prevents.
+        // state the batch-5 write prevents.
         assertFalse(importReviewRowSelectedByDefault(reopened.copy(sessionSelectedOverride = null)))
     }
 

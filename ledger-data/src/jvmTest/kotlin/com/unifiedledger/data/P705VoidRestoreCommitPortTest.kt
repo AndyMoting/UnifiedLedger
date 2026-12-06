@@ -216,8 +216,8 @@ class P705VoidRestoreCommitPortTest {
             // D-158 section 4: extend the V-13 matrix beyond ACCOUNT_TRANSFER to REFUND_RECEIPT,
             // CREDIT_REPAYMENT and a canonical-only kind (LEND persisted as kind=EXPENSE +
             // canonical_kind). VOID keeps the three-row correction matrix, so REFUND_RECEIPT and LEND
-            // stay typed void rejections; CREDIT_REPAYMENT is restore-supported since C2-2, and
-            // REFUND_RECEIPT joins the restore matrix at C2-3. The refund's reverse evidence is loaded
+            // stay typed void rejections; CREDIT_REPAYMENT is restore-supported since D-372 batch 5, and
+            // REFUND_RECEIPT joins that same restore matrix. The refund's reverse evidence is loaded
             // in the transaction AFTER the state gate, so an unvoided bare refund still answers the
             // not-voided rejection rather than an evidence rejection.
             harness.insertTransactionOfKind("tx-refund", com.unifiedledger.domain.TransactionKind.REFUND_RECEIPT)
@@ -246,7 +246,7 @@ class P705VoidRestoreCommitPortTest {
                 VoidTransactionResult.Rejected(P705FailureCode.P705_KIND_NOT_SUPPORTED),
                 void(harness, ids, ids.requestId(), transactionId = "tx-lend"),
             )
-            // Restore dispatches by its own, wider matrix (C2-2, widened by C2-3). The kind gate still
+            // Restore dispatches by its own, wider matrix (D-372 batch 5, widened by the refund restore). The kind gate still
             // precedes the void-state precondition, so an unsupported kind stays a kind rejection while
             // a supported kind whose target is effective reaches the not-voided rejection — including
             // REFUND_RECEIPT, whose evidence is loaded only after that gate.

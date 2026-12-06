@@ -425,7 +425,7 @@ interface LedgerCurrentStateReadPort {
         )
 
     /**
-     * D-372 batch 5 C2-3: the restore evidence of a `REFUND_RECEIPT` — the original it refunds, the
+     * D-372 batch 5: the restore evidence of a `REFUND_RECEIPT` — the original it refunds, the
      * inherited category, the structural cap and the same-currency remaining capacity, or the frozen
      * rejection when that relation cannot be proven. The restore use case reads it inside its write
      * transaction and [QueryRecycleBin] reads it for the row it is explaining; both go through the

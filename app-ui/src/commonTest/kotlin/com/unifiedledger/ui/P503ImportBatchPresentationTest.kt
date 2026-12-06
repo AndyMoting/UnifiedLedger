@@ -1237,7 +1237,7 @@ class P503ImportBatchPresentationTest {
 
     @Test
     fun aReSavedRefundRevisionPreviewsAndDispatchesLikeAPrimaryOne() {
-        // D-372 plan L130: once the user explicitly re-saves, the NEW revision is the authorization
+        // D-372 route re-decision: once the user explicitly re-saves, the NEW revision is the authorization
         // input exactly like a first one — its sequence, inherited category and destination are
         // frozen into the snapshot and the linked-refund use case confirms it.
         val reSavedRow = refundRow("c-refund-resaved", route = linkedRefundRoute(sequence = 2))

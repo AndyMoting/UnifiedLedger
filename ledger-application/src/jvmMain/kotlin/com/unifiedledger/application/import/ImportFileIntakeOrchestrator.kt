@@ -225,7 +225,7 @@ class JvmImportFileIntake(
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: ImportSessionHeaderConflictException) {
-                // D-372 batch 5 (task-19): the handle already names a different session. Decided
+                // D-372 batch 5: the handle already names a different session. Decided
                 // before the first dispatch and mapped to its own pre-dispatch member, so the
                 // caller sees a normal landing (zero intake writes, no partial batch) and the
                 // copy can send the user back to a fresh pick instead of a retry of this handle.

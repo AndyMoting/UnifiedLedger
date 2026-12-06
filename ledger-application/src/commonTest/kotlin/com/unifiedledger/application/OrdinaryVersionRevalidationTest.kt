@@ -22,7 +22,7 @@ import kotlin.test.assertIs
 
 /**
  * Unit evidence of the P7-05 restore revalidation (spec sections 3.3/8.2; D-156 DP-9; the
- * transfer-aware branch is D-228 slice 3; D-372 batch 5 C2-2 adds the restore shape rows): the
+ * transfer-aware branch is D-228 slice 3; D-372 batch 5 adds the restore shape rows): the
  * `ACCOUNT_TRANSFER` branch admits what the creation factories would admit at the same catalog
  * state (two-leg without a category, three-leg with an active leaf expense category,
  * rename-but-active endpoints), rejects deactivated/inadmissible references with the frozen
@@ -31,7 +31,7 @@ import kotlin.test.assertIs
  *
  * The restore matrix is wider than the correction matrix: an `EXPENSE` also admits an owned real
  * `LIABILITY` leg (the mixed and pure-credit import shapes), `CREDIT_REPAYMENT` is checked by
- * the account baseline alone (it has no category leg), and `REFUND_RECEIPT` (C2-3) by the reverse
+ * the account baseline alone (it has no category leg), and `REFUND_RECEIPT` (D-372 batch 5) by the reverse
  * evidence plus its inherited category. `INCOME` keeps the first slice's asset-only rule, and
  * `LEND`/`STORED_VALUE_SPEND` stay typed kind rejections. The baseline (in-ledger, active, same
  * currency) is shared by every supported kind. Values are synthetic.
@@ -457,7 +457,7 @@ class OrdinaryVersionRevalidationTest {
         )
     }
 
-    // ----------------------------------------------------------- refund branch (C2-3)
+    // ----------------------------------------------------------- refund branch (D-372 batch 5)
 
     private val originalTransaction = TransactionId("tx-refund-original")
 
@@ -499,7 +499,7 @@ class OrdinaryVersionRevalidationTest {
 
     @Test
     fun refundRestoreWithoutEvidenceFailsClosedInsteadOfBeingAdmittedByKind() {
-        // C2-3 opened REFUND_RECEIPT in the restore matrix: the kind gate alone no longer rejects it,
+        // D-372 batch 5 opened REFUND_RECEIPT in the restore matrix: the kind gate alone no longer rejects it,
         // so a refund evaluated without its reverse evidence must reject as an inadmissible reference.
         assertEquals(
             P705FailureCode.P705_CATALOG_REFERENCE_NOT_ADMISSIBLE,

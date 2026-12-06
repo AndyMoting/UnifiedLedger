@@ -127,7 +127,7 @@ class QueryRecycleBin(
                 )
             }
         val refundLinked = readPort.hasEffectiveRefundLink(ledgerId, row.transactionId)
-        // D-372 batch 5 C2-3: only a refund carries reverse evidence, and it is the same loader the
+        // D-372 batch 5: only a refund carries reverse evidence, and it is the same loader the
         // restore commit port runs inside its write transaction, so the row's code and the commit's
         // rejection come from one judgment.
         val refundRestore =

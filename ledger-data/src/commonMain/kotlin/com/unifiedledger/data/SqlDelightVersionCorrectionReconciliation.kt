@@ -14,7 +14,7 @@ import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.Posting
 
 /**
- * P7-05 / D-228 J3 version-switch reconciliation composition (batch 4, task-17), shared by the
+ * P7-05 / D-228 J3 version-switch reconciliation composition (batch 4), shared by the
  * ordinary field correction and the later `route_replace` caller inside the SAME database
  * transaction as the correction commit.
  *

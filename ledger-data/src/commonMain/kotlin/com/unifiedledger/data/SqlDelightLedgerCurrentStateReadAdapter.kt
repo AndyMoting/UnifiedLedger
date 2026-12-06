@@ -80,7 +80,7 @@ class SqlDelightLedgerCurrentStateReadAdapter(
 
     private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
 
-    /** D-372 batch 5 C2-3: the same evidence loader the refund restore commit port runs. */
+    /** D-372 batch 5: the same evidence loader the refund restore commit port runs. */
     private val refundRestoreEvidence: SqlDelightRefundRestoreEvidence = SqlDelightRefundRestoreEvidence(database)
 
     override fun readReportSnapshot(request: P806ReportRequest): P806SnapshotResult<P806ReportSnapshot> = p806Reader.report(request)
@@ -726,7 +726,7 @@ class SqlDelightLedgerCurrentStateReadAdapter(
         }
 
     /**
-     * D-372 batch 5 C2-3: the reverse refund relation read behind a `REFUND_RECEIPT` restore. It
+     * D-372 batch 5: the reverse refund relation read behind a `REFUND_RECEIPT` restore. It
      * delegates to the single loader the commit port also runs, so the recycle bin's
      * `restoreRejectionCode` and the commit's rejection can never disagree. The loader answers a
      * typed rejection (never a permissive default) when the relation is unprovable; an anomaly of the

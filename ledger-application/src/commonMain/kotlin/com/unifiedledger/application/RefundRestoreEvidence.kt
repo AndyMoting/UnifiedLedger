@@ -6,8 +6,8 @@ import com.unifiedledger.domain.P705FailureCode
 import com.unifiedledger.domain.TransactionId
 
 /**
- * D-372 batch 5 C2-3: the evidence a `REFUND_RECEIPT` restore must prove before it can append its
- * `RESTORE` fact (plan line 146: 「恢复退款时在事务内重查原支出有效、继承分类与同币种剩余容量」).
+ * D-372 batch 5: the evidence a `REFUND_RECEIPT` restore must prove before it can append its
+ * `RESTORE` fact (re-checked inside the transaction: 「恢复退款时在事务内重查原支出有效、继承分类与同币种剩余容量」).
  *
  * A refund is the one restore shape whose admissibility lives outside its own version: its postings
  * are the mirror of a *different* transaction, so re-reading the catalog alone would let a refund

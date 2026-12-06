@@ -377,14 +377,12 @@ internal fun recycleBinDependencyLegText(leg: RecycleBinDependencyLeg): String {
 
 /**
  * The presentation-layer restore verdict of one bin row (D-158 section 4; spec sections 3.3/4.4).
- * [RecycleBinRow.restoreRejectionCode] is the frozen application decision, but `QueryRecycleBin`
- * folds the void-only `P705_REFUND_LINKED_VOID_NOT_SUPPORTED` into it while the restore use case
- * never checks that code — D-158 section 4 registers exactly this and forbids slice 1b from
- * presenting it as a restore verdict. The refund linkage is a VOID precondition (DP-13), never a
- * restore one, so it is filtered out here and the row falls back to the admissible presentation.
- * This is a presentation correction only: the frozen query contract (which declares the refund
- * linkage part of `restoreRejectionCode`) is left untouched, and every other code is passed through
- * verbatim. `null` means the restore would be admissible right now.
+ * [RecycleBinRow.restoreRejectionCode] is the shared restore judgment's result and never carries
+ * the void-only `P705_REFUND_LINKED_VOID_NOT_SUPPORTED`; the refund linkage is a VOID precondition
+ * (DP-13), never a restore one. The filter below is a defensive guard: if a future read ever folds
+ * that void-only code back into the field, D-158 section 4 forbids presenting it as a restore
+ * verdict, so the row falls back to the admissible presentation. Every other code is passed
+ * through verbatim, and `null` means the restore would be admissible right now.
  */
 internal fun recycleBinRestoreVerdict(row: RecycleBinRow): P705FailureCode? = row.restoreRejectionCode?.takeUnless { it == P705FailureCode.P705_REFUND_LINKED_VOID_NOT_SUPPORTED }
 

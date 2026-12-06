@@ -11,7 +11,7 @@ import com.unifiedledger.domain.TransactionId
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * D-372 batch 5 C2-3: the one loader of a `REFUND_RECEIPT` restore's evidence (no DDL, schema stays
+ * D-372 batch 5: the one loader of a `REFUND_RECEIPT` restore's evidence (no DDL, schema stays
  * v41). Three reads compose it, each an existing single definition:
  *
  * 1. `selectRefundOriginalCandidates` (the reverse direction of the four owners behind

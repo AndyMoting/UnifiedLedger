@@ -631,7 +631,7 @@ internal class P705Database private constructor(
 
     /**
      * Seeds the DB-side catalog rows `selectManualRefundableOriginal` joins for the D-372 batch 5
-     * C2-3 refund restore vectors: the expense posting account and the parent/leaf expense category
+     * D-372 batch 5 refund restore vectors: the expense posting account and the parent/leaf expense category
      * pair. Only the database joins are seeded; the in-memory catalog the restore judgment reads stays
      * [P705Fixture.catalog] (deactivated separately when a vector targets the read face).
      */

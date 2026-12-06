@@ -1072,7 +1072,7 @@ sealed interface P503UiEvent {
     ) : P503UiEvent
 
     /**
-     * D-372 batch 5 (task-19): opens the import-session management panel. The reducer starts a read
+     * D-372 batch 5: opens the import-session management panel. The reducer starts a read
      * round (bumping the round token) and the host reads the first page; absorbed on every other
      * surface.
      */
@@ -1346,7 +1346,7 @@ sealed interface P503UiEvent {
         val outcomes: List<ImportDuplicateGroupItemOutcome>,
         val rows: com.unifiedledger.application.ImportReviewRowsResult?,
         /**
-         * D-372 batch 5 (plan L145): which group decision produced these outcomes. The default keeps
+         * D-372 batch 5: which group decision produced these outcomes. The default keeps
          * the frozen 整组标记 loop and every pre-batch construction byte-identical.
          */
         val decision: ImportDuplicateGroupDecision = ImportDuplicateGroupDecision.MARK_DUPLICATE,
@@ -1372,7 +1372,7 @@ sealed interface P503UiEvent {
     ) : P503UiEvent
 
     /**
-     * D-372 batch 5 (plan L145): the explicit 整组「仍然导入」 decision on the OPEN group card.
+     * D-372 batch 5: the explicit 整组「仍然导入」 decision on the OPEN group card.
      *
      * The reducer authorizes it only when the card's session is the ACTIVE one
      * ([activeImportSessionInputRef]) at the CURRENT scope epoch ([ImportReviewView.sessionScopeEpoch])

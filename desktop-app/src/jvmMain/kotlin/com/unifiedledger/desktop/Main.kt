@@ -1353,7 +1353,7 @@ internal fun buildLedgerGraph(
             // through the facade to build the typed intake input.
             importFilePickPort = importFilePickPort,
             importFileIntake = importFileIntake,
-            // D-372 batch 5 (task-19): the management read over the same session rows the intake
+            // D-372 batch 5: the management read over the same session rows the intake
             // writes, so the entry lists exactly what this ledger persisted.
             importSessionManagement = importSessionStore,
             importPlatformKind = ImportPlatformKind.DESKTOP,

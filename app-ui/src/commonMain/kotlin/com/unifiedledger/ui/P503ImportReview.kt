@@ -133,7 +133,7 @@ data class ImportDuplicateGroupDispositionItem(
     /** The expected comparison fingerprint taken from the duplicate review row. */
     val expectedComparisonFingerprint: String,
     /**
-     * D-372 batch 5 (R5M-04): the physical `record_ordinal` of the member's own session row, or
+     * D-372 batch 5: the physical `record_ordinal` of the member's own session row, or
      * null for a legacy/source-only member. The persisted selection is keyed on
      * `(ledger, input_ref, record_ordinal)`, so the whole-group keep-importing action persists the
      * retained members' explicit selection through this authoritative ordinal instead of guessing
@@ -196,7 +196,7 @@ data class ImportDuplicateGroupDispositionPage(
      */
     val totalCount: Int = items.size,
     /**
-     * D-372 batch 5 (plan L145 整组「仍然导入」): true once the explicit keep-all-importing action
+     * D-372 batch 5 (整组「仍然导入」): true once the explicit keep-all-importing action
      * was authorized for THIS card. It makes the action one-per-session: a second tap is absorbed
      * by the reducer and the affordance renders disabled, so one group never runs two decisions.
      */
@@ -213,7 +213,7 @@ data class ImportDuplicateGroupDispositionPage(
      * The retained-success set of that action, or null while it has not run. This is the ONE
      * recognizable payload the persisted selection is derived from
      * ([ImportGroupKeepImportRun.retainedCandidateIds]); the host writes each retained member's
-     * explicit selection in the same action (R5M-04), so the run and the stored overrides agree.
+     * explicit selection in the same action (D-372 batch 5), so the run and the stored overrides agree.
      */
     val keepImportRun: ImportGroupKeepImportRun? = null,
 ) {
@@ -222,7 +222,7 @@ data class ImportDuplicateGroupDispositionPage(
 }
 
 /**
- * D-372 batch 5 (plan L145): the outcome of one 整组「仍然导入」 run, in the only shape the UI and
+ * D-372 batch 5: the outcome of one 整组「仍然导入」 run, in the only shape the UI and
  * the persisted-selection write need — which members the core actually RETAINED.
  *
  * [retainedCandidateIds] holds the subject candidates of the members whose per-item review returned a
@@ -249,7 +249,7 @@ data class ImportGroupKeepImportRun(
 )
 
 /**
- * D-372 batch 5 (plan L145): which group decision one per-item review loop submits.
+ * D-372 batch 5: which group decision one per-item review loop submits.
  *
  * [MARK_DUPLICATE] is the frozen 整组标记为重复 (CONFIRMED_DUPLICATE, blocking). [KEEP_IMPORTING] is
  * this batch's 整组「仍然导入」: every still-DEFERRED member is reviewed with
@@ -283,7 +283,7 @@ internal fun importDuplicateStatusRetainsImport(
         status == com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DISTINCT
 
 /**
- * D-372 batch 5 (R5M-04): persists ONE member's explicit selection after a whole-group
+ * D-372 batch 5: persists ONE member's explicit selection after a whole-group
  * keep-importing review retained it. The retained verdict ([importDuplicateStatusRetainsImport]) is
  * the only gate: a rejected member, a member the core still holds as `CONFIRMED_DUPLICATE`, and a
  * member with no session ordinal (a legacy/source-only row) write nothing — the kept member's
@@ -647,7 +647,7 @@ internal fun P503ImportScreen(
      */
     sessions: ImportSessionManagementWiring? = null,
     /**
-     * D-372 batch 5 (plan L145): the 整组「仍然导入」 intent — the explicit keep-all action on the
+     * D-372 batch 5: the 整组「仍然导入」 intent — the explicit keep-all action on the
      * OPEN group card. Null when the composition wired no duplicate review, and the card then
      * renders only the frozen 整组标记 action (never a dead button).
      */
@@ -682,13 +682,13 @@ internal fun P503ImportScreen(
             ?.items
             ?.map { it.item.duplicateCandidateId }
             .orEmpty()
-    // D-372 batch 5 (plan L145): the open card's 整组「仍然导入」 affordance, computed ONCE per
+    // D-372 batch 5: the open card's 整组「仍然导入」 affordance, computed ONCE per
     // composition from the pure state function (enabled only on a fully visible group).
     val groupKeepImport = importGroupKeepImportState(view)
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
     ) {
-        // D-372 batch 5 (task-19): the session-management entry and the filtered-list banner ride
+        // D-372 batch 5: the session-management entry and the filtered-list banner ride
         // the SAME LazyColumn as one extra leading item, so the panel and the candidate list share
         // one scroll container on Android and desktop. The review render model
         // ([importReviewRenderItems]) is untouched: an unwired surface (`sessions == null`) renders
@@ -776,7 +776,7 @@ private fun ImportReviewOverviewItem(
     onRequestBatchConfirm: () -> Unit,
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
     onUseForReconciliation: ((String) -> Unit)? = null,
-    /** D-372 batch 5 (plan L145): the open group card's 整组「仍然导入」 intent; null = unwired. */
+    /** D-372 batch 5: the open group card's 整组「仍然导入」 intent; null = unwired. */
     onGroupKeepImport: (() -> Unit)? = null,
     /** D-372 batch 5: the keep-import affordance of the open card (enabled/blocked + counts). */
     groupKeepImport: ImportGroupKeepImportState? = null,
@@ -1040,7 +1040,7 @@ private fun ImportReviewOverviewItem(
                         },
                 ) { Text(groupDispositionCardFooterConfirmText()) }
                 Spacer(Modifier.width(8.dp))
-                // D-372 batch 5 (plan L145): 整组「仍然导入」 — the ONE explicit action that keeps the
+                // D-372 batch 5: 整组「仍然导入」 — the ONE explicit action that keeps the
                 // whole reviewed group importable. It sits beside the frozen 整组标记 action and
                 // changes nothing about it. The action is enabled only when the WHOLE group is
                 // visible ([ImportGroupKeepImportState.enabled]: every counted member landed, no
@@ -1490,7 +1490,7 @@ internal fun P503ImportCandidateDetailScreen(
                 // presents the stored route instead of the candidate's original kind.
                 // D-372 batch 3 C1: a generic refund source is decided by the detail read's
                 // relation verdict — linked (inherited category, read-only) or explicit fallback.
-                // D-372 plan L130: a stored refund revision the fresh read contradicts can be
+                // D-372 route re-decision: a stored refund revision the fresh read contradicts can be
                 // replaced by ONE explicit new decision (never automatically); every other stored
                 // route keeps its single-revision rule.
                 val repairKind = importRouteAuthorizedKind(row, detailRow?.refundRouting)
@@ -1638,7 +1638,7 @@ private fun ImportRefundRouteSection(
         style = MaterialTheme.typography.titleMedium,
     )
     if (isResave) {
-        // D-372 plan L130: an explicit re-decision over a stored revision. The stored revision is
+        // D-372: an explicit re-decision over a stored revision. The stored revision is
         // append-only history and is never rewritten; the new one becomes the confirmation input.
         Text(
             "已存路线保留在历史，不会被改写；下面的决定将作为一条新修订追加，确认时以最新修订为准。",

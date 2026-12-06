@@ -44,7 +44,7 @@ import kotlin.test.assertTrue
  * explained from its own source and receipt — so a crash costs at most the not-yet-flushed rows,
  * and the read never turns a count into an ordinal list.
  *
- * R5M-03 is pinned on the same read: a reopened session reports each row's EFFECTIVE selection —
+ * The batch-5 reopen projection is pinned on the same read: a reopened session reports each row's EFFECTIVE selection —
  * the user's explicit override when present, the intake default only while untouched — while the
  * two stored columns stay apart.
  *
@@ -524,7 +524,7 @@ class D372ImportSessionProgressTest {
     }
 
     /**
-     * R5M-03: the recovery read reports the EFFECTIVE selection — the user's explicit override
+     * D-372 batch 5: the recovery read reports the EFFECTIVE selection — the user's explicit override
      * when one exists, the intake default only while the row was never touched. The two columns
      * stay apart in storage; the projection is what decides. Both override directions and both
      * untouched defaults are pinned, so a projection that read `selected` alone (the intake

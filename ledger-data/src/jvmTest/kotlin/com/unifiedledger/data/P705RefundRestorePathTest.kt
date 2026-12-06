@@ -27,7 +27,7 @@ import kotlin.test.assertIs
 import kotlin.time.Instant
 
 /**
- * Refund restore shape coverage (D-372 batch 5 C2-3): a voided `REFUND_RECEIPT` comes back only
+ * Refund restore shape coverage (D-372 batch 5): a voided `REFUND_RECEIPT` comes back only
  * when its reverse evidence — one effective original, that original's still-active inherited
  * category, the same-currency structural cap and enough remaining capacity — is provable inside the
  * write transaction, and the recycle-bin read face reports the very same code because both go

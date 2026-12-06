@@ -180,7 +180,7 @@ internal fun importRefundStoredRouteNeedsReview(
 }
 
 /**
- * D-372 plan L130 (visible re-decision): the ONE route kind a detail that ALREADY carries a stored
+ * D-372 route re-decision (visible): the ONE route kind a detail that ALREADY carries a stored
  * route may append now, or null when it may append nothing.
  *
  * Only the refund-revision narrow path is opened, and only where the fresh read contradicts the
@@ -234,7 +234,7 @@ internal fun importRouteAuthorizedKind(
 ): ImportRouteKind? = if (row.route == null) importRouteRepairKind(row, routing) else importRefundRouteResaveKind(row, routing)
 
 /**
- * D-372 plan L130: true when a stored route may be replaced by an explicit NEW revision. The
+ * D-372 route re-decision: true when a stored route may be replaced by an explicit NEW revision. The
  * never-relaxed eligibility gates still apply (duplicate/reconciliation/no-funds/facts/status);
  * only the "no stored route" condition is lifted, and only for the refund re-save path.
  */

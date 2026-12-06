@@ -5130,7 +5130,7 @@ private fun P503AppContent(
      * authorized intent id + session handle + scope epoch, so a round from a superseded graph or tap
      * neither reviews nor dispatches.
      *
-     * R5M-04: every member the core RETAINS also has its explicit selection written inside that same
+     * D-372 batch 5: every member the core RETAINS also has its explicit selection written inside that same
      * lease, keyed by the member's session ordinal, so the reopened session still ticks it (its
      * keep-importing status has an unselected intake default). A rejected member, a member the core
      * still holds as a confirmed duplicate, and a member without a session ordinal write nothing.
@@ -5217,7 +5217,7 @@ private fun P503AppContent(
                                         }
                                     }
                                 outcomes += ImportDuplicateGroupItemOutcome(item.duplicateCandidateId, reviewed)
-                                // R5M-04: the retained member's tick must survive a reopen. Persisted
+                                // D-372 batch 5: the retained member's tick must survive a reopen. Persisted
                                 // here, inside the SAME review lease that matched the click's graph, so
                                 // the explicit override can never be written onto a superseded graph;
                                 // the write is keyed on the member's own session ordinal. The typed

@@ -61,7 +61,7 @@ fun isP705CorrectionSupportedKind(kind: TransactionKind): Boolean =
         kind == TransactionKind.ACCOUNT_TRANSFER
 
 /**
- * The recycle-bin restore support matrix (D-372 batch 5 C2-2, widened by C2-3): the rows whose
+ * The recycle-bin restore support matrix (D-372 batch 5, widened by the refund restore): the rows whose
  * stored shape the shared restore revalidation can re-read. It widens the correction matrix by
  * `CREDIT_REPAYMENT` (no category leg; its two real legs are covered by the account baseline) and
  * by `REFUND_RECEIPT`.
@@ -69,7 +69,7 @@ fun isP705CorrectionSupportedKind(kind: TransactionKind): Boolean =
  * This predicate serves the restore/void commit port's `RESTORE` dispatch and the recycle-bin
  * read face, never the correction matrix above: correcting a repayment or a refund stays out of
  * scope, and the detail page's correction entries keep their three-row matrix. `REFUND_RECEIPT` is
- * in the restore matrix from C2-3 on, but its evidence is not the stored shape: it is the reverse
+ * in the restore matrix from D-372 batch 5 on, but its evidence is not the stored shape: it is the reverse
  * original/category/capacity evidence the loader supplies as `RefundRestoreEvidenceResult`, so a
  * refund whose evidence is missing stays a typed rejection rather than an admission by kind alone.
  */

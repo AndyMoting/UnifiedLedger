@@ -637,7 +637,7 @@ class P503ImportRouteReducerTest {
         assertTrue(importSessionReviewMarkerText("review:missing-leg-as-ordinary")!!.contains("由缺腿转账修正为普通收支"))
     }
 
-    // ---- D-372 plan L130: the explicit re-save of a stale refund revision ----
+    // ---- D-372 route re-decision: the explicit re-save of a stale refund revision ----
 
     @Test
     fun aStoredFallbackRevisionCanBeExplicitlyReSavedAsALinkedRefund() {

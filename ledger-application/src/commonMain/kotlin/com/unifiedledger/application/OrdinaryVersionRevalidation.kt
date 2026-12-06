@@ -13,7 +13,7 @@ import com.unifiedledger.domain.revalidateTransferVersionReferences
 /**
  * P7-05 restore revalidation against the current authoritative catalog (spec sections 3.3/8.2,
  * DP-9 as clarified by D-156; the transfer-aware branch is D-228 slice 3; the import restore
- * shapes are D-372 batch 5 C2-2, and the refund shape is C2-3).
+ * shapes are D-372 batch 5, and the refund shape joins the same restore matrix).
  *
  * A restore never blindly re-applies a stale state and never silently substitutes a
  * reference: it re-reads the catalog and either admits the transaction's current version
@@ -26,7 +26,7 @@ import com.unifiedledger.domain.revalidateTransferVersionReferences
  * recycle-bin read face ([QueryRecycleBin]) both call this function, so the read face never
  * restates the predicate. Its kind gate is the restore matrix
  * [isP705RestoreSupportedKind], which is wider than the correction matrix: it additionally
- * admits `CREDIT_REPAYMENT` (no category leg) and, since C2-3, `REFUND_RECEIPT` (whose
+ * admits `CREDIT_REPAYMENT` (no category leg) and, since D-372 batch 5, `REFUND_RECEIPT` (whose
  * original/category/capacity evidence the loader supplies as [RefundRestoreEvidenceResult]).
  * Every other kind keeps the typed kind rejection.
  *
@@ -119,7 +119,7 @@ private fun revalidateOrdinaryCategoryReferences(
 }
 
 /**
- * The `REFUND_RECEIPT` branch of the one restore judgment (D-372 batch 5 C2-3).
+ * The `REFUND_RECEIPT` branch of the one restore judgment (D-372 batch 5).
  *
  * The writers fix the stored shape: one positive arrival leg (the credit liability for an import
  * refund) and exactly ONE negative leg on the inherited expense category's posting account — the
