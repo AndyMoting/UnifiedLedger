@@ -169,8 +169,7 @@ class P503ImportSessionManagementTest {
     private fun filteredTo(
         handle: String,
         rows: List<ImportReviewRow>,
-    ): P503AppState.OverviewEmpty =
-        overview(view(rows = rows).copy(openSessionInputRef = handle))
+    ): P503AppState.OverviewEmpty = overview(view(rows = rows).copy(openSessionInputRef = handle))
 
     // ------------------------------------------------- 整组仍然导入 (D-372 batch 5, plan L145)
 
@@ -1257,7 +1256,12 @@ class P503ImportSessionManagementTest {
             reducer.reduce(blocked, P503UiEvent.AuthorizeImportSessionUndo(undoRequest(members = members))),
             "a blocked preview must absorb the authorization (zero execute)",
         )
-        assertNull(blocked.importReview?.sessionManagement?.undo?.pending)
+        assertNull(
+            blocked.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.pending,
+        )
 
         val emptyMembers = openedSession(undoView(phase = ImportSessionUndoPhase.READY, preview = availablePreview(members = emptyList())))
         assertFalse(importSessionUndoAuthorizationAllowed(emptyMembers.importReview?.sessionManagement?.undo, "session-a"))
@@ -1302,15 +1306,33 @@ class P503ImportSessionManagementTest {
             assertIs<P503AppState.OverviewEmpty>(
                 reducer.reduce(previewing, P503UiEvent.ImportSessionUndoPreviewLanded(1L, "session-a", 3L, landing)),
             )
-        assertEquals(ImportSessionUndoPhase.READY, readied.importReview?.sessionManagement?.undo?.phase)
+        assertEquals(
+            ImportSessionUndoPhase.READY,
+            readied.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.phase,
+        )
 
         val request = undoRequest()
         val submitting =
             assertIs<P503AppState.OverviewEmpty>(
                 reducer.reduce(readied, P503UiEvent.AuthorizeImportSessionUndo(request)),
             )
-        assertEquals(ImportSessionUndoPhase.SUBMITTING, submitting.importReview?.sessionManagement?.undo?.phase)
-        assertEquals(request, submitting.importReview?.sessionManagement?.undo?.pending)
+        assertEquals(
+            ImportSessionUndoPhase.SUBMITTING,
+            submitting.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.phase,
+        )
+        assertEquals(
+            request,
+            submitting.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.pending,
+        )
 
         val receipt =
             ImportSessionUndoReceipt(
@@ -1338,8 +1360,20 @@ class P503ImportSessionManagementTest {
             assertIs<P503AppState.OverviewEmpty>(
                 reducer.reduce(submitting, P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 3L, created)),
             )
-        assertEquals(ImportSessionUndoPhase.SUCCEEDED, succeeded.importReview?.sessionManagement?.undo?.phase)
-        assertEquals(receipt, succeeded.importReview?.sessionManagement?.undo?.receipt)
+        assertEquals(
+            ImportSessionUndoPhase.SUCCEEDED,
+            succeeded.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.phase,
+        )
+        assertEquals(
+            receipt,
+            succeeded.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.receipt,
+        )
     }
 
     @Test
@@ -1361,15 +1395,32 @@ class P503ImportSessionManagementTest {
             assertIs<P503AppState.OverviewEmpty>(
                 reducer.reduce(readied, P503UiEvent.AuthorizeImportSessionUndo(request)),
             )
-        assertEquals(request, submitting.importReview?.sessionManagement?.undo?.pending)
-        assertEquals(members, submitting.importReview?.sessionManagement?.undo?.pending?.members)
+        assertEquals(
+            request,
+            submitting.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.pending,
+        )
+        assertEquals(
+            members,
+            submitting.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.pending
+                ?.members,
+        )
 
         // A second tap — even a fresh request id over the same members — is single-flight absorbed.
         val second = undoRequest(requestId = "undo-request-2", members = members)
         assertSame(submitting, reducer.reduce(submitting, P503UiEvent.AuthorizeImportSessionUndo(second)))
         assertEquals(
             request.requestId,
-            submitting.importReview?.sessionManagement?.undo?.pending?.requestId,
+            submitting.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.pending
+                ?.requestId,
             "one round produces exactly one request id",
         )
 
@@ -1391,15 +1442,33 @@ class P503ImportSessionManagementTest {
             assertIs<P503AppState.OverviewEmpty>(
                 reducer.reduce(submitting, P503UiEvent.ImportSessionUndoCommitted("undo-request-1", "session-a", 3L, ImportSessionUndoCommitLoad.Unknown)),
             )
-        assertEquals(ImportSessionUndoPhase.UNKNOWN, unknown.importReview?.sessionManagement?.undo?.phase)
-        assertEquals(request, unknown.importReview?.sessionManagement?.undo?.pending)
+        assertEquals(
+            ImportSessionUndoPhase.UNKNOWN,
+            unknown.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.phase,
+        )
+        assertEquals(
+            request,
+            unknown.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.pending,
+        )
 
         // No automatic retry: a fresh preview cannot replace the frozen round while the outcome is unknown.
         assertSame(unknown, reducer.reduce(unknown, P503UiEvent.RequestImportSessionUndoPreview("session-a")))
 
         val rechecking =
             assertIs<P503AppState.OverviewEmpty>(reducer.reduce(unknown, P503UiEvent.RecheckImportSessionUndo))
-        assertEquals(ImportSessionUndoPhase.SUBMITTING, rechecking.importReview?.sessionManagement?.undo?.phase)
+        assertEquals(
+            ImportSessionUndoPhase.SUBMITTING,
+            rechecking.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.phase,
+        )
         assertTrue(assertNotNull(rechecking.importReview?.sessionManagement?.undo).rechecking)
 
         // The recheck never ran (no lease / use case not invoked): keep the SAME pending request and
@@ -1494,7 +1563,13 @@ class P503ImportSessionManagementTest {
             )
         assertEquals("session-a", landed.importReview?.openSessionInputRef, "the scoped filter survives the undo")
         assertEquals(listOf("candidate-a"), landed.importReview?.rows?.map { it.candidateId.value })
-        assertEquals(ImportSessionUndoPhase.SUCCEEDED, landed.importReview?.sessionManagement?.undo?.phase)
+        assertEquals(
+            ImportSessionUndoPhase.SUCCEEDED,
+            landed.importReview
+                ?.sessionManagement
+                ?.undo
+                ?.phase,
+        )
 
         // A duplicated landing (a replay hop) is absorbed: the receipt is presented exactly once.
         assertSame(

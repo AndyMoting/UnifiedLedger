@@ -1238,68 +1238,16 @@ private fun P503AppContent(
     }
 
     /**
-     * The ONE explicit confirmation. Gated by [importSessionUndoAuthorizationAllowed] (READY round,
-     * the opened handle, a non-empty member set and ZERO blocks) — a blocked or stale round cannot
-     * reach the commit. The fresh request id and the exact preview members are frozen NOW; the
-     * reducer accepts them only if they still match its READY round, and only once.
+     * After a determinate undo, re-reads the SAME opened session: its authoritative counts and its
+     * scoped candidate page. Only run while the view is still filtered to that handle — a user who
+     * already left keeps the surface they chose, and both reads carry their own round/scope so a
+     * late landing is absorbed instead of clobbering a newer view.
      */
-    fun confirmImportSessionUndo() {
-        if (!ledger.surfaces.importSessionUndo) return
-        val state = latestState.value as? P503AppState.OverviewEmpty ?: return
-        val management = state.importReview?.sessionManagement ?: return
-        val opened = management.openedDetailInputRef ?: return
-        val undo = management.undo ?: return
-        if (!importSessionUndoAuthorizationAllowed(undo, opened)) return
-        val preview = undo.preview as? ImportSessionUndoPreviewResult.Available ?: return
-        val requestIdSource = ledger.importSessionUndoRequestIdSource ?: return
-        // The click-time graph generation rides the request into the lease: the commit may only run
-        // on this graph, and its outcome may only be presented for it.
-        val intentGeneration = ledger.activeGenerationForLanding() ?: return
-        val request =
-            ImportSessionUndoRequest(
-                ledgerId = ledger.ledgerId,
-                requestId = RequestId(requestIdSource()),
-                inputRef = preview.scopeId,
-                members = preview.members,
-                confirmation = ExplicitManualSave,
-            )
-        dispatch(P503UiEvent.AuthorizeImportSessionUndo(request))
-        // The reducer is the admission gate: run ONLY the authorization it accepted, so an absorbed
-        // click (a second tap, a changed round) can never execute a write.
-        val frozen =
-            (latestState.value as? P503AppState.OverviewEmpty)
-                ?.importReview
-                ?.sessionManagement
-                ?.undo
-        if (frozen?.pending?.requestId != request.requestId) return
-        runImportSessionUndo(request, intentGeneration)
-    }
-
-    /**
-     * 重新核对: replays the SAME frozen request after an UNKNOWN outcome. No new id, no new member
-     * snapshot; a recheck that never ran therefore stays UNKNOWN with the original pending request
-     * instead of allowing a second authorization. Its intent generation is the click's graph, so a
-     * replay can never execute against a reopened runtime's database.
-     */
-    fun recheckImportSessionUndo() {
-        if (!ledger.surfaces.importSessionUndo) return
-        val undo =
-            (latestState.value as? P503AppState.OverviewEmpty)
-                ?.importReview
-                ?.sessionManagement
-                ?.undo
-                ?: return
-        if (undo.phase != ImportSessionUndoPhase.UNKNOWN) return
-        val pending = undo.pending ?: return
-        val intentGeneration = ledger.activeGenerationForLanding() ?: return
-        dispatch(P503UiEvent.RecheckImportSessionUndo)
-        val frozen =
-            (latestState.value as? P503AppState.OverviewEmpty)
-                ?.importReview
-                ?.sessionManagement
-                ?.undo
-        if (frozen?.phase != ImportSessionUndoPhase.SUBMITTING || frozen.pending != pending) return
-        runImportSessionUndo(pending, intentGeneration)
+    fun reReadImportSessionUndoScope(inputRef: String) {
+        val view = (latestState.value as? P503AppState.OverviewEmpty)?.importReview ?: return
+        if (view.openSessionInputRef != inputRef) return
+        readImportSessionDetail(inputRef)
+        readImportReviewScopeFirstPage(ImportReviewScope.Session(inputRef))
     }
 
     /**
@@ -1318,7 +1266,7 @@ private fun P503AppContent(
      * effective-surface refresh and re-reads the SAME session, so the scoped list and its filter
      * survive.
      */
-    private fun runImportSessionUndo(
+    fun runImportSessionUndo(
         request: ImportSessionUndoRequest,
         intentGeneration: Generation,
     ) {
@@ -1391,16 +1339,68 @@ private fun P503AppContent(
     }
 
     /**
-     * After a determinate undo, re-reads the SAME opened session: its authoritative counts and its
-     * scoped candidate page. Only run while the view is still filtered to that handle — a user who
-     * already left keeps the surface they chose, and both reads carry their own round/scope so a
-     * late landing is absorbed instead of clobbering a newer view.
+     * The ONE explicit confirmation. Gated by [importSessionUndoAuthorizationAllowed] (READY round,
+     * the opened handle, a non-empty member set and ZERO blocks) — a blocked or stale round cannot
+     * reach the commit. The fresh request id and the exact preview members are frozen NOW; the
+     * reducer accepts them only if they still match its READY round, and only once.
      */
-    private fun reReadImportSessionUndoScope(inputRef: String) {
-        val view = (latestState.value as? P503AppState.OverviewEmpty)?.importReview ?: return
-        if (view.openSessionInputRef != inputRef) return
-        readImportSessionDetail(inputRef)
-        readImportReviewScopeFirstPage(ImportReviewScope.Session(inputRef))
+    fun confirmImportSessionUndo() {
+        if (!ledger.surfaces.importSessionUndo) return
+        val state = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val management = state.importReview?.sessionManagement ?: return
+        val opened = management.openedDetailInputRef ?: return
+        val undo = management.undo ?: return
+        if (!importSessionUndoAuthorizationAllowed(undo, opened)) return
+        val preview = undo.preview as? ImportSessionUndoPreviewResult.Available ?: return
+        val requestIdSource = ledger.importSessionUndoRequestIdSource ?: return
+        // The click-time graph generation rides the request into the lease: the commit may only run
+        // on this graph, and its outcome may only be presented for it.
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        val request =
+            ImportSessionUndoRequest(
+                ledgerId = ledger.ledgerId,
+                requestId = RequestId(requestIdSource()),
+                inputRef = preview.scopeId,
+                members = preview.members,
+                confirmation = ExplicitManualSave,
+            )
+        dispatch(P503UiEvent.AuthorizeImportSessionUndo(request))
+        // The reducer is the admission gate: run ONLY the authorization it accepted, so an absorbed
+        // click (a second tap, a changed round) can never execute a write.
+        val frozen =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+        if (frozen?.pending?.requestId != request.requestId) return
+        runImportSessionUndo(request, intentGeneration)
+    }
+
+    /**
+     * 重新核对: replays the SAME frozen request after an UNKNOWN outcome. No new id, no new member
+     * snapshot; a recheck that never ran therefore stays UNKNOWN with the original pending request
+     * instead of allowing a second authorization. Its intent generation is the click's graph, so a
+     * replay can never execute against a reopened runtime's database.
+     */
+    fun recheckImportSessionUndo() {
+        if (!ledger.surfaces.importSessionUndo) return
+        val undo =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+                ?: return
+        if (undo.phase != ImportSessionUndoPhase.UNKNOWN) return
+        val pending = undo.pending ?: return
+        val intentGeneration = ledger.activeGenerationForLanding() ?: return
+        dispatch(P503UiEvent.RecheckImportSessionUndo)
+        val frozen =
+            (latestState.value as? P503AppState.OverviewEmpty)
+                ?.importReview
+                ?.sessionManagement
+                ?.undo
+        if (frozen?.phase != ImportSessionUndoPhase.SUBMITTING || frozen.pending != pending) return
+        runImportSessionUndo(pending, intentGeneration)
     }
 
     // P5-04.2: system back only intercepts while the editor flow is on screen and carries the

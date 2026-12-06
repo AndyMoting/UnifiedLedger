@@ -700,6 +700,10 @@ class D372ImportSessionUndoTest {
             preview.blocks.map { it.kind }.toSet(),
         )
 
+        // The seed already writes ONE void fact for the ALREADY_VOIDED member; the rejected
+        // batch adds none, so the total must stay at its pre-commit baseline.
+        val voidFactsBeforeCommit = database.ledgerQueries.countTransactionVoidFacts().executeAsOne()
+
         val result =
             store.commitOnce(requestOf(preview, "undo-blocked")) { count ->
                 SequentialIdSource().next(count)
@@ -710,7 +714,7 @@ class D372ImportSessionUndoTest {
         assertEquals(preview.blocks.toSet(), rejected.blocks.toSet())
         assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandRequests(ledgerId.value).executeAsOne())
         assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandItems(ledgerId.value).executeAsOne())
-        assertEquals(0, database.ledgerQueries.countTransactionVoidFacts().executeAsOne())
+        assertEquals(voidFactsBeforeCommit, database.ledgerQueries.countTransactionVoidFacts().executeAsOne())
         listOf("clean", "later-version", "route-changed", "annotated", "reconciled", "evidenced").forEach { suffix ->
             assertEquals(
                 1L,

@@ -226,12 +226,13 @@ class P503ImportDraftPersistenceTest {
         assertEquals(AccountId("asset-remembered"), available.fundingAccountId)
 
         // Already filled by the user: unchanged even when available.
-        val filled = applyImportMappingToDraft(
-            reviewRow,
-            ImportDecisionDraft(fundingAccountId = AccountId("asset-typed")),
-            mapping,
-            accountAllowed = { true },
-        )
+        val filled =
+            applyImportMappingToDraft(
+                reviewRow,
+                ImportDecisionDraft(fundingAccountId = AccountId("asset-typed")),
+                mapping,
+                accountAllowed = { true },
+            )
         assertEquals(AccountId("asset-typed"), filled.fundingAccountId)
     }
 
