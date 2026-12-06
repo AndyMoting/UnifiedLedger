@@ -436,14 +436,18 @@ internal fun applyImportMappingToDraft(
     val shape = importDecisionDraftShapeForRow(row) ?: return draft
     if (mapping.semanticKey != importMappingSemanticKey(row, mapping.dimension)) return draft
     val editable = importDecisionDraftEditableFields(shape)
+    // The mapping type belongs to ledger-application, so its public properties cannot be smart-cast
+    // here; the two nullable targets are captured once and the locals drive every check below.
+    val accountId = mapping.accountId
+    val categoryId = mapping.categoryId
     return when (mapping.dimension) {
         ImportMappingDimension.FUNDING_ACCOUNT ->
             if (ImportDecisionDraftField.FUNDING_ACCOUNT in editable &&
                 draft.fundingAccountId == null &&
-                mapping.accountId != null &&
-                accountAllowed(mapping.accountId)
+                accountId != null &&
+                accountAllowed(accountId)
             ) {
-                draft.copy(fundingAccountId = mapping.accountId)
+                draft.copy(fundingAccountId = accountId)
             } else {
                 draft
             }
@@ -452,10 +456,10 @@ internal fun applyImportMappingToDraft(
         ->
             if (ImportDecisionDraftField.CATEGORY in editable &&
                 draft.categoryId == null &&
-                mapping.categoryId != null &&
-                categoryAllowed(mapping.categoryId)
+                categoryId != null &&
+                categoryAllowed(categoryId)
             ) {
-                draft.copy(categoryId = mapping.categoryId)
+                draft.copy(categoryId = categoryId)
             } else {
                 draft
             }
