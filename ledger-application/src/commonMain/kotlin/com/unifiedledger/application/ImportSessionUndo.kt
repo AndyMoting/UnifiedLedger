@@ -312,6 +312,5 @@ class ExecuteImportSessionUndo(
     private val commitPort: ImportSessionUndoCommitPort,
     private val idSource: ImportSessionUndoIdSource,
 ) {
-    fun execute(request: ImportSessionUndoRequest): ImportSessionUndoResult =
-        commitPort.commitOnce(request) { count -> idSource.next(count) }
+    fun execute(request: ImportSessionUndoRequest): ImportSessionUndoResult = commitPort.commitOnce(request) { count -> idSource.next(count) }
 }
