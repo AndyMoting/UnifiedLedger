@@ -1741,10 +1741,10 @@ class P503ImportSessionManagementTest {
         assertFalse(importSessionUndoGenerationAdmits(4, 3))
     }
 
-    // ------------------------------ QR-06 / 亲友代付: the recorded detail's effective-state lines
+    // ------------------------------ 亲友代付: the recorded detail's effective-state lines
 
     /**
-     * QR-06 UI 面: a session whose batch was voided no longer lets the confirmation line read as
+     * A session whose batch was voided no longer lets the confirmation line read as
      * "N posted". The creation confirmation stays the base count and the voided subset is named on
      * the same line; a session with nothing voided keeps the original line byte for byte.
      */

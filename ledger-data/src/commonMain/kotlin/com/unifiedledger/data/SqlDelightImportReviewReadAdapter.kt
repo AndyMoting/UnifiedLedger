@@ -47,6 +47,18 @@ internal const val IMPORT_REVIEW_ROWS_PAGE_SIZE = 10_000L
 internal const val IMPORT_DUPLICATE_GROUP_PAGE_SIZE = 200L
 
 /**
+ * The session record ordinal is a physical row index the parsers produced (bounded by their own
+ * physical-row limit), so it belongs in an `Int`; the stored column is an `INTEGER` that a
+ * hand-edited or external database could hold anything in. `null` stays `null` (no selection row
+ * exists), and a value outside the supported range fails loud through the shared [narrowedInt]
+ * instead of silently colliding two physical rows onto one ordinal. The throw is an
+ * [IllegalArgumentException], which the existing read-failure mapping at the port boundary turns
+ * into the typed unavailable result — never an empty or truncated review list. `internal` rather
+ * than private so the projection rule is pinned directly by a test, the [narrowedInt] precedent.
+ */
+internal fun importReviewSessionOrdinal(stored: Long?): Int? = stored?.let { narrowedInt(it, "session_record_ordinal") }
+
+/**
  * P7-04.B import review read adapter (D-146; implementation spec section 4.5, Appendix A).
  *
  * Implements [ImportReviewReadPort] against the single [LedgerDatabase] using the P7-04
@@ -1056,10 +1068,10 @@ private fun ImportReviewRowColumns.toImportReviewRow(
         // D-372 batch 5: the explicit override stays nullable so "never touched" (every pre-v41
         // row) is distinct from an explicit false; the ordinal is the key of a selection write.
         sessionSelectedOverride = session_selected_override?.let { it != 0L },
-        // QR-04: a stored ordinal outside the Int range must fail loud (via the shared
-        // `narrowedInt`) instead of silently colliding two physical rows onto one ordinal; the
-        // read-failure mapping above turns it into the typed unavailable result.
-        sessionRecordOrdinal = session_record_ordinal?.let { narrowedInt(it, "session_record_ordinal") },
+        // A stored ordinal outside the Int range must fail loud (via
+        // `importReviewSessionOrdinal`) instead of silently colliding two physical rows onto one
+        // ordinal; the read-failure mapping above turns it into the typed unavailable result.
+        sessionRecordOrdinal = importReviewSessionOrdinal(session_record_ordinal),
         // Only a `review:` marker is a review fact; any other stored diagnostic_code is a real
         // diagnostic and must never render as a review explanation.
         sessionReviewMarker = session_diagnostic_code?.takeIf { it.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX) },

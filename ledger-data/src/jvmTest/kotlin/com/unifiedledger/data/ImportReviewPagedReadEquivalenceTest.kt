@@ -24,6 +24,8 @@ import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsResult
+import com.unifiedledger.application.ImportSessionItemDisposition
+import com.unifiedledger.application.ImportSessionItemWrite
 import com.unifiedledger.application.ImportSourceFacts
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
@@ -37,6 +39,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -295,12 +298,20 @@ class ImportReviewPagedReadEquivalenceTest {
             .mapNotNull { it.duplicate_latest_status }
 
     private fun withMixedLibrary(block: (LedgerDatabase) -> Unit) {
+        withMixedLibraryDriver { database, _ -> block(database) }
+    }
+
+    /**
+     * The [withMixedLibrary] fixture with its driver exposed, so a test can stage a stored state
+     * the normal write path refuses (the ordinal vector below tampers with a guarded table).
+     */
+    private fun withMixedLibraryDriver(block: (LedgerDatabase, JdbcSqliteDriver) -> Unit) {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
             val database = LedgerDatabase(driver)
             intake(database, driver, mixedDescriptors("p704"))
-            block(database)
+            block(database, driver)
         } finally {
             driver.close()
         }
@@ -888,6 +899,119 @@ class ImportReviewPagedReadEquivalenceTest {
             assertTrue(
                 QueryImportReviewRows(throwing).queryRowsForCandidates(ledgerId, listOf("p704-01")) is
                     ImportReviewRowsResult.Unavailable,
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // The session record ordinal projection: the ONE narrowing the review reads apply to the
+    // stored `session_record_ordinal` column. It is pinned directly here instead of only through
+    // the paged-read equivalence tests, because those fixtures never store an out-of-range
+    // ordinal: extracting the projection makes the fail-loud rule assertable, and the read-failure
+    // mapping that consumes its throw stays covered where it already was.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun sessionOrdinalProjectionKeepsNullAndEveryInRangeValue() {
+        // null is the "no selection row" fact and must stay null (not 0, not an error); the exact
+        // Int endpoints must round-trip unchanged.
+        assertNull(importReviewSessionOrdinal(null), "a missing ordinal must stay missing")
+        assertEquals(0, importReviewSessionOrdinal(0L), "zero is a legal physical row index")
+        assertEquals(
+            Int.MAX_VALUE,
+            importReviewSessionOrdinal(Int.MAX_VALUE.toLong()),
+            "the inclusive upper endpoint must survive the narrowing",
+        )
+    }
+
+    @Test
+    fun sessionOrdinalProjectionFailsLoudOutsideTheIntRange() {
+        // An out-of-range stored INTEGER must fail loud (IllegalArgumentException from the shared
+        // narrowedInt) rather than silently colliding two physical rows onto one ordinal. The port
+        // boundary maps that throw to the typed unavailable result, so the message is the only
+        // thing the caller can see: it must name the column and the range.
+        val above = assertFailsWith<IllegalArgumentException> { importReviewSessionOrdinal(Int.MAX_VALUE + 1L) }
+        assertTrue(
+            above.message?.contains("session_record_ordinal outside the supported Int range") == true,
+            "the upper-overflow message must name the column and the range, was ${above.message}",
+        )
+        val negative = assertFailsWith<IllegalArgumentException> { importReviewSessionOrdinal(-1L) }
+        assertTrue(
+            negative.message?.contains("session_record_ordinal outside the supported Int range") == true,
+            "a negative ordinal must be refused with the same message, was ${negative.message}",
+        )
+    }
+
+    @Test
+    fun theReviewReadFailsLoudOnAStoredOrdinalBeyondTheIntRange() {
+        // The projection above is asserted at the call site too, so a mapping point that stops
+        // using it — for example a silent `session_record_ordinal?.toInt()`, which collides two
+        // physical rows onto one ordinal — fails here instead of only in review. The vector is the
+        // real in-memory spine database: a stored `session_record_ordinal` of Int.MAX_VALUE + 1,
+        // the state a hand-edited or external database can hold.
+        withMixedLibraryDriver { database, driver ->
+            val inputRef = "batch-p704-5"
+            // The spine intake writes the source/candidate rows, while the session tables are the
+            // session writer's own rows; stage this candidate's session row through that real
+            // writer so the review join below starts from a live, in-range ordinal.
+            val sessionItems = SqlDelightImportSessionItemStore(database)
+            sessionItems.recordSessionHeader(ledgerId, inputRef, "cmb-csv", 1, "2026-09-01T00:00:00Z")
+            sessionItems.recordSessionItemProgress(
+                ledgerId,
+                inputRef,
+                listOf(
+                    ImportSessionItemWrite(
+                        recordOrdinal = 0,
+                        disposition = ImportSessionItemDisposition.INTAKEN,
+                        selected = true,
+                        intakeRequestId = "request-p704-05",
+                        sourceId = "source-p704-05",
+                    ),
+                ),
+            )
+            // Fixture premise: the review join is live and reads the staged ordinal as 0. Without
+            // this the tamper below could pass for the wrong reason (a join that never matched).
+            val staged =
+                SqlDelightImportReviewReadAdapter(database)
+                    .loadImportReviewRows(ledgerId)
+                    .single { it.candidateId == ImportCandidateId("p704-05") }
+            assertEquals(0, staged.sessionRecordOrdinal, "fixture premise: the staged session ordinal is live and in range")
+
+            val outOfRange = Int.MAX_VALUE + 1L
+            // The fresh schema makes import_source_record append-only (a BEFORE UPDATE guard
+            // aborts every update). An external/hand-edited database is exactly the state that
+            // guard cannot protect against, so this throwaway in-memory database drops the guard
+            // first — the same test-only bypass ImportEvidenceProbeIndexTest and Rg06SchemaV9Test
+            // use for their illegal-writer vectors. The read under test never consults the guard.
+            driver.execute(null, "DROP TRIGGER import_source_record_guard_update", 0)
+            database.transaction {
+                // The review query locates the session item through
+                // (input_ref, record_ordinal, source_id), so the source row and its session item
+                // must move together or the join stops matching and the column reads NULL.
+                // defer_foreign_keys keeps the two-table move inside one transaction; neither
+                // table's key columns change, so nothing outside the pair observes a torn state.
+                driver.execute(null, "PRAGMA defer_foreign_keys = ON", 0)
+                driver.execute(
+                    null,
+                    "UPDATE import_source_record SET record_ordinal = $outOfRange " +
+                        "WHERE ledger_id = '${ledgerId.value}' AND source_id = 'source-p704-05'",
+                    0,
+                )
+                driver.execute(
+                    null,
+                    "UPDATE import_session_item SET record_ordinal = $outOfRange " +
+                        "WHERE ledger_id = '${ledgerId.value}' AND input_ref = '$inputRef' " +
+                        "AND record_ordinal = 0",
+                    0,
+                )
+            }
+            val failure =
+                assertFailsWith<IllegalArgumentException> {
+                    SqlDelightImportReviewReadAdapter(database).loadImportReviewRows(ledgerId)
+                }
+            assertTrue(
+                failure.message?.contains("session_record_ordinal outside the supported Int range") == true,
+                "the real read must fail loud naming the column and the range, was ${failure.message}",
             )
         }
     }
