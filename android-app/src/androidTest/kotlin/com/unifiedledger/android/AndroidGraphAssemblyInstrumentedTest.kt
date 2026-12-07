@@ -55,8 +55,8 @@ class AndroidGraphAssemblyInstrumentedTest {
         try {
             // THE production assembler, with snapshot/share/template left at their null defaults
             // exactly as a test graph build omits those surfaces.
-            graph = buildLedgerGraph(handle, minimalImportPickPort(), ImportFilePickResultChannel())
-            val built = requireNotNull(graph) { "the real buildLedgerGraph must return a graph" }
+            val built = buildLedgerGraph(handle, minimalImportPickPort(), ImportFilePickResultChannel())
+            graph = built
 
             // The facade is assembled over the fixed product ledger identity and carries the
             // catalog the assembler bootstrapped into this handle.
