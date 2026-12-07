@@ -57,7 +57,7 @@ import kotlin.test.assertTrue
  */
 class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
     @Test
-    fun freshSchemaIsTheFortyFirst() {
+    fun freshSchemaIsTheCurrentVersion() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)

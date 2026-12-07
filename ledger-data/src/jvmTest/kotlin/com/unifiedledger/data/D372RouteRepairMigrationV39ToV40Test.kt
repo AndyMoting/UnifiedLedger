@@ -21,7 +21,7 @@ import kotlin.test.assertFailsWith
  */
 class D372RouteRepairMigrationV39ToV40Test : MigrationTestSupport() {
     @Test
-    fun freshSchemaIsTheFortyFirst() {
+    fun freshSchemaIsTheCurrentVersion() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
