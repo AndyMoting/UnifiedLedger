@@ -212,7 +212,7 @@ data class ImportSessionItemRecord(
     /** When that confirmation happened, as stored; null exactly when [confirmedTransactionId] is null. */
     val confirmedAt: String? = null,
     /**
-     * QR-06: whether that confirmed transaction is still effective — `transaction_effective_state`
+     * Whether that confirmed transaction is still effective — `transaction_effective_state`
      * joined to the confirmation, never a second predicate. Null exactly when the row has no
      * confirmation, so "no formal effect yet" (null) stays distinct from "its effect was voided"
      * (false). A restored session can therefore avoid re-authorizing a row whose transaction still
@@ -271,7 +271,7 @@ data class ImportSessionRecovery(
     val confirmedCount: Int get() = items.count { it.confirmedTransactionId != null }
 
     /**
-     * QR-06: confirmed rows whose formal transaction a later void removed, so their formal effect
+     * Confirmed rows whose formal transaction a later void removed, so their formal effect
      * no longer stands. Exactly the count of [ImportSessionItemRecord.confirmedEffective] == false;
      * a row with no confirmation has null and is counted by neither this nor
      * [effectiveConfirmedCount]. The identity caveat on [effectiveConfirmedCount] applies to this
@@ -282,7 +282,7 @@ data class ImportSessionRecovery(
         get() = items.count { it.confirmedTransactionId != null && it.confirmedEffective == false }
 
     /**
-     * QR-06: confirmed rows whose formal transaction is still effective, so the ledger still holds
+     * Confirmed rows whose formal transaction is still effective, so the ledger still holds
      * their formal effect. `confirmedCount == effectiveConfirmedCount + voidedConfirmedCount` holds
      * ONLY while every confirmed row's effective state is readable; when that state is missing (an
      * unreadable receipt, or a source that cannot be located) the split is undefined, and the two

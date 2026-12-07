@@ -1,11 +1,13 @@
 package com.unifiedledger.ui
 
 import com.unifiedledger.application.ImportSessionUndoReceipt
+import com.unifiedledger.application.ImportSessionUndoRejectionCode
 import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.RequestId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -13,11 +15,11 @@ import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /**
- * D-372 batch 7 / QR-07: JVM tests for [runImportSessionUndoCommit], the whole-batch undo
- * run/land pipeline extracted from the `P503App` composable (the [runBackupExport] precedent).
- * Before this extraction the composable's inline coroutine had no test, so removing the intent
- * generation discard, the current-generation discard, the landing hop or the determinate-outcome
- * refresh all left the suite green.
+ * D-372 batch 7: JVM tests for [runImportSessionUndoCommit], the whole-batch undo run/land
+ * pipeline extracted from the `P503App` composable (the [runBackupExport] precedent). Before this
+ * extraction the composable's inline coroutine had no test, so removing the intent generation
+ * discard, the current-generation discard, the landing hop or the determinate-outcome refresh all
+ * left the suite green.
  *
  * The tests drive the real function with an injected `leased` thunk and recording collaborators,
  * asserting each of its five decisions:
@@ -28,18 +30,21 @@ import kotlin.time.Instant
  *    the determinate-outcome refresh;
  * 3. a throwing commit is landed as [ImportSessionUndoCommitLoad.Unknown] instead of stranding the
  *    surface, and an unknown outcome never fires the refresh;
- * 4. a Created (and a NoChange) outcome fires the refresh exactly once;
+ * 4. a Created (and a NoChange) outcome fires the refresh exactly once, while a Rejected outcome
+ *    lands its typed result and fires nothing;
  * 5. a cancellation is never presented as [ImportSessionUndoCommitLoad.Unknown]: it reaches the
  *    launcher untouched and lands nothing.
  *
- * BR-03: the execute -> load mapping the pipeline's `leased` thunk used to inline is now
+ * The execute -> load mapping the pipeline's `leased` thunk used to inline is
  * [importSessionUndoCommitLoad], so the product rule (generation refusal, unwired use case,
  * throw -> Unknown, cancellation rethrow) is pinned directly by the helper tests below instead of
  * only through the host pipeline.
  *
  * Every test lets `runBlocking` wait for the pipeline's child launches instead of sleeping: a
- * landing/refresh that should happen is awaited through its own [CompletableDeferred] signal, and
- * one that must not happen is asserted after the structured wait — no fixed window decides it.
+ * landing/refresh that should happen is awaited through its own [CompletableDeferred] signal under
+ * a generous [withTimeout] (a product change that stops landing fails the test instead of hanging
+ * it), while one that must not happen is asserted after the structured wait — no fixed window
+ * decides it.
  */
 class P503ImportSessionUndoHostPipelineTest {
     private val receipt =
@@ -53,8 +58,13 @@ class P503ImportSessionUndoHostPipelineTest {
 
     private val noChange = ImportSessionUndoCommitLoad.Result(ImportSessionUndoResult.NoChange(receipt))
 
+    private val rejected =
+        ImportSessionUndoCommitLoad.Result(
+            ImportSessionUndoResult.Rejected(ImportSessionUndoRejectionCode.NOTHING_TO_UNDO),
+        )
+
     // ------------------------------------------------------------------
-    // BR-03: the execute -> load mapping itself (one product rule per test).
+    // The execute -> load mapping itself (one product rule per test).
     // ------------------------------------------------------------------
 
     @Test
@@ -185,18 +195,18 @@ class P503ImportSessionUndoHostPipelineTest {
                 land = { landed.complete(it) },
                 onDetermined = { determined += 1 },
             )
-            assertEquals(ImportSessionUndoCommitLoad.NotRun, landed.await())
+            assertEquals(ImportSessionUndoCommitLoad.NotRun, withTimeout(30_000) { landed.await() })
         }
         assertEquals(0, determined)
     }
 
     @Test
     fun anUnavailableLeaseLandsNotRunAndNeverRefreshesTheEffectiveSurface() {
-        // BR-03 (NotReady): the lease itself never completed (the runtime was not Ready, the
-        // facade was unwired, or a reopen won the race), so the landing is a NotRun that claims
-        // no write, and nothing determinate exists to refresh. A Completed(NotRun) is covered
-        // above; this pins the OTHER source of NotRun — [LeaseOutcome.NotReady] — which the
-        // pipeline maps in the same landing arm.
+        // NotReady: the lease itself never completed (the runtime was not Ready, the facade was
+        // unwired, or a reopen won the race), so the landing is a NotRun that claims no write, and
+        // nothing determinate exists to refresh. A Completed(NotRun) is covered above; this pins
+        // the OTHER source of NotRun — [LeaseOutcome.NotReady] — which the pipeline maps in the
+        // same landing arm.
         val landed = CompletableDeferred<ImportSessionUndoCommitLoad>()
         var determined = 0
         runBlocking {
@@ -208,17 +218,17 @@ class P503ImportSessionUndoHostPipelineTest {
                 land = { landed.complete(it) },
                 onDetermined = { determined += 1 },
             )
-            assertEquals(ImportSessionUndoCommitLoad.NotRun, landed.await())
+            assertEquals(ImportSessionUndoCommitLoad.NotRun, withTimeout(30_000) { landed.await() })
         }
         assertEquals(0, determined)
     }
 
     @Test
     fun aThrowingCommitIsLandedAsUnknownAndNeverRefreshesTheEffectiveSurface() {
-        // The `leased` thunk's execute -> load mapping is importSessionUndoCommitLoad (BR-03), the
-        // same function the five helper tests above pin directly. Here it is exercised through the
-        // pipeline: a throwing commit lands the typed Unknown instead of stranding the surface,
-        // and Unknown never triggers the created/no-change refresh.
+        // The `leased` thunk's execute -> load mapping is importSessionUndoCommitLoad, the same
+        // function the helper tests above pin directly. Here it is exercised through the pipeline:
+        // a throwing commit lands the typed Unknown instead of stranding the surface, and Unknown
+        // never triggers the created/no-change refresh.
         val landed = CompletableDeferred<ImportSessionUndoCommitLoad>()
         var determined = 0
         val execute: () -> ImportSessionUndoResult = { throw IllegalStateException("injected commit failure") }
@@ -236,7 +246,29 @@ class P503ImportSessionUndoHostPipelineTest {
                 land = { landed.complete(it) },
                 onDetermined = { determined += 1 },
             )
-            assertEquals(ImportSessionUndoCommitLoad.Unknown, landed.await())
+            assertEquals(ImportSessionUndoCommitLoad.Unknown, withTimeout(30_000) { landed.await() })
+        }
+        assertEquals(0, determined)
+    }
+
+    @Test
+    fun aRejectedCommitLandsTheTypedResultAndNeverRefreshesTheEffectiveSurface() {
+        // A typed rejection is a determinate LEDGER answer (nothing was written) but not a
+        // determinate WRITE: the refresh exists for the effective surfaces, and a rejection moved
+        // none of them. This pins the pipeline's outcome test: only Created/NoChange refresh, an
+        // `is Result` widening would red here.
+        val landed = CompletableDeferred<ImportSessionUndoCommitLoad>()
+        var determined = 0
+        runBlocking {
+            runImportSessionUndoCommit(
+                scope = this,
+                intentGeneration = 4,
+                leased = { LeaseOutcome.Completed(4, rejected) },
+                isCurrentGeneration = { true },
+                land = { landed.complete(it) },
+                onDetermined = { determined += 1 },
+            )
+            assertEquals(rejected, withTimeout(30_000) { landed.await() })
         }
         assertEquals(0, determined)
     }
@@ -253,16 +285,20 @@ class P503ImportSessionUndoHostPipelineTest {
                 intentGeneration = 4,
                 leased = { LeaseOutcome.Completed(4, created) },
                 isCurrentGeneration = { true },
+                // land records the load WITHOUT dispatching it: that is exactly the landing-
+                // admission-refused path (the round moved on, so the outcome is not presented).
+                // The write already landed, so the refresh must still fire — the two decisions are
+                // independent, and this test pins the refresh half.
                 land = { createdLanding.complete(it) },
                 onDetermined = {
                     createdDetermined += 1
                     createdRefreshed.complete(Unit)
                 },
             )
-            assertEquals(created, createdLanding.await())
+            assertEquals(created, withTimeout(30_000) { createdLanding.await() })
             // The refresh runs immediately after the landing on the same hop; its own signal is
             // what tells us that hop has run — no fixed window, no polling.
-            createdRefreshed.await()
+            withTimeout(30_000) { createdRefreshed.await() }
         }
         assertEquals(1, createdDetermined, "a Created outcome must fire the refresh exactly once")
 
@@ -282,8 +318,8 @@ class P503ImportSessionUndoHostPipelineTest {
                     noChangeRefreshed.complete(Unit)
                 },
             )
-            assertEquals(noChange, noChangeLanding.await())
-            noChangeRefreshed.await()
+            assertEquals(noChange, withTimeout(30_000) { noChangeLanding.await() })
+            withTimeout(30_000) { noChangeRefreshed.await() }
         }
         assertEquals(1, noChangeDetermined, "a NoChange outcome must fire the refresh exactly once")
     }

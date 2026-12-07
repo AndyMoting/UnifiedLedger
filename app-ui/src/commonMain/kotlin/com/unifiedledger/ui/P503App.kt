@@ -1274,7 +1274,7 @@ private fun P503AppContent(
             intentGeneration = intentGeneration,
             leased = {
                 ledger.leased { facade, generation ->
-                    // BR-03: the whole execute -> load mapping is `importSessionUndoCommitLoad`
+                    // The whole execute -> load mapping is `importSessionUndoCommitLoad`
                     // (generation refusal / unwired use case -> NotRun, throw -> Unknown, a
                     // cancellation rethrown), so the product rule is pinned by a test instead of
                     // living only inside this thunk.
@@ -8905,7 +8905,7 @@ internal fun runBackupExport(
 }
 
 /**
- * D-372 batch 7 / QR-07: the whole-batch undo run/land pipeline, extracted from the `P503App`
+ * D-372 batch 7: the whole-batch undo run/land pipeline, extracted from the `P503App`
  * composable so it is JVM-testable (the [runBackupExport] precedent). It is the only product path
  * that commits a whole-session undo, so its five load-bearing decisions are all pinned by
  * `P503ImportSessionUndoHostPipelineTest`:
