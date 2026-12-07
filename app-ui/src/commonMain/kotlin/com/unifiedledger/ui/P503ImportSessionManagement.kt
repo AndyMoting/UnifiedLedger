@@ -27,6 +27,7 @@ import com.unifiedledger.application.ImportSessionUndoRejectionCode
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.domain.LedgerId
+import kotlinx.coroutines.CancellationException
 
 /*
  * D-372 batch 5: the import-session management entry — the ONE shared surface
@@ -145,6 +146,29 @@ sealed interface ImportSessionUndoCommitLoad {
     data object Unknown : ImportSessionUndoCommitLoad
 
     data object NotRun : ImportSessionUndoCommitLoad
+}
+
+/**
+ * The `leased` thunk's whole execute -> [ImportSessionUndoCommitLoad] mapping, extracted from
+ * `P503App` so the product rule is JVM-testable without a facade (review BR-03): a generation that
+ * does not admit the frozen request, or an unwired use case, never runs the block
+ * ([ImportSessionUndoCommitLoad.NotRun]); a throwing commit is an honest
+ * [ImportSessionUndoCommitLoad.Unknown] — nothing is claimed about the ledger — and a cancellation
+ * is rethrown untouched so structured cancellation keeps working, never presented as Unknown.
+ */
+internal fun importSessionUndoCommitLoad(
+    generationAdmits: Boolean,
+    execute: (() -> ImportSessionUndoResult)?,
+): ImportSessionUndoCommitLoad {
+    if (!generationAdmits) return ImportSessionUndoCommitLoad.NotRun
+    val commit = execute ?: return ImportSessionUndoCommitLoad.NotRun
+    return try {
+        ImportSessionUndoCommitLoad.Result(commit())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        ImportSessionUndoCommitLoad.Unknown
+    }
 }
 
 /** Why one undo attempt ended without a void, in the reducer's own vocabulary. */

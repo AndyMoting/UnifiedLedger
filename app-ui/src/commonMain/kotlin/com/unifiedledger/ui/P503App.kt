@@ -1274,23 +1274,14 @@ private fun P503AppContent(
             intentGeneration = intentGeneration,
             leased = {
                 ledger.leased { facade, generation ->
-                    if (!importSessionUndoGenerationAdmits(intentGeneration, generation)) {
-                        // Not the clicked graph: refuse to execute the frozen request here.
-                        ImportSessionUndoCommitLoad.NotRun
-                    } else {
-                        val execute = facade.importSessionUndoCommit
-                        if (execute == null) {
-                            ImportSessionUndoCommitLoad.NotRun
-                        } else {
-                            try {
-                                ImportSessionUndoCommitLoad.Result(execute.execute(request))
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                ImportSessionUndoCommitLoad.Unknown
-                            }
-                        }
-                    }
+                    // BR-03: the whole execute -> load mapping is `importSessionUndoCommitLoad`
+                    // (generation refusal / unwired use case -> NotRun, throw -> Unknown, a
+                    // cancellation rethrown), so the product rule is pinned by a test instead of
+                    // living only inside this thunk.
+                    importSessionUndoCommitLoad(
+                        generationAdmits = importSessionUndoGenerationAdmits(intentGeneration, generation),
+                        execute = facade.importSessionUndoCommit?.let { useCase -> { useCase.execute(request) } },
+                    )
                 }
             },
             isCurrentGeneration = { generation -> ledger.isCurrentGeneration(generation) },
