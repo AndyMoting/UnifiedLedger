@@ -63,7 +63,7 @@
 | D-12 | 复用 BoundedXlsxReader（Q12） | 模板冻结在读取器最小语义面（D-17 保证）；零新增依赖；`poi-ooxml` 维持 jvmTest-only（`:58-62` 现状不变）。 |
 | D-13 | 第 5 格以 pending 入矩阵（Q13） | `SELF_ENTRY_XLSX` 描述符 ANDROID=`PENDING_DEVICE_VERIFICATION`/DESKTOP=`AVAILABLE`（桌面 JVM CI 全契约可达）；pending 期间 UI 诚实文案（`:521-528` 先例）；翻转腿 = i4 设备验证后改声明，矩阵与管线机制零改（pending 分支为此保留，`:59-63`）。 |
 | D-14 | 版本化 = 文件名 + 表头字节匹配（Q14） | 建议文件名携带 `-v1`；解析器对 9 个表头串做字节级匹配（sharedStrings 序列恒等），缺列/多列/错序/改写 → 批级 `ParserRejected`；列契约变更 = 第 5 格升 id，不兼容变更不复用格式 id。 |
-| D-15 | 实施批排后于 D-322（Q15） | PR `#348`（squash `9f5820a8`）已于 2026-11-13 21:40 UTC 合并——GitHub 侧证实（state=MERGED），本地 main 已 ff 至该提交（评审 F-1 的 P2 项闭合）；冲突解除。i3 触碰的 `P503ImportReview.kt` 属 Rig 线 task-1 写范围，实施批按写范围登记申报、不并行抢写。 |
+| D-15 | 实施批排后于 D-322（Q15） | PR `#348`（squash `9f5820a8`）已于 2026-11-13 21:40 UTC 合并——GitHub 侧证实（state=MERGED），本地 main 已 ff 至该提交（评审 F-1 的 P2 项闭合）；冲突解除。i3 触碰的 `P503ImportReview.kt` 属该 Rig 线的写范围，实施批按写范围登记申报、不并行抢写。 |
 
 **机制裁决（本规格新增）**
 
