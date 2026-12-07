@@ -274,14 +274,19 @@ data class ImportSessionRecovery(
      * QR-06: confirmed rows whose formal transaction a later void removed, so their formal effect
      * no longer stands. Exactly the count of [ImportSessionItemRecord.confirmedEffective] == false;
      * a row with no confirmation has null and is counted by neither this nor
-     * [effectiveConfirmedCount].
+     * [effectiveConfirmedCount]. The identity caveat on [effectiveConfirmedCount] applies to this
+     * half too: a missing effective state makes the split undefined, so this count alone is not
+     * the voided part of a total.
      */
     val voidedConfirmedCount: Int
         get() = items.count { it.confirmedTransactionId != null && it.confirmedEffective == false }
 
     /**
      * QR-06: confirmed rows whose formal transaction is still effective, so the ledger still holds
-     * their formal effect. `confirmedCount == effectiveConfirmedCount + voidedConfirmedCount`.
+     * their formal effect. `confirmedCount == effectiveConfirmedCount + voidedConfirmedCount` holds
+     * ONLY while every confirmed row's effective state is readable; when that state is missing (an
+     * unreadable receipt, or a source that cannot be located) the split is undefined, and the two
+     * derived counts must not be read as the total.
      */
     val effectiveConfirmedCount: Int
         get() = items.count { it.confirmedTransactionId != null && it.confirmedEffective == true }

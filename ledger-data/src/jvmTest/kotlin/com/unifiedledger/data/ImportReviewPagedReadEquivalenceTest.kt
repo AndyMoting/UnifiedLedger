@@ -37,6 +37,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -890,5 +891,44 @@ class ImportReviewPagedReadEquivalenceTest {
                     ImportReviewRowsResult.Unavailable,
             )
         }
+    }
+
+    // ------------------------------------------------------------------
+    // QR-04 (review BR-02): the session record ordinal projection is the ONE narrowing the review
+    // reads apply to the stored `session_record_ordinal` column. It is pinned directly here
+    // instead of only through the paged-read equivalence tests, because those fixtures never store
+    // an out-of-range ordinal: extracting the projection makes the fail-loud rule assertable, and
+    // the read-failure mapping that consumes its throw stays covered where it already was.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun sessionOrdinalProjectionKeepsNullAndEveryInRangeValue() {
+        // null is the "no selection row" fact and must stay null (not 0, not an error); the exact
+        // Int endpoints must round-trip unchanged.
+        assertNull(importReviewSessionOrdinal(null), "a missing ordinal must stay missing")
+        assertEquals(0, importReviewSessionOrdinal(0L), "zero is a legal physical row index")
+        assertEquals(
+            Int.MAX_VALUE,
+            importReviewSessionOrdinal(Int.MAX_VALUE.toLong()),
+            "the inclusive upper endpoint must survive the narrowing",
+        )
+    }
+
+    @Test
+    fun sessionOrdinalProjectionFailsLoudOutsideTheIntRange() {
+        // QR-04: an out-of-range stored INTEGER must fail loud (IllegalArgumentException from the
+        // shared narrowedInt) rather than silently colliding two physical rows onto one ordinal.
+        // The port boundary maps that throw to the typed unavailable result, so the message is the
+        // only thing the caller can see: it must name the column and the range.
+        val above = assertFailsWith<IllegalArgumentException> { importReviewSessionOrdinal(Int.MAX_VALUE + 1L) }
+        assertTrue(
+            above.message?.contains("session_record_ordinal outside the supported Int range") == true,
+            "the upper-overflow message must name the column and the range, was ${above.message}",
+        )
+        val negative = assertFailsWith<IllegalArgumentException> { importReviewSessionOrdinal(-1L) }
+        assertTrue(
+            negative.message?.contains("session_record_ordinal outside the supported Int range") == true,
+            "a negative ordinal must be refused with the same message, was ${negative.message}",
+        )
     }
 }
