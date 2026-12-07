@@ -1237,7 +1237,15 @@ internal fun requireUsableNonFreshTarget(
 /** The legacy product database name (spec section 3.2; the pre-06.1 fixed location). */
 private const val LEGACY_ANDROID_DATABASE_NAME = "ledger.db"
 
-private fun buildLedgerGraph(
+/**
+ * The single composition-root assembler: it bootstraps the catalog, builds the ledger session and
+ * every port/use case over the given platform handle, and returns the closeable graph.
+ *
+ * `internal` (not `private`) so the instrumented graph-assembly test can execute THIS function
+ * over a real [AndroidLedgerDatabaseHandle] instead of pinning its source text; the body and every
+ * wire stay exactly as production builds them.
+ */
+internal fun buildLedgerGraph(
     handle: AndroidLedgerDatabaseHandle,
     importFilePickPort: AndroidImportFilePickPort<Uri>,
     importPickChannel: ImportFilePickResultChannel,
