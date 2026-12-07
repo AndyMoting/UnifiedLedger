@@ -1,5 +1,6 @@
 package com.unifiedledger.data
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportDecisionDraftField
@@ -792,18 +793,20 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
 
                 // An out-of-domain override never lands, and the typed message proves the value
                 // guard -- not a foreign key or the disposition CHECK -- stopped the row.
-                val invalid = assertFailsWith<SQLException> {
-                    insertSessionItem(driver, ordinal = 0, source = "source-ins-clean", intakeRequest = "request-ins-clean-intake", override = 2)
-                }
+                val invalid =
+                    assertFailsWith<SQLException> {
+                        insertSessionItem(driver, ordinal = 0, source = "source-ins-clean", intakeRequest = "request-ins-clean-intake", override = 2)
+                    }
                 assertTrue(
                     invalid.message.orEmpty().contains("import session selection override must be 0 or 1"),
                     "the INSERT value guard raises its own message",
                 )
                 // Selecting a source whose latest authoritative verdict is CONFIRMED_DUPLICATE is
                 // refused on the INSERT face too.
-                val duplicate = assertFailsWith<SQLException> {
-                    insertSessionItem(driver, ordinal = 1, source = "source-ins-dup", intakeRequest = "request-ins-dup-intake", override = 1)
-                }
+                val duplicate =
+                    assertFailsWith<SQLException> {
+                        insertSessionItem(driver, ordinal = 1, source = "source-ins-dup", intakeRequest = "request-ins-dup-intake", override = 1)
+                    }
                 assertTrue(
                     duplicate.message.orEmpty().contains("confirmed duplicate cannot be selected"),
                     "the INSERT duplicate guard raises its own message",
@@ -1514,7 +1517,7 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                     "AND tbl_name='import_session_item' AND name LIKE 'import_session_item_selected_override%' ORDER BY name",
                 { cursor ->
                     val names = buildList { while (cursor.next().value) add(requireNotNull(cursor.getString(0))) }
-                    app.cash.sqldelight.db.QueryResult.Value(names)
+                    QueryResult.Value(names)
                 },
                 0,
             ).value
