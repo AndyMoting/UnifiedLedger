@@ -142,6 +142,8 @@ class P503ImportSessionManagementTest {
         disposition: ImportSessionItemDisposition = ImportSessionItemDisposition.INTAKEN,
         selected: Boolean = true,
         confirmedTransactionId: String? = null,
+        confirmedEffective: Boolean? = null,
+        reviewMarker: String? = null,
     ): ImportSessionItemRecord =
         ImportSessionItemRecord(
             recordOrdinal = ordinal,
@@ -149,9 +151,11 @@ class P503ImportSessionManagementTest {
             selected = selected,
             intakeRequestId = "request-$ordinal",
             sourceId = "source-$ordinal",
+            reviewMarker = reviewMarker,
             provenance = ImportSessionItemProvenance.PERSISTED,
             confirmedTransactionId = confirmedTransactionId,
             confirmedAt = confirmedTransactionId?.let { "2026-09-02T00:00:00Z" },
+            confirmedEffective = confirmedEffective,
         )
 
     private fun recovery(
@@ -1735,6 +1739,91 @@ class P503ImportSessionManagementTest {
         assertTrue(importSessionUndoGenerationAdmits(4, 4))
         assertFalse(importSessionUndoGenerationAdmits(4, 5), "a reopened runtime is a different database")
         assertFalse(importSessionUndoGenerationAdmits(4, 3))
+    }
+
+    // ------------------------------ QR-06 / 亲友代付: the recorded detail's effective-state lines
+
+    /**
+     * QR-06 UI 面: a session whose batch was voided no longer lets the confirmation line read as
+     * "N posted". The creation confirmation stays the base count and the voided subset is named on
+     * the same line; a session with nothing voided keeps the original line byte for byte.
+     */
+    @Test
+    fun aVoidedBatchNamesItsVoidedCountAndAnUntouchedSessionKeepsTheOriginalLine() {
+        val untouched =
+            recovery(
+                items =
+                    listOf(
+                        item(0, confirmedTransactionId = "transaction-confirmed", confirmedEffective = true),
+                        item(1),
+                    ),
+            )
+        assertEquals(0, untouched.voidedConfirmedCount)
+        val untouchedLines = importSessionDetailLines(ImportSessionDetail.Recorded(untouched))
+        assertTrue(
+            untouchedLines.contains("已入账 1 条（依据权威确认记录）"),
+            untouchedLines.toString(),
+        )
+        assertFalse(untouchedLines.any { it.contains("已撤销") }, untouchedLines.toString())
+
+        val voided =
+            recovery(
+                items =
+                    listOf(
+                        item(0, confirmedTransactionId = "transaction-confirmed", confirmedEffective = true),
+                        item(1, confirmedTransactionId = "transaction-voided", confirmedEffective = false),
+                    ),
+            )
+        assertEquals(1, voided.voidedConfirmedCount)
+        val voidedLines = importSessionDetailLines(ImportSessionDetail.Recorded(voided))
+        assertTrue(
+            voidedLines.contains("已入账 2 条（依据权威确认记录；其中 1 条已撤销，可从回收站恢复）"),
+            voidedLines.toString(),
+        )
+    }
+
+    /**
+     * 亲友代付重开提示: the notice counts the rows whose stored review marker names a third-party
+     * payer and states, verbatim, why the confirmation gate refuses them and why a reopen is not
+     * an eventual auto-posting. The marker count is the whole predicate: no selection or
+     * confirmation is consulted.
+     */
+    @Test
+    fun aProxyPaymentSessionNamesItsCountAndExplainsTheRefusalOnReopen() {
+        val recovery =
+            recovery(
+                items =
+                    listOf(
+                        item(0, reviewMarker = "review:third-party-payment"),
+                        item(1, reviewMarker = "review:third-party-payment"),
+                        item(2, reviewMarker = "review:unknown-payment-method"),
+                        item(3),
+                    ),
+            )
+        assertEquals(2, importSessionProxyPaymentCount(recovery))
+        val lines = importSessionDetailLines(ImportSessionDetail.Recorded(recovery))
+        assertTrue(
+            lines.contains(
+                "亲友代付 2 条：资金承担人未证明为本人，确认门会拒绝；" +
+                    "重开会话不会自动入账，须补资金承担证据后逐条决定。",
+            ),
+            lines.toString(),
+        )
+    }
+
+    @Test
+    fun aSessionWithoutProxyPaymentRowsShowsNoProxyPaymentNotice() {
+        val recovery =
+            recovery(
+                items =
+                    listOf(
+                        item(0, reviewMarker = "review:unknown-payment-method"),
+                        item(1, confirmedTransactionId = "transaction-confirmed", confirmedEffective = true),
+                    ),
+            )
+        assertEquals(0, importSessionProxyPaymentCount(recovery))
+        val lines = importSessionDetailLines(ImportSessionDetail.Recorded(recovery))
+        assertFalse(lines.any { it.contains("亲友代付") }, lines.toString())
     }
 
     private companion object {

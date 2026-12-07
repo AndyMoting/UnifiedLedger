@@ -1269,8 +1269,10 @@ private fun P503AppContent(
         request: ImportSessionUndoRequest,
         intentGeneration: Generation,
     ) {
-        scope.launch(Dispatchers.Default) {
-            val outcome =
+        runImportSessionUndoCommit(
+            scope = scope,
+            intentGeneration = intentGeneration,
+            leased = {
                 ledger.leased { facade, generation ->
                     if (!importSessionUndoGenerationAdmits(intentGeneration, generation)) {
                         // Not the clicked graph: refuse to execute the frozen request here.
@@ -1290,14 +1292,9 @@ private fun P503AppContent(
                         }
                     }
                 }
-            scope.launch {
-                if (outcome is LeaseOutcome.Completed) {
-                    // The presented outcome must belong to the intent's graph, not merely to the
-                    // graph that happens to be current when the hop lands.
-                    if (!importSessionUndoGenerationAdmits(intentGeneration, outcome.generation)) return@launch
-                    if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
-                }
-                val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionUndoCommitLoad.NotRun
+            },
+            isCurrentGeneration = { generation -> ledger.isCurrentGeneration(generation) },
+            land = { load ->
                 val state = latestState.value as? P503AppState.OverviewEmpty
                 val management = state?.importReview?.sessionManagement
                 val undo = management?.undo
@@ -1321,21 +1318,18 @@ private fun P503AppContent(
                         ),
                     )
                 }
-                val determined =
-                    load is ImportSessionUndoCommitLoad.Result &&
-                        (load.result is ImportSessionUndoResult.Created || load.result is ImportSessionUndoResult.NoChange)
-                if (determined) {
-                    // The write is authoritative even if the user left this session (or closed the
-                    // panel) while the commit ran, so the EXISTING P7-05 effective-surface seam
-                    // always fires: detail/flow/monthly/report/widget all follow it and the arm
-                    // bookkeeping is its own. The scoped import list is then re-read through the
-                    // SAME session scope — never 切回全部, never a new pick — and both reads no-op
-                    // when the filter has already moved.
-                    undoRefreshCoordinator?.onP705EffectiveSurfaceChanged()
-                    reReadImportSessionUndoScope(request.inputRef)
-                }
-            }
-        }
+            },
+            onDetermined = {
+                // The write is authoritative even if the user left this session (or closed the
+                // panel) while the commit ran, so the EXISTING P7-05 effective-surface seam
+                // always fires: detail/flow/monthly/report/widget all follow it and the arm
+                // bookkeeping is its own. The scoped import list is then re-read through the
+                // SAME session scope — never 切回全部, never a new pick — and both reads no-op
+                // when the filter has already moved.
+                undoRefreshCoordinator?.onP705EffectiveSurfaceChanged()
+                reReadImportSessionUndoScope(request.inputRef)
+            },
+        )
     }
 
     /**
@@ -8915,6 +8909,56 @@ internal fun runBackupExport(
         scope.launch {
             if (!isCurrentGeneration(generation)) return@launch
             land(result)
+        }
+    }
+}
+
+/**
+ * D-372 batch 7 / QR-07: the whole-batch undo run/land pipeline, extracted from the `P503App`
+ * composable so it is JVM-testable (the [runBackupExport] precedent). It is the only product path
+ * that commits a whole-session undo, so its five load-bearing decisions are all pinned by
+ * `P503ImportSessionUndoHostPipelineTest`:
+ *
+ * 1. the commit runs inside the caller's [leased] thunk under `Dispatchers.Default` (off the UI
+ *    thread), while the landing and the determinate-outcome refresh hop back onto [scope]'s own
+ *    dispatcher (the P704C-SPEC-01/QUAL-02 serial-write rule);
+ * 2. a completed outcome captured under another generation than [intentGeneration] is DISCARDED
+ *    ([importSessionUndoGenerationAdmits]) — the request was frozen for the clicked graph, and a
+ *    reopened runtime (same ledger) is a different database connection;
+ * 3. a completed outcome whose generation is no longer current is DISCARDED
+ *    ([isCurrentGeneration]);
+ * 4. a lease that did not complete lands as [ImportSessionUndoCommitLoad.NotRun], never as a
+ *    claimed write;
+ * 5. only a [ImportSessionUndoCommitLoad.Result] carrying Created or NoChange fires
+ *    [onDetermined] (the effective-surface refresh); Unknown, NotRun and every rejection do not.
+ *
+ * [leased] owns the execute -> [ImportSessionUndoCommitLoad.Unknown] mapping and rethrows
+ * cancellation untouched; [land] owns the round/handle/epoch admission and the dispatch, so this
+ * function stays free of reducers and facades.
+ */
+internal fun runImportSessionUndoCommit(
+    scope: CoroutineScope,
+    intentGeneration: Generation,
+    leased: suspend () -> LeaseOutcome<ImportSessionUndoCommitLoad>,
+    isCurrentGeneration: (Generation) -> Boolean,
+    land: (ImportSessionUndoCommitLoad) -> Unit,
+    onDetermined: () -> Unit,
+) {
+    scope.launch(Dispatchers.Default) {
+        val outcome = leased()
+        scope.launch {
+            if (outcome is LeaseOutcome.Completed) {
+                // The presented outcome must belong to the intent's graph, not merely to the
+                // graph that happens to be current when the hop lands.
+                if (!importSessionUndoGenerationAdmits(intentGeneration, outcome.generation)) return@launch
+                if (!isCurrentGeneration(outcome.generation)) return@launch
+            }
+            val load = (outcome as? LeaseOutcome.Completed)?.value ?: ImportSessionUndoCommitLoad.NotRun
+            land(load)
+            val determined =
+                load is ImportSessionUndoCommitLoad.Result &&
+                    (load.result is ImportSessionUndoResult.Created || load.result is ImportSessionUndoResult.NoChange)
+            if (determined) onDetermined()
         }
     }
 }
