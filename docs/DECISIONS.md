@@ -8431,3 +8431,5 @@ Q3 三档的候选身份：每档 `host.json` 的 `talkback.version=16.0.0.73866
 **批 3 证据边界：** 关系匹配只读同提供者格式和同一账本内已存的可信摘要；尚未证明个人导出的账户范围与原交易引用契约，因此本批不从原始单号猜测关系，也不承诺真实账单的自动关联率。合成关系、额度、拒绝零写入和等价重放由真库向量覆盖，真实分布归批 5 验收。
 
 **关联决定：** `D-043`、`D-098`、`D-099`、`D-100`、`D-104`、`D-105`、`D-107`、`D-108`、`D-112`、`D-113`、`D-143`、`D-146`、`D-148`、`D-312`、`D-348`。
+
+**后续登记（2026-12-07，D-372 批 9 / PR #482）：** v41 恢复准入的 A04 往返等价腿已取得 jvm 严格迁移层证据——`P708RestoreRoundtripEquivalenceTest.aV41LibraryMigratesStrictlyAndKeepsEveryOwnerRow` 以真 v41 库（user_version 41、guard 2/0）种入 19 张 owner 表后经 `migrateIsolatedSnapshotStrictlyOn(41→42)` 严格迁移，断言 `Migrated(41,42)`、FK/integrity/domain 与逐表行数/全列值不变；`RESTORE_SUPPORTED_SOURCE_VERSIONS` 中 41 的往返等价条件据此收口（设备层恢复路径沿用 P706 既有设备 run）。本条不改写任何历史正文。

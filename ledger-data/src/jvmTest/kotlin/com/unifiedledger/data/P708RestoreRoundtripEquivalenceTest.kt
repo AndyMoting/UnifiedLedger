@@ -707,6 +707,7 @@ class P708RestoreRoundtripEquivalenceTest {
                 // driver before the edge: the three user-checkable owner counts (06.D section 5.5
                 // field 6) and one row count per seeded owner table.
                 val ownerCountsBefore = readOwnerCountsOn(isolated)
+                assertEquals(19, v41OwnerTables.size, "the ownership sweep must cover every seeded owner table")
                 val tableCountsBefore = v41OwnerTables.associateWith { table -> countOn(isolated, "SELECT count(*) FROM $table") }
                 v41OwnerTables.forEach { table ->
                     assertTrue(tableCountsBefore.getValue(table) > 0L, "$table must carry seeded rows before the edge")

@@ -20,7 +20,7 @@
 #               the producer's job, and the action kills the emulator when
 #               `script` ends.
 #   fork path - fork pull request only:
-#     fork-fallback - one runner builds both APKs and runs all 62 ordinary
+#     fork-fallback - one runner builds both APKs and runs all 63 ordinary
 #               cases on one emulator with the same direct-instrumentation
 #               driver. It shares no artifact with the trusted path, because a
 #               fork run can neither produce nor consume a verified bundle.
@@ -279,7 +279,7 @@ jobs:
     # Fork pull requests cannot produce or consume a trusted APK bundle: the
     # bundle records the producing repository and run, and `android-apks.py
     # verify` rejects a fork run. This job keeps the ordinary device coverage
-    # they had before the split: one runner builds both APKs and runs all 62
+    # they had before the split: one runner builds both APKs and runs all 63
     # ordinary cases on one emulator with the same direct-instrumentation
     # driver. It shares no artifact with the trusted shard path.
     name: Android instrumented fork fallback
