@@ -13,11 +13,11 @@ UnifiedLedger 是一个 Android-first、local-first 的个人财务应用，将�
 
 ## 当前阶段
 
-阶段 8「Android 功能与界面深化」进行中。阶段计划、交付事实与剩余门槛见[路线图](docs/ROADMAP.md)与[当前状态](docs/CURRENT_STATE.md)。
+阶段 8 已收口；当前推进 `D-372` 导入方向修订。阶段路线、交付事实与剩余门槛见[路线图](docs/ROADMAP.md)与[当前状态](docs/CURRENT_STATE.md)。
 
 ## 仓库结构
 
-四个共享库 `ledger-domain`、`ledger-application`、`ledger-data`、`app-ui` 承载账务核心、持久化与界面；`android-app` 与 `desktop-app` 是只做平台装配的组合根；`tools/python` 保留迁移、规则验证与黄金结果基线。schema 当前为 SQLDelight v39（v1→v39 共 38 个迁移边）。
+四个共享库 `ledger-domain`、`ledger-application`、`ledger-data`、`app-ui` 承载账务核心、持久化与界面；`android-app` 与 `desktop-app` 是只做平台装配的组合根；`tools/python` 保留迁移、规则验证与黄金结果基线。schema 当前为 SQLDelight v40（v1→v40 共 39 个迁移边）。
 
 模块职责与依赖方向见[项目地图](docs/PROJECT_MAP.md)与[系统架构](docs/ARCHITECTURE.md)；三个共享库另有模块文档（见「正式文档」）。
 
