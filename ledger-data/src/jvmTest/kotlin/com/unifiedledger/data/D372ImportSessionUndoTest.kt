@@ -559,7 +559,7 @@ class D372ImportSessionUndoTest {
     }
 
     /**
-     * QR-01 fixture: one import session holding a confirmed `EXPENSE` member and the canonical
+     * Restore fixture: one import session holding a confirmed `EXPENSE` member and the canonical
      * `REFUND_RECEIPT` the import spine links to it (one positive arrival leg on the refund's credit
      * liability account, one negative mirror on the original's inherited expense account). Both
      * sources, intaken items and creation confirmations live under [sessionRef], so the undo store
@@ -713,7 +713,7 @@ class D372ImportSessionUndoTest {
                 )
         ) {
             is DomainResult.Success -> result.value
-            is DomainResult.Failure -> error("the QR-01 refund restore catalog must be valid")
+            is DomainResult.Failure -> error("the refund restore catalog must be valid")
         }
     }
 
@@ -780,7 +780,7 @@ class D372ImportSessionUndoTest {
         seedMember(database, 0, MemberSeed("confirmed"))
         val store = store(database)
         val sessionItems = SqlDelightImportSessionItemStore(database)
-        // QR-06 restore evidence: before the undo the confirmed row's transaction is effective.
+        // Restore evidence: before the undo the confirmed row's transaction is effective.
         val beforeUndo = sessionItems.readSession(ledgerId, inputRef)!!
         assertEquals(true, beforeUndo.items.single().confirmedEffective)
         assertEquals(1, beforeUndo.confirmedCount)
@@ -874,7 +874,7 @@ class D372ImportSessionUndoTest {
         assertEquals(1, database.importSessionUndoQueries.countImportSessionUndoItemResults(ledgerId.value).executeAsOne())
         assertEquals(1, database.importSessionUndoQueries.countImportSessionUndoCommandReceipts(ledgerId.value).executeAsOne())
 
-        // QR-06: the undo appends a void fact, so the same recovery read now reports the row's
+        // The undo appends a void fact, so the same recovery read now reports the row's
         // confirmation as no longer effective while the confirmation itself never changed.
         val afterUndo = sessionItems.readSession(ledgerId, inputRef)!!
         assertEquals(false, afterUndo.items.single().confirmedEffective)
@@ -1670,7 +1670,7 @@ class D372ImportSessionUndoTest {
     }
 
     /**
-     * QR-01: the end-to-end chain the restore-face vectors only simulate with a raw void fact.
+     * The end-to-end chain the restore-face vectors only simulate with a raw void fact.
      *
      * One real batch undo writes both void facts; the recycle bin reads that product-written void
      * state; restoring the original then the refund brings the session back without rewriting a
@@ -1696,7 +1696,7 @@ class D372ImportSessionUndoTest {
             harness.seedRefundRestoreCatalog()
             val originalPostingsBefore = harness.currentPostings(originalId)
             val sessionItems = SqlDelightImportSessionItemStore(harness.database)
-            // QR-06 restore evidence: both confirmed rows are effective before the batch undo.
+            // Restore evidence: both confirmed rows are effective before the batch undo.
             val beforeUndo = sessionItems.readSession(ledger, sessionRef)!!
             assertEquals(2, beforeUndo.confirmedCount)
             assertEquals(2, beforeUndo.effectiveConfirmedCount)
@@ -1772,7 +1772,7 @@ class D372ImportSessionUndoTest {
                 assertIs<VoidTransactionResult.Created>(restoreTransaction(harness, ledger, ids, refundId, catalog))
             assertEquals(TransactionVoidFactKind.RESTORE, restoredRefund.receipt.factKind)
             assertEquals(true, harness.readAdapter.hasEffectiveRefundLink(ledger, TransactionId(originalId)))
-            // QR-06: restoring both members turns the same two rows back to effective; the
+            // Restoring both members turns the same two rows back to effective; the
             // confirmation count never moved, so only the effective split changed.
             val afterRestore = sessionItems.readSession(ledger, sessionRef)!!
             assertEquals(2, afterRestore.confirmedCount)

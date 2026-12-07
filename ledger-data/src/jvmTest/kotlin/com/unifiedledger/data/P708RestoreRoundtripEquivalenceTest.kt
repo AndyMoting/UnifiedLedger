@@ -55,6 +55,9 @@ import com.unifiedledger.application.ImportPaymentVariant
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportSessionItemDisposition
+import com.unifiedledger.application.ImportSessionItemWrite
+import com.unifiedledger.application.ImportSessionSelectionWriteResult
 import com.unifiedledger.application.ImportSourceFacts
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
@@ -108,6 +111,7 @@ import com.unifiedledger.domain.VoidReasonCode
 import kotlinx.datetime.YearMonth
 import java.io.File
 import java.nio.file.Files
+import java.sql.DriverManager
 import kotlin.io.path.absolutePathString
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -609,6 +613,185 @@ class P708RestoreRoundtripEquivalenceTest {
                 )
                 assertValueIdentical(source.path, snapshot.path, listOf("manual_expense_request")) { commonManualExpenseColumns }
             }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * The owner tables the v41 leg seeds and compares: the v1 baseline chain [VERSION_ONE_STATEMENTS]
+     * leaves on `ledger-a` (the rows the whole migration chain carries), one manual-expense chain
+     * with its claim row and receipt, the four `catalog_*` owners the real bootstrap writes
+     * (version, account, category, name history), the P4 import-intake owners, and — the reason this
+     * leg exists — the `import_session` header with its `import_session_item` row, the only table
+     * `41.sqm` touches.
+     */
+    private val v41OwnerTables =
+        listOf(
+            "ledger_transaction",
+            "transaction_version",
+            "posting_set",
+            "posting",
+            "ledger_transaction_current_version",
+            "manual_expense_request",
+            "confirmed_expense_receipt",
+            "catalog_version",
+            "catalog_account",
+            "catalog_category",
+            "catalog_name_history",
+            "import_request",
+            "import_source_record",
+            "import_evidence",
+            "import_candidate",
+            "import_candidate_status_history",
+            "import_receipt",
+            "import_session",
+            "import_session_item",
+        )
+
+    /**
+     * The caller-supplied source versions the strict restore path admits for this leg: v1 (the
+     * baseline) plus every ring from v31 up. `migrateIsolatedSnapshotStrictlyOn` refuses a version
+     * outside the set BEFORE it migrates, so passing 41 with this exact set proves both halves of
+     * the gate that the restore whitelist carries.
+     */
+    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L)
+
+    /** The pick the v41 leg seeds: the session's own `input_ref`, shared with its source record. */
+    private val v41SessionInputRef = "roundtrip-input"
+
+    /**
+     * P7-08 08.D A04, the v41 leg — the newest conditional-admission ring of the restore whitelist.
+     *
+     * The legs above stop at v33/v34, and this class registers only those two rings. The schema has
+     * since reached v42 through D-372 batch 7 (`41.sqm`), so the v41 ring needs the same evidence:
+     * a library that carries real rows must cross the edge with every owner intact and every row
+     * value-identical. Unlike those legs — which reverse-engineer an older file from the fresh
+     * schema — this one builds a GENUINE v41 file: the v1 baseline DDL and its rows
+     * ([VERSION_ONE_STATEMENTS]) migrated with `Schema.migrate(driver, 1, 41)` and stamped 41.
+     *
+     * Seeding into a v41 file is sound because `41.sqm` is pure additive: two BEFORE INSERT
+     * triggers on `import_session_item` and nothing else — no table, column, index or row is
+     * created, altered or dropped — so every statement the current product writers emit runs
+     * unchanged on a v41 file. The seeded owners are the same named writes the other legs use: the
+     * v1 baseline expense chain, one manual expense chain with its claim row and receipt, the four
+     * `catalog_*` owners from the real bootstrap, one real import intake through
+     * [seedImportIntakeChain], and one import session with one intaken item whose explicit
+     * `selected_override` is recorded through the v41 selection port — exactly the row shape
+     * `41.sqm`'s two guards read.
+     *
+     * The supply chain is the real restore chain: `VACUUM INTO` the seeded file, run the same
+     * strict isolated migration the preflight runs (41 -> 42), then assert the migrated outcome,
+     * the three post-migration validations of 06.C section 6.4 (foreign keys, integrity, domain),
+     * the user-checkable owner counts of 06.D section 5.5 field 6 and one row count per seeded
+     * owner table — all against the SAME driver, sampled before and after the edge — and finally
+     * compare every seeded row value against the un-migrated source file.
+     */
+    @Test
+    fun aV41LibraryMigratesStrictlyAndKeepsEveryOwnerRow() {
+        val dir = tempDir()
+        val source = File(dir, "source-v41.db")
+        val snapshot = File(dir, "snapshot-v41")
+        try {
+            seedV41Library("jdbc:sqlite:${source.path}")
+            JdbcSqliteDriver("jdbc:sqlite:${source.path}").use { sourceDriver ->
+                runSnapshotIntoOn(sourceDriver, snapshot.path)
+            }
+            JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}", migrationSqliteProperties()).use { isolated ->
+                // The copy is a GENUINE v41 file: stamped 41, carrying the `40.sqm` UPDATE guard
+                // pair only, because `41.sqm`'s INSERT pair is the edge under test.
+                assertEquals(41L, readAuthoritativeUserVersionOn(isolated), "the snapshot must be a genuine v41 file")
+                assertEquals(2L, sessionItemGuardCountOn(isolated), "a v41 file carries the UPDATE guard pair only")
+                assertEquals(0L, sessionItemInsertGuardCountOn(isolated), "the v42 INSERT pair must not exist yet")
+                // The facts the post-migration assertions compare against, sampled on the SAME
+                // driver before the edge: the three user-checkable owner counts (06.D section 5.5
+                // field 6) and one row count per seeded owner table.
+                val ownerCountsBefore = readOwnerCountsOn(isolated)
+                val tableCountsBefore = v41OwnerTables.associateWith { table -> countOn(isolated, "SELECT count(*) FROM $table") }
+                v41OwnerTables.forEach { table ->
+                    assertTrue(tableCountsBefore.getValue(table) > 0L, "$table must carry seeded rows before the edge")
+                }
+                // The strict path migrates the v41 file onto the current schema and stamps it.
+                assertEquals(
+                    StrictMigrationResult.Migrated(41L, 42L),
+                    migrateIsolatedSnapshotStrictlyOn(isolated, 41L, v41SupportedSourceVersions),
+                    "the strict path must migrate the v41 snapshot onto the v42 schema",
+                )
+                assertEquals(42L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
+                // The edge's whole write surface is now present and nothing else moved: the guard
+                // count is 2 -> 4 (the UPDATE pair stays, the INSERT pair lands).
+                assertEquals(2L, sessionItemInsertGuardCountOn(isolated), "the v42 INSERT guard pair must land")
+                assertEquals(4L, sessionItemGuardCountOn(isolated), "the edge adds exactly the INSERT pair")
+                // The 06.C section 6.4 validations, in the order the restore preflight runs them.
+                assertTrue(foreignKeyCheckOn(isolated).ok, "every seeded foreign key must still hold after the edge")
+                assertEquals(
+                    listOf("ok"),
+                    readIntegrityCheckRowsOn(isolated),
+                    "a healthy file reports PRAGMA integrity_check's single ok row, i.e. no findings",
+                )
+                val domain = validateDomainOn(isolated)
+                assertTrue(domain.ok, "the domain validation must pass on the migrated copy")
+                assertEquals(8, domain.formalTableCount, "the formal table surface must be complete")
+                assertEquals(
+                    2,
+                    domain.ledgerIdentityCount,
+                    "the v1 baseline ledger plus the seeded ledger, not a short-circuited probe",
+                )
+                assertEquals(0, domain.postingImbalanceCount, "every seeded posting set must still balance")
+                // The owner counts a user verifies from their own knowledge are unchanged, and the
+                // equality compares real counts (3 accounts, 2 categories, 2 transactions seeded).
+                val ownerCountsAfter = readOwnerCountsOn(isolated)
+                assertEquals(
+                    ownerCountsBefore.accountsCount,
+                    ownerCountsAfter.accountsCount,
+                    "the account count must survive the edge",
+                )
+                assertEquals(
+                    ownerCountsBefore.categoriesCount,
+                    ownerCountsAfter.categoriesCount,
+                    "the category count must survive the edge",
+                )
+                assertEquals(
+                    ownerCountsBefore.transactionsCount,
+                    ownerCountsAfter.transactionsCount,
+                    "the transaction count must survive the edge",
+                )
+                assertEquals(3L, ownerCountsAfter.accountsCount, "the bootstrap's three accounts must cross the edge")
+                assertEquals(2L, ownerCountsAfter.categoriesCount, "the bootstrap's two categories must cross the edge")
+                assertEquals(2L, ownerCountsAfter.transactionsCount, "the baseline and manual chains must cross the edge")
+                // No owner table gained or lost a row: the edge is DDL-only.
+                v41OwnerTables.forEach { table ->
+                    assertEquals(
+                        tableCountsBefore.getValue(table),
+                        countOn(isolated, "SELECT count(*) FROM $table"),
+                        "$table row count moved across the v41 -> v42 edge",
+                    )
+                }
+                // The session row itself: the intake default is still 1 and the explicit v41
+                // override is still 0, so the guard's own input facts survived value for value.
+                assertEquals(
+                    listOf("1", "0"),
+                    singleRowOn(
+                        isolated,
+                        2,
+                        "SELECT selected, selected_override FROM import_session_item " +
+                            "WHERE ledger_id = '$ledgerId' AND input_ref = '$v41SessionInputRef' AND record_ordinal = 0",
+                    ),
+                    "the stored selection and its explicit override must both survive the edge",
+                )
+                assertEquals(
+                    1L,
+                    countOn(
+                        isolated,
+                        "SELECT count(*) FROM import_session WHERE ledger_id = '$ledgerId' " +
+                            "AND input_ref = '$v41SessionInputRef' AND format_id = 'wechat' AND session_origin = 'live_intake'",
+                    ),
+                    "the session header must survive with its live-intake provenance",
+                )
+            }
+            // Value-for-value, not merely counts: every seeded row of every seeded owner reads back
+            // identical from the un-migrated source file and the migrated snapshot.
+            assertValueIdentical(source.path, snapshot.path, v41OwnerTables)
         } finally {
             dir.deleteRecursively()
         }
@@ -1223,6 +1406,89 @@ class P708RestoreRoundtripEquivalenceTest {
             seedPaymentProfileIntakeChain(database, driver)
             seedConfirmPathChains(database, driver)
             seedBudgetChain(database, driver)
+        }
+    }
+
+    /**
+     * Seeds a GENUINE v41 library: the v1 baseline DDL and its rows ([VERSION_ONE_STATEMENTS]) are
+     * migrated up the whole chain with `Schema.migrate(driver, 1, 41)` and the file is stamped 41,
+     * then the owners are written through the current product writers. A v41 file differs from the
+     * v42 schema only by `41.sqm`'s two BEFORE INSERT triggers, so every statement those writers
+     * emit runs unchanged here.
+     *
+     * Owners: the v1 baseline expense chain the migration chain itself carries (`ledger-a`), one
+     * manual expense chain with its claim row and receipt, the four `catalog_*` owners from the real
+     * bootstrap, one real import intake ([seedImportIntakeChain]) and one import session whose
+     * single intaken item carries an explicit `selected_override` recorded through the v41
+     * selection port — the row shape `41.sqm`'s guards read.
+     */
+    private fun seedV41Library(url: String) {
+        DriverManager.getConnection(url).use { connection ->
+            connection.createStatement().use { statement -> VERSION_ONE_STATEMENTS.forEach(statement::execute) }
+        }
+        JdbcSqliteDriver(url, migrationSqliteProperties()).use { driver ->
+            LedgerDatabase.Schema.migrate(driver, 1, 41)
+            // The migration chain leaves the stamp alone, so the fixture sets it: a genuine v41
+            // file answers 41 to the authoritative `PRAGMA user_version` read.
+            driver.execute(null, "PRAGMA user_version = 41", 0)
+            val database = LedgerDatabase(driver)
+            // One manual expense chain: the same named writes the product writers use.
+            database.ledgerQueries.insertTransaction("tx-annotated", ledgerId, "EXPENSE")
+            database.ledgerQueries.insertPostingSet("tx-annotated-posting-set-1", ledgerId)
+            database.ledgerQueries.insertTransactionVersion(
+                "tx-annotated-version-1",
+                "tx-annotated",
+                ledgerId,
+                1L,
+                "tx-annotated-posting-set-1",
+                "2026-03-05T02:00:00Z",
+                "2026-03-05T02:00:00Z",
+                "2026-03-05T02:00:00Z",
+                "lunch",
+            )
+            database.ledgerQueries.insertPosting("tx-annotated-posting-0", "tx-annotated-posting-set-1", ledgerId, 0L, "expense-account-local", 3_580L, "CNY", 2L)
+            database.ledgerQueries.insertPosting("tx-annotated-posting-1", "tx-annotated-posting-set-1", ledgerId, 1L, "asset-payment-local", -3_580L, "CNY", 2L)
+            database.ledgerQueries.insertTransactionCurrentVersion("tx-annotated", ledgerId, "tx-annotated-version-1")
+            // The claim row keeps the frozen no-annotation default (NULL) that `34.sqm` added.
+            driver.execute(
+                null,
+                "INSERT INTO manual_expense_request(ledger_id, request_id, amount_minor, currency_code, currency_precision, category_id, payment_account_id, occurred_at, note, confirmation_marker) " +
+                    "VALUES ('$ledgerId', 'req-annotated', 3580, 'CNY', 2, 'cat-local', 'asset-payment-local', '2026-03-05T02:00:00Z', 'lunch', 'explicit_manual_save')",
+                0,
+            )
+            database.ledgerQueries.insertConfirmedExpenseReceipt(ledgerId, "req-annotated", "confirmation-tx-annotated", "tx-annotated")
+
+            // The real catalog bootstrap: it fails closed on an unresolved posting/manual reference,
+            // and [restoreCatalogSeed] carries every id the chains above name.
+            assertIs<CatalogBootstrapResult.Seeded>(
+                SqlDelightCatalogStore(database, driver).bootstrap(LedgerId(ledgerId), restoreCatalogSeed()),
+            )
+            // One real import intake: claim, source, evidence, candidate, status history, receipt.
+            seedImportIntakeChain(database, driver)
+            // One import session with one intaken item under that pick, then the explicit selection
+            // through the v41 UPDATE face — the ONLY face a v41 file has, since `41.sqm` adds the
+            // INSERT face this leg migrates to.
+            SqlDelightImportSessionItemStore(database).recordSessionItems(
+                LedgerId(ledgerId),
+                v41SessionInputRef,
+                "wechat",
+                1,
+                "2026-03-12T02:00:00Z",
+                listOf(
+                    ImportSessionItemWrite(
+                        recordOrdinal = 0,
+                        disposition = ImportSessionItemDisposition.INTAKEN,
+                        selected = true,
+                        intakeRequestId = "import-request-roundtrip",
+                        sourceId = "import-source-roundtrip",
+                    ),
+                ),
+            )
+            assertEquals(
+                ImportSessionSelectionWriteResult.Recorded(false),
+                SqlDelightImportSessionSelectionStore(database).recordSelection(LedgerId(ledgerId), v41SessionInputRef, 0, false),
+                "the v41 selection face must record the explicit override",
+            )
         }
     }
 
@@ -2579,6 +2845,10 @@ class P708RestoreRoundtripEquivalenceTest {
             "import_candidate_requires_confirmation" -> "ledger_id, candidate_id, requirement_index"
             "import_candidate_payment_profile" -> "ledger_id, candidate_id"
             "import_candidate_status_history" -> "ledger_id, candidate_id, sequence"
+            // The session pair has a declared composite primary key, so its declared key — not the
+            // implicit rowid VACUUM may renumber — fixes the order of the v41 leg's comparison.
+            "import_session" -> "ledger_id, input_ref"
+            "import_session_item" -> "ledger_id, input_ref, record_ordinal"
             "import_confirmation" -> "ledger_id, confirmation_id"
             "import_candidate_decision_snapshot" -> "ledger_id, request_id"
             "import_receipt" -> "ledger_id, request_id"
@@ -2710,6 +2980,25 @@ class P708RestoreRoundtripEquivalenceTest {
                 },
                 0,
             ).value
+
+    /**
+     * Every `import_session_item` guard trigger the file carries. `40.sqm` creates the UPDATE pair
+     * and `41.sqm` the INSERT pair, so the count is the whole guard surface of the table.
+     */
+    private fun sessionItemGuardCountOn(driver: SqlDriver): Long =
+        countOn(
+            driver,
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'import_session_item_%'",
+        )
+
+    /** The `41.sqm` INSERT guard pair alone (the v42 addition), counted by name. */
+    private fun sessionItemInsertGuardCountOn(driver: SqlDriver): Long =
+        countOn(
+            driver,
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name IN (" +
+                "'import_session_item_selected_override_valid_insert', " +
+                "'import_session_item_selected_override_duplicate_guard_insert')",
+        )
 
     private fun tempDir(): File {
         val directory = Files.createTempDirectory("p708-restore-roundtrip").toFile()

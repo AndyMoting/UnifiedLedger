@@ -9174,7 +9174,7 @@ ORDER BY item.record_ordinal;
 -- and its creation confirmation ride the same row (UNIQUE (ledger_id, candidate_id) on
 -- import_confirmation), so a restored row can say whether the ledger already holds its formal
 -- transaction — the evidence a restore uses instead of the draft/selection state.
--- QR-06: `confirmed_effective` is the confirmation transaction's effective state from the single
+-- `confirmed_effective` is the confirmation transaction's effective state from the single
 -- `transaction_effective_state` view (never a second predicate), so the restore projection can tell
 -- a still-effective confirmed row from one whose transaction a later void removed. It is NULL
 -- exactly when no confirmation (and therefore no transaction) exists.

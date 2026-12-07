@@ -1,7 +1,7 @@
 package com.unifiedledger.data
 
 /**
- * D-372 batch 5 / QR-04: the one fail-loud narrowing from a stored SQLite `INTEGER` to an `Int`.
+ * D-372 batch 5: the one fail-loud narrowing from a stored SQLite `INTEGER` to an `Int`.
  *
  * The record ordinal is a physical row index produced by the parsers (bounded by their own
  * physical-row limit), so it belongs in an `Int`. The stored column is an `INTEGER` that a
