@@ -1700,6 +1700,12 @@ class P503ImportSessionManagementTest {
             assertTrue(text.isNotBlank(), "no visible reason for $kind")
             assertTrue(text.contains("候选 candidate-a"), "reason must name the candidate: $text")
             assertTrue(text.contains("账目 tx-candidate-a"), "reason must name the transaction: $text")
+            if (kind == ImportSessionUndoBlockKind.MEMBER_KIND_NOT_RESTORABLE) {
+                assertEquals(
+                    "导入记录的账目类型不可恢复，撤销后无法从回收站恢复：候选 candidate-a 账目 tx-candidate-a",
+                    text,
+                )
+            }
         }
     }
 

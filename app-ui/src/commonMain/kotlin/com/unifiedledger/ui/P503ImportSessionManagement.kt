@@ -468,6 +468,7 @@ internal fun importSessionUndoBlockText(block: ImportSessionUndoBlock): String {
             ImportSessionUndoBlockKind.ALREADY_VOIDED -> "该账目已作废或已恢复"
             ImportSessionUndoBlockKind.MEMBER_EVIDENCE_UNPROVEN -> "无法证明该成员属于本次导入"
             ImportSessionUndoBlockKind.MEMBER_STATE_INCOMPLETE -> "无法读取该成员的当前正式状态"
+            ImportSessionUndoBlockKind.MEMBER_KIND_NOT_RESTORABLE -> "导入记录的账目类型不可恢复，撤销后无法从回收站恢复"
             ImportSessionUndoBlockKind.MEMBER_CLAIM_CONFLICT -> "成员归属与其他会话或既有作废冲突"
             ImportSessionUndoBlockKind.RECONCILIATION_DEPENDENCY -> "存在有效对账证据或人工处置"
             ImportSessionUndoBlockKind.EXTERNAL_REFUND_DEPENDENCY -> "存在本批之外的关联退款"

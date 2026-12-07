@@ -104,6 +104,7 @@ class D372ImportSessionUndoTest {
         val itemDisposition: String = "intaken",
         val skipCurrentVersion: Boolean = false,
         val skipInitialVersion: Boolean = false,
+        val kind: String = "EXPENSE",
     )
 
     private fun seedHeader(
@@ -204,7 +205,7 @@ class D372ImportSessionUndoTest {
                 confirmRequestId,
                 "creation",
             )
-            database.ledgerQueries.insertTransaction(transactionId, ledgerId.value, "EXPENSE")
+            database.ledgerQueries.insertTransaction(transactionId, ledgerId.value, seed.kind)
             database.ledgerQueries.insertImportConfirmation(
                 ledgerId.value,
                 "confirmation-$suffix",
@@ -962,6 +963,54 @@ class D372ImportSessionUndoTest {
             0L,
             database.ledgerQueries.transactionEffectiveState(ledgerId.value, "transaction-voided").executeAsOne(),
         )
+    }
+
+    @Test
+    fun aMemberKindTheRestoreGateNeverAdmitsBlocksTheWholeBatch() {
+        val database = newDatabase()
+        seedHeader(database, 3)
+        seedMember(database, 0, MemberSeed("clean"))
+        // insertTransaction stores a newer kind in canonical_kind and leaves the legacy five-kind
+        // column at EXPENSE; the evidence read must resolve the authoritative kind, or this row
+        // would look restorable and be voided as a one-way loss.
+        seedMember(database, 1, MemberSeed("lend", kind = "LEND"))
+        seedMember(database, 2, MemberSeed("refund", kind = "REFUND_RECEIPT"))
+        val store = store(database)
+        val preview = assertIs<ImportSessionUndoPreviewResult.Available>(store.preview(ledgerId, inputRef))
+
+        // REFUND_RECEIPT is inside the restore matrix, so only the LEND member blocks; both stay
+        // enumerated as members because a block never drops a formal row from the snapshot.
+        assertEquals(
+            listOf(
+                ImportSessionUndoBlock(
+                    ImportSessionUndoBlockKind.MEMBER_KIND_NOT_RESTORABLE,
+                    candidateId = "candidate-lend",
+                    transactionId = "transaction-lend",
+                ),
+            ),
+            preview.blocks,
+        )
+        assertEquals(
+            setOf("transaction-clean", "transaction-lend", "transaction-refund"),
+            preview.members.map { it.transactionId }.toSet(),
+        )
+
+        val rejected =
+            assertIs<ImportSessionUndoResult.Rejected>(
+                store.commitOnce(requestOf(preview, "undo-unrestorable-kind")) { count ->
+                    SequentialIdSource().next(count)
+                },
+            )
+        assertEquals(ImportSessionUndoRejectionCode.BLOCKED_BY_DEPENDENCIES, rejected.code)
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandRequests(ledgerId.value).executeAsOne())
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandItems(ledgerId.value).executeAsOne())
+        assertEquals(0, database.ledgerQueries.countTransactionVoidFacts().executeAsOne())
+        listOf("clean", "lend", "refund").forEach { suffix ->
+            assertEquals(
+                1L,
+                database.ledgerQueries.transactionEffectiveState(ledgerId.value, "transaction-$suffix").executeAsOne(),
+            )
+        }
     }
 
     @Test
