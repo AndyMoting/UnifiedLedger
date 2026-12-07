@@ -249,7 +249,8 @@ D 批落地（2026-11-27）：
 
 - 在固定候选上取得 `profile=presentation` 的 PNG、语义树、配置与真实 TalkBack 证据。
 - 八场景逐项有证据或登记缺证；不把 A 的配置当验收结果。
-- 执行状态（2026-11-29）：`ed8be2bf` 上的四组合 sweep `46216790677` 四组均跑完、`sweep.json` failures 0，`gate` 仅 1/4 通过（只有 `dark-1.3`）；其余三组的逐屏窗口签名与计数见 `D-370`。E 未接受，收口另开决定。
+- 执行状态（2026-11-29）：`ed8be2bf` 上的四组合 sweep `46216790677` 四组均跑完、`sweep.json` failures 0，`gate` 仅 1/4 通过（只有 `dark-1.3`）；其余三组的逐屏窗口签名与计数见 `D-370`。当时 E 未接受；该状态已由 `D-373` 取代。
+- 执行状态（2026-12-08）：E 已按 `D-373`（用户裁决）收口——以「未发现产品缺陷 + 云端窗口失败明确吸收」结项，前述 33 屏缺证登记为 `E-RES-01`、不记 PASS，读数不回改；该残余在固定候选取得云端四组合 `gate` 全绿并完成逐图复核后按原判据闭合。
 
 ## 8. 非目标与残余
 
@@ -262,11 +263,11 @@ D 批落地（2026-11-27）：
 
 残余（登记，不并入任何 PASS）：
 
-1. 八场景经 `PRESENTATION_SCENARIO_STEMS` 映射到 10 个 stem；取景集合 18 屏，其中管理路线 4 屏由 `PRESENTATION_MANAGEMENT_STEMS` 校验，没有延后出口。E 的云端验收尚未取得，见 `D-370`。
+1. 八场景经 `PRESENTATION_SCENARIO_STEMS` 映射到 10 个 stem；取景集合 18 屏，其中管理路线 4 屏由 `PRESENTATION_MANAGEMENT_STEMS` 校验，没有延后出口。E 的云端验收尚未取得，见 `D-370`；该缺证已登记为 `E-RES-01`（`D-373`），不并入任何 PASS。
 2. 分类色板的具体色值未批准，A 只给稳定 `CategoryId` 映射 helper。
-3. 技术信息折叠控件：A 只冻结「事实与日志不删」的契约；C 已实现交易详情/历史/注释、对账审计与确认、绑定目标账户 ID 的折叠与展开/收起标签；剩余是 E 批在固定候选上取得真实 TalkBack 逐目标窗口证据。
+3. 技术信息折叠控件：A 只冻结「事实与日志不删」的契约；C 已实现交易详情/历史/注释、对账审计与确认、绑定目标账户 ID 的折叠与展开/收起标签；剩余的真实 TalkBack 逐目标窗口证据已归 `E-RES-01`（见 `D-373`）。
 4. 占比舍入后各行之和可能不等于 `100.0%`；显示精确表并保留一位小数是冻结口径，不做强制配平。
-5. `profile=presentation` 的新导航与 marker 已在 `ed8be2bf` 的四组合 sweep `46216790677` 上实跑；`gate` 仅 1/4 通过，逐屏失败与 rig 限制见 `D-370`，不据此记 E 通过。
+5. `profile=presentation` 的新导航与 marker 已在 `ed8be2bf` 的四组合 sweep `46216790677` 上实跑；`gate` 仅 1/4 通过，逐屏失败与 rig 限制见 `D-370`，不据此记 E 通过（未取得的屏已归 `E-RES-01`，见 `D-373`）。
 6. 多币种占比的图表分母按单一币种；跨币种排序与合并仍不在范围内。
 7. A 批登记 `QueryTransactionDetail`、`MonthlyBuckets`、`P806Folds`、`QueryRecycleBin` 四处对重复 `posting_account_id` 仍按 `associateBy` last-wins 的差异（A 的投影按稳定 id 文本 first-wins，四处生产文件不在 A 修改）。C 批已用共享 `categoryByPostingAccountFirstWins` 统一这四处，差异消除；该 fold 即 `D-369` 第 3 条批准的对齐，只影响异常的重复映射，且 Android 与 Desktop 两端一致取最小 `CategoryId`，其余 Desktop 的 LEGACY 输出不变。无遗留的旧差异条目。
 8. C 导入面其余正常面内部值登记为残余，不在 C 继续扩面（`D-369` 边界）：下列位置仍按既有形态显示，改成语义化文案需要产品批准的中文词表，C 不现场发明词汇；其中没有技术信息折叠容器的行，需要先加容器才能把原值移出正常面。本项只登记，不并入任何 PASS。
