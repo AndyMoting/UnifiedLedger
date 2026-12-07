@@ -211,6 +211,14 @@ data class ImportSessionItemRecord(
     val confirmedTransactionId: String? = null,
     /** When that confirmation happened, as stored; null exactly when [confirmedTransactionId] is null. */
     val confirmedAt: String? = null,
+    /**
+     * QR-06: whether that confirmed transaction is still effective — `transaction_effective_state`
+     * joined to the confirmation, never a second predicate. Null exactly when the row has no
+     * confirmation, so "no formal effect yet" (null) stays distinct from "its effect was voided"
+     * (false). A restored session can therefore avoid re-authorizing a row whose transaction still
+     * stands, and can say a confirmed row was undone.
+     */
+    val confirmedEffective: Boolean? = null,
 )
 
 /**
@@ -261,6 +269,22 @@ data class ImportSessionRecovery(
 
     /** Known rows that already produced a formal transaction, so a restore need not re-authorize them. */
     val confirmedCount: Int get() = items.count { it.confirmedTransactionId != null }
+
+    /**
+     * QR-06: confirmed rows whose formal transaction a later void removed, so their formal effect
+     * no longer stands. Exactly the count of [ImportSessionItemRecord.confirmedEffective] == false;
+     * a row with no confirmation has null and is counted by neither this nor
+     * [effectiveConfirmedCount].
+     */
+    val voidedConfirmedCount: Int
+        get() = items.count { it.confirmedTransactionId != null && it.confirmedEffective == false }
+
+    /**
+     * QR-06: confirmed rows whose formal transaction is still effective, so the ledger still holds
+     * their formal effect. `confirmedCount == effectiveConfirmedCount + voidedConfirmedCount`.
+     */
+    val effectiveConfirmedCount: Int
+        get() = items.count { it.confirmedTransactionId != null && it.confirmedEffective == true }
 
     /**
      * Known intaken rows with no formal effect yet — exactly the remaining rows a restore has to

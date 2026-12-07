@@ -548,13 +548,3 @@ private const val CANDIDATE_CONFIRMED = "confirmed"
 private class ImportSessionUndoFailure(
     val result: ImportSessionUndoResult,
 ) : RuntimeException()
-
-private fun isVoidGuardFailure(failure: Throwable): Boolean {
-    var current: Throwable? = failure
-    while (current != null) {
-        val message = current.message ?: ""
-        if (message.contains("void fact") || message.contains("void cycle")) return true
-        current = current.cause
-    }
-    return false
-}

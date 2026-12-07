@@ -9174,10 +9174,15 @@ ORDER BY item.record_ordinal;
 -- and its creation confirmation ride the same row (UNIQUE (ledger_id, candidate_id) on
 -- import_confirmation), so a restored row can say whether the ledger already holds its formal
 -- transaction — the evidence a restore uses instead of the draft/selection state.
+-- QR-06: `confirmed_effective` is the confirmation transaction's effective state from the single
+-- `transaction_effective_state` view (never a second predicate), so the restore projection can tell
+-- a still-effective confirmed row from one whose transaction a later void removed. It is NULL
+-- exactly when no confirmation (and therefore no transaction) exists.
 selectImportSessionSourceReceipts:
 SELECT source.record_ordinal, source.source_id, source.owner_request_id, source.funding_state,
   receipt.outcome, receipt.source_id AS receipt_source_id,
-  confirmation.transaction_id AS confirmed_transaction_id, confirmation.confirmed_at
+  confirmation.transaction_id AS confirmed_transaction_id, confirmation.confirmed_at,
+  effective.is_effective AS confirmed_effective
 FROM import_source_record AS source
 LEFT JOIN import_receipt AS receipt
   ON receipt.ledger_id = source.ledger_id AND receipt.request_id = source.owner_request_id
@@ -9185,6 +9190,8 @@ LEFT JOIN import_candidate AS candidate
   ON candidate.ledger_id = source.ledger_id AND candidate.source_id = source.source_id
 LEFT JOIN import_confirmation AS confirmation
   ON confirmation.ledger_id = candidate.ledger_id AND confirmation.candidate_id = candidate.candidate_id
+LEFT JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = confirmation.ledger_id AND effective.transaction_id = confirmation.transaction_id
 WHERE source.ledger_id = ? AND source.input_ref = ?
 ORDER BY source.record_ordinal;
 

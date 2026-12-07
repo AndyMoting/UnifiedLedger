@@ -1056,7 +1056,10 @@ private fun ImportReviewRowColumns.toImportReviewRow(
         // D-372 batch 5: the explicit override stays nullable so "never touched" (every pre-v41
         // row) is distinct from an explicit false; the ordinal is the key of a selection write.
         sessionSelectedOverride = session_selected_override?.let { it != 0L },
-        sessionRecordOrdinal = session_record_ordinal?.toInt(),
+        // QR-04: a stored ordinal outside the Int range must fail loud (via the shared
+        // `narrowedInt`) instead of silently colliding two physical rows onto one ordinal; the
+        // read-failure mapping above turns it into the typed unavailable result.
+        sessionRecordOrdinal = session_record_ordinal?.let { narrowedInt(it, "session_record_ordinal") },
         // Only a `review:` marker is a review fact; any other stored diagnostic_code is a real
         // diagnostic and must never render as a review explanation.
         sessionReviewMarker = session_diagnostic_code?.takeIf { it.startsWith(IMPORT_SESSION_ITEM_REVIEW_MARKER_PREFIX) },

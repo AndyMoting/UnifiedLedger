@@ -737,11 +737,16 @@ class D372ImportSessionProgressTest {
 
             val recovery = store.readSession(ledgerId, session.inputRef)!!
             assertEquals(1, recovery.confirmedCount)
+            assertEquals(1, recovery.effectiveConfirmedCount)
+            assertEquals(0, recovery.voidedConfirmedCount)
             assertEquals(1, recovery.awaitingAuthorizationCount)
             val confirmed = recovery.items.single { it.recordOrdinal == 0 }
             assertEquals("transaction-confirmed", confirmed.confirmedTransactionId)
             assertEquals("2026-09-02T00:00:00Z", confirmed.confirmedAt)
-            assertNull(recovery.items.single { it.recordOrdinal == 1 }.confirmedTransactionId)
+            assertEquals(true, confirmed.confirmedEffective)
+            val unconfirmed = recovery.items.single { it.recordOrdinal == 1 }
+            assertNull(unconfirmed.confirmedTransactionId)
+            assertNull(unconfirmed.confirmedEffective)
         }
     }
 
