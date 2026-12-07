@@ -36,6 +36,10 @@ WHERE ledger_id = ? AND input_ref = ?;
 -- blocking_reconciliation_count ignores a freshly-created PENDING row (latest_sequence = 1) with
 -- no actual evidence link: only a non-PENDING status or a later human disposition blocks.
 -- void_request_count detects a pending conflicting void claim that has not produced a fact yet.
+-- transaction_kind is the authoritative stored kind, read through the canonical column because the
+-- legacy `kind` column is constrained to the original five (newer kinds live in `canonical_kind`):
+-- the store refuses a member whose kind the restore gate can never admit, since voiding it would be
+-- a one-way loss no restore could undo.
 importSessionUndoEvidenceRows:
 SELECT
   source.source_id AS source_id,
@@ -56,6 +60,7 @@ SELECT
   ) AS candidate_status,
   confirmation.confirmation_id AS confirmation_id,
   confirmation.transaction_id AS transaction_id,
+  COALESCE(tx.canonical_kind, tx.kind) AS transaction_kind,
   initial_version.version_id AS initial_version_id,
   current_version.current_version_id AS current_version_id,
   COALESCE(decision.route_sequence, 0) AS authorized_route_sequence,
@@ -108,6 +113,9 @@ LEFT JOIN import_confirmation AS confirmation
   ON confirmation.ledger_id = candidate.ledger_id
  AND confirmation.candidate_id = candidate.candidate_id
  AND confirmation.operation_class = 'creation'
+LEFT JOIN ledger_transaction AS tx
+  ON tx.ledger_id = confirmation.ledger_id
+ AND tx.transaction_id = confirmation.transaction_id
 LEFT JOIN transaction_version AS initial_version
   ON initial_version.ledger_id = confirmation.ledger_id
  AND initial_version.transaction_id = confirmation.transaction_id
