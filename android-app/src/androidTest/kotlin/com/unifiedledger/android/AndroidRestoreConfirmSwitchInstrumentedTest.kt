@@ -185,6 +185,13 @@ class AndroidRestoreConfirmSwitchInstrumentedTest {
                 supportedSourceVersions = RESTORE_SUPPORTED_SOURCE_VERSIONS,
                 currentSchemaVersion = currentSupportedSchemaVersion(),
             )
+        // D-372 batch 7 (v42): the schema moved from 41 to 42, so the immediately preceding version
+        // must stay admitted -- a v41 backup needs its `41.sqm` migration, not a typed
+        // P706_SCHEMA_VERSION_UNSUPPORTED rejection.
+        assertTrue(
+            "the restore whitelist must admit the immediately preceding schema version",
+            RESTORE_SUPPORTED_SOURCE_VERSIONS.contains(currentSupportedSchemaVersion() - 1),
+        )
         val preview = preflight.preflight(request)
         assertTrue("the real preflight must produce a preview: $preview", preview is RestorePreflightResult.PreviewReady)
         val ready = preview as RestorePreflightResult.PreviewReady
