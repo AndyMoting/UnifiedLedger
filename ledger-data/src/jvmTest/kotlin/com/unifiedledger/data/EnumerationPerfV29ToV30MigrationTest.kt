@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
 class EnumerationPerfV29ToV30MigrationTest {
     @Test
     fun versionThirtyIsCurrent() {
-        assertEquals(41L, LedgerDatabase.Schema.version)
+        assertEquals(42L, LedgerDatabase.Schema.version)
     }
 
     @Test

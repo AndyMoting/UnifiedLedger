@@ -46,15 +46,23 @@ import kotlin.test.assertTrue
  * only. The restore leg copies the closed file (the copy the restore path adopts), stamps nothing,
  * reads the authoritative `user_version` and the draft back, and confirms the identity sweep still
  * observes exactly one ledger.
+ *
+ * D-372 batch 7 adds the v41 -> v42 edge in this same class: `41.sqm` gives the two selection guards
+ * their INSERT face, so the invariants `40.sqm` held for a direct UPDATE also hold for a writer that
+ * creates the session row, and the intake writer's default can no longer slip past them. The tests
+ * pin the four-trigger inventory, the fresh = migrated trigger definitions, the additive shape of
+ * the edge (no table, no column, no rewritten or minted row) and both INSERT refusals beside the
+ * legal values -- the deselect of a confirmed duplicate included, because it keeps the row out of
+ * the batch. No new class is introduced, so the ledger-data shard manifest does not move.
  */
 class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
     @Test
-    fun freshSchemaIsTheFortyFirst() {
+    fun freshSchemaIsTheCurrentVersion() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(41L, LedgerDatabase.Schema.version)
+            assertEquals(42L, LedgerDatabase.Schema.version)
             assertEquals(
                 1L,
                 queryCount(
@@ -629,6 +637,225 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
     }
 
     @Test
+    fun theFreshSchemaCarriesBothFacesOfTheSelectionGuard() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+
+            // Two faces, one contract: the v41 UPDATE pair (`40.sqm`) and the v42 INSERT pair
+            // (`41.sqm`). The name-sorted inventory is the whole guard surface on this table.
+            assertEquals(
+                listOf(
+                    "import_session_item_selected_override_duplicate_guard",
+                    "import_session_item_selected_override_duplicate_guard_insert",
+                    "import_session_item_selected_override_valid",
+                    "import_session_item_selected_override_valid_insert",
+                ),
+                selectionGuardTriggerNames(driver),
+                "the fresh schema carries the UPDATE pair and the INSERT pair",
+            )
+            // Each INSERT guard names its own event and reuses the UPDATE guard's message, so a
+            // caller can tell which face answered.
+            val valueGuard = normalizeTriggerText(triggerSql(driver, "import_session_item_selected_override_valid_insert"))
+            assertTrue(valueGuard.contains("BEFORE INSERT ON import_session_item"), "the value guard fires on INSERT")
+            assertTrue(
+                valueGuard.contains("new.selected_override IS NOT NULL AND new.selected_override NOT IN (0, 1)"),
+                "the value guard owns the same 0/1 domain as its UPDATE sibling",
+            )
+            assertTrue(
+                valueGuard.contains("'import session selection override must be 0 or 1'"),
+                "the value guard carries the typed message of its UPDATE sibling",
+            )
+            val duplicateGuard = normalizeTriggerText(triggerSql(driver, "import_session_item_selected_override_duplicate_guard_insert"))
+            assertTrue(duplicateGuard.contains("BEFORE INSERT ON import_session_item"), "the duplicate guard fires on INSERT")
+            assertTrue(
+                duplicateGuard.contains("new.selected_override = 1 AND new.source_id IS NOT NULL"),
+                "the duplicate guard only reads an explicit select of a sourced row",
+            )
+            assertTrue(
+                duplicateGuard.contains("'confirmed duplicate cannot be selected'"),
+                "the duplicate guard carries the typed message of its UPDATE sibling",
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aV41FileGainsTheInsertGuardsAndKeepsItsRows() {
+        val path = tempDatabase()
+        try {
+            DriverManager.getConnection(urlOf(path)).use { connection ->
+                connection.createStatement().use { statement -> VERSION_ONE_STATEMENTS.forEach(statement::execute) }
+            }
+            JdbcSqliteDriver(urlOf(path), migrationSqliteProperties()).use { driver ->
+                LedgerDatabase.Schema.migrate(driver, 1, 41)
+                seedSelectionWorld(driver)
+                // A genuine v41 file carries the UPDATE pair only: the INSERT face is the edge's work.
+                assertEquals(
+                    listOf(
+                        "import_session_item_selected_override_duplicate_guard",
+                        "import_session_item_selected_override_valid",
+                    ),
+                    selectionGuardTriggerNames(driver),
+                    "a genuine v41 file must not carry the v42 INSERT guards",
+                )
+            }
+            JdbcSqliteDriver(urlOf(path), migrationSqliteProperties()).use { driver ->
+                LedgerDatabase.Schema.migrate(driver, 41, 42)
+
+                assertEquals(
+                    listOf(
+                        "import_session_item_selected_override_duplicate_guard",
+                        "import_session_item_selected_override_duplicate_guard_insert",
+                        "import_session_item_selected_override_valid",
+                        "import_session_item_selected_override_valid_insert",
+                    ),
+                    selectionGuardTriggerNames(driver),
+                    "the edge adds exactly the INSERT pair and leaves the UPDATE pair in place",
+                )
+                // Pure additive: the pre-existing rows keep the intake default and the unknown
+                // override, no row is minted and no column moves.
+                assertEquals(
+                    2L,
+                    queryCount(
+                        driver,
+                        "SELECT count(*) FROM import_session_item WHERE ledger_id='ledger-a' AND input_ref='pick-sel' " +
+                            "AND selected=1 AND selected_override IS NULL",
+                    ),
+                    "the edge rewrites neither the intake default nor the unknown override",
+                )
+                assertEquals(
+                    12,
+                    tableColumnNames(driver, "import_session_item").size,
+                    "the edge adds no column to the session item",
+                )
+                assertEquals(
+                    1L,
+                    queryCount(driver, "SELECT count(*) FROM import_source_record WHERE ledger_id='ledger-a' AND source_id='source-dup'"),
+                    "the source fact the guards read survives the edge",
+                )
+                assertEquals(
+                    1L,
+                    queryCount(
+                        driver,
+                        "SELECT count(*) FROM import_duplicate_status_history WHERE ledger_id='ledger-a' " +
+                            "AND candidate_id='duplicate-a' AND status='CONFIRMED_DUPLICATE' AND sequence=2",
+                    ),
+                    "the authoritative duplicate verdict the guards read survives the edge",
+                )
+            }
+        } finally {
+            Files.deleteIfExists(path)
+        }
+    }
+
+    @Test
+    fun theMigratedInsertGuardsEqualTheFreshDefinitions() {
+        val freshPath = tempDatabase()
+        val migratedPath = tempDatabase()
+        try {
+            JdbcSqliteDriver(urlOf(freshPath), migrationSqliteProperties()).use { driver ->
+                LedgerDatabase.Schema.create(driver)
+            }
+            DriverManager.getConnection(urlOf(migratedPath)).use { connection ->
+                connection.createStatement().use { statement -> VERSION_ONE_STATEMENTS.forEach(statement::execute) }
+            }
+            JdbcSqliteDriver(urlOf(migratedPath), migrationSqliteProperties()).use { driver ->
+                // The target is derived from the schema, never hard-coded (CONTRIBUTING rule 2).
+                LedgerDatabase.Schema.migrate(driver, 1, LedgerDatabase.Schema.version)
+            }
+
+            assertEquals(
+                selectionGuardTriggerTexts(urlOf(freshPath)),
+                selectionGuardTriggerTexts(urlOf(migratedPath)),
+                "41.sqm and Ledger.sq define the four guards identically, so fresh = migrated by construction",
+            )
+            assertEquals(
+                4,
+                selectionGuardTriggerTexts(urlOf(migratedPath)).size,
+                "the comparison covers both faces of both guards",
+            )
+        } finally {
+            Files.deleteIfExists(freshPath)
+            Files.deleteIfExists(migratedPath)
+        }
+    }
+
+    @Test
+    fun theInsertFaceRefusesAnInvalidOverrideAndAConfirmedDuplicateSelection() {
+        val path = tempDatabase()
+        try {
+            JdbcSqliteDriver(urlOf(path), migrationSqliteProperties()).use { driver ->
+                LedgerDatabase.Schema.create(driver)
+                seedInsertGuardWorld(driver)
+
+                // An out-of-domain override never lands, and the typed message proves the value
+                // guard -- not a foreign key or the disposition CHECK -- stopped the row.
+                val invalid = assertFailsWith<SQLException> {
+                    insertSessionItem(driver, ordinal = 0, source = "source-ins-clean", intakeRequest = "request-ins-clean-intake", override = 2)
+                }
+                assertTrue(
+                    invalid.message.orEmpty().contains("import session selection override must be 0 or 1"),
+                    "the INSERT value guard raises its own message",
+                )
+                // Selecting a source whose latest authoritative verdict is CONFIRMED_DUPLICATE is
+                // refused on the INSERT face too.
+                val duplicate = assertFailsWith<SQLException> {
+                    insertSessionItem(driver, ordinal = 1, source = "source-ins-dup", intakeRequest = "request-ins-dup-intake", override = 1)
+                }
+                assertTrue(
+                    duplicate.message.orEmpty().contains("confirmed duplicate cannot be selected"),
+                    "the INSERT duplicate guard raises its own message",
+                )
+                assertEquals(
+                    0L,
+                    queryCount(driver, "SELECT count(*) FROM import_session_item"),
+                    "both refusals leave the table empty",
+                )
+
+                // The legal shapes land: NULL is the intake default ("never touched"), 1 is an
+                // explicit select of a clean source (its duplicate candidate is still DEFERRED),
+                // and 0 is an explicit deselect -- always allowed on the confirmed duplicate,
+                // because it is the state that keeps the row out of the batch.
+                insertSessionItem(driver, ordinal = 0, source = "source-ins-clean", intakeRequest = "request-ins-clean-intake", override = null)
+                insertSessionItem(driver, ordinal = 1, source = "source-ins-deferred", intakeRequest = "request-ins-deferred-intake", override = 1)
+                insertSessionItem(driver, ordinal = 2, source = "source-ins-dup", intakeRequest = "request-ins-dup-intake", override = 0)
+                assertEquals(
+                    1L,
+                    queryCount(
+                        driver,
+                        "SELECT count(*) FROM import_session_item WHERE record_ordinal=0 AND source_id='source-ins-clean' " +
+                            "AND selected_override IS NULL",
+                    ),
+                    "the intake default shape (NULL) lands",
+                )
+                assertEquals(
+                    1L,
+                    queryCount(
+                        driver,
+                        "SELECT count(*) FROM import_session_item WHERE record_ordinal=1 AND source_id='source-ins-deferred' " +
+                            "AND selected_override=1",
+                    ),
+                    "an explicit select of a DEFERRED duplicate candidate lands",
+                )
+                assertEquals(
+                    1L,
+                    queryCount(
+                        driver,
+                        "SELECT count(*) FROM import_session_item WHERE record_ordinal=2 AND source_id='source-ins-dup' " +
+                            "AND selected=1 AND selected_override=0",
+                    ),
+                    "the explicit deselect lands without rewriting the intake default",
+                )
+                assertEquals(3L, queryCount(driver, "SELECT count(*) FROM import_session_item"), "exactly the three legal rows")
+            }
+        } finally {
+            Files.deleteIfExists(path)
+        }
+    }
+
+    @Test
     fun aMappingUpsertsPerSemanticFamilyAndLedger() {
         val path = tempDatabase()
         try {
@@ -1185,6 +1412,128 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
             0,
         )
     }
+
+    /**
+     * One v42 insert-guard world: a session with four sources, one of them carrying an
+     * authoritative CONFIRMED_DUPLICATE, one carrying a DEFERRED duplicate candidate (so a select
+     * must still land) and two clean. No session item is seeded, so each test's own INSERT is the
+     * only row that can appear and a refusal is observed on an empty table.
+     */
+    private fun seedInsertGuardWorld(driver: JdbcSqliteDriver) {
+        listOf(
+            "request-ins-dup-intake",
+            "request-ins-clean-intake",
+            "request-ins-existing-intake",
+            "request-ins-deferred-intake",
+            "request-ins-write",
+        ).forEach { request ->
+            driver.execute(null, "INSERT INTO import_request(ledger_id, request_id, operation) VALUES ('ledger-ins','$request','intake')", 0)
+        }
+        listOf(
+            listOf("source-ins-dup", "request-ins-dup-intake", "0", "hash-ins-dup"),
+            listOf("source-ins-clean", "request-ins-clean-intake", "1", "hash-ins-clean"),
+            listOf("source-ins-existing", "request-ins-existing-intake", "2", "hash-ins-existing"),
+            listOf("source-ins-deferred", "request-ins-deferred-intake", "3", "hash-ins-deferred"),
+        ).forEach { (source, request, ordinal, hash) ->
+            driver.execute(
+                null,
+                "INSERT INTO import_source_record(ledger_id, source_id, owner_request_id, input_ref, record_ordinal, record_kind, content_hash, contract_version, completeness) " +
+                    "VALUES ('ledger-ins','$source','$request','pick-ins',$ordinal,'ordinary_flow_source','$hash',1,'valid_incomplete')",
+                0,
+            )
+        }
+        driver.execute(
+            null,
+            "INSERT INTO import_duplicate_candidate(ledger_id, candidate_id, subject_source_id, possible_existing_source_id, kind, comparison_fingerprint, comparison_snapshot, provenance, confidence, rule_id, rule_version, generated_at, creation_request_id) " +
+                "VALUES ('ledger-ins','duplicate-ins','source-ins-dup','source-ins-existing','EXACT_BUSINESS_TUPLE','fingerprint-ins','{}','synthetic','exact','p407_exact_business_tuple_v1',1,'$UPDATED_AT','request-ins-write')",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO import_duplicate_candidate(ledger_id, candidate_id, subject_source_id, possible_existing_source_id, kind, comparison_fingerprint, comparison_snapshot, provenance, confidence, rule_id, rule_version, generated_at, creation_request_id) " +
+                "VALUES ('ledger-ins','duplicate-ins-deferred','source-ins-deferred',NULL,'CLOSED_OR_FAILED_NO_FUNDS','fingerprint-ins-deferred','{}','synthetic','exact','p407_exact_business_tuple_v1',1,'$UPDATED_AT','request-ins-write')",
+            0,
+        )
+        val database = LedgerDatabase(driver)
+        // Both candidates open with the creation row; only the first is then confirmed through the
+        // append-only review chain, so the second's latest verdict stays DEFERRED.
+        database.ledgerQueries.insertDuplicateStatus("ledger-ins", "duplicate-ins", "history-ins-deferred", "request-ins-write")
+        database.ledgerQueries.insertDuplicateStatus("ledger-ins", "duplicate-ins-deferred", "history-ins-deferred-2", "request-ins-write")
+        database.ledgerQueries.claimDuplicateReviewRequest("ledger-ins", "request-ins-review", "fingerprint-ins")
+        database.ledgerQueries.insertDuplicateReviewSnapshot(
+            "ledger-ins",
+            "request-ins-review",
+            "duplicate-ins",
+            "fingerprint-ins",
+            "CONFIRMED_DUPLICATE",
+            "exact_business_tuple_review",
+            UPDATED_AT,
+            "reviewer-ins",
+            UPDATED_AT,
+            "review-ins-confirmed",
+        )
+        database.ledgerQueries.updateDuplicateReviewRequest("ledger-ins", "request-ins-review")
+        database.ledgerQueries.insertDuplicateReviewStatus("ledger-ins", "duplicate-ins", 2L, "history-ins-confirmed", "CONFIRMED_DUPLICATE", "request-ins-review")
+        database.ledgerQueries.insertDuplicateReviewReceipt(
+            "ledger-ins",
+            "request-ins-review",
+            "duplicate-ins",
+            "review-ins-confirmed",
+            "history-ins-confirmed",
+            "CONFIRMED_DUPLICATE",
+        )
+        driver.execute(
+            null,
+            "INSERT INTO import_session(ledger_id, input_ref, format_id, session_origin, expected_record_count, created_at) " +
+                "VALUES ('ledger-ins','pick-ins','wechat','live_intake',4,'$UPDATED_AT')",
+            0,
+        )
+    }
+
+    private fun insertSessionItem(
+        driver: JdbcSqliteDriver,
+        ordinal: Int,
+        source: String,
+        intakeRequest: String,
+        override: Int?,
+    ) {
+        driver.execute(
+            null,
+            "INSERT INTO import_session_item(ledger_id, input_ref, record_ordinal, intake_request_id, source_id, intake_disposition, selected, selected_override) " +
+                "VALUES ('ledger-ins','pick-ins',$ordinal,'$intakeRequest','$source','intaken',1,${override?.toString() ?: "NULL"})",
+            0,
+        )
+    }
+
+    /** Every guard trigger on `import_session_item`, name only, in name order. */
+    private fun selectionGuardTriggerNames(driver: JdbcSqliteDriver): List<String> =
+        driver
+            .executeQuery(
+                null,
+                "SELECT name FROM sqlite_master WHERE type='trigger' " +
+                    "AND tbl_name='import_session_item' AND name LIKE 'import_session_item_selected_override%' ORDER BY name",
+                { cursor ->
+                    val names = buildList { while (cursor.next().value) add(requireNotNull(cursor.getString(0))) }
+                    app.cash.sqldelight.db.QueryResult.Value(names)
+                },
+                0,
+            ).value
+
+    /** The same four guards as `name|normalized DDL`, read straight from the file. */
+    private fun selectionGuardTriggerTexts(url: String): List<String> =
+        DriverManager.getConnection(url).use { connection ->
+            connection.createStatement().use { statement ->
+                statement
+                    .executeQuery(
+                        "SELECT name, sql FROM sqlite_master WHERE type='trigger' " +
+                            "AND tbl_name='import_session_item' AND name LIKE 'import_session_item_selected_override%' ORDER BY name",
+                    ).use { rows ->
+                        buildList {
+                            while (rows.next()) add(rows.getString("name") + "|" + normalizeTriggerText(rows.getString("sql")))
+                        }
+                    }
+            }
+        }
 
     /**
      * The CONTRIBUTING rule-3 contract: name/type/notnull/pk by declaration order. An ALTER-added

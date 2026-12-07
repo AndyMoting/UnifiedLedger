@@ -1,0 +1,36 @@
+-- D-372 batch 7: the selection guards cover the INSERT face too, v41 -> v42.
+--
+-- Scope of this edge: two triggers, nothing else. `40.sqm` added the `selected_override` column
+-- together with two BEFORE UPDATE guards, so the invariants held for a direct UPDATE of that
+-- column and for nothing else: an INSERT could still write 2, or select a source whose latest
+-- authoritative duplicate verdict is CONFIRMED_DUPLICATE, and only the selection port's own
+-- checks stood in the way. Every surface that writes this table now meets the same two guards on
+-- INSERT, so the database refuses both shapes no matter which writer produced the row.
+--
+-- Pure additive: no table and no column is created, altered or dropped, no existing row is
+-- rewritten and nothing is backfilled, so a genuine v41 file keeps every import source, session,
+-- session row and receipt exactly as it was and gains only the guards. The duplicate subquery
+-- below is the `40.sqm` UPDATE guard's subquery verbatim (the same latest-status reading of
+-- import_duplicate_candidate and import_duplicate_status_history), so the two faces cannot drift.
+-- The CREATE TRIGGER texts match the fresh `Ledger.sq` terminal definitions byte for byte, so
+-- fresh = migrated holds for this edge by construction. The caller wraps Schema.migrate in one
+-- outer transaction (26.sqm discipline), so a failure rolls the whole migration back.
+CREATE TRIGGER import_session_item_selected_override_valid_insert
+BEFORE INSERT ON import_session_item
+WHEN new.selected_override IS NOT NULL AND new.selected_override NOT IN (0, 1)
+BEGIN
+  SELECT RAISE(ABORT, 'import session selection override must be 0 or 1');
+END;
+CREATE TRIGGER import_session_item_selected_override_duplicate_guard_insert
+BEFORE INSERT ON import_session_item
+WHEN new.selected_override = 1 AND new.source_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM import_duplicate_candidate c JOIN import_duplicate_status_history h
+    ON h.ledger_id = c.ledger_id AND h.candidate_id = c.candidate_id
+  WHERE c.ledger_id = new.ledger_id AND c.subject_source_id = new.source_id
+    AND h.status = 'CONFIRMED_DUPLICATE'
+    AND h.sequence = (SELECT max(h2.sequence) FROM import_duplicate_status_history h2
+      WHERE h2.ledger_id = c.ledger_id AND h2.candidate_id = c.candidate_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'confirmed duplicate cannot be selected');
+END;

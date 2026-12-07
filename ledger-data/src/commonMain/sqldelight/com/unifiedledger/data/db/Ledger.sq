@@ -8270,9 +8270,9 @@ CREATE INDEX import_session_item_by_source ON import_session_item(ledger_id, sou
 -- D-372 batch 5 (v41, `40.sqm`): the explicit selection is an override, so it may only hold
 -- 0/1 (the additive ALTER edge cannot carry a column-level CHECK on the new column) and it may
 -- never select a source whose latest duplicate verdict is CONFIRMED_DUPLICATE. The selection port
--- checks both first and returns typed results. Each trigger fires only on an UPDATE that assigns
--- `selected_override`, so the guard covers a direct UPDATE of that column and nothing else — an
--- INSERT is not inspected. Definitions match `40.sqm` byte for byte.
+-- checks both first and returns typed results. This pair fires on an UPDATE that assigns
+-- `selected_override`, so it guards a direct UPDATE of that column. Definitions match `40.sqm`
+-- byte for byte.
 CREATE TRIGGER import_session_item_selected_override_valid
 BEFORE UPDATE OF selected_override ON import_session_item
 WHEN new.selected_override IS NOT NULL AND new.selected_override NOT IN (0, 1)
@@ -8281,6 +8281,31 @@ BEGIN
 END;
 CREATE TRIGGER import_session_item_selected_override_duplicate_guard
 BEFORE UPDATE OF selected_override ON import_session_item
+WHEN new.selected_override = 1 AND new.source_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM import_duplicate_candidate c JOIN import_duplicate_status_history h
+    ON h.ledger_id = c.ledger_id AND h.candidate_id = c.candidate_id
+  WHERE c.ledger_id = new.ledger_id AND c.subject_source_id = new.source_id
+    AND h.status = 'CONFIRMED_DUPLICATE'
+    AND h.sequence = (SELECT max(h2.sequence) FROM import_duplicate_status_history h2
+      WHERE h2.ledger_id = c.ledger_id AND h2.candidate_id = c.candidate_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'confirmed duplicate cannot be selected');
+END;
+-- D-372 batch 7 (v42, `41.sqm`): the same two invariants on the INSERT face. A writer that
+-- creates the session row — the intake writer is the case this closes — cannot store a value the
+-- UPDATE pair would refuse; both rows therefore meet one contract regardless of the surface that
+-- wrote them. Each trigger reads the attempted values from `new` and the authoritative duplicate
+-- verdict from the append-only history; the duplicate subquery is the v41 UPDATE guard's subquery
+-- verbatim. Definitions match `41.sqm` byte for byte.
+CREATE TRIGGER import_session_item_selected_override_valid_insert
+BEFORE INSERT ON import_session_item
+WHEN new.selected_override IS NOT NULL AND new.selected_override NOT IN (0, 1)
+BEGIN
+  SELECT RAISE(ABORT, 'import session selection override must be 0 or 1');
+END;
+CREATE TRIGGER import_session_item_selected_override_duplicate_guard_insert
+BEFORE INSERT ON import_session_item
 WHEN new.selected_override = 1 AND new.source_id IS NOT NULL AND EXISTS (
   SELECT 1 FROM import_duplicate_candidate c JOIN import_duplicate_status_history h
     ON h.ledger_id = c.ledger_id AND h.candidate_id = c.candidate_id
