@@ -150,8 +150,8 @@ sealed interface ImportSessionUndoCommitLoad {
 
 /**
  * The `leased` thunk's whole execute -> [ImportSessionUndoCommitLoad] mapping, extracted from
- * `P503App` so the product rule is JVM-testable without a facade (review BR-03): a generation that
- * does not admit the frozen request, or an unwired use case, never runs the block
+ * `P503App` so the product rule is JVM-testable without a facade: a generation that does not
+ * admit the frozen request, or an unwired use case, never runs the block
  * ([ImportSessionUndoCommitLoad.NotRun]); a throwing commit is an honest
  * [ImportSessionUndoCommitLoad.Unknown] — nothing is claimed about the ledger — and a cancellation
  * is rethrown untouched so structured cancellation keeps working, never presented as Unknown.
@@ -344,7 +344,7 @@ private fun recordedSessionDetailLines(recovery: ImportSessionRecovery): List<St
     }
 
 /**
- * D-372 batch 7 / QR-06: the authoritative recorded count, naming the voided part when the
+ * D-372 batch 7: the authoritative recorded count, naming the voided part when the
  * whole-batch undo has voided any of it. The creation confirmation stays the base count — it is
  * the only evidence that the ledger ever held the transaction — and the effective-state count is
  * appended only while something is voided, so an untouched session keeps its original line.

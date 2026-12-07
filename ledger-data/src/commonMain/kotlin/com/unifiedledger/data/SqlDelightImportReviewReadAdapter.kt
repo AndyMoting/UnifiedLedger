@@ -47,8 +47,8 @@ internal const val IMPORT_REVIEW_ROWS_PAGE_SIZE = 10_000L
 internal const val IMPORT_DUPLICATE_GROUP_PAGE_SIZE = 200L
 
 /**
- * QR-04: the session record ordinal is a physical row index the parsers produced (bounded by their
- * own physical-row limit), so it belongs in an `Int`; the stored column is an `INTEGER` that a
+ * The session record ordinal is a physical row index the parsers produced (bounded by their own
+ * physical-row limit), so it belongs in an `Int`; the stored column is an `INTEGER` that a
  * hand-edited or external database could hold anything in. `null` stays `null` (no selection row
  * exists), and a value outside the supported range fails loud through the shared [narrowedInt]
  * instead of silently colliding two physical rows onto one ordinal. The throw is an
@@ -1068,7 +1068,7 @@ private fun ImportReviewRowColumns.toImportReviewRow(
         // D-372 batch 5: the explicit override stays nullable so "never touched" (every pre-v41
         // row) is distinct from an explicit false; the ordinal is the key of a selection write.
         sessionSelectedOverride = session_selected_override?.let { it != 0L },
-        // QR-04: a stored ordinal outside the Int range must fail loud (via
+        // A stored ordinal outside the Int range must fail loud (via
         // `importReviewSessionOrdinal`) instead of silently colliding two physical rows onto one
         // ordinal; the read-failure mapping above turns it into the typed unavailable result.
         sessionRecordOrdinal = importReviewSessionOrdinal(session_record_ordinal),
