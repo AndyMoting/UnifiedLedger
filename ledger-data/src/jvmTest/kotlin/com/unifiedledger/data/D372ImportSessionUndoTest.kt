@@ -779,6 +779,13 @@ class D372ImportSessionUndoTest {
         seedHeader(database, 1)
         seedMember(database, 0, MemberSeed("confirmed"))
         val store = store(database)
+        val sessionItems = SqlDelightImportSessionItemStore(database)
+        // QR-06 restore evidence: before the undo the confirmed row's transaction is effective.
+        val beforeUndo = sessionItems.readSession(ledgerId, inputRef)!!
+        assertEquals(true, beforeUndo.items.single().confirmedEffective)
+        assertEquals(1, beforeUndo.confirmedCount)
+        assertEquals(1, beforeUndo.effectiveConfirmedCount)
+        assertEquals(0, beforeUndo.voidedConfirmedCount)
         val preview = assertIs<ImportSessionUndoPreviewResult.Available>(store.preview(ledgerId, inputRef))
         val request = requestOf(preview, "undo-request-1")
         val balanceBefore = database.ledgerQueries.currentAccountBalanceSums(ledgerId.value).executeAsList()
@@ -866,6 +873,14 @@ class D372ImportSessionUndoTest {
         assertEquals(0L, items.single().expected_void_sequence)
         assertEquals(1, database.importSessionUndoQueries.countImportSessionUndoItemResults(ledgerId.value).executeAsOne())
         assertEquals(1, database.importSessionUndoQueries.countImportSessionUndoCommandReceipts(ledgerId.value).executeAsOne())
+
+        // QR-06: the undo appends a void fact, so the same recovery read now reports the row's
+        // confirmation as no longer effective while the confirmation itself never changed.
+        val afterUndo = sessionItems.readSession(ledgerId, inputRef)!!
+        assertEquals(false, afterUndo.items.single().confirmedEffective)
+        assertEquals(1, afterUndo.confirmedCount)
+        assertEquals(0, afterUndo.effectiveConfirmedCount)
+        assertEquals(1, afterUndo.voidedConfirmedCount)
     }
 
     @Test
@@ -1680,6 +1695,12 @@ class D372ImportSessionUndoTest {
             // The refund-restore evidence reads the DB-side catalog rows the product joins.
             harness.seedRefundRestoreCatalog()
             val originalPostingsBefore = harness.currentPostings(originalId)
+            val sessionItems = SqlDelightImportSessionItemStore(harness.database)
+            // QR-06 restore evidence: both confirmed rows are effective before the batch undo.
+            val beforeUndo = sessionItems.readSession(ledger, sessionRef)!!
+            assertEquals(2, beforeUndo.confirmedCount)
+            assertEquals(2, beforeUndo.effectiveConfirmedCount)
+            assertEquals(0, beforeUndo.voidedConfirmedCount)
             val refundPostingsBefore = harness.currentPostings(refundId)
             val refundKindBefore = harness.ledgerQueryText("SELECT kind FROM ledger_transaction WHERE transaction_id = '$refundId'")
             val entriesBefore = harness.readAdapter.loadLedgerEntryRows(ledger).size
@@ -1716,6 +1737,10 @@ class D372ImportSessionUndoTest {
             assertEquals(setOf(originalId, refundId), receipt.voidedTransactionIds.toSet())
             assertEquals(2L, harness.ledgerQueryCount("SELECT count(*) FROM transaction_void_fact"))
             assertEquals(0, harness.readAdapter.loadLedgerEntryRows(ledger).size)
+            val afterUndo = sessionItems.readSession(ledger, sessionRef)!!
+            assertEquals(0, afterUndo.effectiveConfirmedCount)
+            assertEquals(2, afterUndo.voidedConfirmedCount)
+            assertEquals(listOf(false, false), afterUndo.items.map { it.confirmedEffective })
 
             // Both members are voided by the same batch, so the refund's reverse evidence cannot be
             // proven yet: the original is in the bin too and `selectManualRefundableOriginal` demands
@@ -1747,6 +1772,13 @@ class D372ImportSessionUndoTest {
                 assertIs<VoidTransactionResult.Created>(restoreTransaction(harness, ledger, ids, refundId, catalog))
             assertEquals(TransactionVoidFactKind.RESTORE, restoredRefund.receipt.factKind)
             assertEquals(true, harness.readAdapter.hasEffectiveRefundLink(ledger, TransactionId(originalId)))
+            // QR-06: restoring both members turns the same two rows back to effective; the
+            // confirmation count never moved, so only the effective split changed.
+            val afterRestore = sessionItems.readSession(ledger, sessionRef)!!
+            assertEquals(2, afterRestore.confirmedCount)
+            assertEquals(2, afterRestore.effectiveConfirmedCount)
+            assertEquals(0, afterRestore.voidedConfirmedCount)
+            assertEquals(listOf(true, true), afterRestore.items.map { it.confirmedEffective })
 
             // The restore chain appends exactly one RESTORE fact per member and rewrites nothing:
             // the current entries return to the pre-undo baseline, and every version, posting,

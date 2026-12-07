@@ -315,10 +315,13 @@ internal class DesktopRestoreUseCases(
  * same immediately-preceding-version preservation; the D-372 v41 decision-draft slice extends it to
  * `{1, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}` — v40's own version was missing from the v40 batch's
  * set, so a v40 backup was typed-rejected until this slice closed the gap (the same omission the
- * v39 batch repaired for v39). The set remains a spec-recognised EXPLICIT set,
- * never automatically derived.
+ * v39 batch repaired for v39). The D-372 batch-7 v42 selection-guard slice extends it to
+ * `{1, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41}`: 41 is the immediately preceding version, whose
+ * `41.sqm` guard edge is the one a v41 backup must pass, so admitting it keeps that backup
+ * restorable through its own migration instead of a typed rejection. The set remains a
+ * spec-recognised EXPLICIT set, never automatically derived.
  */
-internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L)
+internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L)
 
 /**
  * The product's fixed single-ledger identity. F-8: ONE constant, used both by [buildLedgerGraph]

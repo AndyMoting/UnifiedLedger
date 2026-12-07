@@ -292,8 +292,15 @@ internal fun importSessionDetailLines(detail: ImportSessionDetail): List<String>
 private fun recordedSessionDetailLines(recovery: ImportSessionRecovery): List<String> =
     buildList {
         add("已打开会话 ${recovery.inputRef} · 格式 ${recovery.formatId}")
-        add("已入账 ${recovery.confirmedCount} 条（依据权威确认记录）")
+        add(importSessionConfirmedCountLine(recovery))
         add("待明确授权 ${recovery.awaitingAuthorizationCount} 条：重开不会自动入账，须再次明确授权")
+        val proxyPaymentCount = importSessionProxyPaymentCount(recovery)
+        if (proxyPaymentCount > 0) {
+            add(
+                "亲友代付 $proxyPaymentCount 条：资金承担人未证明为本人，确认门会拒绝；" +
+                    "重开会话不会自动入账，须补资金承担证据后逐条决定。",
+            )
+        }
         val neverAuthorizable = recovery.items.count { it.disposition != ImportSessionItemDisposition.INTAKEN }
         add("不会入账 $neverAuthorizable 条（解析拒绝 / 导入失败 / 无资金跳过）")
         add("无法证明 ${recovery.unprovenRows.size} 条：来源存在，回执不能证明提交")
@@ -311,6 +318,31 @@ private fun recordedSessionDetailLines(recovery: ImportSessionRecovery): List<St
         }
         add("已入账与待授权的判定只读权威事实：本面板不持久化勾选、映射或草稿")
     }
+
+/**
+ * D-372 batch 7 / QR-06: the authoritative recorded count, naming the voided part when the
+ * whole-batch undo has voided any of it. The creation confirmation stays the base count — it is
+ * the only evidence that the ledger ever held the transaction — and the effective-state count is
+ * appended only while something is voided, so an untouched session keeps its original line.
+ */
+internal fun importSessionConfirmedCountLine(recovery: ImportSessionRecovery): String {
+    val voided = recovery.voidedConfirmedCount
+    return if (voided == 0) {
+        "已入账 ${recovery.confirmedCount} 条（依据权威确认记录）"
+    } else {
+        "已入账 ${recovery.confirmedCount} 条（依据权威确认记录；其中 $voided 条已撤销，可从回收站恢复）"
+    }
+}
+
+/**
+ * D-372 batch 7: the rows the parser marked 亲友代付 (a third-party payer whose funding burden is
+ * not proven to be the owner's). Reopening the session authorizes nothing for them: the
+ * confirmation gate refuses a proxy payer until the funding-burden evidence is supplied, so the
+ * panel says so instead of letting a reopen look like an eventual auto-posting. Counted purely
+ * from the stored review marker, never from a selection or a confirmation, so the notice cannot
+ * claim more rows than the session recorded.
+ */
+internal fun importSessionProxyPaymentCount(recovery: ImportSessionRecovery): Int = recovery.items.count { item -> item.reviewMarker?.contains("third-party-payment") == true }
 
 /**
  * D-372 batch 5 / SR-02: whether the opened session offers the whole-batch 「删除本次导入」 entry at
