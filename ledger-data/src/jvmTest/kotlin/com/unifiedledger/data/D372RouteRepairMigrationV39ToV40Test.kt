@@ -26,7 +26,7 @@ class D372RouteRepairMigrationV39ToV40Test : MigrationTestSupport() {
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(41L, LedgerDatabase.Schema.version)
+            assertEquals(42L, LedgerDatabase.Schema.version)
             assertEquals(
                 1L,
                 queryCount(
@@ -75,7 +75,7 @@ class D372RouteRepairMigrationV39ToV40Test : MigrationTestSupport() {
             JdbcSqliteDriver(url, migrationSqliteProperties()).use { driver ->
                 LedgerDatabase.Schema.migrate(driver, 39, 40)
 
-                assertEquals(41L, LedgerDatabase.Schema.version)
+                assertEquals(42L, LedgerDatabase.Schema.version)
                 appendConfirmed(driver, "ledger-m40", "candidate-m40-route", "request-m40-confirm")
                 assertEquals(
                     1L,

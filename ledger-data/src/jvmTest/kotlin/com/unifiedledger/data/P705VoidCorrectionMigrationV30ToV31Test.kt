@@ -39,7 +39,7 @@ class P705VoidCorrectionMigrationV30ToV31Test {
 
     @Test
     fun versionThirtyOneIsCurrent() {
-        assertEquals(41L, LedgerDatabase.Schema.version)
+        assertEquals(42L, LedgerDatabase.Schema.version)
     }
 
     @Test

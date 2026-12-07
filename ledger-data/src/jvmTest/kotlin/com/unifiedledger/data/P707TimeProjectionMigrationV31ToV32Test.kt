@@ -40,7 +40,7 @@ import kotlin.time.Instant
 class P707TimeProjectionMigrationV31ToV32Test {
     @Test
     fun versionThirtyTwoIsCurrent() {
-        assertEquals(41L, LedgerDatabase.Schema.version)
+        assertEquals(42L, LedgerDatabase.Schema.version)
     }
 
     @Test
