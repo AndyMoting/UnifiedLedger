@@ -991,25 +991,35 @@ object AlipayCsvParser {
         )
     }
 
-    // Frozen tab invariant (spec section 2.3): field 9 (交易订单号) = non-empty value +
-    // single trailing tab; field 10 (商家订单号) = non-empty value + single trailing tab,
-    // or completely empty; every other field carries no tab. The order-number values
-    // are shape-checked only and never materialized into output, diagnostics or
-    // persistence (zero provider DTO).
+    // Frozen tab invariant (spec section 2.3), amended by the D-372 follow-up lone-tab rule:
+    // field 9 (交易订单号) = non-empty value + single trailing tab; field 10 (商家订单号) =
+    // non-empty value + single trailing tab, or an empty cell. A real Alipay export writes the
+    // empty merchant-order cell as a lone tab (Excel's protection character for an empty cell),
+    // so that cell normalises to empty instead of failing the structure gate; a non-empty value
+    // still needs its single trailing tab. Apart from this normalisation the rules are
+    // unchanged: two or more trailing tabs, a tab inside a value, a missing trailing tab, a tab
+    // in any other field, the 13-field count and the trailing comma all still fail closed. The
+    // order-number values are shape-checked only and never materialized into output, diagnostics
+    // or persistence (zero provider DTO).
     private fun tabShapeValid(fields: List<String>): Boolean {
         for (index in intArrayOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 11)) {
             if (fields[index].contains('\t')) return false
         }
-        if (!trailingTabValue(fields[9], allowEmpty = false)) return false
-        return trailingTabValue(fields[10], allowEmpty = true)
+        if (normalizedTabValue(fields[9]).isNullOrEmpty()) return false
+        return normalizedTabValue(fields[10]) != null
     }
 
-    private fun trailingTabValue(
-        field: String,
-        allowEmpty: Boolean,
-    ): Boolean {
-        if (field.isEmpty()) return allowEmpty
-        return field.length >= 2 && field.endsWith('\t') && !field.dropLast(1).contains('\t')
+    /**
+     * Normalisation of the two order-number cells: the empty cell ("") and the lone tab
+     * ("\t", the Excel empty-cell protection character) both mean "no value" and normalise to
+     * "". A non-empty value followed by exactly one tab normalises to that value. Every other
+     * shape returns null and fails the row closed. The normalised text stays internal: it is
+     * never written into facts, diagnostics or persistence.
+     */
+    private fun normalizedTabValue(field: String): String? {
+        if (field.isEmpty() || field == "\t") return ""
+        if (!field.endsWith('\t')) return null
+        return field.dropLast(1).takeIf { it.isNotEmpty() && !it.contains('\t') }
     }
 
     // Time: frozen shape YYYY-MM-DD HH:mm:ss, strict calendar validation, frozen

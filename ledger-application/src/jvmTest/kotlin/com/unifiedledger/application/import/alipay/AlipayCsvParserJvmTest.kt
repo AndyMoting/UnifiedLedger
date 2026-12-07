@@ -31,7 +31,8 @@ import kotlin.test.assertTrue
  * metadata area = 23 CRLF lines (0-based lines 0..22, zero-read), header at 0-based line 23 =
  * 12 columns plus a trailing comma (13 fields), data rows from line 24 with LF endings, and
  * record_ordinal = row - 24. Data rows carry exactly two tabs (fields 9/10 trailing tabs) or
- * one tab when the merchant order number is empty.
+ * one tab when the merchant order number is empty; the real exports render that empty
+ * merchant-order cell as a lone tab, which the parser normalises to the same empty shape.
  */
 class AlipayCsvParserJvmTest {
     private val inputRef = "batch-p405-a"
@@ -55,10 +56,11 @@ class AlipayCsvParserJvmTest {
 
     /** Generic frozen-shape data row in the REAL column layout (spec §9.2): time at index 0,
      *  category[1], counterparty[2], account[3], product 商品说明[4], direction[5], amount[6],
-     *  method[7], status[8], order[9] (trailing tab), merchant order[10] (trailing tab or empty),
-     *  note[11]. [merchOrderNo] = null renders the single-tab (empty) shape. Column 7 defaults
-     *  to the empty string (P406S1-SPEC-001 data-fill revision: no payment legs, so the P4-06
-     *  leg gate never triggers for these P4-05 fixtures). */
+     *  method[7], status[8], order[9] (trailing tab), merchant order[10] (trailing tab, empty
+     *  cell, or the lone-tab empty cell a real export writes), note[11]. [merchOrderNo] = null
+     *  renders the single-tab (empty) shape; [merchOrderNo] = "" renders the lone-tab shape.
+     *  Column 7 defaults to the empty string (P406S1-SPEC-001 data-fill revision: no payment
+     *  legs, so the P4-06 leg gate never triggers for these P4-05 fixtures). */
     private fun recordRow(
         category: String,
         direction: String,
@@ -691,6 +693,67 @@ class AlipayCsvParserJvmTest {
             assertEquals(a01Facts, accepted(result.rows, 0).facts, ref)
             val bad = rejected(result.rows, 1)
             assertDiagnostic(bad.diagnostics.single(), "STRUCTURE_MISMATCH", "fatal", "record", 1, expectedInputRef = ref)
+        }
+    }
+
+    @Test // D-372 follow-up F16: the lone-tab empty merchant-order cell is the empty shape
+    fun loneTabMerchantOrderCellParsesAsTheEmptyMerchantOrderShape() {
+        // A real Alipay export writes the empty 商家订单号 cell as a lone tab (Excel's
+        // empty-cell protection character). Both rows are the same A-01 record and differ only
+        // in that cell: the empty string vs the lone tab. The two parses must agree
+        // value-for-value on facts, diagnostics and every other row field.
+        val result =
+            AlipayCsvParser.parse(
+                inputRef,
+                csvBytes(listOf(a01Row(merchOrderField = ""), a01Row(merchOrderField = "\t"))),
+            )
+        assertEquals(AlipayBatchOutcome.COMPLETE, result.outcome)
+
+        val emptyCell = accepted(result.rows, 0)
+        val loneTab = accepted(result.rows, 1)
+        assertEquals(a01Facts, loneTab.facts)
+        assertEquals(emptyCell.facts, loneTab.facts)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, loneTab.completeness)
+        assertEquals(emptyCell.completeness, loneTab.completeness)
+        assertEquals(emptyList(), loneTab.diagnostics)
+        assertEquals(emptyCell.diagnostics, loneTab.diagnostics)
+        assertEquals(emptyCell.recordKind, loneTab.recordKind)
+        assertEquals(emptyCell.reviewFlags, loneTab.reviewFlags)
+        assertEquals(emptyCell.paymentProfile, loneTab.paymentProfile)
+    }
+
+    @Test // D-372 follow-up F16: the lone-tab normalisation relaxes no other structure rule
+    fun loneTabNormalizationLeavesEveryOtherStructureRejectionIntact() {
+        val variants =
+            listOf(
+                // A lone tab in the required transaction-order cell still means an empty value.
+                "f16-lone-tab-tx-order" to a01Row(txOrderField = "\t"),
+                // An empty transaction-order cell stays illegal.
+                "f16-empty-tx-order" to a01Row(txOrderField = ""),
+                // Two trailing tabs on the merchant order number are not the single-tab shape.
+                "f16-double-trailing-tab-merch-order" to a01Row(merchOrderField = "SYN-SECRET-MERCHNO\t\t"),
+                // A merchant order value without its trailing tab stays illegal.
+                "f16-untabbed-merch-order" to a01Row(merchOrderField = "SYN-SECRET-MERCHNO"),
+                // A tab in the note column stays illegal.
+                "f16-tab-in-note" to a01Row(note = "SYN-SECRET-NOTE\t"),
+                // Field count and trailing-comma anomalies are unchanged.
+                "f16-missing-trailing-comma" to rawRow(a01Fields(), trailingComma = false),
+                "f16-extra-trailing-separator" to (a01Row() + ","),
+                "f16-non-empty-thirteenth-field" to (a01Row() + "SYN-EXTRA-FIELD"),
+            )
+        for ((ref, variantRow) in variants) {
+            val result = AlipayCsvParser.parse(ref, csvBytes(listOf(a01Row(), variantRow)))
+            assertEquals(AlipayBatchOutcome.PARTIAL, result.outcome, ref)
+            assertEquals(2, result.rows.size, ref)
+            assertEquals(a01Facts, accepted(result.rows, 0).facts, ref)
+            assertDiagnostic(
+                rejected(result.rows, 1).diagnostics.single(),
+                "STRUCTURE_MISMATCH",
+                "fatal",
+                "record",
+                1,
+                expectedInputRef = ref,
+            )
         }
     }
 
