@@ -8,6 +8,7 @@ import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.ImportSessionUndoBlock
 import com.unifiedledger.application.ImportSessionUndoBlockKind
 import com.unifiedledger.application.ImportSessionUndoIdSource
+import com.unifiedledger.application.ImportSessionUndoMember
 import com.unifiedledger.application.ImportSessionUndoPreviewResult
 import com.unifiedledger.application.ImportSessionUndoRefundDependency
 import com.unifiedledger.application.ImportSessionUndoRefundDependencyReader
@@ -51,8 +52,9 @@ import kotlin.time.Instant
  * partially successful session, the fixed void reason, current history untouched, equivalent
  * replay, every blocking dependency, fail-closed refund seam, the write transaction's member-set
  * CAS, all-or-nothing rollback when a member write fails after earlier members already wrote
- * inside the transaction, and the product-written undo → recycle-bin → restore chain of an
- * import refund.
+ * inside the transaction, the three zero-write defensive verdicts (unknown session, zero-member
+ * authorization, repeated commit of one session), and the product-written undo → recycle-bin →
+ * restore chain of an import refund.
  */
 class D372ImportSessionUndoTest {
     private val ledgerId = LedgerId("ledger-import-undo")
@@ -1459,6 +1461,196 @@ class D372ImportSessionUndoTest {
             database.ledgerQueries
                 .transactionEffectiveState(ledgerId.value, "transaction-bulk-0")
                 .executeAsOne(),
+        )
+    }
+
+    @Test
+    fun emptyAuthorizationAgainstANonEmptySessionIsRejectedAsAChangedMemberSet() {
+        val database = newDatabase()
+        seedHeader(database, 1)
+        seedMember(database, 0, MemberSeed("omitted"))
+        val store = store(database)
+        val preview = assertIs<ImportSessionUndoPreviewResult.Available>(store.preview(ledgerId, inputRef))
+        assertEquals(listOf("candidate-omitted"), preview.members.map { it.candidateId })
+
+        // The caller authorizes no member at all although the session holds this one formal member.
+        // The store never trusts the empty list: it re-enumerates the session itself.
+        val request =
+            ImportSessionUndoRequest(
+                ledgerId = ledgerId,
+                requestId = RequestId("undo-empty-authorization"),
+                inputRef = inputRef,
+                members = emptyList(),
+                confirmation = ExplicitManualSave,
+            )
+        val voidsBefore = database.ledgerQueries.countTransactionVoidFacts().executeAsOne()
+        val claimsBefore = database.importSessionUndoQueries.countImportSessionUndoCommandRequests(ledgerId.value).executeAsOne()
+        val itemsBefore = database.importSessionUndoQueries.countImportSessionUndoCommandItems(ledgerId.value).executeAsOne()
+
+        val rejected = store.commitOnce(request) { error("a zero-member authorization must not allocate ids") }
+
+        // The clean precheck has no block and one member, so it takes the
+        // `precheck.members.isNotEmpty()` arm at SqlDelightImportSessionUndoStore.kt:115-116 and
+        // answers MEMBER_SET_CHANGED. Replace that arm with the 117 `NOTHING_TO_UNDO` fall-through
+        // and this case turns red: the omitted member would be reported as "nothing to undo" while
+        // it stays effective.
+        assertEquals(
+            ImportSessionUndoResult.Rejected(ImportSessionUndoRejectionCode.MEMBER_SET_CHANGED),
+            rejected,
+        )
+        // Zero writes: this branch returns before the command claim (line 123) and before the id
+        // allocation (line 157), so not even a claim that a rollback could hide was attempted.
+        assertEquals(voidsBefore, database.ledgerQueries.countTransactionVoidFacts().executeAsOne())
+        assertEquals(claimsBefore, database.importSessionUndoQueries.countImportSessionUndoCommandRequests(ledgerId.value).executeAsOne())
+        assertEquals(itemsBefore, database.importSessionUndoQueries.countImportSessionUndoCommandItems(ledgerId.value).executeAsOne())
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoItemResults(ledgerId.value).executeAsOne())
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandReceipts(ledgerId.value).executeAsOne())
+        assertEquals(0, database.ledgerQueries.countTransactionVoidRequests().executeAsOne())
+        assertEquals(
+            null,
+            database.importSessionUndoQueries
+                .selectImportSessionUndoCommandRequest(ledgerId.value, "undo-empty-authorization")
+                .executeAsOneOrNull(),
+        )
+        assertEquals(
+            1L,
+            database.ledgerQueries.transactionEffectiveState(ledgerId.value, "transaction-omitted").executeAsOne(),
+        )
+    }
+
+    @Test
+    fun commitOfAMissingSessionIsRejectedAsSessionNotFoundBeforeTheZeroMemberBranch() {
+        val database = newDatabase()
+        // No session header is seeded, so this handle is unknown to the ledger.
+        assertEquals(
+            null,
+            database.importSessionUndoQueries
+                .importSessionUndoHeader(ledgerId.value, "session-ghost")
+                .executeAsOneOrNull(),
+        )
+        val store = store(database)
+        assertEquals(
+            ImportSessionUndoPreviewResult.SessionNotFound(ledgerId, "session-ghost"),
+            store.preview(ledgerId, "session-ghost"),
+        )
+        // A stale caller still holds the member snapshot it previewed before the header vanished.
+        val ghostMember =
+            ImportSessionUndoMember(
+                candidateId = "candidate-ghost",
+                transactionId = "transaction-ghost",
+                initialVersionId = "version-ghost-1",
+                authorizedRouteSequence = 0L,
+                voidSequence = 0L,
+            )
+        val staleRequest =
+            ImportSessionUndoRequest(
+                ledgerId = ledgerId,
+                requestId = RequestId("undo-missing-session"),
+                inputRef = "session-ghost",
+                members = listOf(ghostMember),
+                confirmation = ExplicitManualSave,
+            )
+
+        val rejected = store.commitOnce(staleRequest) { error("a missing session must not allocate ids") }
+
+        // Existence is checked before the command claim (line 123), so the committed verdict is
+        // SESSION_NOT_FOUND from lines 102-104. Delete that guard and this case turns red: the
+        // claim would be written first and the empty re-read snapshot of the ghost handle would
+        // reject as MEMBER_SET_CHANGED instead.
+        assertEquals(
+            ImportSessionUndoResult.Rejected(ImportSessionUndoRejectionCode.SESSION_NOT_FOUND),
+            rejected,
+        )
+        // An empty authorization on the same missing handle keeps the same verdict rather than the
+        // zero-member branch's NOTHING_TO_UNDO: the existence guard at 102-104 precedes the
+        // `ordered.isEmpty()` branch at 107-119.
+        assertEquals(
+            ImportSessionUndoResult.Rejected(ImportSessionUndoRejectionCode.SESSION_NOT_FOUND),
+            store.commitOnce(staleRequest.copy(requestId = RequestId("undo-missing-session-empty"), members = emptyList())) {
+                error("a missing session must not allocate ids")
+            },
+        )
+
+        // Zero writes for either attempt.
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandRequests(ledgerId.value).executeAsOne())
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandItems(ledgerId.value).executeAsOne())
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoItemResults(ledgerId.value).executeAsOne())
+        assertEquals(0, database.importSessionUndoQueries.countImportSessionUndoCommandReceipts(ledgerId.value).executeAsOne())
+        assertEquals(0, database.ledgerQueries.countTransactionVoidRequests().executeAsOne())
+        assertEquals(0, database.ledgerQueries.countTransactionVoidFacts().executeAsOne())
+        assertEquals(0, database.ledgerQueries.countTransactionVoidReceipts().executeAsOne())
+    }
+
+    @Test
+    fun aSecondCommitOfTheSameSessionIsBlockedWithoutASecondVoidFact() {
+        val database = newDatabase()
+        seedHeader(database, 1)
+        seedMember(database, 0, MemberSeed("twice"))
+        val store = store(database)
+        val preview = assertIs<ImportSessionUndoPreviewResult.Available>(store.preview(ledgerId, inputRef))
+        val first = requestOf(preview, "undo-twice-1")
+        val receipt =
+            assertIs<ImportSessionUndoResult.Created>(
+                store.commitOnce(first) { count -> SequentialIdSource("first").next(count) },
+            ).receipt
+        assertEquals(listOf("transaction-twice"), receipt.voidedTransactionIds)
+
+        // The same frozen member snapshot arrives again under a fresh request id, which is the
+        // shape a caller's retry produces: a new command identity, the same authorization.
+        val second = first.copy(requestId = RequestId("undo-twice-2"))
+
+        val rejected = store.commitOnce(second) { error("a blocked re-commit must not allocate ids") }
+
+        // The re-read snapshot now reports void_sequence = 1, so the store rejects at the dependency
+        // gate (SqlDelightImportSessionUndoStore.kt:137-144) with the block evaluate() derives from
+        // that column (lines 372-374). Delete the gate or that ALREADY_VOIDED arm and this case
+        // turns red: the verdict degrades to MEMBER_SET_CHANGED from the member-set CAS at 145-149,
+        // because the re-read member carries void_sequence 1 while the frozen authorization carries
+        // 0. The append behind it is refused as well: a second void fact cannot exist, since
+        // transaction_void_fact's primary key and sequence guard cap the member at sequence 1.
+        assertEquals(
+            ImportSessionUndoResult.Rejected(
+                ImportSessionUndoRejectionCode.BLOCKED_BY_DEPENDENCIES,
+                listOf(
+                    ImportSessionUndoBlock(
+                        kind = ImportSessionUndoBlockKind.ALREADY_VOIDED,
+                        candidateId = "candidate-twice",
+                        transactionId = "transaction-twice",
+                    ),
+                ),
+            ),
+            rejected,
+        )
+
+        // Exactly one void fact survives for the member, at sequence 1 and under the FIRST member
+        // request id: the blocked re-commit produced no second void fact.
+        val facts =
+            database.ledgerQueries
+                .transactionVoidFactsForTransaction(ledgerId.value, "transaction-twice")
+                .executeAsList()
+        assertEquals(1, facts.size)
+        assertEquals(1L, facts.single().sequence)
+        assertEquals("void", facts.single().fact_kind)
+        assertEquals("first-request-1", facts.single().request_id)
+        assertEquals(1, database.ledgerQueries.countTransactionVoidFacts().executeAsOne())
+        assertEquals(1, database.ledgerQueries.countTransactionVoidReceipts().executeAsOne())
+        assertEquals(1, database.ledgerQueries.countTransactionVoidRequests().executeAsOne())
+        // The second claim rolled back together with its blocks: one command, item, result and
+        // receipt, and the second request id owns no command row at all.
+        assertEquals(1, database.importSessionUndoQueries.countImportSessionUndoCommandRequests(ledgerId.value).executeAsOne())
+        assertEquals(1, database.importSessionUndoQueries.countImportSessionUndoCommandItems(ledgerId.value).executeAsOne())
+        assertEquals(1, database.importSessionUndoQueries.countImportSessionUndoItemResults(ledgerId.value).executeAsOne())
+        assertEquals(1, database.importSessionUndoQueries.countImportSessionUndoCommandReceipts(ledgerId.value).executeAsOne())
+        assertEquals(
+            null,
+            database.importSessionUndoQueries
+                .selectImportSessionUndoCommandRequest(ledgerId.value, "undo-twice-2")
+                .executeAsOneOrNull(),
+        )
+        // The effective state the first commit wrote is unchanged by the blocked retry.
+        assertEquals(
+            0L,
+            database.ledgerQueries.transactionEffectiveState(ledgerId.value, "transaction-twice").executeAsOne(),
         )
     }
 
