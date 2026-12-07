@@ -137,6 +137,7 @@ class SqlDelightImportSessionItemStore(
                                 receiptSourceId = it.receipt_source_id,
                                 confirmedTransactionId = it.confirmed_transaction_id,
                                 confirmedAt = it.confirmed_at,
+                                confirmedEffective = it.confirmed_effective?.let { flag -> flag != 0L },
                             )
                     },
                 )
@@ -174,6 +175,10 @@ class SqlDelightImportSessionItemStore(
                             provenance = ImportSessionItemProvenance.PERSISTED,
                             confirmedTransactionId = stored.confirmed_transaction_id,
                             confirmedAt = stored.confirmed_at,
+                            // The effective state rides the confirmation, which the receipt read
+                            // joined for this ordinal's source; a stored row whose source is not
+                            // readable here keeps null instead of a guessed flag.
+                            confirmedEffective = receiptByOrdinal[ordinal]?.confirmedEffective,
                         )
                     continue
                 }
@@ -206,6 +211,7 @@ class SqlDelightImportSessionItemStore(
                         provenance = ImportSessionItemProvenance.RECOVERED_FROM_RECEIPT,
                         confirmedTransactionId = source.confirmedTransactionId,
                         confirmedAt = source.confirmedAt,
+                        confirmedEffective = source.confirmedEffective,
                     )
             }
 
@@ -298,6 +304,7 @@ class SqlDelightImportSessionItemStore(
                                     receiptSourceId = it.receipt_source_id,
                                     confirmedTransactionId = it.confirmed_transaction_id,
                                     confirmedAt = it.confirmed_at,
+                                    confirmedEffective = it.confirmed_effective?.let { flag -> flag != 0L },
                                 )
                         },
                 )
@@ -327,6 +334,7 @@ class SqlDelightImportSessionItemStore(
                             provenance = ImportSessionItemProvenance.RECOVERED_FROM_RECEIPT,
                             confirmedTransactionId = fact.confirmedTransactionId,
                             confirmedAt = fact.confirmedAt,
+                            confirmedEffective = fact.confirmedEffective,
                         )
                 }
                 ImportSessionDetail.Aggregated(
@@ -391,24 +399,15 @@ class SqlDelightImportSessionItemStore(
         val receiptSourceId: String?,
         val confirmedTransactionId: String?,
         val confirmedAt: String?,
+        val confirmedEffective: Boolean?,
     )
 
     /**
      * The record ordinal is a physical row index produced by the parsers (bounded by their own
-     * physical-row limit), so it belongs in an `Int`. The stored column is an `INTEGER` that a
-     * hand-edited or external database could hold anything in; narrowing silently would collide two
-     * rows onto one ordinal, so an out-of-range value fails loud instead.
+     * physical-row limit), so it belongs in an `Int`; the shared fail-loud narrowing lives in
+     * `SqliteNarrowing.kt`.
      */
     private fun ordinalOf(stored: Long): Int = narrowedInt(stored, "record_ordinal")
-
-    /** The same fail-loud narrowing for the management list's `COUNT(*)` columns. */
-    private fun narrowedInt(
-        stored: Long,
-        what: String,
-    ): Int {
-        require(stored in 0..Int.MAX_VALUE.toLong()) { "$what outside the supported Int range" }
-        return stored.toInt()
-    }
 
     private fun insertItems(
         ledgerId: LedgerId,
