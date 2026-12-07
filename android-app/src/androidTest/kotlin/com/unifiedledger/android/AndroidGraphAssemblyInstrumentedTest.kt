@@ -63,7 +63,8 @@ class AndroidGraphAssemblyInstrumentedTest {
             assertEquals(PRODUCT_LEDGER_ID, built.facade.ledgerId.value)
             assertTrue(
                 "the facade must carry the bootstrapped catalog",
-                built.facade.catalog.accounts.isNotEmpty(),
+                built.facade.catalog.accounts
+                    .isNotEmpty(),
             )
             // The facade is READABLE, not merely non-null: this executes its snapshot query over
             // the same store the assembler bootstrapped into the handle.
@@ -72,14 +73,18 @@ class AndroidGraphAssemblyInstrumentedTest {
             // The catalog bootstrap ran against the handle the graph received: both the raw count
             // and the version row read back from the graph's own database, not from a fixture.
             val catalogAccounts =
-                handle.database.ledgerQueries.countCatalogAccounts(PRODUCT_LEDGER_ID).executeAsOne()
+                handle.database.ledgerQueries
+                    .countCatalogAccounts(PRODUCT_LEDGER_ID)
+                    .executeAsOne()
             assertTrue(
                 "the catalog bootstrap must persist managed accounts, found $catalogAccounts",
                 catalogAccounts > 0L,
             )
             assertEquals(
                 1L,
-                handle.database.ledgerQueries.countCatalogVersions(PRODUCT_LEDGER_ID).executeAsOne(),
+                handle.database.ledgerQueries
+                    .countCatalogVersions(PRODUCT_LEDGER_ID)
+                    .executeAsOne(),
             )
 
             // The catalog session and the wired use-case surfaces are real members of the graph.
@@ -87,7 +92,8 @@ class AndroidGraphAssemblyInstrumentedTest {
             assertEquals(PRODUCT_LEDGER_ID, session.ledgerId.value)
             assertTrue(
                 "the catalog session must expose the bootstrapped catalog",
-                session.authority.catalog.accounts.isNotEmpty(),
+                session.authority.catalog.accounts
+                    .isNotEmpty(),
             )
             assertNotNull("the catalog command surface must be wired", built.catalogCommands)
             assertNotNull("the reconciliation read face must be wired", built.accountReconciliationRead)
