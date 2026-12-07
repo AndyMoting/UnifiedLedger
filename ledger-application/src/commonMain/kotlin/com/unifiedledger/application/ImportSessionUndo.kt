@@ -87,6 +87,12 @@ enum class ImportSessionUndoBlockKind {
     MEMBER_STATE_INCOMPLETE,
 
     /**
+     * 该成员的交易类型无法通过恢复门（[com.unifiedledger.domain.isP705RestoreSupportedKind]）：
+     * 作废后无法从回收站恢复，会成为不可逆的单向操作，因此整批阻断。
+     */
+    MEMBER_KIND_NOT_RESTORABLE,
+
+    /**
      * The stored item claim disagrees with the source, several claims target one source, a foreign
      * session claims this session's source, or an existing void request already claims a member.
      */

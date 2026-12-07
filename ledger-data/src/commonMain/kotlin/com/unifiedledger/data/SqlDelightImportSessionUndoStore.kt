@@ -20,6 +20,8 @@ import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.importSessionUndoFingerprint
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.domain.isP705RestoreSupportedKind
 import kotlin.time.Instant
 
 /**
@@ -38,6 +40,8 @@ import kotlin.time.Instant
  * appears and blocks, and every item claim is read even when its source is missing or belongs to
  * another session. Unprovable or conflicting rows therefore reject the whole batch with a block
  * instead of being silently omitted; nothing is written for a blocked or zero-member request.
+ * A member whose stored kind the P7-05 restore gate can never admit also blocks the batch: the
+ * undo's only way back is the recycle-bin restore, so voiding such a row would be a one-way loss.
  *
  * The whole command then appends every member's void request/fact/receipt plus the command items,
  * results and receipt inside the same transaction. A rejected member throws out of the transaction,
@@ -364,6 +368,13 @@ class SqlDelightImportSessionUndoStore(
             }
             if (row.initial_version_id == null) {
                 blocks += block(ImportSessionUndoBlockKind.MEMBER_NOT_CREATED, row)
+            }
+            // Undo appends a void; the recycle bin's restore is the only way back. A member whose
+            // stored kind can never pass the P7-05 restore gate would therefore be a one-way loss,
+            // so the whole batch blocks instead of voiding an unrecoverable member.
+            val kind = row.transaction_kind?.let { stored -> TransactionKind.entries.find { it.name == stored } }
+            if (kind == null || !isP705RestoreSupportedKind(kind)) {
+                blocks += block(ImportSessionUndoBlockKind.MEMBER_KIND_NOT_RESTORABLE, row)
             }
             val isEffective = row.is_effective
             if (row.current_version_id == null || isEffective == null) {

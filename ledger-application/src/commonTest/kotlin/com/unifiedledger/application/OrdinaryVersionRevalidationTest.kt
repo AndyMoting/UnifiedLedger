@@ -16,8 +16,10 @@ import com.unifiedledger.domain.Posting
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.domain.isP705RestoreSupportedKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 
 /**
@@ -455,6 +457,31 @@ class OrdinaryVersionRevalidationTest {
             P705FailureCode.P705_KIND_NOT_SUPPORTED,
             revalidate(TransactionKind.STORED_VALUE_SPEND, twoLegTransferPostings()),
         )
+    }
+
+    @Test
+    fun theRestoreMatrixAdmitsExactlyTheFiveImportKinds() {
+        // D-372 batch 9: whole-session undo refuses a member whose kind can never be restored, so the
+        // admitted set is pinned here as the same five kinds the import writers create. Every other
+        // kind — LEND/COLLECT included — stays outside the restore gate.
+        val importKinds =
+            setOf(
+                TransactionKind.EXPENSE,
+                TransactionKind.INCOME,
+                TransactionKind.ACCOUNT_TRANSFER,
+                TransactionKind.CREDIT_REPAYMENT,
+                TransactionKind.REFUND_RECEIPT,
+            )
+        assertEquals(
+            importKinds,
+            TransactionKind.entries.filter { isP705RestoreSupportedKind(it) }.toSet(),
+        )
+        assertEquals(
+            TransactionKind.entries.toSet() - importKinds,
+            TransactionKind.entries.filterNot { isP705RestoreSupportedKind(it) }.toSet(),
+        )
+        assertFalse(isP705RestoreSupportedKind(TransactionKind.LEND))
+        assertFalse(isP705RestoreSupportedKind(TransactionKind.COLLECT))
     }
 
     // ----------------------------------------------------------- refund branch (D-372 batch 5)
