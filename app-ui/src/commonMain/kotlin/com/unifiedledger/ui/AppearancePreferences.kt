@@ -2,6 +2,9 @@ package com.unifiedledger.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.unifiedledger.ui.theme.glass.HigGlassLevel
 
@@ -46,9 +49,12 @@ class InMemoryAppearancePreferences(
     amountMasked: Boolean = false,
     glassLevel: HigGlassLevel = HigGlassLevel.Default,
 ) : AppearancePreferences {
-    private var appearanceMode: AppearanceMode = appearance
-    private var masked: Boolean = amountMasked
-    private var level: HigGlassLevel = glassLevel
+    // Snapshot state, not plain fields (D-374 决定 11): a settings surface reads these through the port
+    // inside composition, so a setter must invalidate the reader. S1 wires no reader yet; keeping the
+    // port observable now is what lets S2's settings page bind to it without a second state layer.
+    private var appearanceMode: AppearanceMode by mutableStateOf(appearance)
+    private var masked: Boolean by mutableStateOf(amountMasked)
+    private var level: HigGlassLevel by mutableStateOf(glassLevel)
 
     override fun appearance(): AppearanceMode = appearanceMode
 

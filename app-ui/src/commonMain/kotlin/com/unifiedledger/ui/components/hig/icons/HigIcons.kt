@@ -8,6 +8,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
+/** §9.20 强调线宽（＋ 与返回箭头用 2.4）. */
+private const val HIG_ICON_EMPHASIS_STROKE_WIDTH: Float = 2.4f
+
 /** §9.20 描边线宽（24×24 viewBox、round cap/join、无填充）. */
 private const val HIG_ICON_STROKE_WIDTH: Float = 1.8f
 
@@ -15,9 +18,10 @@ private const val HIG_ICON_STROKE_WIDTH: Float = 1.8f
 private val HIG_ICON_SIZE = 24.dp
 
 /**
- * The 35 spec icons as Compose vectors (spec §9.20, ask item 8; D-374 item 6 — no icon library is
- * added and no SF Symbol is copied). Every path is the preview sprite's own geometry, transcribed for
- * a 24×24 viewBox with a 1.8 stroke, round caps/joins and no fill.
+ * The 35 spec icons as Compose vectors (spec §9.20; D-374 决定 6 — no icon library is added and no SF
+ * Symbol is copied), plus the three emphasis variants §9.20 names for ＋ and 返回. Every path is the
+ * preview sprite's own geometry, transcribed for a 24×24 viewBox with round caps/joins and no fill:
+ * the base set draws at a 1.8 stroke, the emphasis set at 2.4.
  *
  * The stroke/fill brushes are opaque black on purpose: the caller's `Icon(tint = …)` applies a colour
  * filter over the rendered vector, so a brush value can never leak into the product's palette.
@@ -60,9 +64,14 @@ object HigIcons {
         higIcon("HigIcons.menu") { higStroke("M4 7h16M4 12h16M4 17h16") }
     }
 
-    /** 新增（＋、强调 2.4 由调用方取）. */
+    /** 新增（＋）. */
     val plus: ImageVector by lazy {
         higIcon("HigIcons.plus") { higStroke("M12 5v14M5 12h14") }
+    }
+
+    /** 新增的强调变体（§9.20「强调 2.4（＋、返回）」）：几何与 [plus] 相同，线宽 2.4. */
+    val plusBold: ImageVector by lazy {
+        higIcon("HigIcons.plusBold") { higStroke("M12 5v14M5 12h14", HIG_ICON_EMPHASIS_STROKE_WIDTH) }
     }
 
     /** 搜索. */
@@ -78,9 +87,19 @@ object HigIcons {
         higIcon("HigIcons.chevL") { higStroke("M15 5l-7 7 7 7") }
     }
 
+    /** 返回箭头的强调变体（§9.20「强调 2.4」）：几何与 [chevL] 相同，线宽 2.4. */
+    val chevLBold: ImageVector by lazy {
+        higIcon("HigIcons.chevLBold") { higStroke("M15 5l-7 7 7 7", HIG_ICON_EMPHASIS_STROKE_WIDTH) }
+    }
+
     /** 右箭头（进入）. */
     val chevR: ImageVector by lazy {
         higIcon("HigIcons.chevR") { higStroke("M9 5l7 7-7 7") }
+    }
+
+    /** 右箭头的强调变体（§9.20「强调 2.4」）：几何与 [chevR] 相同，线宽 2.4. */
+    val chevRBold: ImageVector by lazy {
+        higIcon("HigIcons.chevRBold") { higStroke("M9 5l7 7-7 7", HIG_ICON_EMPHASIS_STROKE_WIDTH) }
     }
 
     /** 下箭头（展开）. */
@@ -284,12 +303,15 @@ private fun higIcon(
         viewportHeight = 24f,
     ).apply(block).build()
 
-/** Adds one stroked sub-path: 1.8dp line, round cap/join, no fill (§9.20). */
-private fun ImageVector.Builder.higStroke(pathData: String) {
+/** Adds one stroked sub-path: round cap/join, no fill (§9.20); the width picks base or emphasis. */
+private fun ImageVector.Builder.higStroke(
+    pathData: String,
+    strokeWidth: Float = HIG_ICON_STROKE_WIDTH,
+) {
     addPath(
         addPathNodes(pathData),
         stroke = SolidColor(Color.Black),
-        strokeLineWidth = HIG_ICON_STROKE_WIDTH,
+        strokeLineWidth = strokeWidth,
         strokeLineCap = StrokeCap.Round,
         strokeLineJoin = StrokeJoin.Round,
     )

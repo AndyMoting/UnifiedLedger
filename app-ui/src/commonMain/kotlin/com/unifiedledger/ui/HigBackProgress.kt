@@ -6,7 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 
 /**
- * The platform-neutral predictive-back progress (spec §3.4/§8.2, D-374 item 8; ask item 10): a
+ * The platform-neutral predictive-back progress (spec §3.4/§8.2; D-374 决定 8): a
  * `commonMain` holder whose [progress] is the system gesture's `0f..1f` value and whose [direction] is
  * the platform's own direction code. The shared UI reads it to move and dim the parent view; it never
  * detects a left-edge gesture itself and it never introduces its own back stack.

@@ -129,7 +129,7 @@ class UiTokensTest {
         assertEquals(Color(0xFFEBEBF5).copy(alpha = 0.30f), dark.label3)
         assertEquals(Color(0xFF3C3C43).copy(alpha = 0.18f), light.label4)
         assertEquals(Color(0xFFEBEBF5).copy(alpha = 0.18f), dark.label4)
-        // The legacy sixteen ride the HIG roles of the same meaning (ask item 3).
+        // The legacy sixteen ride the HIG roles of the same meaning (D-374 决定 1).
         assertEquals(light.grouped, light.page)
         assertEquals(light.grouped2, light.card)
         assertEquals(light.grouped, light.dock)
@@ -286,6 +286,22 @@ class UiTokensTest {
         assertEquals(44.dp, sizes.touchLowerBound)
         assertEquals(326.dp, sizes.drawerWidth)
         assertEquals(120.dp, sizes.contentBottomInset)
+        // §6.3 Tab 栏：控件 54 / 玻璃总高 62 / 含安全区总高 95，距底 25，左右 16.
+        assertEquals(54.dp, sizes.tabControl)
+        assertEquals(62.dp, sizes.tabGlass)
+        assertEquals(95.dp, sizes.tabTotal)
+        assertEquals(25.dp, sizes.tabBottomMargin)
+        assertEquals(16.dp, sizes.tabSideMargin)
+        // §6.3 按钮（大 50 / 中 34 / 小 28）、FAB 56、底部 accessory 44.
+        assertEquals(50.dp, sizes.buttonLarge)
+        assertEquals(34.dp, sizes.buttonMedium)
+        assertEquals(28.dp, sizes.buttonSmall)
+        assertEquals(56.dp, sizes.fab)
+        assertEquals(44.dp, sizes.accessory)
+        // §6.3 Sheet 抓取条 58×4，顶部间距 5.
+        assertEquals(58.dp, sizes.grabberWidth)
+        assertEquals(4.dp, sizes.grabberHeight)
+        assertEquals(5.dp, sizes.grabberTop)
         assertEquals(spacing, p8Tokens(lightPalette).spacing)
         assertEquals(sizes, p8Tokens(lightPalette).sizes)
     }

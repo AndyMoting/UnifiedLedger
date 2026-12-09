@@ -4,12 +4,14 @@ import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
- * S1 appearance vectors (spec §3.6, D-374 item 11; ask item 9): the port's defaults are
- * "follow the system / no masking / default glass level", each setter round-trips, and the
- * appearance mode resolves to the same dark fact the theme wrapper has always computed.
+ * S1 appearance vectors (spec §3.6, D-374 决定 11): the port's defaults are
+ * "follow the system / no masking / default glass level", each setter round-trips and invalidates the
+ * read (the port is snapshot state, so a composition reading it recomposes), and the appearance mode
+ * resolves to the same dark fact the theme wrapper has always computed.
  */
 class AppearancePreferencesTest {
     @Test
@@ -18,6 +20,25 @@ class AppearancePreferencesTest {
         assertEquals(AppearanceMode.FollowSystem, preferences.appearance())
         assertFalse(preferences.amountMasked())
         assertEquals(HigGlassLevel.Default, preferences.glassLevel())
+    }
+
+    @Test
+    fun aSetterIsVisibleToTheNextRead() {
+        // Snapshot-state backing (D-374 决定 11): the value a composition reads is the value the setter
+        // wrote, so the port needs no second state layer in front of it.
+        val preferences = InMemoryAppearancePreferences()
+        val defaultAppearance = preferences.appearance()
+        val defaultMasked = preferences.amountMasked()
+        val defaultGlass = preferences.glassLevel()
+        preferences.setAppearance(AppearanceMode.Light)
+        preferences.setAmountMasked(true)
+        preferences.setGlassLevel(HigGlassLevel.Clear)
+        assertNotEquals(defaultAppearance, preferences.appearance())
+        assertNotEquals(defaultMasked, preferences.amountMasked())
+        assertNotEquals(defaultGlass, preferences.glassLevel())
+        assertEquals(AppearanceMode.Light, preferences.appearance())
+        assertTrue(preferences.amountMasked())
+        assertEquals(HigGlassLevel.Clear, preferences.glassLevel())
     }
 
     @Test

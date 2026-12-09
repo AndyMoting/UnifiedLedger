@@ -7,7 +7,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import com.unifiedledger.ui.LocalAppearanceMode
+import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalHigGlassLevel
 import com.unifiedledger.ui.P503Theme
 import com.unifiedledger.ui.theme.UiDesignFamily
 
@@ -50,17 +54,23 @@ class MainActivity : ComponentActivity() {
         AppShortcuts.publishOnce(this)
         setContent {
             // D-374 sections 3.2/3.6: the Activity-scoped appearance port is created once per
-            // composition (its three values are read synchronously at construction) and handed to the
-            // shared root, so the pre-Ready startup screen wrapped here and the main surface inside
-            // `app()` render the same appearance.
+            // composition (its three values are read synchronously at construction) and published
+            // ABOVE the theme wrapper, so the pre-Ready startup screen rendered here and the main
+            // surface rendered inside `app()` read the same port, mode and glass level.
             val appearance = remember { AndroidAppearancePreferences(applicationContext) }
-            // D-134 D2-D1: pre-Ready screens render outside P503App, so the shared dual theme
-            // wraps the whole root; nesting with P503App's inner wrapper is harmless.
-            P503Theme(
-                designFamily = UiDesignFamily.HIG,
-                appearance = appearance.appearance(),
+            CompositionLocalProvider(
+                LocalAppearancePreferences provides appearance,
+                LocalAppearanceMode provides appearance.appearance(),
+                LocalHigGlassLevel provides appearance.glassLevel(),
             ) {
-                app(appearance)
+                // D-134 D2-D1: pre-Ready screens render outside P503App, so the shared dual theme
+                // wraps the whole root; nesting with P503App's inner wrapper is harmless.
+                P503Theme(
+                    designFamily = UiDesignFamily.HIG,
+                    appearance = appearance.appearance(),
+                ) {
+                    app()
+                }
             }
         }
     }

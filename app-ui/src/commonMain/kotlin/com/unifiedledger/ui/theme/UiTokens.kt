@@ -67,8 +67,9 @@ data class UiRadii(
 
 /**
  * The §6.3 layout sizes the foundation publishes: the system-bar heights, the large-title toolbar
- * total, the two list-row heights, the platform touch minimums, the drawer width and the content
- * bottom inset that clears the Tab bar and the FAB.
+ * total, the Tab bar's control/glass/total heights and margins, the row heights, the button, FAB and
+ * bottom-accessory sizes, the Sheet grabber, the platform touch minimums, the drawer width and the
+ * content bottom inset that clears the Tab bar and the FAB.
  */
 data class UiSizes(
     /** 状态栏（示意；实现取系统 insets）. */
@@ -77,10 +78,36 @@ data class UiSizes(
     val navigationBar: Dp = 54.dp,
     /** 大标题工具栏总高（导航 54 + 大标题区）. */
     val largeTitleToolbar: Dp = 125.dp,
+    /** Tab 栏控件高. */
+    val tabControl: Dp = 54.dp,
+    /** Tab 栏玻璃总高. */
+    val tabGlass: Dp = 62.dp,
+    /** Tab 栏含安全区总高. */
+    val tabTotal: Dp = 95.dp,
+    /** Tab 栏距底. */
+    val tabBottomMargin: Dp = 25.dp,
+    /** Tab 栏左右. */
+    val tabSideMargin: Dp = 16.dp,
     /** 列表常规行. */
     val rowRegular: Dp = 52.dp,
     /** 列表高行. */
     val rowTall: Dp = 68.dp,
+    /** 大号按钮高. */
+    val buttonLarge: Dp = 50.dp,
+    /** 中号按钮高. */
+    val buttonMedium: Dp = 34.dp,
+    /** 小号按钮高. */
+    val buttonSmall: Dp = 28.dp,
+    /** FAB（记一笔）56×56. */
+    val fab: Dp = 56.dp,
+    /** 底部 accessory 高. */
+    val accessory: Dp = 44.dp,
+    /** Sheet 抓取条宽. */
+    val grabberWidth: Dp = 58.dp,
+    /** Sheet 抓取条高. */
+    val grabberHeight: Dp = 4.dp,
+    /** Sheet 抓取条顶部间距. */
+    val grabberTop: Dp = 5.dp,
     /** Android 最小触高. */
     val minTouchTarget: Dp = 48.dp,
     /** 触高下限. */
@@ -207,7 +234,7 @@ data class UiTokens(
 )
 
 /**
- * The P8 adapter (spec §3.1; ask item 2): the sixteen frozen `P8Palette` fields land value for value,
+ * The P8 adapter (spec §3.1; D-374 决定 1): the sixteen frozen `P8Palette` fields land value for value,
  * so the P8 design family renders exactly what it rendered before. The HIG roles it must also carry
  * take the P8 value with the nearest meaning; no P8 screen reads an appended role, so their choice
  * cannot change a P8 render. [dark] tags the appearance instance the palette was selected for.
@@ -289,7 +316,7 @@ internal fun uiTokensFor(
     }
 
 /**
- * Repeats [tints] over the eight §4.3 slots (ask item 2: the four P8 tints rotate to fill eight). An
+ * Repeats [tints] over the eight §4.3 slots (the four P8 tints rotate to fill eight). An
  * empty list degrades to `Color.Unspecified` rather than inventing a colour.
  */
 private fun eightSlots(tints: List<Color>): List<Color> =

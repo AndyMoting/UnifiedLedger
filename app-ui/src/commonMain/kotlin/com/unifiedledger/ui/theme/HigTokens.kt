@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.theme.glass.HigGlassLevel
 
 /**
- * The HIG adapter (spec §4–§7; ask item 3): every role reads its spec cell for [dark], and the legacy
+ * The HIG adapter (spec §4–§7; D-374 决定 1): every role reads its spec cell for [dark], and the legacy
  * sixteen are mapped onto the HIG role with the same meaning so a reskinned screen keeps rendering
  * through the one token layer [LocalUiTokens] exposes. [level] carries the user's glass level into the
  * tokens.
@@ -89,6 +89,10 @@ fun higTokens(
  * Material3 components consume are remapped; the `error` family keeps its untouched M3 semantics for
  * the same reason the P8 remap does — the expense/income tokens are presentation values, never the
  * failure color.
+ *
+ * The filled-button pair is §9.13's: `primary = tintFill` with white content. Measured contrast is
+ * ≈ 4.78:1 for #0070E0 (light) and ≈ 4.69:1 for #0A6BE0 (dark), both above the 4.5:1 body-text bar —
+ * the raw #0088FF/#0091FF tint with white is ≈ 3.52:1 / ≈ 3.11:1, so it never carries white text.
  */
 internal fun higColorScheme(
     tokens: UiTokens,
@@ -96,9 +100,9 @@ internal fun higColorScheme(
 ): ColorScheme =
     if (dark) {
         darkColorScheme(
-            primary = tokens.tint,
-            // The page base is the ink on a filled accent in both themes (white in light, black in dark).
-            onPrimary = tokens.bgPrimary,
+            // §9.13 filled variant: the deeper tint-fill base with white content (see the KDoc above).
+            primary = tokens.tintFill,
+            onPrimary = Color.White,
             primaryContainer = tokens.fill1,
             onPrimaryContainer = tokens.tintInk,
             background = tokens.grouped,
@@ -113,8 +117,8 @@ internal fun higColorScheme(
         )
     } else {
         lightColorScheme(
-            primary = tokens.tint,
-            onPrimary = tokens.bgPrimary,
+            primary = tokens.tintFill,
+            onPrimary = Color.White,
             primaryContainer = tokens.fill1,
             onPrimaryContainer = tokens.tintInk,
             background = tokens.grouped,

@@ -2,16 +2,23 @@ package com.unifiedledger.android
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.theme.glass.HigGlassLevel
 
 /**
- * The Android implementation of the spec §3.6 settings port (D-374 item 11): its OWN
+ * The Android implementation of the spec §3.6 settings port (D-374 决定 11): its OWN
  * `SharedPreferences` file, so the appearance settings can never collide with, or be wiped by, the
  * ledger's own storage. The three values are read synchronously ONCE at construction — the
- * composition root creates this instance once per composition and every later read is a cached field
- * read — and each setter writes through asynchronously.
+ * composition root creates this instance once per composition and every later read is a snapshot-state
+ * read — and each setter updates the state and writes through asynchronously.
+ *
+ * The values are snapshot state, so a settings surface reading them inside composition recomposes when
+ * a setter changes one; this is what keeps the port observable without a second state layer (D-374
+ * 决定 11).
  *
  * Fail-closed: an unknown or missing stored value resolves to the documented default (follow the
  * system / no masking / default glass level) instead of guessing, and a write failure cannot leave the
@@ -23,9 +30,9 @@ class AndroidAppearancePreferences(
 ) : AppearancePreferences {
     private val store: SharedPreferences =
         context.applicationContext.getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
-    private var appearanceMode: AppearanceMode = readAppearanceMode(store.getString(KEY_APPEARANCE, null))
-    private var masked: Boolean = store.getBoolean(KEY_AMOUNT_MASKED, false)
-    private var level: HigGlassLevel = readGlassLevel(store.getString(KEY_GLASS_LEVEL, null))
+    private var appearanceMode: AppearanceMode by mutableStateOf(readAppearanceMode(store.getString(KEY_APPEARANCE, null)))
+    private var masked: Boolean by mutableStateOf(store.getBoolean(KEY_AMOUNT_MASKED, false))
+    private var level: HigGlassLevel by mutableStateOf(readGlassLevel(store.getString(KEY_GLASS_LEVEL, null)))
 
     override fun appearance(): AppearanceMode = appearanceMode
 

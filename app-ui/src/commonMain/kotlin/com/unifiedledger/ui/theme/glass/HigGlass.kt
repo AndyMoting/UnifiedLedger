@@ -9,6 +9,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
@@ -142,6 +144,101 @@ internal fun higGlassSpec(
     )
 }
 
+/** §7.2 描边 ring 的线宽（以 0.5dp 混入边框）. */
+private val HIG_GLASS_RIM_WIDTH: Dp = 0.5.dp
+
+/**
+ * Which surface a glass element is, for the §7.2 border/gloss/shadow values that vary by surface:
+ * [rimStopStart]/[rimStopEnd] are the two `rim3` stops of the 135° border gradient (a single-value
+ * surface repeats the stop), and [floating] selects the floating-layer shadow pair. `Accessory` reads
+ * as the default surface for the gradient (§7.2 gives it no separate stop) but shares the menu's dark
+ * tint override — that pair is exactly the two surfaces §7.2 names for the override.
+ */
+internal enum class HigGlassSurfaceKind(
+    /** rim 渐变里 rim3 的第一个止点（0..1）. */
+    val rimStopStart: Float,
+    /** rim 渐变里 rim3 的第二个止点（0..1）. */
+    val rimStopEnd: Float,
+    /** 浮层：投影取 §7.2 的浮层值. */
+    val floating: Boolean,
+) {
+    /** 常规玻璃与工具栏：`rim1 → rim3(30%) → rim3(64%) → rim2`. */
+    Default(0.30f, 0.64f, false),
+
+    /** 操作菜单：`rim3(42%)`；浮层投影. */
+    Menu(0.42f, 0.42f, true),
+
+    /** Sheet：`rim3(45%)`；浮层投影. */
+    Sheet(0.45f, 0.45f, true),
+
+    /** 底部 accessory：与常规玻璃同止点；深色 Ultra/Clear 档享受 §7.2 的 tint 覆盖. */
+    Accessory(0.30f, 0.64f, false),
+}
+
+/**
+ * The §7.2 layers that are not part of `drawBackdrop`'s own filters: the three rim stops of the border
+ * gradient, the gloss overlay colour, the shadow radius/alpha pair and the dark transparency override.
+ */
+internal data class HigGlassStyle(
+    /** 边光三段之一（主色）. */
+    val rim1: Color,
+    /** 边光三段之二（收尾）. */
+    val rim2: Color,
+    /** 边光三段之三（中段）. */
+    val rim3: Color,
+    /** gloss 覆盖色的起始不透明度. */
+    val gloss: Color,
+    /** 投影半径（§7.2 的 15/48 像素近值）. */
+    val shadowRadius: Dp,
+    /** 投影不透明度（§7.2 的 .06/.08 与 .25/.45）. */
+    val shadowAlpha: Float,
+    /** 深色 Ultra/Clear 档在操作菜单与底部 accessory 上的底色覆盖；其余为 null. */
+    val tintOverride: Color?,
+)
+
+/**
+ * The §7.2 rim/gloss/shadow values of one surface at one appearance and transparency level. Pure, so
+ * the surface and the tests read one decision. [HigGlassSurfaceKind.floating] picks the floating-layer
+ * shadow pair; the dark Ultra/Clear tint override applies only to the two surfaces §7.2 names (菜单与
+ * 底部 accessory) and never in light.
+ *
+ * Limits worth naming: §7.2's `0 8px …` shadow offset has no Compose equivalent here (Modifier.shadow
+ * elevates around the shape's centre), and the separate `#DBDBDB`/`#A6A6A6` ring is currently the rim
+ * gradient's job rather than a second border. Both are registered as open items for S2.
+ */
+internal fun higGlassStyle(
+    dark: Boolean,
+    level: HigGlassLevel,
+    surface: HigGlassSurfaceKind = HigGlassSurfaceKind.Default,
+): HigGlassStyle {
+    val tintOverride =
+        if (dark && (surface == HigGlassSurfaceKind.Menu || surface == HigGlassSurfaceKind.Accessory)) {
+            when (level) {
+                HigGlassLevel.Ultra -> Color(0xFF1A1A1A).copy(alpha = 0.62f)
+                HigGlassLevel.Clear -> Color(0xFF1A1A1A).copy(alpha = 0.60f)
+                else -> null
+            }
+        } else {
+            null
+        }
+    return HigGlassStyle(
+        // §7.2 边光三段：浅 .72/.36/.12，深 .36/.18/.07.
+        rim1 = Color.White.copy(alpha = if (dark) 0.36f else 0.72f),
+        rim2 = Color.White.copy(alpha = if (dark) 0.18f else 0.36f),
+        rim3 = Color.White.copy(alpha = if (dark) 0.07f else 0.12f),
+        // §7.2 gloss：浅 .12，深 .06.
+        gloss = Color.White.copy(alpha = if (dark) 0.06f else 0.12f),
+        // §7.2 投影：普通 0 8 15 / 浮层 0 8 48；alpha 浅 .06/.25，深 .08/.45.
+        shadowRadius = if (surface.floating) 48.dp else 15.dp,
+        shadowAlpha =
+            when {
+                surface.floating -> if (dark) 0.45f else 0.25f
+                else -> if (dark) 0.08f else 0.06f
+            },
+        tintOverride = tintOverride,
+    )
+}
+
 /**
  * D-134 two-piece encapsulation, handle side (spec §16 保留): the library layer stays inside this
  * package — the inert handle used by the fallback path carries no layer — so no `com.kyant.backdrop`
@@ -207,16 +304,18 @@ internal fun HigGlassBackdropSource(
 }
 
 /**
- * D-134 two-piece encapsulation, surface side (spec §7.2/§7.3, ask item 6): the content is drawn as a
+ * D-134 two-piece encapsulation, surface side (spec §7.2/§7.3; D-374 决定 5): the content is drawn as a
  * liquid-glass element of [shape] at the user's [level] and the surface's own [material], sampling the
  * layer registered by the nearest [HigGlassBackdropSource]. Transparency ([level]) and material
  * ([material]) are separate dimensions, exactly as §7.1 and §7.3 separate them; [minCornerRadius] is
- * the surface's corner radius, which clamps the material's refraction height. The values come from one
- * pure decision ([higGlassSpec]), so every caller renders the same material for the same pair.
+ * the surface's corner radius, which clamps the material's refraction height. The material parameters
+ * come from pure decisions ([higGlassSpec]) and the §7.2 layers (rim gradient, gloss, shadow, dark tint
+ * override) from [higGlassStyle], so every caller renders the same material for the same pair.
  *
  * Degradation order (§7.4):
  * - `solid`, `GLASS_ENABLED = false`, or no published backdrop → a flat token face: `grouped2` fill
- *   with a 1dp `separatorOpaque` border and no filter, i.e. §7.2's 实色回退 values.
+ *   clipped to [shape], a 1dp `separatorOpaque` border, no gloss and no filter, i.e. §7.2's 实色回退
+ *   values.
  * - Runtime shader unavailable → the library's own `lens()`/`blur()` no-op, so only the blur that the
  *   platform can render survives; no extra check is needed here and none is invented.
  *
@@ -230,6 +329,7 @@ internal fun HigGlassSurface(
     level: HigGlassLevel,
     material: HigGlassMaterial = HigGlassMaterial.Thick,
     minCornerRadius: Dp = Dp.Infinity,
+    surface: HigGlassSurfaceKind = HigGlassSurfaceKind.Default,
     shape: Shape,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -240,6 +340,7 @@ internal fun HigGlassSurface(
         Box(
             modifier =
                 modifier
+                    .clip(shape)
                     .background(tokens.grouped2, shape)
                     .border(BorderStroke(1.dp, tokens.separatorOpaque), shape),
         ) {
@@ -247,30 +348,65 @@ internal fun HigGlassSurface(
         }
     } else {
         val spec = higGlassSpec(level, tokens.dark, material, minCornerRadius)
+        val style = higGlassStyle(tokens.dark, level, surface)
         Box(
             modifier =
-                modifier.drawBackdrop(
-                    backdrop = backdrop.requireLayer(),
-                    shape = { shape },
-                    effects = {
-                        colorControls(brightness = spec.brightness, saturation = spec.saturation)
-                        blur(radius = spec.blurRadius.toPx())
-                        lens(
-                            refractionHeight = spec.refractionHeight.toPx(),
-                            refractionAmount = spec.refractionAmount,
-                            depthEffect = spec.depthEffect,
-                            chromaticAberration = spec.chromaticAberration,
-                        )
-                    },
-                    highlight = { Highlight.Default },
-                    innerShadow = { InnerShadow.Default },
-                ),
+                modifier
+                    // §7.2 投影：半径与不透明度由表面取（普通 15 / 浮层 48）；库自带的 shadow 关掉，
+                    // 避免第二层投影叠在同一表面上。
+                    .shadow(
+                        elevation = style.shadowRadius,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = style.shadowAlpha),
+                        spotColor = Color.Black.copy(alpha = style.shadowAlpha),
+                    )
+                    .drawBackdrop(
+                        backdrop = backdrop.requireLayer(),
+                        shape = { shape },
+                        effects = {
+                            colorControls(brightness = spec.brightness, saturation = spec.saturation)
+                            blur(radius = spec.blurRadius.toPx())
+                            lens(
+                                refractionHeight = spec.refractionHeight.toPx(),
+                                refractionAmount = spec.refractionAmount,
+                                depthEffect = spec.depthEffect,
+                                chromaticAberration = spec.chromaticAberration,
+                            )
+                        },
+                        highlight = { Highlight.Default },
+                        shadow = null,
+                        innerShadow = { InnerShadow.Default },
+                    )
+                    // §7.2 边光 rim：135° 三段渐变边框，止点按表面取。
+                    .border(
+                        width = HIG_GLASS_RIM_WIDTH,
+                        brush =
+                            Brush.linearGradient(
+                                0f to style.rim1,
+                                surface.rimStopStart to style.rim3,
+                                surface.rimStopEnd to style.rim3,
+                                1f to style.rim2,
+                            ),
+                        shape = shape,
+                    ),
         ) {
-            // §7.2 底色 tint：采样之上、内容之下，按档位的 alpha 混入.
-            Box(Modifier.matchParentSize().background(spec.tint, shape))
+            // §7.2 底色 tint：采样之上、内容之下，按档位的 alpha 混入；深色 Ultra/Clear 档在菜单与
+            // 底部 accessory 上改用覆盖值。
+            Box(Modifier.matchParentSize().background(style.tintOverride ?: spec.tint, shape))
+            // §7.2 gloss：自上而下 gloss → 透明 38% → 透明 72% → rim2 45%.
+            Box(Modifier.matchParentSize().background(higGlossBrush(style), shape))
             Box(Modifier.clip(shape)) {
                 content()
             }
         }
     }
 }
+
+/** §7.2 的 gloss 覆盖层：自上而下的四止点渐变. */
+private fun higGlossBrush(style: HigGlassStyle): Brush =
+    Brush.verticalGradient(
+        0f to style.gloss,
+        0.38f to Color.Transparent,
+        0.72f to Color.Transparent,
+        1f to style.rim2.copy(alpha = 0.45f),
+    )
