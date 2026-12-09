@@ -384,9 +384,6 @@ internal fun HigEntrySheet(
             amountWrite(candidate)
         }
     }
-    // F2 (§11.3): report a second layer's visibility to the host's back gate, exactly like the P8 body
-    // reports its three dialogs — the existing `onDialogVisibilityChanged` gate keeps a system Back from
-    // discarding the draft while the overlay is up.
     val saveEnabled = higEntrySaveEnabled(errors, draft.amountText, currency.precision)
     val dirty = higEntryIsDirty(draft, currency.precision)
     val continueAction: () -> Unit = {

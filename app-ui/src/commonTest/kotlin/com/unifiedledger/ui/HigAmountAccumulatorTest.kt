@@ -6,6 +6,7 @@ import com.unifiedledger.ui.hig.entry.HIG_AMOUNT_PLACEHOLDER
 import com.unifiedledger.ui.hig.entry.HigAmountAccumulator
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
