@@ -7581,12 +7581,18 @@ private fun P503AppContent(
                         // renders the plain shell, so the P8 branch never sees a page slot. Each page reads
                         // the appearance port itself (D-S2-4) and reports its three intents back as the
                         // settings events, whose truth is that same port.
+                        // P2-5 (§9.1): the pushed page's back label is the shell tab it was pushed
+                        // from — `‹ 账户` when the accounts tab opened 外观与显示, `‹ 分析` from the
+                        // analysis tab — never a hard-coded `首页`. `higShellBackLabel` is the pure
+                        // projection of exactly that rule.
+                        val shellBackLabel = higShellBackLabel(current.selectedTab)
                         val shellPageSlot: (@Composable () -> Unit)? =
                             when (current.shellPage) {
                                 P503ShellPage.SETTINGS -> {
                                     {
                                         HigSettingsScreen(
                                             onBack = { dispatch(P503UiEvent.CloseShellPage) },
+                                            backLabel = shellBackLabel,
                                             onSelectAppearanceMode = { mode -> dispatch(P503UiEvent.SelectAppearanceMode(mode)) },
                                             onToggleAmountMask = { dispatch(P503UiEvent.ToggleAmountMask) },
                                             onSelectGlassLevel = { level -> dispatch(P503UiEvent.SelectGlassLevel(level)) },
@@ -7594,7 +7600,12 @@ private fun P503AppContent(
                                     }
                                 }
                                 P503ShellPage.ABOUT -> {
-                                    { HigAboutScreen(onBack = { dispatch(P503UiEvent.CloseShellPage) }) }
+                                    {
+                                        HigAboutScreen(
+                                            onBack = { dispatch(P503UiEvent.CloseShellPage) },
+                                            backLabel = shellBackLabel,
+                                        )
+                                    }
                                 }
                                 null -> null
                             }

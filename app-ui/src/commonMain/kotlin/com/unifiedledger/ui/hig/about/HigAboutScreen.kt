@@ -67,6 +67,10 @@ fun HigAboutScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     versionLabel: String? = null,
+    // P2-5 (§9.1): the pushed page's back label is the tab it was pushed from; the host passes
+    // `higShellBackLabel(current.selectedTab)` and the default keeps every pre-P2-5 call site (and a
+    // page opened from the HOME shell) rendering `‹ 首页`.
+    backLabel: String = "首页",
 ) {
     val tokens = LocalUiTokens.current
     Column(modifier.fillMaxSize().background(tokens.grouped)) {
@@ -74,6 +78,7 @@ fun HigAboutScreen(
             title = HIG_ABOUT_TITLE,
             inline = true,
             onBack = onBack,
+            backLabel = backLabel,
         )
         Column(
             modifier =

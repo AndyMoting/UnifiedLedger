@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.components.hig.HigGroupedList
@@ -50,6 +52,16 @@ internal fun higGlassLevelLabel(level: HigGlassLevel): String =
         HigGlassLevel.Fully -> "全加深"
         HigGlassLevel.Solid -> "实色"
     }
+
+/**
+ * §7.1/§13: the one projection behind the six glass rows' radio semantics — the row whose `selected`
+ * state is `true` is exactly the level the appearance port reports. Pure, so the single-choice state
+ * behind the TalkBack announcement is asserted without a composition (P2-7).
+ */
+internal fun higGlassLevelChecked(
+    level: HigGlassLevel,
+    selectedLevel: HigGlassLevel,
+): Boolean = level == selectedLevel
 
 /** §10.7 的三项分段选项文案. */
 internal val HIG_APPEARANCE_MODE_LABELS: List<String> =
@@ -94,6 +106,10 @@ fun HigSettingsScreen(
     onToggleAmountMask: () -> Unit,
     onSelectGlassLevel: (HigGlassLevel) -> Unit,
     modifier: Modifier = Modifier,
+    // P2-5 (§9.1): the pushed page's back label is the tab it was pushed from; the host passes
+    // `higShellBackLabel(current.selectedTab)` and the default keeps every pre-P2-5 call site (and a
+    // page opened from the HOME shell) rendering `‹ 首页`.
+    backLabel: String = "首页",
 ) {
     val tokens = LocalUiTokens.current
     val preferences = LocalAppearancePreferences.current
@@ -105,6 +121,7 @@ fun HigSettingsScreen(
             title = HIG_SETTINGS_TITLE,
             inline = true,
             onBack = onBack,
+            backLabel = backLabel,
         )
         Column(
             modifier =
@@ -133,12 +150,18 @@ fun HigSettingsScreen(
                 )
             }
             HigSectionCaption(HIG_SETTINGS_GLASS_SECTION)
-            HigGroupedList {
+            // P2-7 (§13/TalkBack): the six glass rows are ONE single-choice group. The container
+            // publishes `selectableGroup()`, each row a radio `selected` state via
+            // `HigRow(selectionRole = Role.RadioButton)`, and the checked row is the one projection
+            // `higGlassLevelChecked` names — so TalkBack announces "已选中" and never has to infer the
+            // choice from the check glyph alone.
+            HigGroupedList(Modifier.selectableGroup()) {
                 HigGlassLevel.entries.forEachIndexed { index, level ->
                     HigRow(
                         title = higGlassLevelLabel(level),
-                        checked = level == glassLevel,
+                        checked = higGlassLevelChecked(level, glassLevel),
                         enabled = true,
+                        selectionRole = Role.RadioButton,
                         showDivider = index != HigGlassLevel.entries.lastIndex,
                         onClick = { onSelectGlassLevel(level) },
                     )

@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.P503Tab
 import com.unifiedledger.ui.components.hig.icons.HigIcons
@@ -39,10 +40,13 @@ private val HIG_TAB_BAR_HEIGHT = 62.dp
 private val HIG_TAB_BAR_RADIUS = 31.dp
 private val HIG_TAB_BAR_PADDING = 4.dp
 
-/** §9.2 项：54 高、圆角 27、图标 24. */
+/** §9.2 项：54 高、圆角 27、图标 24、标签 `11/13/600`. */
 private val HIG_TAB_ITEM_HEIGHT = 54.dp
 private val HIG_TAB_ITEM_RADIUS = 27.dp
 private val HIG_TAB_ITEM_ICON = 24.dp
+
+/** §9.2 标签字重 600；§5 的 `caption2` 槽位是 400，故只在标签上 copy，不动全局槽位（P2-9）. */
+private val HIG_TAB_LABEL_WEIGHT = FontWeight.SemiBold
 
 /** §9.2 最小化：48×48 胶囊、圆角 24、距底 32、图标 20. */
 private val HIG_TAB_MINIMIZED_BOTTOM_MARGIN = 32.dp
@@ -196,7 +200,7 @@ private fun ExpandedTabBar(
                         Spacer(Modifier.height(tokens.spacing.s4))
                         Text(
                             text = spec.label,
-                            style = tokens.type.caption2,
+                            style = tokens.type.caption2.copy(fontWeight = HIG_TAB_LABEL_WEIGHT),
                             color = if (selected) tokens.tintInk else tokens.label2,
                             maxLines = 1,
                         )

@@ -134,7 +134,11 @@ fun HigTopBar(
                     modifier =
                         Modifier
                             .alpha(if (inline) 1f else HIG_TOPBAR_RESTING_TITLE_ALPHA)
-                            .semantics { contentDescription = title },
+                            // P3-11: the resting form paints the title at `opacity 0` (the large title
+                            // lives in the content), so it must not ALSO carry a contentDescription —
+                            // TalkBack would read a title the user cannot see. Only the inline form,
+                            // where the title is actually painted, publishes it.
+                            .then(if (inline) Modifier.semantics { contentDescription = title } else Modifier),
                 )
             }
             if (onOverflow != null) {

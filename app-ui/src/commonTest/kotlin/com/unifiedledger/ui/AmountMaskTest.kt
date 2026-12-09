@@ -13,14 +13,16 @@ import kotlin.test.assertTrue
 class AmountMaskTest {
     @Test
     fun oneNumericRunBecomesTheMaskTokenAndTheCurrencyCodeSurvives() {
-        assertEquals("−$HIG_AMOUNT_MASK_TOKEN CNY", maskAmountText("−1,234.56 CNY"))
+        // P3-13: the main vector spells the four bullets out instead of referencing the constant, so the
+        // test pins the RENDERED mask (`••••`), not the implementation's own identifier.
+        assertEquals("−•••• CNY", maskAmountText("−1,234.56 CNY"))
     }
 
     @Test
     fun theSignAndTheParenthesesArePreserved() {
-        assertEquals("($HIG_AMOUNT_MASK_TOKEN)", maskAmountText("(1,234.56)"))
-        assertEquals("+$HIG_AMOUNT_MASK_TOKEN", maskAmountText("+12.00"))
-        assertEquals("-$HIG_AMOUNT_MASK_TOKEN", maskAmountText("-7"))
+        assertEquals("(••••)", maskAmountText("(1,234.56)"))
+        assertEquals("+••••", maskAmountText("+12.00"))
+        assertEquals("-••••", maskAmountText("-7"))
     }
 
     @Test

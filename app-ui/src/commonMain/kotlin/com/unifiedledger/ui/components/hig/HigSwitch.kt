@@ -4,29 +4,29 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.theme.HigMotion
 import com.unifiedledger.ui.theme.LocalUiTokens
@@ -57,14 +57,21 @@ private val HIG_SWITCH_KNOB_INK: Color = Color.White
  * 27dp white knob inset 2 from the leading edge. The checked track takes the `tint` fill and the knob
  * travels 20 behind a 220ms transition. The whole control is one 44dp-tall hit target, so the small
  * painted shape never shrinks the touch surface below the platform floor.
+ *
+ * **Semantics (P3-12).** The interactive track is `toggleable(value = checked, role = Role.Switch)` with
+ * a caller-supplied [interactionSource] and `indication = null` (the track's own colour/knob motion is
+ * the feedback; a ripple would paint over the 31dp capsule). A [HigSwitchRow] renders the switch with
+ * `onCheckedChange = null`: the ROW is the one toggleable/clickable layer and the glyph inside it is
+ * decorative, so TalkBack hears one switch, not two.
  */
 @Composable
 fun HigSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     label: String? = null,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
     val tokens = LocalUiTokens.current
     val trackShape = RoundedCornerShape(HIG_SWITCH_RADIUS)
@@ -77,14 +84,26 @@ fun HigSwitch(
         modifier =
             modifier
                 .heightIn(min = tokens.sizes.touchLowerBound)
-                .clickable(
-                    enabled = enabled,
-                    onClickLabel = label,
-                    onClick = { onCheckedChange(!checked) },
-                ).semantics {
-                    toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
-                    label?.let { contentDescription = it }
-                },
+                .then(
+                    if (onCheckedChange != null) {
+                        Modifier.toggleable(
+                            value = checked,
+                            interactionSource = interactionSource,
+                            indication = null,
+                            enabled = enabled,
+                            role = Role.Switch,
+                            onValueChange = onCheckedChange,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ).then(
+                    if (onCheckedChange != null && label != null) {
+                        Modifier.semantics { contentDescription = label }
+                    } else {
+                        Modifier
+                    },
+                ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -115,6 +134,11 @@ fun HigSwitch(
  * The §9.18 switch ROW: label (`body`) over an optional subtitle (`footnote label2`) on the left, the
  * [HigSwitch] on the right, the whole 52dp-minimum row clickable. One announcement for the row, built
  * from the same two strings it paints, so the toggle is never described twice.
+ *
+ * **One interactive layer (P3-12).** The row itself is the `toggleable(value = checked,
+ * role = Role.Switch)` surface; the [HigSwitch] it paints is decorative (`onCheckedChange = null`,
+ * no label), so there is exactly one focusable click node in the row and TalkBack announces the On/Off
+ * state once.
  */
 @Composable
 fun HigSwitchRow(
@@ -132,8 +156,12 @@ fun HigSwitchRow(
             modifier
                 .fillMaxWidth()
                 .heightIn(min = HIG_SWITCH_ROW_MIN_HEIGHT)
-                .clickable(enabled = enabled, onClickLabel = label) { onCheckedChange(!checked) }
-                .semantics(mergeDescendants = true) { contentDescription = description }
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                ).semantics(mergeDescendants = true) { contentDescription = description }
                 .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -153,9 +181,8 @@ fun HigSwitchRow(
         }
         HigSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             enabled = enabled,
-            label = description,
         )
     }
 }

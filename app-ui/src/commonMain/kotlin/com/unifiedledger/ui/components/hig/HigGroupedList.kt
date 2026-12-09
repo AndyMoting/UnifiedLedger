@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -19,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -82,6 +84,12 @@ fun HigGroupedList(
  * the "未实现占位" behaviour the existing drawer rows already had. Content description and visible text
  * come from the same three strings through [higRowContentDescription], so TalkBack never announces
  * something the screen does not show.
+ *
+ * **Single-choice rows (P2-7).** A caller that puts [HigRow]s into a radio group passes
+ * `selectionRole = Role.RadioButton`; the clickable modifier then becomes `selectable(selected = checked,
+ * role = …)` so the `selected` state reaches TalkBack instead of living only in the [checked] glyph, and
+ * the caller wraps the [HigGroupedList] in `Modifier.selectableGroup()`. Rows with `selectionRole = null`
+ * (every navigation row) keep the plain `clickable` semantics — a navigational row is not a radio option.
  */
 @Composable
 fun HigRow(
@@ -93,6 +101,8 @@ fun HigRow(
     enabled: Boolean = true,
     checked: Boolean = false,
     showDivider: Boolean = true,
+    /** P2-7: non-null makes the row one option of a single-choice group (radio semantics). */
+    selectionRole: Role? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val tokens = LocalUiTokens.current
@@ -104,8 +114,19 @@ fun HigRow(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = HIG_ROW_MIN_HEIGHT)
-                    .then(if (clickable) Modifier.clickable(onClickLabel = title) { onClick?.invoke() } else Modifier)
-                    .semantics(mergeDescendants = true) { contentDescription = description }
+                    .then(
+                        when {
+                            !clickable -> Modifier
+                            selectionRole != null ->
+                                Modifier.selectable(
+                                    selected = checked,
+                                    enabled = enabled,
+                                    role = selectionRole,
+                                    onClick = { onClick?.invoke() },
+                                )
+                            else -> Modifier.clickable(onClickLabel = title) { onClick?.invoke() }
+                        },
+                    ).semantics(mergeDescendants = true) { contentDescription = description }
                     .padding(horizontal = HIG_ROW_HORIZONTAL_PADDING, vertical = HIG_ROW_VERTICAL_PADDING),
             verticalAlignment = Alignment.CenterVertically,
         ) {

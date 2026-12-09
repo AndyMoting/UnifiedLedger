@@ -9,7 +9,12 @@ import com.unifiedledger.ui.components.hig.HigDrawerSection
 import com.unifiedledger.ui.components.hig.HigTabBarForm
 import com.unifiedledger.ui.components.hig.higDrawerRowDescription
 import com.unifiedledger.ui.components.hig.higDrawerSections
+import com.unifiedledger.ui.components.hig.higSegmentedSelectedIndex
 import com.unifiedledger.ui.components.hig.higTabBarForm
+import com.unifiedledger.ui.components.hig.higTopBarBackText
+import com.unifiedledger.ui.hig.settings.HIG_APPEARANCE_MODE_LABELS
+import com.unifiedledger.ui.hig.settings.higGlassLevelChecked
+import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -59,12 +64,53 @@ class HigShellPresentationTest {
 
     @Test
     fun theAccessoryNeedsTheHomeTabAndAPositiveCount() {
-        assertTrue(higShowsPendingAccessory(P503Tab.HOME, 3))
-        assertFalse(higShowsPendingAccessory(P503Tab.HOME, 0), "0 renders nothing (the §9.4 opacity-0 equivalent)")
-        assertFalse(higShowsPendingAccessory(P503Tab.HOME, null), "null means no count is known")
-        assertFalse(higShowsPendingAccessory(P503Tab.ACCOUNTS, 3))
-        assertFalse(higShowsPendingAccessory(P503Tab.ANALYSIS, 1))
-        assertFalse(higShowsPendingAccessory(null, 1))
+        assertTrue(higShowsPendingAccessory(P503Tab.HOME, 3, minimized = false))
+        assertFalse(higShowsPendingAccessory(P503Tab.HOME, 0, minimized = false), "0 renders nothing (the §9.4 opacity-0 equivalent)")
+        assertFalse(higShowsPendingAccessory(P503Tab.HOME, null, minimized = false), "null means no count is known")
+        assertFalse(higShowsPendingAccessory(P503Tab.ACCOUNTS, 3, minimized = false))
+        assertFalse(higShowsPendingAccessory(P503Tab.ANALYSIS, 1, minimized = false))
+        assertFalse(higShowsPendingAccessory(null, 1, minimized = false))
+    }
+
+    @Test
+    fun theAccessoryFadesWithTheMinimizedTabBar() {
+        // §9.4 「Tab 最小化时同步淡出」: the minimized bar carries no accessory even with a real count (P2-6).
+        assertFalse(higShowsPendingAccessory(P503Tab.HOME, 3, minimized = true))
+        assertTrue(higShowsPendingAccessory(P503Tab.HOME, 3, minimized = false))
+    }
+
+    // ---- §9.1 pushed-page back label (P2-5) ----
+
+    @Test
+    fun thePushedPageBackLabelNamesTheTabItWasPushedFrom() {
+        // The host builds `backLabel` with `higShellBackLabel(current.selectedTab)`, so opening the
+        // settings/about page from 账户 reads `‹ 账户` — it must never hard-code `首页`.
+        assertEquals("首页", higShellBackLabel(P503Tab.HOME))
+        assertEquals("账户", higShellBackLabel(P503Tab.ACCOUNTS))
+        assertEquals("分析", higShellBackLabel(P503Tab.ANALYSIS))
+        assertEquals("导入账单", higShellBackLabel(null))
+        assertEquals("‹ 账户", higTopBarBackText(higShellBackLabel(P503Tab.ACCOUNTS)))
+        assertEquals("‹ 分析", higTopBarBackText(higShellBackLabel(P503Tab.ANALYSIS)))
+    }
+
+    // ---- §9.16 segmented + §7.1 glass single-choice projections (P2-7) ----
+
+    @Test
+    fun theSegmentedSelectionProjectionIsTheOnlyItemThatClaimsSelected() {
+        assertEquals(0, higSegmentedSelectedIndex(HIG_APPEARANCE_MODE_LABELS, 0))
+        assertEquals(2, higSegmentedSelectedIndex(HIG_APPEARANCE_MODE_LABELS, 2))
+        assertEquals(-1, higSegmentedSelectedIndex(HIG_APPEARANCE_MODE_LABELS, 3), "past the last item nothing is selected")
+        assertEquals(-1, higSegmentedSelectedIndex(HIG_APPEARANCE_MODE_LABELS, -1), "before the first item nothing is selected")
+        assertEquals(-1, higSegmentedSelectedIndex(emptyList(), 0))
+    }
+
+    @Test
+    fun theGlassChoiceProjectionChecksExactlyOneLevel() {
+        HigGlassLevel.entries.forEach { level ->
+            assertEquals(level == HigGlassLevel.Default, higGlassLevelChecked(level, HigGlassLevel.Default))
+        }
+        assertTrue(higGlassLevelChecked(HigGlassLevel.Solid, HigGlassLevel.Solid))
+        assertEquals(1, HigGlassLevel.entries.count { higGlassLevelChecked(it, HigGlassLevel.Fully) })
     }
 
     // ---- §9.1 toolbar title ----

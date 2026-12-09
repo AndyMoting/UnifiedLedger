@@ -22,6 +22,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,6 +38,13 @@ private val HIG_DRAWER_HEADER_HORIZONTAL_PADDING = 16.dp
 private val HIG_DRAWER_HEADER_TOP_PADDING = 16.dp
 private val HIG_DRAWER_HEADER_BOTTOM_PADDING = 2.dp
 private val HIG_DRAWER_CONTENT_BOTTOM_PADDING = 24.dp
+
+/**
+ * §9.5 的抽屉投影 `14 0 40 rgba(0,0,0,.22)`。Compose 的 `Modifier.shadow` 没有水平偏移参数，所以这里用
+ * 40dp 的全向黑色近似投影落地，**偏移量 14 无法表达**；报告里已登记为「近似」（P3-14）。
+ */
+private val HIG_DRAWER_SHADOW_ELEVATION = 40.dp
+private const val HIG_DRAWER_SHADOW_ALPHA = 0.22f
 
 /** §9.5/§6.3 条目图标底 30×30 圆角 9，图标 18；行最小高 52. */
 private val HIG_DRAWER_ICON_BOX = 30.dp
@@ -175,7 +184,9 @@ private fun higDrawerIcon(action: HigDrawerAction): ImageVector =
 /**
  * The §9.5 drawer: 326 wide, `grouped` background, the 38 radius on the trailing edge only, a
  * `账本与数据` large title over the `当前账本 · {name}` subtitle (`16 16 2` header padding) and the four
- * projection groups plus the close row.
+ * projection groups plus the close row. Its §9.5 projection (`14 0 40 rgba(0,0,0,.22)`) is painted as
+ * a 40dp black shadow on the sheet's own shape; `Modifier.shadow` cannot carry the 14dp horizontal
+ * offset, so the offset is registered as an approximation (P3-14) rather than silently dropped.
  *
  * Every row is an icon row: a 30×30 `fill3` tile with an 18dp `label2` glyph, the label in `body`, the
  * optional §9.5 suffix in `footnote label2`, 52 minimum height. A disabled row is inert and reads in
@@ -209,9 +220,18 @@ fun HigDrawer(
             readableExportWired = readableExportWired,
             recycleBinWired = recycleBinWired,
         )
+    val shape = RoundedCornerShape(topEnd = HIG_DRAWER_CORNER, bottomEnd = HIG_DRAWER_CORNER)
     ModalDrawerSheet(
-        modifier = Modifier.width(HIG_DRAWER_WIDTH),
-        drawerShape = RoundedCornerShape(topEnd = HIG_DRAWER_CORNER, bottomEnd = HIG_DRAWER_CORNER),
+        modifier =
+            Modifier
+                .width(HIG_DRAWER_WIDTH)
+                .shadow(
+                    elevation = HIG_DRAWER_SHADOW_ELEVATION,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = HIG_DRAWER_SHADOW_ALPHA),
+                    spotColor = Color.Black.copy(alpha = HIG_DRAWER_SHADOW_ALPHA),
+                ),
+        drawerShape = shape,
         drawerContainerColor = tokens.grouped,
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {

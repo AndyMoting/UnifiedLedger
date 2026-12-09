@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
@@ -18,6 +19,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.UiTokens
 
@@ -58,6 +60,10 @@ enum class HigButtonSize {
 /** §9.13 禁用 `opacity .4`. */
 internal const val HIG_BUTTON_DISABLED_OPACITY: Float = 0.4f
 
+/** §9.13 小号字高 `13-16`（§5 的 `footnote` 是 13/18，故这里只在组件内覆盖行高，不动全局槽位）. */
+private const val HIG_BUTTON_SMALL_FONT_SIZE_SP = 13
+private const val HIG_BUTTON_SMALL_LINE_HEIGHT_SP = 16
+
 /** §9.13 的 `tint 15%` 与 `negative 15%` 混色比例. */
 internal const val HIG_BUTTON_TINTED_ALPHA: Float = 0.15f
 internal const val HIG_BUTTON_DESTRUCTIVE_ALPHA: Float = 0.15f
@@ -74,8 +80,9 @@ private val HIG_BUTTON_FILLED_INK: Color = Color.White
  * The visible capsule and the touch target are two boxes on purpose: the outer one is at least
  * [com.unifiedledger.ui.theme.UiSizes.touchLowerBound] tall, the inner one carries the painted
  * 50/34/28 surface, so a medium or small button reaches the minimum without looking like a large one
- * (§6.3: 中号外扩 5、小号外扩 8). A disabled button keeps its place and drops to `opacity .4`; it is
- * inert (no click, no announcement beyond its label).
+ * (§6.3: 中号外扩 5、小号外扩 8). A disabled button keeps its place and drops the WHOLE visible box to
+ * `opacity .4` — the §9.13 disabled state is one layer over the capsule and its ink together (P3-10),
+ * not a re-tinted label. It is inert (no click, no announcement beyond its label).
  */
 @Composable
 fun HigButton(
@@ -101,6 +108,7 @@ fun HigButton(
         Box(
             modifier =
                 Modifier
+                    .alpha(if (enabled) 1f else HIG_BUTTON_DISABLED_OPACITY)
                     .clip(RoundedCornerShape(higButtonRadius(size)))
                     .then(if (fill == Color.Transparent) Modifier else Modifier.background(fill))
                     .height(visualHeight)
@@ -110,7 +118,7 @@ fun HigButton(
             Text(
                 text = text,
                 style = higButtonTextStyle(tokens, size),
-                color = if (enabled) higButtonInk(tokens, variant) else higButtonInk(tokens, variant).copy(alpha = HIG_BUTTON_DISABLED_OPACITY),
+                color = higButtonInk(tokens, variant),
                 maxLines = 1,
             )
         }
@@ -169,7 +177,7 @@ internal fun higButtonHorizontalPadding(size: HigButtonSize): Dp =
         HigButtonSize.Small -> 10.dp
     }
 
-/** §9.13 字号角色：大 `headline` / 中 `subhead` / 小 `footnote`. */
+/** §9.13 字号角色：大 `headline` / 中 `subhead` / 小 `13-16/400`（组件内覆盖行高，§5 槽位不动）. */
 internal fun higButtonTextStyle(
     tokens: UiTokens,
     size: HigButtonSize,
@@ -177,5 +185,9 @@ internal fun higButtonTextStyle(
     when (size) {
         HigButtonSize.Large -> tokens.type.headline
         HigButtonSize.Medium -> tokens.type.subhead
-        HigButtonSize.Small -> tokens.type.footnote
+        HigButtonSize.Small ->
+            tokens.type.footnote.copy(
+                fontSize = HIG_BUTTON_SMALL_FONT_SIZE_SP.sp,
+                lineHeight = HIG_BUTTON_SMALL_LINE_HEIGHT_SP.sp,
+            )
     }
