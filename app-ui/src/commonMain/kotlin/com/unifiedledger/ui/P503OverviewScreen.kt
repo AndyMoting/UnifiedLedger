@@ -37,7 +37,7 @@ import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.TransactionId
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.YearMonth
 
 /**
@@ -397,7 +397,7 @@ internal fun LedgerEntryFlowRowAndroid(
     interactionsEnabled: Boolean,
     onSampleScroll: (() -> ListScrollPosition?)? = null,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Column(
         modifier =
             Modifier
@@ -485,7 +485,7 @@ private fun CurrentTransactionRowAndroid(
                 posting.amount.currency,
             )
         }
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Column(
         modifier =
             Modifier

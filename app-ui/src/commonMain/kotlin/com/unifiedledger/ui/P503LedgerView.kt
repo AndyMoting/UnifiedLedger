@@ -45,7 +45,7 @@ import com.unifiedledger.application.TransactionDetail
 import com.unifiedledger.application.TransactionDetailResult
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.YearMonth
 
 // P7-03.C/D shared ledger-view presentations (D-145; spec sections 4.2/6.4). All amounts go
@@ -320,7 +320,7 @@ internal fun P503CategoryShareRanking(
         return
     }
     if (categories.isEmpty() && uncategorized.isEmpty()) return
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val sections = remember(categories) { androidCategoryShareSections(categories) }
     Text(title, style = MaterialTheme.typography.titleMedium)
     Spacer(Modifier.height(4.dp))
@@ -492,7 +492,7 @@ internal fun P503TransactionDetailScreen(
     onReplaceRoute: ((TransactionDetail) -> Unit)? = null,
     routeReplacementEntryLabel: String? = null,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     // D-369 C: the profile selection point of the secondary surfaces. LEGACY (Desktop's composition
     // root never names a profile) keeps every line of this page byte-identical; ANDROID switches the
     // business language and moves the internal identifiers into the collapsed 技术信息 area.

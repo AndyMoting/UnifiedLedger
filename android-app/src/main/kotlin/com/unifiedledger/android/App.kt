@@ -226,6 +226,7 @@ import com.unifiedledger.ui.ledgerStorageLayout
 import com.unifiedledger.ui.openExplicitGeneration
 import com.unifiedledger.ui.openGenerationForSelection
 import com.unifiedledger.ui.openStableStorageLedger
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -242,6 +243,10 @@ import kotlin.time.Clock
  * `ledger.db` through the existing AndroidSqliteDriver handle pattern, assembles the same
  * object graph as the desktop root (only the driver and random source differ) and calls the
  * shared [P503App]. Startup is fail-closed: only Retry and Exit are offered on failure.
+ *
+ * D-374 sections 3.2/3.6: this root is the one Android place that selects the HIG design family. The
+ * appearance port, the resolved appearance mode and the persisted glass level are published one level
+ * ABOVE (the Activity), so the pre-Ready startup screen and this surface read ONE appearance state.
  */
 @Composable
 fun app() {
@@ -344,6 +349,10 @@ fun app() {
                     // shared default remains LEGACY so the desktop root and every test keep their
                     // existing output.
                     uiPresentationProfile = ANDROID_UI_PRESENTATION_PROFILE,
+                    // D-374 section 3.2: Android is the one composition that renders the HIG visual
+                    // family; the shared default stays P8 so the desktop root and every test keep
+                    // their existing output.
+                    uiDesignFamily = UiDesignFamily.HIG,
                 )
             else ->
                 P503StartupScreen(

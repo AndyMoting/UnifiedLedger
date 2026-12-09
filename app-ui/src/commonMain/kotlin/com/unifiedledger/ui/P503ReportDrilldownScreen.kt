@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.TransactionId
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 
 /**
  * P8-06 batch 3 (D-362 1/2; spec sections 3.7/3.9/3.10.4): the read-only report drilldown — ONE
@@ -53,7 +53,7 @@ internal fun P503ReportDrilldownScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val listScrollState = rememberScrollState()
     // The read-only detail round trip restores this page's own position, consumed once.
     val pendingRestore = restoreScrollTo
@@ -170,7 +170,7 @@ private fun P806DrilldownRows(
     sampleScroll: () -> ListScrollPosition,
     onSelectTransaction: ((TransactionId, ListScrollPosition?) -> Unit)?,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val enabled = onSelectTransaction != null
     p8GroupByDay(state.loadedRows).forEach { group ->
         Text(

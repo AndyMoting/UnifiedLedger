@@ -1,7 +1,6 @@
 package com.unifiedledger.ui
 
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -161,10 +160,16 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.TransactionVoidFactKind
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.HigShape
+import com.unifiedledger.ui.theme.HigType
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
+import com.unifiedledger.ui.theme.higColorScheme
 import com.unifiedledger.ui.theme.p8DarkPalette
 import com.unifiedledger.ui.theme.p8LightPalette
 import com.unifiedledger.ui.theme.remapMaterialScheme
+import com.unifiedledger.ui.theme.uiTokensFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -292,32 +297,58 @@ internal fun shareRejectionText(reason: ShareRejectionReason): String =
     }
 
 /**
- * D-134 D2-D1 shared dual-theme wrapper: an explicit light/dark colorScheme following the
- * system mode plus a full-size background paint, so screens without their own background
- * (edit, startup, infrastructure failure) never expose the platform window default
- * (P6-ENTRY-THEME-002; spec section 4/D2-D1). Shared by Android and Desktop; the platform
- * root may wrap its whole content with this composable (MainActivity pre-Ready path) —
- * nesting is harmless, while a bare inner MaterialTheme would reset to the default light
- * scheme.
+ * D-134 D2-D1 shared dual-theme wrapper: an explicit light/dark colorScheme plus a full-size
+ * background paint, so screens without their own background (edit, startup, infrastructure failure)
+ * never expose the platform window default (P6-ENTRY-THEME-002; spec section 4/D2-D1). Shared by
+ * Android and Desktop; the platform root may wrap its whole content with this composable
+ * (MainActivity pre-Ready path) — nesting is harmless, while a bare inner MaterialTheme would reset
+ * to the default light scheme.
  *
- * P8-00 shell (D-301): the same dark/light switch now also selects the P8 palette (spec
- * section 3) and applies its M3 remap, so the existing M3 components consume the frozen
- * token values while `LocalP8Palette` exposes the full palette to the shell and the
- * reskinned screens. The D-134 structure (dual scheme + background paint) is unchanged.
+ * P8-00 shell (D-301) and the HIG design family (D-374 section 3.2): [designFamily] selects which
+ * family's tokens the composition reads through [LocalUiTokens], and [appearance] resolves the
+ * dark/light fact. The `P8` branch is byte-equivalent to the previous wrapper — the same
+ * [remapMaterialScheme] call, the same `Surface`, and no typography or shape override; the `HIG`
+ * branch supplies the §4–§6 scheme, the [HigType] typography and the [HigShape] shapes. Either way
+ * the D-134 structure (dual scheme + background paint) is unchanged.
  */
 @Composable
-fun P503Theme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val palette = if (dark) p8DarkPalette() else p8LightPalette()
-    CompositionLocalProvider(LocalP8Palette provides palette) {
-        MaterialTheme(
-            colorScheme = remapMaterialScheme(dark, palette),
-        ) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background,
-            ) {
-                content()
+fun P503Theme(
+    designFamily: UiDesignFamily = UiDesignFamily.P8,
+    appearance: AppearanceMode = AppearanceMode.FollowSystem,
+    content: @Composable () -> Unit,
+) {
+    val dark = isDarkAppearance(appearance)
+    when (designFamily) {
+        UiDesignFamily.P8 -> {
+            val palette = if (dark) p8DarkPalette() else p8LightPalette()
+            CompositionLocalProvider(LocalUiTokens provides uiTokensFor(UiDesignFamily.P8, dark)) {
+                MaterialTheme(
+                    colorScheme = remapMaterialScheme(dark, palette),
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        content()
+                    }
+                }
+            }
+        }
+        UiDesignFamily.HIG -> {
+            val tokens = uiTokensFor(UiDesignFamily.HIG, dark, LocalHigGlassLevel.current)
+            CompositionLocalProvider(LocalUiTokens provides tokens) {
+                MaterialTheme(
+                    colorScheme = higColorScheme(tokens, dark),
+                    typography = HigType.typography,
+                    shapes = HigShape.shapes,
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        content()
+                    }
+                }
             }
         }
     }
@@ -346,8 +377,21 @@ fun P503App(
     // [UiPresentationProfile.ANDROID] explicitly, and the shared screens read the profile through
     // [LocalUiPresentationProfile] instead of duplicating UI.
     uiPresentationProfile: UiPresentationProfile = UiPresentationProfile.LEGACY,
+    // D-374 section 3.2: the visual family. The P8 default keeps every existing call site (the desktop
+    // root and every test) on its current output; Android's composition root passes
+    // [UiDesignFamily.HIG] and the shared screens keep reading one token layer ([LocalUiTokens]).
+    uiDesignFamily: UiDesignFamily = UiDesignFamily.P8,
+    // D-374 section 3.4: the predictive-back bridge of the HIG family. Null (the desktop root and every
+    // test) leaves the existing [backHandler] channel exactly as it is — no second back stack, no
+    // changed event flow. The Android root supplies the bridge once the shell wires its
+    // `PredictiveBackHandler` (S2); it receives the surface's enabled fact, the onBack action and the
+    // gesture progress provider.
+    higBackBridge: (@Composable (enabled: Boolean, onBack: () -> Unit, progress: () -> Float) -> Unit)? = null,
 ) {
-    CompositionLocalProvider(LocalUiPresentationProfile provides uiPresentationProfile) {
+    CompositionLocalProvider(
+        LocalUiPresentationProfile provides uiPresentationProfile,
+        LocalUiDesignFamily provides uiDesignFamily,
+    ) {
         P503AppContent(
             ledger = ledger,
             onExit = onExit,
@@ -355,6 +399,7 @@ fun P503App(
             externalNavigationChannel = externalNavigationChannel,
             inboundHostToken = inboundHostToken,
             widgetInvalidation = widgetInvalidation,
+            higBackBridge = higBackBridge,
         )
     }
 }
@@ -394,6 +439,9 @@ private fun P503AppContent(
     // `rememberUpdatedState` at its use site below, so a recomposition with a fresh observer cannot
     // leave the remembered coordinator holding a stale one.
     widgetInvalidation: WidgetInvalidationObserver = WidgetInvalidationObserver {},
+    // D-374 section 3.4: the HIG predictive-back bridge, passed through to the single back-channel use
+    // site below. Null keeps the `backHandler` path byte-equivalent.
+    higBackBridge: (@Composable (enabled: Boolean, onBack: () -> Unit, progress: () -> Float) -> Unit)? = null,
 ) {
     val reducer = remember(ledger) { P503ReducerImpl(ledger.parseAmount, ledger.currency, ledger.ledgerClock) }
     val validation = remember(ledger) { P503DraftValidation(ledger.parseAmount, ledger.parseOccurredAt, ledger.ledgerClock) }
@@ -1394,7 +1442,8 @@ private fun P503AppContent(
     // D-137: while a picker dialog is open, the back channel is additionally disabled, so
     // Esc / system back reaches only the dialog layer and the edit page stays open.
     val backEnabled = isBackEnabled(state)
-    backHandler?.invoke(backEnabled && !editDialogOpen) {
+    val backGate = backEnabled && !editDialogOpen
+    val onBack: () -> Unit = {
         // P5-04.3 double-fire guard: re-check at dispatch time and only dispatch while the
         // state is still Back-legal, so a repeated back (fast double Esc / double system
         // back) is ignored instead of crashing on (OverviewEmpty, Back).
@@ -1404,6 +1453,17 @@ private fun P503AppContent(
         val returnsToImportReview = (latestState.value as? P503AppState.ReconciliationDetail)?.returnTo is ReconciliationBackTarget.Overview
         if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back)
         if (returnsToImportReview) requestImportReview()
+    }
+    // D-374 section 3.4: the HIG family may install the system predictive-back bridge instead of the
+    // platform's plain back handler. The bridge receives the same gate and the same action, plus the
+    // gesture progress the shared host renders from; with no bridge (the desktop root and every test)
+    // this is the previous `backHandler` call unchanged. S1 passes the resting progress, because the
+    // transition host that consumes it lands with the shell in S2.
+    val backBridge = higBackBridge
+    if (backBridge != null) {
+        backBridge(backGate, onBack) { 0f }
+    } else {
+        backHandler?.invoke(backGate, onBack)
     }
 
     // The parse/display currency follows the selected primary account (spec section 4.1);
@@ -7379,7 +7439,14 @@ private fun P503AppContent(
         }
     }
 
-    P503Theme {
+    // D-374 section 3.2: the inner wrapper follows the design family the composition root selected and
+    // the appearance mode the platform root resolved, so a nested `P503Theme` (the platform root
+    // already wraps the whole composition) can never reset the family back to P8 or the appearance
+    // back to the system default.
+    P503Theme(
+        designFamily = LocalUiDesignFamily.current,
+        appearance = LocalAppearanceMode.current,
+    ) {
         // P8-00 shell (D-301; spec section 2.5): the left ☰ drawer over the overview scaffold. The
         // pure presentation state never enters the reducer — the drawer is a navigation affordance
         // only; every row routes through the existing events/callbacks (V-2: 导入账单 opens the

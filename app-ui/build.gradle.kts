@@ -43,6 +43,10 @@ kotlin {
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.material3)
+            // D-374 section 8.1: the motion tokens name the shared curve and the durations through
+            // `androidx.compose.animation.core` (Easing/CubicBezierEasing/LinearEasing). Same Compose
+            // release, no third-party artifact.
+            implementation(compose.animation)
             // D-131 R2: fixed Asia/Shanghai TimeZone/LocalDateTime conversion for the
             // occurred-at picker and the confirmation display (spec 3.1; the only new
             // direct dependency of this batch).

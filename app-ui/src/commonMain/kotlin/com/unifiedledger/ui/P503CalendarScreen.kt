@@ -26,7 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.P806CalendarDayView
 import com.unifiedledger.application.P806CalendarView
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 
 /**
  * P8-06 batch 4 (D-362 1; spec sections 3.7/3.8/3.10): the read-only monthly calendar. The header
@@ -55,7 +55,7 @@ internal fun P503CalendarScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     // D-369 C: the retained-payload read instant follows the composition's presentation profile
     // (LEGACY keeps the raw UTC text; ANDROID shows the Asia/Shanghai wall clock). The six calendar
     // faces, the day cells and the payload's own date span are untouched.
@@ -191,7 +191,7 @@ private fun P806CalendarDayCell(
     onOpenDay: ((P806CalendarDayView, ListScrollPosition?) -> Unit)?,
     sampleScroll: () -> ListScrollPosition,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val profile = LocalUiPresentationProfile.current
     val day = cell.day
     val level = day?.let { value -> p806CalendarIntensityLevel(p806CalendarCellExpense(value), monthMaxExpenseMinorUnits) } ?: 0

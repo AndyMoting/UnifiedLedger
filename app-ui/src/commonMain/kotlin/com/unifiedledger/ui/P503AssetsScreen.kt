@@ -26,7 +26,7 @@ import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CurrencyUnit
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 
 /*
  * P8-00 b2 asset summary region (D-301; spec `docs/specs/2026-11-08-p8-00-visual-nav-baseline-design.md`
@@ -164,7 +164,7 @@ internal fun P503AssetSummaryRegion(
 ) {
     val snapshot = state.catalogSnapshot ?: return
     if (snapshot.manageableAccounts.isEmpty()) return
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val balances = state.state.balances
     val balancesByAccountId = remember(balances) { balances.associateBy { it.accountId } }
     val blocks = remember(snapshot, balances) { assetNetWorthBlocks(snapshot.manageableAccounts, balances) }
@@ -230,7 +230,7 @@ private fun P8LendingSummaryCard(
     label: String,
     modifier: Modifier,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Surface(color = palette.card, shape = RoundedCornerShape(palette.cardRadius), modifier = modifier) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(label, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
@@ -254,7 +254,7 @@ private fun P8AssetGroupSection(
     sampleListScroll: (() -> ListScrollPosition?)? = null,
 ) {
     if (rows.isEmpty()) return
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Column(Modifier.fillMaxWidth()) {
         Text(
             "$title · ${rows.size} 个账户",
@@ -292,7 +292,7 @@ private fun P8AssetAccountLine(
     onOpenAccountFlow: ((AccountId) -> Unit)? = null,
     sampleListScroll: (() -> ListScrollPosition?)? = null,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Row(
         modifier =
             Modifier
