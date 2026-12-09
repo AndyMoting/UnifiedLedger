@@ -8480,10 +8480,10 @@ Q3 三档的候选身份：每档 `host.json` 的 `talkback.version=16.0.0.73866
 3. **第 24 页 1:1 复刻。** 原型能点的入口与流程在实机可走；状态模型为 3 根屏 + 13 推入屏 + 1 模态屏，返回顺序「抽屉 → 第二层 Sheet → Sheet → 弹出页面」。自动演示与「重置数据」只进 debug 构建、不写演示数据。
 4. **记账入口 = Sheet + 数字键盘。** 六类全部进 Sheet，金额按整数分累计，保留类型化确认页；其余交互（脏关闭、叠层账户选择、结果页「再记一笔」）按规格 §9.14–§9.15、§10.4、§12.1。
 5. **玻璃完整还原。** 四挂载点（工具栏、Tab 栏、Sheet 顶栏/抓取条、底部操作条）、五档透明度 + 实色回退、`backdrop 2.0.1` 的 `lens`/`blur`/`vibrancy`；不嵌套玻璃，页面内容不进采样源。
-6. **字体与图标无授权风险。** 只用系统字体；不使用 SF Pro / SF Symbols；图标自绘 34 枚 `ImageVector`。
-7. **颜色取舍随本条批准。** 8 槽分类色板（按稳定 `CategoryId` 确定性映射，纯函数不持久化）与金额配色（支出 `label`、收入 `positiveInk`、转账 `label2`）由本条批准，据此关闭 `D-369` 残余 ② 的色值待批状态；首 Tab 文案保持「首页」，「账目」只是预览文案。
-8. **返回 = 系统预测返回。** 不自建左缘手势；`commonMain` 只提供进度桥 `HigBackBridge`/`HigBackProgress`，Android 根用 `PredictiveBackHandler` 接线，桌面根不传、行为不变。
-9. **交付与门禁。** 五切片：S0 文档、S1 设计基座、S2 外壳/设置/材质、S3 六屏与记账 Sheet、S4 其余流程页、S5 证据收尾。每切片一个 writer 工作树 → 独立 reviewer → distinct verifier → 主代理核对 → PR → 四项必过（`Kotlin tests`、`Android compile`、`Python tests`、`Trace scan`）→ squash 合并 → 合并树守卫零动作；切片之间不设用户裁决门，只设工程门（计划书 §12）。
+6. **字体与图标无授权风险。** 只用系统字体；不使用 SF Pro / SF Symbols；图标自绘 35 枚 `ImageVector`。
+7. **颜色取舍随本条批准。** 8 槽分类色板（按稳定 `CategoryId` 确定性映射，纯函数不持久化）与金额配色（支出 `label`、收入 `positiveInk`、转账 `label2`）由本条批准，据此解除 `D-369` 残余 ② 的色值待批状态（`D-373` 正文不改，其残余表述保持原样）；首 Tab 文案保持「首页」，「账目」只是预览文案。
+8. **返回 = 系统预测返回。** 不自建左缘手势；`commonMain` 只提供 `HigBackProgress` 与 `P503App(higBackBridge = …)` 参数，Android 根用 `PredictiveBackHandler` 接线，桌面根不传、行为不变。
+9. **交付与门禁。** 六项交付：S0 文档批 + 五个实现切片（S1 设计基座、S2 外壳/设置/材质、S3 六屏与记账 Sheet、S4 其余流程页、S5 证据收尾）。每切片一个 writer 工作树 → 独立 reviewer → distinct verifier → 主代理核对 → PR → 四项必过（`Kotlin tests`、`Android compile`、`Python tests`、`Trace scan`）→ squash 合并 → 合并树守卫零动作；切片之间不设用户裁决门，只设工程门（计划书 §12）。
 10. **五项入口落地取代 2026-12-08 的预览专用裁决。** 再记一笔、借贷头寸、商家累计、按标签/商家浏览、首页每日合计进 `app-ui`；有既有投影则接线，缺则补只读投影，零 DDL、读失败 fail-closed。
 11. **设置三项为真功能。** 外观（跟随系统/浅/深）、金额掩码、玻璃档位经 `AppearancePreferences` 持久化；掩码只改显示，不进数据、导出、日志、语义树。
 

@@ -30,7 +30,7 @@
 
 P5-03 演示面 B 已在两端组合根接通：`app-ui` 提供启动、总览、编辑、确认和结果屏幕，以及纯 reducer 驱动的异步状态转场；Desktop 的鼠标流程和键盘/焦点流程、Android 的模拟器启动/重开/持久化流程与 TalkBack 流程均已完成人工验证。P5-04.2（D-125）将编辑流状态机扩展 `overview`/`originTab` 穿线与 `Back` 事件：编辑流各态系统返回关闭回来源 Tab，`app-ui` 暴露 `backHandler` 平台钩子，Android 组合根以 activity-compose `BackHandler` 接入（零依赖）。Android 调试 APK 由 CI artifact 提供，当前版本的数据库 schema 为 v42（41 个 `.sqm`）。
 
-呈现层现分两个设计族（`D-374`）：`app-ui` 的 `LocalUiTokens` 是屏幕唯一取色/字号/形状读取点，`p8Tokens` 适配器保留桌面与既有测试的 P8 呈现，`higTokens` 适配器提供 Android 的 HIG 取值；`UiDesignFamily` 默认 `P8`，Android 组合根传 `HIG`，桌面组合根不传。玻璃引擎在 `ui/theme/glass`：`Glass.kt` 保留到 S5，`HigGlass.kt` 接管四挂载点。`P8Tokens.kt` 保留为纯数据层。
+呈现层将分两个设计族（`D-374` 批准，S1 起引入，当前尚未落地）：`app-ui` 的 `LocalUiTokens` 成为屏幕唯一取色/字号/形状读取点，`p8Tokens` 适配器保留桌面与既有测试的 P8 呈现，`higTokens` 适配器提供 Android 的 HIG 取值；`UiDesignFamily` 默认 `P8`，Android 组合根传 `HIG`，桌面组合根不传。玻璃引擎在 `ui/theme/glass`：`Glass.kt` 保留到 S5，`HigGlass.kt` 接管四挂载点。现状仍是 `LocalP8Palette` + `theme/P8Tokens.kt` + `theme/glass/Glass.kt`；`P8Tokens.kt` 的终局是保留为纯数据层。
 
 阶段路线见[路线图](ROADMAP.md)，当前状态见[当前状态](CURRENT_STATE.md)。
 
