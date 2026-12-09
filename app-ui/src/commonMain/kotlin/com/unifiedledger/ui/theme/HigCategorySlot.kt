@@ -22,9 +22,8 @@ fun categorySlot(
 
 /**
  * The built-in categories whose §4.3 semantic slot is known today, as 0-based `categorySlots` indexes
- * (table slot − 1). The DAO seed ids are the ones the catalog ships; S3 completes this table from the
- * full `defaultCatalogSeed` once every built-in category is visible to this layer (this pure function
- * deliberately reads no catalog).
+ * (table slot − 1). 生产内置分类目前只有这两条（`DEFAULT_EXPENSE_GROUP_ID` / `DEFAULT_EXPENSE_LEAF_ID`），
+ * 未来新增内置分类时在此追加；本纯函数有意不读目录数据。
  */
 private val BUILT_IN_CATEGORY_SLOTS: Map<String, Int> =
     mapOf(

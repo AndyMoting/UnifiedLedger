@@ -1,17 +1,17 @@
 package com.unifiedledger.ui
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
  * S1 appearance vectors (spec §3.6, D-374 决定 11): the port's defaults are
- * "follow the system / no masking / default glass level", each setter round-trips and invalidates the
- * read (the port is snapshot state, so a composition reading it recomposes), and the appearance mode
- * resolves to the same dark fact the theme wrapper has always computed.
+ * "follow the system / no masking / default glass level", each setter round-trips, the reads are
+ * snapshot-observable (so a composition reading the port recomposes), and the appearance mode resolves
+ * to the same dark fact the theme wrapper has always computed.
  */
 class AppearancePreferencesTest {
     @Test
@@ -23,22 +23,23 @@ class AppearancePreferencesTest {
     }
 
     @Test
-    fun aSetterIsVisibleToTheNextRead() {
-        // Snapshot-state backing (D-374 决定 11): the value a composition reads is the value the setter
-        // wrote, so the port needs no second state layer in front of it.
+    fun thePortIsSnapshotObservable() {
+        // Snapshot-state backing (D-374 决定 11): a read registers with the snapshot system, so a
+        // composition reading the port recomposes when a setter writes. The three counters are the
+        // distinguishing evidence — a plain `var` leaves every one of them at zero.
         val preferences = InMemoryAppearancePreferences()
-        val defaultAppearance = preferences.appearance()
-        val defaultMasked = preferences.amountMasked()
-        val defaultGlass = preferences.glassLevel()
-        preferences.setAppearance(AppearanceMode.Light)
+        var appearanceReads = 0
+        var maskedReads = 0
+        var glassReads = 0
+        Snapshot.observe(readObserver = { appearanceReads++ }) { preferences.appearance() }
+        Snapshot.observe(readObserver = { maskedReads++ }) { preferences.amountMasked() }
+        Snapshot.observe(readObserver = { glassReads++ }) { preferences.glassLevel() }
+        preferences.setAppearance(AppearanceMode.Dark)
         preferences.setAmountMasked(true)
-        preferences.setGlassLevel(HigGlassLevel.Clear)
-        assertNotEquals(defaultAppearance, preferences.appearance())
-        assertNotEquals(defaultMasked, preferences.amountMasked())
-        assertNotEquals(defaultGlass, preferences.glassLevel())
-        assertEquals(AppearanceMode.Light, preferences.appearance())
-        assertTrue(preferences.amountMasked())
-        assertEquals(HigGlassLevel.Clear, preferences.glassLevel())
+        preferences.setGlassLevel(HigGlassLevel.Fully)
+        assertTrue(appearanceReads > 0, "the appearance read did not reach the snapshot system")
+        assertTrue(maskedReads > 0, "the masking read did not reach the snapshot system")
+        assertTrue(glassReads > 0, "the glass-level read did not reach the snapshot system")
     }
 
     @Test

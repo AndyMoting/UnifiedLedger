@@ -24,7 +24,11 @@ class DesignFamilyTest {
     private val cny = CurrencyUnit("CNY", 2)
 
     @Test
-    fun theDesignFamilyKeepsTheP8Default() {
+    fun theDesignFamilyIsDeclaredWithP8First() {
+        // Declaration order only. The default-value contract lives where it can be read as code:
+        // `P503App.kt`'s `uiDesignFamily: UiDesignFamily = UiDesignFamily.P8` and
+        // `LocalUiDesignFamily`'s P8 default — a commonTest cannot read a CompositionLocal default, so
+        // this test deliberately claims nothing about it.
         assertEquals(UiDesignFamily.P8, UiDesignFamily.entries.first())
         assertEquals(2, UiDesignFamily.entries.size)
         assertEquals(listOf("P8", "HIG"), UiDesignFamily.entries.map { it.name })

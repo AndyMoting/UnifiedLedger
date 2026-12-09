@@ -340,9 +340,11 @@ internal fun HigGlassSurface(
         Box(
             modifier =
                 modifier
-                    .clip(shape)
+                    // The fill and the hairline border are drawn before the clip, so the 1dp stroke keeps
+                    // its outer half; only the content is clipped to the shape.
                     .background(tokens.grouped2, shape)
-                    .border(BorderStroke(1.dp, tokens.separatorOpaque), shape),
+                    .border(BorderStroke(1.dp, tokens.separatorOpaque), shape)
+                    .clip(shape),
         ) {
             content()
         }

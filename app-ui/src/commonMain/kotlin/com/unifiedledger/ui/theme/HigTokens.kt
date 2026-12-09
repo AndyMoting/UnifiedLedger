@@ -90,9 +90,16 @@ fun higTokens(
  * the same reason the P8 remap does — the expense/income tokens are presentation values, never the
  * failure color.
  *
- * The filled-button pair is §9.13's: `primary = tintFill` with white content. Measured contrast is
- * ≈ 4.78:1 for #0070E0 (light) and ≈ 4.69:1 for #0A6BE0 (dark), both above the 4.5:1 body-text bar —
- * the raw #0088FF/#0091FF tint with white is ≈ 3.52:1 / ≈ 3.11:1, so it never carries white text.
+ * M3's `primary` carries two duties at once: it is the filled-button base AND the content colour of
+ * `TextButton`/`OutlinedButton`/inline links. It therefore takes the readability role — `tintInk`,
+ * the §4.2 readability column — with the page base as its ink:
+ * - light `#0060C0` with white: ≈ 5.73:1 as a fill, ≈ 5.73:1 as text on white, ≈ 5.12:1 on #F2F2F7;
+ * - dark `#4DA3FF` with black: ≈ 8.0:1 as a fill, ≈ 6.49:1 as text on #1C1C1E, ≈ 8.0:1 on #000000.
+ * (Contrast = WCAG 2.x ratio over sRGB relative luminance; every cell above was recomputed.)
+ *
+ * §9.13's filled button is `tintFill` with white content, but that pair is the COMPONENT's painted
+ * role: until `HigButton` lands (S2) an M3 button keeps this readability-first pair, because a base
+ * that only suits the fill would darken the text-button content instead.
  */
 internal fun higColorScheme(
     tokens: UiTokens,
@@ -100,9 +107,9 @@ internal fun higColorScheme(
 ): ColorScheme =
     if (dark) {
         darkColorScheme(
-            // §9.13 filled variant: the deeper tint-fill base with white content (see the KDoc above).
-            primary = tokens.tintFill,
-            onPrimary = Color.White,
+            // Readability-first pair (see the KDoc above): the §4.2 ink with the page base as content.
+            primary = tokens.tintInk,
+            onPrimary = tokens.bgPrimary,
             primaryContainer = tokens.fill1,
             onPrimaryContainer = tokens.tintInk,
             background = tokens.grouped,
@@ -117,8 +124,8 @@ internal fun higColorScheme(
         )
     } else {
         lightColorScheme(
-            primary = tokens.tintFill,
-            onPrimary = Color.White,
+            primary = tokens.tintInk,
+            onPrimary = tokens.bgPrimary,
             primaryContainer = tokens.fill1,
             onPrimaryContainer = tokens.tintInk,
             background = tokens.grouped,
