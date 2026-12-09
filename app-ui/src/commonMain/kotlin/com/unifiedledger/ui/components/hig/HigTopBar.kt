@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -20,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -195,7 +195,8 @@ fun HigTopBar(
             material = HigGlassMaterial.Thick,
             minCornerRadius = HIG_TOPBAR_BEZEL,
             surface = HigGlassSurfaceKind.Default,
-            shape = RectangleShape,
+            // K1: `RoundedCornerShape(0.dp)` 满足 backdrop 2.0.1 的 lens() 形状契约：非 SDF 形状那里是抛异常而不是 no-op（Lens.kt:57/117）；0 圆角矩形的 outline 仍是 Rectangle，与 RectangleShape 逐像素等价。
+            shape = RoundedCornerShape(0.dp),
             modifier = modifier.fillMaxWidth().height(HIG_TOPBAR_HEIGHT),
         ) {
             bar()

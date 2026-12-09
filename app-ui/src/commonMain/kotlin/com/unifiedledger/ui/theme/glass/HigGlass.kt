@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -280,10 +281,53 @@ internal fun rememberHigGlassBackdrop(): HigGlassBackdrop =
     }
 
 /**
- * D-134 two-piece encapsulation, source side (spec §16 保留): the content drawn inside [content] is
- * registered as the layer backdrop sampled by a descendant [HigGlassSurface], and the handle is
- * published for that surface. The fallback path is a plain transparent Box that publishes the inert
- * handle, so every descendant surface renders the flat token face instead.
+ * D-134 two-piece encapsulation, HANDLE side (spec §16 保留): publishes [backdrop] for every glass
+ * surface composed inside [content], and registers NOTHING as a sampling layer.
+ *
+ * The split from the layer half is what F1 needs: a glass surface is normally a SIBLING of the content
+ * it samples (a toolbar above its page, a Sheet's top bar above its body, an action bar under the page
+ * it covers). Sampling and publishing therefore cannot be one call — if only the content could see the
+ * handle, every sibling surface read the inert one and silently painted the flat token face. Publish
+ * one level up ([HigGlassBackdropProvider]), register the content one level down ([HigGlassLayer]), and
+ * the sibling surface finally samples something. [HigGlassBackdropSource] is the same pair in one call.
+ */
+@Composable
+internal fun HigGlassBackdropProvider(
+    backdrop: HigGlassBackdrop,
+    content: @Composable () -> Unit,
+) {
+    val active = GLASS_ENABLED && backdrop.hasLayer
+    val provided = if (active) backdrop else HigGlassBackdrop.INERT
+    CompositionLocalProvider(LocalHigGlassBackdrop provides provided) {
+        content()
+    }
+}
+
+/**
+ * D-134 two-piece encapsulation, LAYER side: registers everything drawn inside [content] as the layer a
+ * glass surface samples. It publishes no handle, so the sampling surface must be composed INSIDE a
+ * [HigGlassBackdropProvider] and OUTSIDE this call — the content/surface siblings shape of the shell,
+ * the Sheet top bar and the bottom action bar.
+ */
+@Composable
+internal fun HigGlassLayer(
+    backdrop: HigGlassBackdrop,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val active = GLASS_ENABLED && backdrop.hasLayer
+    Box(modifier = if (active) modifier.layerBackdrop(backdrop.requireLayer()) else modifier) {
+        content()
+    }
+}
+
+/**
+ * D-134 two-piece encapsulation, source side (spec §16 保留; the S1 contract): the content drawn inside
+ * [content] is registered as the layer backdrop sampled by a descendant [HigGlassSurface], and the
+ * handle is published for that surface. Expressed as the two halves above, so the composition that
+ * needs a sibling surface uses them separately instead of this wrapper. The fallback path is a plain
+ * transparent Box that publishes the inert handle, so every descendant surface renders the flat token
+ * face instead.
  *
  * **页面内容永不进入玻璃采样源（§7.3）:** only the view BEHIND a glass element belongs inside this
  * source; a glass surface's own content must stay outside it.
@@ -294,10 +338,96 @@ internal fun HigGlassBackdropSource(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val active = GLASS_ENABLED && backdrop.hasLayer
-    val provided = if (active) backdrop else HigGlassBackdrop.INERT
-    CompositionLocalProvider(LocalHigGlassBackdrop provides provided) {
-        Box(modifier = if (active) modifier.layerBackdrop(backdrop.requireLayer()) else modifier) {
+    HigGlassBackdropProvider(backdrop) {
+        HigGlassLayer(backdrop = backdrop, modifier = modifier) {
+            content()
+        }
+    }
+}
+
+/**
+ * Whether `lens()` can run on [shape] at all (K2): backdrop 2.0.1 implements the refraction only for
+ * corner-based shapes, i.e. the ones whose outline a signed-distance field can describe, and its
+ * `lens()` THROWS for anything else rather than doing nothing (Lens.kt:57, :62-114, :117).
+ *
+ * The effect list runs at ATTACH time (`DrawBackdropModifier` → `BackdropEffectScope`), so that throw
+ * does not surface as a drawing glitch: it unwinds `applyChanges` mid-way, leaves a half-attached
+ * LayoutNode (owner == null) and the next frame dies in `measureAndLayout` with "LayoutNode should be
+ * attached to an owner". Guarding here turns a wrong shape into a visual downgrade (blur + colour
+ * controls only) instead of a crash.
+ *
+ * `RoundedCornerShape(0.dp)` satisfies it: a zero-radius corner shape's outline is still
+ * `Outline.Rectangle`, so it paints identically to `RectangleShape` while carrying the SDF contract.
+ */
+internal fun higGlassShapeSupportsLens(shape: Shape): Boolean = shape is CornerBasedShape
+
+/**
+ * Whether a glass surface paints the GLASS branch at one state (spec §7.4): the build must have the
+ * engine on, the user's level must not be the solid accessibility fallback, and a real sampling layer
+ * must be published. Pure, so the four mounts' branch decision is asserted without a composition — the
+ * S1/S2 defect F1 was that the published layer was always the inert one, so the answer was always
+ * `false` at runtime and every "glass" mount painted the flat token face.
+ */
+internal fun higGlassIsActive(
+    level: HigGlassLevel,
+    hasLayer: Boolean,
+    glassEnabled: Boolean = GLASS_ENABLED,
+): Boolean = glassEnabled && !level.isSolid && hasLayer
+
+/** §7.2 Sheet 底的模糊基数（`12px × blurScale`；本文件按 dp 表达）. */
+private val HIG_SHEET_BLUR_BASE = 12.dp
+
+/** §7.2 Sheet 底的 `saturate(180%)`. */
+private const val HIG_SHEET_SATURATION = 1.8f
+
+/**
+ * §7.2's SHEET BODY material: the sampled backdrop blurred by `12dp × blurScale` and saturated to 180%,
+ * with the §7.2 sheet fill painted over it — and NOTHING else. No `lens`, no dispersion, no rim
+ * gradient, no gloss and no shadow.
+ *
+ * It is deliberately not a §7.4 mount point: the mounts are the surfaces that FRAME content (toolbar,
+ * Tab bar, Sheet top bar, action bar), and this is the sheet's own background, which §7.2 specifies as
+ * a fill plus a filter. Keeping `lens` out is what separates the two: the body refracts nothing, so it
+ * adds no displaced sampling of the page behind it.
+ *
+ * Degradation matches [HigGlassSurface]: the solid level, a build with the engine off and a composition
+ * with no published layer all paint the flat fill alone.
+ */
+@Composable
+internal fun HigSheetFillSurface(
+    level: HigGlassLevel,
+    shape: Shape,
+    fill: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val tokens = LocalUiTokens.current
+    val backdrop = LocalHigGlassBackdrop.current
+    if (!higGlassIsActive(level, backdrop.hasLayer)) {
+        Box(modifier = modifier.clip(shape).background(fill, shape)) {
+            content()
+        }
+    } else {
+        Box(
+            modifier =
+                modifier
+                    .clip(shape)
+                    .drawBackdrop(
+                        backdrop = backdrop.requireLayer(),
+                        shape = { shape },
+                        effects = {
+                            colorControls(
+                                brightness = if (tokens.dark) 0.08f else 0.04f,
+                                saturation = HIG_SHEET_SATURATION,
+                            )
+                            blur(radius = (HIG_SHEET_BLUR_BASE * level.blurScale).toPx())
+                        },
+                        highlight = null,
+                        shadow = null,
+                        innerShadow = null,
+                    ),
+        ) {
+            Box(Modifier.matchParentSize().background(fill, shape))
             content()
         }
     }
@@ -336,7 +466,7 @@ internal fun HigGlassSurface(
 ) {
     val tokens = LocalUiTokens.current
     val backdrop = LocalHigGlassBackdrop.current
-    if (!GLASS_ENABLED || level.isSolid || !backdrop.hasLayer) {
+    if (!higGlassIsActive(level, backdrop.hasLayer)) {
         Box(
             modifier =
                 modifier
@@ -367,12 +497,21 @@ internal fun HigGlassSurface(
                         effects = {
                             colorControls(brightness = spec.brightness, saturation = spec.saturation)
                             blur(radius = spec.blurRadius.toPx())
-                            lens(
-                                refractionHeight = spec.refractionHeight.toPx(),
-                                refractionAmount = spec.refractionAmount,
-                                depthEffect = spec.depthEffect,
-                                chromaticAberration = spec.chromaticAberration,
-                            )
+                            // K2: backdrop 2.0.1's `lens()` only implements a signed-distance field for
+                            // corner-based shapes and THROWS for every other shape — it runs when the
+                            // modifier attaches (`DrawBackdropModifier` → `BackdropEffectScope`), so the
+                            // throw unwinds `applyChanges` and leaves a half-attached LayoutNode behind
+                            // (the "LayoutNode should be attached to an owner" cascade). A shape outside
+                            // that contract therefore degrades to blur + colour controls instead of
+                            // putting an attach-time exception into the change list.
+                            if (higGlassShapeSupportsLens(shape)) {
+                                lens(
+                                    refractionHeight = spec.refractionHeight.toPx(),
+                                    refractionAmount = spec.refractionAmount,
+                                    depthEffect = spec.depthEffect,
+                                    chromaticAberration = spec.chromaticAberration,
+                                )
+                            }
                         },
                         highlight = { Highlight.Default },
                         shadow = null,
