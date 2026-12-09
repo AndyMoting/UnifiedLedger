@@ -353,6 +353,18 @@ fun app() {
                     // family; the shared default stays P8 so the desktop root and every test keep
                     // their existing output.
                     uiDesignFamily = UiDesignFamily.HIG,
+                    // D-S2-5/G6 (spec section 3.4): the predictive-back bridge. The shared host decides
+                    // whether the current surface intercepts the gesture (its `enabled` fact), runs the
+                    // same back action the plain `BackHandler` path runs, and receives the gesture's two
+                    // reports; `higPredictiveBackBridge` is the one place `PredictiveBackHandler` is used.
+                    higBackBridge = { enabled, onBack, onProgress, onCancel ->
+                        higPredictiveBackBridge(
+                            enabled = enabled,
+                            onBack = onBack,
+                            onProgress = onProgress,
+                            onCancel = onCancel,
+                        )
+                    },
                 )
             else ->
                 P503StartupScreen(

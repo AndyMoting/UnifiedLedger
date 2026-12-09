@@ -241,6 +241,16 @@ sealed interface P503AppState {
          * site keeps compiling and the LEGACY profile renders exactly the pre-B surface.
          */
         val catalogManagementSurface: Boolean = false,
+        /**
+         * D-S2-3 (spec §10.7; D-374 section 3.6): the HIG shell's push-in page — `外观与显示` (设置) or
+         * `版本与许可` (关于). `null` = the shell itself, so a P8 composition (which can never open one:
+         * the two drawer rows exist only in the HIG drawer) renders byte-identically. [P503UiEvent
+         * .OpenShellPage] sets it, [P503UiEvent.CloseShellPage] and `Back` clear it; a bottom-bar tab
+         * tap clears it too. The page is a presentation carrier only: it changes no command, no read,
+         * no amount and no write path. Additive with a `null` default, so every pre-S2 construction and
+         * copy site keeps compiling.
+         */
+        val shellPage: P503ShellPage? = null,
     ) : P503AppState
 
     data class Editing(
@@ -1575,6 +1585,22 @@ enum class P503Tab {
     HOME,
     ACCOUNTS,
     ANALYSIS,
+}
+
+/**
+ * D-S2-3 (spec §10.7; D-374 section 3.6): the two HIG shell push-in pages that live inside the
+ * overview state instead of a new state class. `外观与显示` and `版本与许可` are presentation carriers —
+ * they own no command, no read and no amount — so [OverviewEmpty.shellPage] is the whole state
+ * addition: one nullable field whose `null` default leaves every existing constructor and copy site
+ * compiling and every P8 render unchanged. The enum is declared here beside [P503Tab] because that is
+ * where the overview's presentation carriers live.
+ */
+enum class P503ShellPage {
+    /** 外观与显示（§10.7）. */
+    SETTINGS,
+
+    /** 版本与许可（§10.7）. */
+    ABOUT,
 }
 
 enum class InfrastructureFailureContext {

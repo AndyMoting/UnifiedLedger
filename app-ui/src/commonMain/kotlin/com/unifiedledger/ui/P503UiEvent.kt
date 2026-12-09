@@ -28,6 +28,7 @@ import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import kotlin.time.Instant
 
 /**
@@ -951,6 +952,53 @@ sealed interface P503UiEvent {
      * 返回). Effect only on OverviewEmpty; absorbed everywhere else.
      */
     data object CloseCatalogManagement : P503UiEvent
+
+    /**
+     * D-S2-3 (spec §10.7; D-374 section 3.6): opens one HIG shell push-in page on the overview —
+     * `外观与显示` ([P503ShellPage.SETTINGS]) or `版本与许可` ([P503ShellPage.ABOUT]). Effect only on
+     * [P503AppState.OverviewEmpty] (sets [P503AppState.OverviewEmpty.shellPage] and leaves the tab
+     * cursor, the month, every payload and the origin scroll position untouched); absorbed everywhere
+     * else by the family's central guard, so a late dispatch can never become an ISE (the catalog
+     * management route's shape). Zero formal effect: the page is a presentation carrier with no
+     * command, no read and no amount.
+     */
+    data class OpenShellPage(
+        val page: P503ShellPage,
+    ) : P503UiEvent
+
+    /**
+     * D-S2-3: closes the open shell page back to the shell's current tab (the page's own 返回, the
+     * system back and the predictive-back gesture all land here). Effect only on OverviewEmpty;
+     * absorbed everywhere else.
+     */
+    data object CloseShellPage : P503UiEvent
+
+    /**
+     * D-S2-4 (spec §3.6; D-374 section 3.6): the appearance choice. The event is dispatched like any
+     * other, but its truth lives in the [AppearancePreferences] PORT, not in the reducer state — the
+     * host writes the port and the reducer's own branch returns the state untouched (the comment there
+     * names the port). Absorbed in EVERY state by the central guard, so the new event adds no
+     * `unhandled` combination and can never throw.
+     */
+    data class SelectAppearanceMode(
+        val mode: AppearanceMode,
+    ) : P503UiEvent
+
+    /**
+     * D-S2-4: the amount-mask toggle. Truth in the port (the port flips its own current value), the
+     * reducer returns the state untouched; absorbed in every state. Masking is display-only by
+     * contract: it never touches a stored amount, an export, a log or the semantics tree.
+     */
+    data object ToggleAmountMask : P503UiEvent
+
+    /**
+     * D-S2-4: the glass transparency level (§7.1, six levels including the independent `solid`
+     * accessibility fallback). Truth in the port, the reducer returns the state untouched; absorbed in
+     * every state.
+     */
+    data class SelectGlassLevel(
+        val level: HigGlassLevel,
+    ) : P503UiEvent
 
     /**
      * P8-04 i1 (D-11; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`): requests

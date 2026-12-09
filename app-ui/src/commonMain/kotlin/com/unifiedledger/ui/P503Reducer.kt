@@ -136,6 +136,18 @@ class P503ReducerImpl(
         // guard shape as the families above. Its only designed effect is the two OverviewEmpty
         // transitions below; every other state absorbs both intents, so no dispatch can become an ISE.
         if (catalogManagementEventAbsorbed(effective, event)) return effective
+        // D-S2-3 (spec §10.7; D-374 section 3.6): the HIG shell-page family — the same central-guard
+        // shape as the route family above. Its only designed effect is the two OverviewEmpty
+        // transitions below; every other state absorbs both intents, so a late dispatch can never
+        // reach `unhandled` and turn into an ISE.
+        if (shellPageEventAbsorbed(effective, event)) return effective
+        // D-S2-4 (spec §3.6): the three appearance settings are DISPLAY state whose single truth is
+        // the `AppearancePreferences` port, not this state machine. The event is dispatched exactly
+        // like every other one, but the reducer returns the state untouched in EVERY state — no copy,
+        // no field, no second source that could drift from the port — and the guardian below is
+        // therefore the one place that decides their silence. The host
+        // (`P503HostCoordinator.applyAppearanceSettingsEvent`) is what writes the port.
+        if (isAppearanceSettingsEvent(event)) return effective
         externalNavigationTransition(effective, event)?.let { return it }
         val reduced =
             when (effective) {
@@ -969,6 +981,32 @@ class P503ReducerImpl(
             state !is P503AppState.OverviewEmpty
 
     /**
+     * D-S2-3 (spec §10.7): the HIG shell-page family is state-preserving outside the overview —
+     * [P503UiEvent.OpenShellPage] and [P503UiEvent.CloseShellPage] have their one effect on
+     * [P503AppState.OverviewEmpty] (the `reduceOverviewEmpty` transitions) and are absorbed on every
+     * other surface here, so a late dispatch can never reach `unhandled` (the catalog-management
+     * family's central-guard shape).
+     */
+    private fun shellPageEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        (event is P503UiEvent.OpenShellPage || event is P503UiEvent.CloseShellPage) &&
+            state !is P503AppState.OverviewEmpty
+
+    /**
+     * D-S2-4 (spec §3.6): the three appearance settings are not state-machine transitions. Their
+     * truth is the `AppearancePreferences` port, so every one of them is absorbed in every state and
+     * this predicate is the one place that decides it (see [reduce]'s note). Keeping them out of every
+     * state's own absorb list is what stops the same three events from being listed dozens of times and
+     * drifting apart.
+     */
+    private fun isAppearanceSettingsEvent(event: P503UiEvent): Boolean =
+        event is P503UiEvent.SelectAppearanceMode ||
+            event === P503UiEvent.ToggleAmountMask ||
+            event is P503UiEvent.SelectGlassLevel
+
+    /**
      * D-372 batch 2c: the route-append event family's central guard. A late result may arrive on
      * any page after the user navigated away; only the overview (list merge) and the candidate
      * detail (same-candidate or A-while-B merge) have a designed effect. Every other surface
@@ -1665,6 +1703,9 @@ class P503ReducerImpl(
                     // D-369 B: a bottom-bar tap also leaves the ACCOUNTS management route, so the
                     // chosen tab is the render target (the import-surface rule).
                     catalogManagementSurface = false,
+                    // D-S2-3: and it leaves an open HIG shell page for the same reason — the tap's
+                    // tab is the render target.
+                    shellPage = null,
                 )
             // P8-00 shell (D-301; spec section 1.2): the drawer's 导入账单 entry (and the shortcut's
             // OpenImportTab route) opens the state-internal import surface. The tab cursor is
@@ -1679,6 +1720,14 @@ class P503ReducerImpl(
             // D-369 B: the route's 返回 returns to the ACCOUNTS first screen (`Back` below does the
             // same, so the system gesture and the button agree).
             P503UiEvent.CloseCatalogManagement -> state.copy(catalogManagementSurface = false)
+            // D-S2-3 (spec §10.7): the two HIG shell pages are presentation carriers. Opening one
+            // touches nothing else — the tab cursor, the month, every payload and the origin scroll
+            // position survive, so closing returns to the exact shell state that opened it.
+            is P503UiEvent.OpenShellPage -> state.copy(shellPage = event.page)
+            // D-S2-3: the page's own 返回, the system back and the predictive-back gesture all close
+            // the page back to the shell's current tab (`Back` below does the same, so the button and
+            // the gesture agree).
+            P503UiEvent.CloseShellPage -> state.copy(shellPage = null)
             // P8-04 i1 (D-11): the 「获取导入模板」 entry's request intent. The host launches the
             // SAF save + template write (不切态 — the StartImportFilePick mechanism: the reducer
             // state is unchanged, the coordinator/testable host action owns the effect); the typed
@@ -2256,6 +2305,9 @@ class P503ReducerImpl(
             // tab it leaves for HOME (the overview root stays the back floor).
             P503UiEvent.Back ->
                 when {
+                    // D-S2-3: a pushed HIG shell page sits above everything else in this state, so
+                    // Back closes it first (spec §11.3's consume order).
+                    state.shellPage != null -> state.copy(shellPage = null)
                     state.catalogDialog != CatalogDialog.None -> state.copy(catalogDialog = CatalogDialog.None)
                     // D-369 B: the management route closes before the tab rule, so Back on the route
                     // returns to the ACCOUNTS first screen instead of leaving for HOME.

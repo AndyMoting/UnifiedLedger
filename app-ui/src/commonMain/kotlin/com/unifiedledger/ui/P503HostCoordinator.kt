@@ -63,6 +63,39 @@ internal fun dispatchCurrentP503Action(
 }
 
 /**
+ * D-S2-4 (spec §3.6; D-374 section 3.6): the ONE place the three appearance settings are written into
+ * their port. The reducer deliberately returns the state untouched for these events (its central guard
+ * says why), so this function — not the state machine — is what turns the user's intent into the
+ * durable fact: the port is snapshot state, so the write recomposes the settings page and the theme
+ * that read it, and the Android implementation persists it on its own file.
+ *
+ * Returns whether [event] was one of the three (and was therefore applied). A port that throws is the
+ * port's problem, not the reducer's: nothing here touches an amount, a write path or the semantics
+ * tree, so a failed preference write can never change what the ledger says.
+ */
+internal fun applyAppearanceSettingsEvent(
+    preferences: AppearancePreferences,
+    event: P503UiEvent,
+): Boolean =
+    when (event) {
+        is P503UiEvent.SelectAppearanceMode -> {
+            preferences.setAppearance(event.mode)
+            true
+        }
+        P503UiEvent.ToggleAmountMask -> {
+            // The event carries no value on purpose: the port owns the current one, so the toggle can
+            // never disagree with what the settings page is showing.
+            preferences.setAmountMasked(!preferences.amountMasked())
+            true
+        }
+        is P503UiEvent.SelectGlassLevel -> {
+            preferences.setGlassLevel(event.level)
+            true
+        }
+        else -> false
+    }
+
+/**
  * P7-09 09.C (spec section 6.4; D-225 Q20): the platform-neutral observation seam of the FIRST
  * widget refresh leg — "已知正式写入成功/恢复成功的合并失效". A confirmed formal write or restore
  * changes the shared monthly snapshot's inputs, so every widget instance on screen must be
