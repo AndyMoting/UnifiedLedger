@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -105,6 +106,9 @@ internal fun HigCategoryChipRow(
                     end = HIG_CHIP_ROW_SIDE_PADDING,
                     top = HIG_CHIP_ROW_TOP_PADDING,
                 ).horizontalScroll(rememberScrollState())
+                // F9: the chips are one single-choice GROUP (each is a `selectable` radio), and the
+                // group itself is announced with the existing 分类 word.
+                .selectableGroup()
                 .semantics { contentDescription = HIG_CATEGORY_CHIP_ROW_DESCRIPTION },
         horizontalArrangement = Arrangement.spacedBy(HIG_CHIP_GAP),
         verticalAlignment = Alignment.CenterVertically,

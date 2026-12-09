@@ -45,23 +45,30 @@ internal class HigAmountAccumulator private constructor(
     private val decimals: String get() = raw.substringAfter(HIG_AMOUNT_DECIMAL_POINT, "")
 
     /**
-     * Appends one digit. A non-digit is ignored; so is a digit that would exceed either §11.4 bound
-     * (9 digits in total, 2 decimals). Leading zero is replaced, never kept.
+     * Appends one digit. A non-digit is ignored; so is a digit that would exceed either §11.4 bound —
+     * 9 digits in TOTAL (the decimal point is not one, so `12345678.9` and `1234567.89` are both at the
+     * ceiling and neither accepts another digit) or 2 decimals. Leading zero is replaced, never kept.
      */
     fun appendDigit(digit: Char): HigAmountAccumulator {
         if (digit !in HIG_AMOUNT_DIGITS) return this
+        // F3: the total-digit ceiling applies to the integer AND the decimal side from the same count.
+        if (digitCount >= HIG_AMOUNT_MAX_DIGITS) return this
         if (hasDecimalPoint) {
             if (decimals.length >= HIG_AMOUNT_MAX_DECIMALS) return this
             return HigAmountAccumulator(raw + digit)
         }
         if (raw == HIG_AMOUNT_ZERO) return HigAmountAccumulator(digit.toString())
-        if (digitCount >= HIG_AMOUNT_MAX_DIGITS) return this
         return HigAmountAccumulator(raw + digit)
     }
 
-    /** Appends the decimal point; a second one and one that would start a third decimal are ignored. */
+    /**
+     * Appends the decimal point; a second one is ignored, and so is one typed after the 9-digit ceiling
+     * — it could never be followed by a digit, so accepting it would only show a shape the draft can
+     * never hold (F3).
+     */
     fun appendDecimalPoint(): HigAmountAccumulator {
         if (hasDecimalPoint) return this
+        if (digitCount >= HIG_AMOUNT_MAX_DIGITS) return this
         if (raw.isEmpty()) return HigAmountAccumulator("$HIG_AMOUNT_ZERO$HIG_AMOUNT_DECIMAL_POINT")
         return HigAmountAccumulator(raw + HIG_AMOUNT_DECIMAL_POINT)
     }
@@ -83,7 +90,9 @@ internal class HigAmountAccumulator private constructor(
          * Seeds the accumulator from a draft's existing amount text — the retained intent and the
          * record-again path both arrive with one. Everything the state machine cannot hold is
          * dropped: grouping separators, a leading sign, a third decimal, a tenth digit and any
-         * non-numeric character; a text with no digit at all seeds the empty state.
+         * non-numeric character; a text with no digit at all seeds the empty state. The 9-digit ceiling
+         * is counted over the WHOLE text, so `123456789.5` seeds `123456789` and `12345678.9` seeds all
+         * nine of its digits (F3).
          */
         fun fromText(text: String): HigAmountAccumulator {
             val normalized = text.replace(HIG_AMOUNT_GROUPING_SEPARATOR, "")
@@ -93,15 +102,16 @@ internal class HigAmountAccumulator private constructor(
             var seenPoint = false
             for (character in normalized) {
                 when {
-                    character in HIG_AMOUNT_DIGITS && !seenPoint && digits < HIG_AMOUNT_MAX_DIGITS -> {
+                    character in HIG_AMOUNT_DIGITS &&
+                        digits < HIG_AMOUNT_MAX_DIGITS &&
+                        (!seenPoint || decimals < HIG_AMOUNT_MAX_DECIMALS) -> {
                         builder.append(character)
                         digits++
+                        if (seenPoint) decimals++
                     }
-                    character in HIG_AMOUNT_DIGITS && seenPoint && decimals < HIG_AMOUNT_MAX_DECIMALS -> {
-                        builder.append(character)
-                        decimals++
-                    }
-                    character == HIG_AMOUNT_DECIMAL_POINT.charAt(0) && !seenPoint -> {
+                    character == HIG_AMOUNT_DECIMAL_POINT.charAt(0) &&
+                        !seenPoint &&
+                        digits < HIG_AMOUNT_MAX_DIGITS -> {
                         builder.append(character)
                         seenPoint = true
                     }

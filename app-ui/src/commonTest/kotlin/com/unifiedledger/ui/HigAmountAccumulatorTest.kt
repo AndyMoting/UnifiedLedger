@@ -51,6 +51,32 @@ class HigAmountAccumulatorTest {
     }
 
     @Test
+    fun theDigitCeilingCountsTheDecimalSideToo() {
+        // F3: `12345678.9` is at the nine-digit ceiling, so the next digit is refused rather than
+        // becoming a tenth digit after the point.
+        val atCeiling = HigAmountAccumulator.fromText("12345678.9")
+        assertEquals("12345678.9", atCeiling.raw)
+        assertEquals(HIG_AMOUNT_MAX_DIGITS, atCeiling.digitCount)
+        assertEquals("12345678.9", atCeiling.appendDigit('9').raw)
+    }
+
+    @Test
+    fun aDecimalPointIsRefusedOnceTheDigitCeilingIsReached() {
+        var typed = HigAmountAccumulator.EMPTY
+        repeat(HIG_AMOUNT_MAX_DIGITS) { typed = typed.appendDigit('1') }
+        assertEquals("111111111", typed.raw)
+        assertEquals("111111111", typed.appendDecimalPoint().raw, "9 位后的小数点加不出任何可键入的位")
+    }
+
+    @Test
+    fun nineDigitsAcrossBothSidesAreValidSeeds() {
+        assertEquals("1234567.89", HigAmountAccumulator.fromText("1234567.89").raw)
+        // The ceiling is counted over the whole text: a tenth digit after the point is dropped.
+        assertEquals("123456789", HigAmountAccumulator.fromText("123456789.5").raw)
+        assertEquals("12345678.9", HigAmountAccumulator.fromText("12345678.9").raw)
+    }
+
+    @Test
     fun atMostTwoDecimalsAreAcceptedAndTheThirdIsIgnored() {
         val typed =
             HigAmountAccumulator.EMPTY

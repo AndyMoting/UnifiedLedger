@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,7 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,6 +46,12 @@ internal val HIG_FIELD_INNER_BOTTOM = 6.dp
 internal val HIG_FIELD_INNER_SIDE = 12.dp
 internal val HIG_FIELD_HEIGHT = 52.dp
 internal val HIG_FIELD_HEIGHT_IN_SHEET = 48.dp
+
+/** The trailing control's reserved strip, so text and label never run under it. */
+private val HIG_FIELD_TRAILING_RESERVE = 72.dp
+
+/** F9: the decimal keyboard the P8 editor gives every amount component (`KeyboardType.Decimal`). */
+private val HIG_FIELD_NUMERIC_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Decimal)
 
 /** §9.12 标签浮动：静止 `top 16`，浮动 `top 5`，过渡 160ms. */
 internal val HIG_FIELD_LABEL_TOP_RESTING = 16.dp
@@ -75,6 +84,10 @@ internal fun higAmountDisplayText(
  * `top 5` in 11sp `tintInk` as soon as it is focused or carries a value (160ms). The focused field's
  * edge turns `tintInk`; an error field's edge turns `negativeInk` and its message renders below in the
  * same ink, so the state is never carried by colour alone — [supportingText] is also the announcement.
+ *
+ * [numeric] gives the field the decimal keyboard (the P8 editor's `KeyboardType.Decimal` on the fee and
+ * the lending components); the label and the field are one merged semantics node, so TalkBack reads the
+ * label together with the value — the same association `OutlinedTextField(label = …)` gives the P8 form.
  */
 @Composable
 internal fun HigFloatingField(
@@ -86,6 +99,7 @@ internal fun HigFloatingField(
     isError: Boolean = false,
     singleLine: Boolean = true,
     inSheet: Boolean = true,
+    numeric: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val tokens = LocalUiTokens.current
@@ -119,35 +133,47 @@ internal fun HigFloatingField(
                     .background(tokens.grouped2, shape)
                     .border(1.dp, edge, shape),
         ) {
-            BasicTextField(
-                value = text,
-                onValueChange = onTextChange,
-                singleLine = singleLine,
-                textStyle = tokens.type.callout.copy(color = tokens.label),
-                cursorBrush = SolidColor(tokens.tintInk),
-                interactionSource = interactionSource,
-                modifier =
-                    Modifier.fillMaxWidth().padding(
-                        start = HIG_FIELD_INNER_SIDE,
-                        end = HIG_FIELD_INNER_SIDE,
-                        top = HIG_FIELD_INNER_TOP,
-                        bottom = HIG_FIELD_INNER_BOTTOM,
-                    ),
-            )
-            Text(
-                text = label,
-                style =
-                    TextStyle(
-                        fontSize = labelSize.sp,
-                        color = if (floating) tokens.tintInk else tokens.label2,
-                    ),
-                maxLines = 1,
+            // F9: the label and the input are ONE merged node (the association `OutlinedTextField`
+            // gives the P8 form); the trailing control stays outside the merge so it remains its own
+            // tappable, announced target.
+            Box(
                 modifier =
                     Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = HIG_FIELD_INNER_SIDE)
-                        .offset { IntOffset(0, labelTop.roundToPx()) },
-            )
+                        .fillMaxWidth()
+                        .then(if (trailing == null) Modifier else Modifier.padding(end = HIG_FIELD_TRAILING_RESERVE))
+                        .semantics(mergeDescendants = true) {},
+            ) {
+                BasicTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    singleLine = singleLine,
+                    textStyle = tokens.type.callout.copy(color = tokens.label),
+                    cursorBrush = SolidColor(tokens.tintInk),
+                    interactionSource = interactionSource,
+                    keyboardOptions = if (numeric) HIG_FIELD_NUMERIC_KEYBOARD else KeyboardOptions.Default,
+                    modifier =
+                        Modifier.fillMaxWidth().padding(
+                            start = HIG_FIELD_INNER_SIDE,
+                            end = HIG_FIELD_INNER_SIDE,
+                            top = HIG_FIELD_INNER_TOP,
+                            bottom = HIG_FIELD_INNER_BOTTOM,
+                        ),
+                )
+                Text(
+                    text = label,
+                    style =
+                        TextStyle(
+                            fontSize = labelSize.sp,
+                            color = if (floating) tokens.tintInk else tokens.label2,
+                        ),
+                    maxLines = 1,
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = HIG_FIELD_INNER_SIDE)
+                            .offset { IntOffset(0, labelTop.roundToPx()) },
+                )
+            }
             if (trailing != null) {
                 Box(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)) {
                     trailing()

@@ -1,5 +1,8 @@
 package com.unifiedledger.ui.hig.entry
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,8 +10,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
@@ -23,18 +30,27 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.unifiedledger.application.CollectDraft
@@ -85,7 +101,6 @@ import com.unifiedledger.ui.components.hig.HigPickerAction
 import com.unifiedledger.ui.components.hig.HigPickerOption
 import com.unifiedledger.ui.components.hig.HigPickerSpec
 import com.unifiedledger.ui.components.hig.HigRow
-import com.unifiedledger.ui.components.hig.HigSegmented
 import com.unifiedledger.ui.components.hig.HigSheet
 import com.unifiedledger.ui.components.hig.HigSheetConfirm
 import com.unifiedledger.ui.components.hig.HigSheetVariant
@@ -192,6 +207,25 @@ internal fun higEntryAmountField(draft: TypedEntryDraft): HigEntryAmountField =
         is ExpenseDraft, is IncomeDraft, is RefundReceiptDraft -> HigEntryAmountField.Primary
     }
 
+/**
+ * The draft to ask the EXISTING amount validation about, for one keypad candidate (F4).
+ *
+ * The P8 aggregate `amountFormatError` folds every amount component of a type into one value, so a bad
+ * 本金/利息/手续费 looked like "this field is invalid" and the keypad silently stopped writing the field
+ * the user was typing on — the screen then showed a total the draft did not hold. Blanking the OTHER
+ * components leaves exactly one amount in the probe, so the answer is about the field being written and
+ * nothing else. Pure, so the projection is asserted without a parser.
+ */
+internal fun higEntryAmountProbeDraft(
+    draft: TypedEntryDraft,
+    candidate: String,
+): TypedEntryDraft =
+    when (val withAmount = draft.withAmountText(candidate)) {
+        is CollectDraft -> withAmount.copy(principal = "", interest = "")
+        is TransferDraft -> withAmount.copy(fee = "")
+        else -> withAmount
+    }
+
 /** §9.16's type segment: the frozen type projection's labels, in the same order (six when refund is wired). */
 internal fun higEntryTypeSegmentLabels(refundEntryAvailable: Boolean): List<String> = entryTypeChoices(refundEntryAvailable).map(::entryTypeLabel)
 
@@ -289,8 +323,9 @@ private enum class HigEntryPicker { PrimaryAccount, SecondaryAccount, Counterpar
  *
  * The second layer (§9.15) is composed here as the sheet's sibling so it can escape the sheet's clip:
  * the account / counterparty / original-transaction pickers are the same Medium container, and the one
- * that is open closes before the sheet does. The system-back leg of §11.3's consume order is not
- * interceptable from `commonMain`, so a second layer closes through its own 关闭 or by selecting.
+ * that is open closes before the sheet does. Its visibility is reported through
+ * [onOverlayVisibilityChanged] so the host's existing back gate keeps a system Back from discarding the
+ * draft while a layer is up (F2); the platform leg that ROUTES Back to that layer first stays open.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -305,6 +340,8 @@ internal fun HigEntrySheet(
     onUpdateOccurredAt: (Instant) -> Unit,
     onContinue: (() -> Unit)?,
     onClose: (() -> Unit)?,
+    // F2 (§11.3): the same report the P8 body gives through `onDialogVisibilityChanged`.
+    onOverlayVisibilityChanged: (Boolean) -> Unit = {},
     actions: HigEntrySheetActions = HigEntrySheetActions(),
     options: ManualExpenseOptions = ManualExpenseOptions(emptyList(), emptyList()),
     incomeOptions: ManualIncomeOptions = ManualIncomeOptions(emptyList(), emptyList()),
@@ -347,11 +384,20 @@ internal fun HigEntrySheet(
     val pushAmount: (HigAmountAccumulator) -> Unit = { next ->
         amountText = next.raw
         val candidate = next.amountText
-        if (validation.errors(draft.withAmountText(candidate), currency).amountFormatError == null) {
+        // F4: gate on THIS field's own parse — the probe draft blanks the other amount components, so a
+        // bad 本金/利息/手续费 can never stop the keypad from writing the field the user is typing on.
+        if (validation.errors(higEntryAmountProbeDraft(draft, candidate), currency).amountFormatError == null) {
             pushedText = candidate
             amountWrite(candidate)
         }
     }
+    // F2 (§11.3): report a second layer's visibility to the host's back gate, exactly like the P8 body
+    // reports its three dialogs — the existing `onDialogVisibilityChanged` gate keeps a system Back from
+    // discarding the draft while the overlay is up.
+    val overlayVisible = openPicker != null || datePickerOpen || timePickerOpen || counterpartyDialog != null
+    val latestOverlayVisibilityChanged by rememberUpdatedState(onOverlayVisibilityChanged)
+    LaunchedEffect(overlayVisible) { latestOverlayVisibilityChanged(overlayVisible) }
+    DisposableEffect(Unit) { onDispose { latestOverlayVisibilityChanged(false) } }
     val saveEnabled = higEntrySaveEnabled(errors, draft.amountText, currency.precision)
     val dirty = higEntryIsDirty(draft, currency.precision)
     val continueAction: () -> Unit = {
@@ -388,7 +434,10 @@ internal fun HigEntrySheet(
                             .padding(horizontal = 16.dp),
                 ) {
                     banner?.invoke()
-                    HigSegmented(
+                    // F7 (§13 优先于 §9.16 的六列等分): six equal columns cannot hold their labels at
+                    // 1.3× on a 360dp screen, so the entry type switch is the scrollable variant with
+                    // intrinsic item widths. `HigSegmented` keeps the settings page's three items.
+                    HigEntryTypeSegment(
                         items = higEntryTypeSegmentLabels(refundEntryAvailable),
                         selectedIndex = higEntryTypeSegmentIndex(draft, refundEntryAvailable),
                         onSelect = { index -> choices.getOrNull(index)?.let(actions.onSelectEntryType) },
@@ -443,12 +492,9 @@ internal fun HigEntrySheet(
                             isError = occurredAtParseError || errors.missingOccurredAt,
                             supportingText = higEntryOccurredAtSupportingText(occurredAtParseError, errors),
                             trailing = {
-                                HigButton(
-                                    text = HIG_ENTRY_OCCURRED_AT_PICK_LABEL,
-                                    onClick = { datePickerOpen = true },
-                                    variant = HigButtonVariant.Plain,
-                                    size = HigButtonSize.Small,
-                                )
+                                // F9: the P8 entry carries `contentDescription = "选择发生时间"`; the HIG
+                                // face restores that exact announcement on its own picker entry.
+                                HigEntryOccurredAtPickButton(onClick = { datePickerOpen = true })
                             },
                         )
                     }
@@ -718,6 +764,7 @@ private fun HigEntryExtraFields(
                 label = HIG_ENTRY_FEE_LABEL,
                 text = draft.fee,
                 onTextChange = actions.onUpdateTransferFee,
+                numeric = true,
                 isError = errors.feeFormatError != null,
                 supportingText = if (errors.feeFormatError != null) "手续费格式无效" else "无手续费填 0.00",
             )
@@ -729,6 +776,7 @@ private fun HigEntryExtraFields(
                 label = HIG_ENTRY_PRINCIPAL_LABEL,
                 text = draft.principal,
                 onTextChange = actions.onUpdateCollectPrincipal,
+                numeric = true,
             )
         }
         Box(Modifier.padding(top = 12.dp)) {
@@ -736,6 +784,7 @@ private fun HigEntryExtraFields(
                 label = HIG_ENTRY_INTEREST_LABEL,
                 text = draft.interest,
                 onTextChange = actions.onUpdateCollectInterest,
+                numeric = true,
             )
         }
     }
@@ -1160,3 +1209,125 @@ private fun Modifier.higDismissOnEscape(onDismiss: () -> Unit): Modifier =
             false
         }
     }
+
+/** §9.22 的分段控件几何在本文件的横向变体里沿用：外 padding 2、圆角 10、gap 2、项高 32、项圆角 8. */
+private val HIG_ENTRY_SEGMENT_OUTER_PADDING = 2.dp
+private val HIG_ENTRY_SEGMENT_RADIUS = 10.dp
+private val HIG_ENTRY_SEGMENT_GAP = 2.dp
+private val HIG_ENTRY_SEGMENT_ITEM_HEIGHT = 32.dp
+private val HIG_ENTRY_SEGMENT_ITEM_RADIUS = 8.dp
+private val HIG_ENTRY_SEGMENT_ITEM_PADDING = 12.dp
+
+/** §9.16 选中项的字重 600 与 `0 1px 3px rgba(0,0,0,.14)` 投影（与 `HigSegmented` 同值）. */
+private val HIG_ENTRY_SEGMENT_SELECTED_WEIGHT: FontWeight = FontWeight.SemiBold
+private val HIG_ENTRY_SEGMENT_SELECTED_ELEVATION = 3.dp
+private const val HIG_ENTRY_SEGMENT_SELECTED_SHADOW_ALPHA = 0.14f
+
+/** F9: 既有「选择发生时间」的朗读文案（P8 编辑器同源）. */
+private const val HIG_ENTRY_OCCURRED_AT_PICK_DESCRIPTION = "选择发生时间"
+
+/**
+ * F7 (§13 的可读性优先于 §9.16 的「六列等分」): the entry sheet's type switch.
+ *
+ * Six equal columns cannot hold their own labels at 1.3× font scale on a 360dp screen — the last label
+ * collapses into a vertical stack, which is the same defect the P8 six-type row already worked around.
+ * So the sheet's switch is a horizontally scrollable `fill3` trough with INTRINSIC item widths: the
+ * items keep their §9.16 height, radius, selected pill and shadow, the labels never shrink (`subhead`,
+ * `maxLines = 1`), and the row scrolls when the labels do not fit. `HigSegmented` keeps its equal-width
+ * form for the settings page, whose three items always fit.
+ */
+@Composable
+private fun HigEntryTypeSegment(
+    items: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val tokens = LocalUiTokens.current
+    val activeIndex = if (selectedIndex in items.indices) selectedIndex else -1
+    val troughShape = RoundedCornerShape(HIG_ENTRY_SEGMENT_RADIUS)
+    val itemShape = RoundedCornerShape(HIG_ENTRY_SEGMENT_ITEM_RADIUS)
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(troughShape)
+                .background(tokens.fill3),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(HIG_ENTRY_SEGMENT_OUTER_PADDING)
+                    .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(HIG_ENTRY_SEGMENT_GAP),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEachIndexed { index, label ->
+                val selected = index == activeIndex
+                Box(
+                    modifier =
+                        Modifier
+                            .heightIn(min = HIG_ENTRY_SEGMENT_ITEM_HEIGHT)
+                            .then(
+                                if (selected) {
+                                    Modifier.shadow(
+                                        elevation = HIG_ENTRY_SEGMENT_SELECTED_ELEVATION,
+                                        shape = itemShape,
+                                        ambientColor = Color.Black.copy(alpha = HIG_ENTRY_SEGMENT_SELECTED_SHADOW_ALPHA),
+                                        spotColor = Color.Black.copy(alpha = HIG_ENTRY_SEGMENT_SELECTED_SHADOW_ALPHA),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ).clip(itemShape)
+                            .background(if (selected) tokens.grouped2 else Color.Transparent)
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(index) },
+                            ).padding(horizontal = HIG_ENTRY_SEGMENT_ITEM_PADDING)
+                            .semantics { contentDescription = label },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style =
+                            if (selected) {
+                                tokens.type.subhead.copy(fontWeight = HIG_ENTRY_SEGMENT_SELECTED_WEIGHT)
+                            } else {
+                                tokens.type.subhead
+                            },
+                        color = if (selected) tokens.tintInk else tokens.label,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * F9: the occurred-at picker entry, carrying the P8 editor's exact announcement
+ * (`选择发生时间`) on a target that is itself a text button saying 选择 — visible copy and description
+ * come from the same frozen pair the P8 field uses.
+ */
+@Composable
+private fun HigEntryOccurredAtPickButton(onClick: () -> Unit) {
+    val tokens = LocalUiTokens.current
+    Box(
+        modifier =
+            Modifier
+                .heightIn(min = tokens.sizes.touchLowerBound)
+                .clickable(onClickLabel = HIG_ENTRY_OCCURRED_AT_PICK_DESCRIPTION, onClick = onClick)
+                .padding(horizontal = tokens.spacing.s8)
+                .semantics { contentDescription = HIG_ENTRY_OCCURRED_AT_PICK_DESCRIPTION },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = HIG_ENTRY_OCCURRED_AT_PICK_LABEL,
+            style = tokens.type.footnote,
+            color = tokens.tintInk,
+            maxLines = 1,
+        )
+    }
+}

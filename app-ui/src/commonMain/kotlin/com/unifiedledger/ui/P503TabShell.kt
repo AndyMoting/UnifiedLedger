@@ -63,7 +63,9 @@ import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.UiDesignFamily
 import com.unifiedledger.ui.theme.glass.GlassBackdropSource
-import com.unifiedledger.ui.theme.glass.HigGlassBackdropSource
+import com.unifiedledger.ui.theme.glass.HigGlassBackdrop
+import com.unifiedledger.ui.theme.glass.HigGlassBackdropProvider
+import com.unifiedledger.ui.theme.glass.HigGlassLayer
 import com.unifiedledger.ui.theme.glass.rememberGlassBackdrop
 import com.unifiedledger.ui.theme.glass.rememberHigGlassBackdrop
 import kotlinx.coroutines.launch
@@ -117,16 +119,25 @@ fun P503TabShell(
     // `HigShell`, which is the new material. A guard (instead of an if/else around the body) is what
     // keeps the P8 body's bytes, indentation and reviewability intact.
     if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
-        HigShell(
-            selectedTab = selectedTab,
-            onSelectTab = onSelectTab,
-            onStartNewExpense = onStartNewExpense,
-            shellPage = shellPage,
-            pendingReconciliationCount = pendingReconciliationCount,
-            drawerState = drawerState,
-            drawerContent = drawerContent,
-            content = content,
-        )
+        // F1 (spec §7.3/§7.4; D-S2-7): the backdrop handle is created HERE and published for the WHOLE
+        // shell body. The toolbar and the Tab bar are SIBLINGS of the content they sample, so a handle
+        // published only inside the content (the S1/S2 shape) never reached them: both mounts read the
+        // inert handle and painted the flat token face, i.e. neither of S2's two glass mounts was ever
+        // real glass. The provider is above the body, the sampling layer stays around the content slot.
+        val higBackdrop = rememberHigGlassBackdrop()
+        HigGlassBackdropProvider(backdrop = higBackdrop) {
+            HigShell(
+                selectedTab = selectedTab,
+                onSelectTab = onSelectTab,
+                onStartNewExpense = onStartNewExpense,
+                shellPage = shellPage,
+                pendingReconciliationCount = pendingReconciliationCount,
+                drawerState = drawerState,
+                drawerContent = drawerContent,
+                backdrop = higBackdrop,
+                content = content,
+            )
+        }
         return
     }
     val glassBackdrop = rememberGlassBackdrop()
@@ -237,7 +248,7 @@ private val HIG_SHELL_TOP_INSET = 54.dp
  *
  * Composition: one Box that installs the [HigShellNestedScrollConnection] (D-S2-6 — the shell folds the
  * CONTENT's consumed scrolling into a [HigShellScroll] and never intercepts a gesture itself), the
- * [HigGlassBackdropSource] around the CONTENT slot only (so the two glass mounts sample what is behind
+ * [HigGlassLayer] around the CONTENT slot only (so the two glass mounts sample what is behind
  * them and never their own labels, §7.3/D-306), and then the chrome above it — [HigTopBar] at the top,
  * [HigTabBar] at the bottom, [HigComposeFab] and [HigPendingAccessory] over it. Content is inset 54 at
  * the top (the toolbar) and [com.unifiedledger.ui.theme.UiSizes.contentBottomInset] plus the
@@ -265,6 +276,9 @@ internal fun HigShell(
     pendingReconciliationCount: Int?,
     drawerState: DrawerState?,
     drawerContent: (@Composable () -> Unit)?,
+    // F1: the handle is owned (and published) by [P503TabShell] one level above this body, because the
+    // two glass mounts are its siblings — see the provider at the call site.
+    backdrop: HigGlassBackdrop,
     content: @Composable () -> Unit,
 ) {
     val tokens = LocalUiTokens.current
@@ -281,7 +295,6 @@ internal fun HigShell(
             )
         }
     val scrollConnection = remember(scroll) { HigShellNestedScrollConnection(scroll) }
-    val backdrop = rememberHigGlassBackdrop()
     // N-2: the content must clear the SAME navigation-bar inset the chrome is raised by (P1-3). With a
     // 3-button bar (~48dp) the Tab bar's top edge sits at 25 + 62 + 48 = 135dp while the old fixed
     // `contentBottomInset` is 120dp, so the last row was covered by ~15dp. Reading the inset here (the
@@ -294,8 +307,9 @@ internal fun HigShell(
         Box(modifier = Modifier.fillMaxSize().nestedScroll(scrollConnection)) {
             // Source side of the two glass mounts: the content slot and nothing else. The bars are
             // composed as siblings BELOW this call, so a bar's own labels can never enter the layer it
-            // samples (the D-306 self-sampling hazard).
-            HigGlassBackdropSource(backdrop = backdrop, modifier = Modifier.fillMaxSize()) {
+            // samples (the D-306 self-sampling hazard); the handle itself is published one level up by
+            // [P503TabShell] so those sibling bars can actually read it (F1).
+            HigGlassLayer(backdrop = backdrop, modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier =
                         Modifier
@@ -773,8 +787,10 @@ fun P503AnalysisScreen(
             summary.totalsByCurrency.forEach { total ->
                 Text(
                     "${total.currency.code}：" +
-                        "支出 " + formatMinorUnits(total.expenseMinorUnits, total.currency.precision) +
-                        "，收入 " + formatMinorUnits(total.incomeMinorUnits, total.currency.precision),
+                        "支出 " +
+                        formatMinorUnits(total.expenseMinorUnits, total.currency.precision) +
+                        "，收入 " +
+                        formatMinorUnits(total.incomeMinorUnits, total.currency.precision),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }

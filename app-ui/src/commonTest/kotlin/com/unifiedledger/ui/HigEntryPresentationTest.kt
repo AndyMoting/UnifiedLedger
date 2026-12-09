@@ -5,12 +5,13 @@ import com.unifiedledger.application.ExpenseDraft
 import com.unifiedledger.application.IncomeDraft
 import com.unifiedledger.application.LendDraft
 import com.unifiedledger.application.ManualExpenseAmountFormatError
+import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.RefundReceiptDraft
 import com.unifiedledger.application.TransferDraft
-import com.unifiedledger.application.TypedEntryDraft
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CounterpartyId
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.components.hig.higAmountDisplayText
 import com.unifiedledger.ui.components.hig.higCategoryChips
@@ -22,12 +23,15 @@ import com.unifiedledger.ui.hig.entry.higEntryAccountRowLabel
 import com.unifiedledger.ui.hig.entry.higEntryAmountField
 import com.unifiedledger.ui.hig.entry.higEntryAmountIsPositive
 import com.unifiedledger.ui.hig.entry.higEntryAmountLabel
+import com.unifiedledger.ui.hig.entry.higEntryAmountProbeDraft
 import com.unifiedledger.ui.hig.entry.higEntryIsDirty
 import com.unifiedledger.ui.hig.entry.higEntrySaveEnabled
 import com.unifiedledger.ui.hig.entry.higEntrySheetTitle
 import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentIndex
 import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentLabels
 import com.unifiedledger.ui.theme.categorySlot
+import com.unifiedledger.ui.theme.glass.HigGlassLevel
+import com.unifiedledger.ui.theme.glass.higGlassIsActive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -179,7 +183,7 @@ class HigEntryPresentationTest {
         assertEquals("−35.80 CNY", higAmountDisplayText("−35.80 CNY", masked = false))
     }
 
-    // ---- D-S3-7/D-S3-12 result page keys ----
+    // ---- D-S3-7 result page keys ----
 
     @Test
     fun theResultFacePutsRecordAgainFirstAndDoneSecond() {
@@ -265,15 +269,88 @@ class HigEntryPresentationTest {
 
     private fun testRequestId(): com.unifiedledger.application.RequestId = com.unifiedledger.application.RequestId("request-a")
 
-    private fun expense(): TypedEntryDraft = ExpenseDraft(accountId, categoryId, "", occurredAt)
+    private fun expense(): ExpenseDraft = ExpenseDraft(accountId, categoryId, "", occurredAt)
 
-    private fun income(): TypedEntryDraft = IncomeDraft(accountId, categoryId, "", occurredAt)
+    private fun income(): IncomeDraft = IncomeDraft(accountId, categoryId, "", occurredAt)
 
-    private fun transfer(): TypedEntryDraft = TransferDraft(accountId, accountId, "", occurredAt = occurredAt)
+    private fun transfer(): TransferDraft = TransferDraft(accountId, accountId, "", occurredAt = occurredAt)
 
-    private fun lend(): TypedEntryDraft = LendDraft(counterpartyId, "", accountId, occurredAt)
+    private fun lend(): LendDraft = LendDraft(counterpartyId, "", accountId, occurredAt)
 
-    private fun collect(): TypedEntryDraft = CollectDraft(counterpartyId, "", "", "", destinationAccountId = accountId, occurredAt = occurredAt)
+    private fun collect(): CollectDraft = CollectDraft(counterpartyId, "", "", "", destinationAccountId = accountId, occurredAt = occurredAt)
 
-    private fun refund(): TypedEntryDraft = RefundReceiptDraft(originalTransactionId, accountId, "", occurredAt)
+    private fun refund(): RefundReceiptDraft = RefundReceiptDraft(originalTransactionId, accountId, "", occurredAt)
+    // ---- F1: the four glass mounts' branch ----
+
+    @Test
+    fun aGlassSurfacePaintsGlassOnlyWhenTheLayerIsReal() {
+        // The S1/S2 defect was that `hasLayer` was ALWAYS false at the four mounts: publishing and
+        // registering were one call, so every sibling surface read the inert handle.
+        assertTrue(higGlassIsActive(HigGlassLevel.Default, hasLayer = true))
+        assertFalse(higGlassIsActive(HigGlassLevel.Default, hasLayer = false), "no layer -> flat token face")
+        HigGlassLevel.entries.forEach { level ->
+            assertEquals(!level.isSolid, higGlassIsActive(level, hasLayer = true), "only solid degrades")
+        }
+        assertFalse(higGlassIsActive(HigGlassLevel.Default, hasLayer = true, glassEnabled = false), "GLASS_ENABLED=false -> flat")
+    }
+
+    // ---- F4: the keypad writes its own field ----
+
+    @Test
+    fun theKeypadGatesOnItsOwnAmountFieldOnly() {
+        // A collect whose 本金 is not a number: the aggregate error is non-null, but the field the
+        // keypad writes (实收总额) parses fine, so the write must not be blocked (the old F4 bug).
+        val validation = P503DraftValidation(ParseManualExpenseAmount())
+        val cny = CurrencyUnit("CNY", 2)
+        val badPrincipal =
+            CollectDraft(
+                counterpartyId = counterpartyId,
+                totalReceived = "30.00",
+                principal = "abc",
+                interest = "",
+                destinationAccountId = accountId,
+                occurredAt = occurredAt,
+            )
+        val aggregate = validation.errors(badPrincipal.withAmountText("35.80"), cny)
+        assertEquals(ManualExpenseAmountFormatError.INVALID_FORMAT, aggregate.amountFormatError, "聚合错误被本金连坐")
+        val probe = higEntryAmountProbeDraft(badPrincipal, "35.80")
+        assertNull(validation.errors(probe, cny).amountFormatError, "只判本次要写的那个金额字段")
+        assertEquals("35.80", (probe as CollectDraft).totalReceived)
+        assertEquals("", probe.principal)
+    }
+
+    @Test
+    fun theProbeDraftBlanksTheOtherAmountComponents() {
+        val transferWithBadFee = TransferDraft(accountId, accountId, "0.00", fee = "abc", occurredAt = occurredAt)
+        val transferProbe = higEntryAmountProbeDraft(transferWithBadFee, "12.00") as TransferDraft
+        assertEquals("12.00", transferProbe.destinationCredit)
+        assertEquals("", transferProbe.fee)
+        val collectWithBadComponents =
+            CollectDraft(
+                counterpartyId = counterpartyId,
+                totalReceived = "0.00",
+                principal = "x",
+                interest = "y",
+                destinationAccountId = accountId,
+                occurredAt = occurredAt,
+            )
+        val collectProbe = higEntryAmountProbeDraft(collectWithBadComponents, "12.00") as CollectDraft
+        assertEquals("", collectProbe.principal)
+        assertEquals("", collectProbe.interest)
+        // A single-amount type is passed through untouched.
+        assertEquals("12.00", higEntryAmountProbeDraft(expense(), "12.00").amountText)
+    }
+
+    // ---- F5: the confirmation page's masked rows ----
+
+    @Test
+    fun theConfirmationPageMasksOnlyTheAmountRows() {
+        val amountRow = ConfirmationRow("金额", "35.80 CNY")
+        val originalRow = ConfirmationRow("原交易", "2026-01-15 · 餐饮")
+        val absentRow = ConfirmationRow("金额", "—")
+        assertEquals("35.80 CNY", higConfirmationRowValue(amountRow, "CNY", masked = false))
+        assertEquals("\u2022\u2022\u2022\u2022 CNY", higConfirmationRowValue(amountRow, "CNY", masked = true))
+        assertEquals("2026-01-15 · 餐饮", higConfirmationRowValue(originalRow, "CNY", masked = true), "日期行不被掩码")
+        assertEquals("—", higConfirmationRowValue(absentRow, "CNY", masked = true), "缺值占位不被掩码")
+    }
 }

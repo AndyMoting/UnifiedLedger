@@ -1,5 +1,7 @@
 package com.unifiedledger.ui.components.hig
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,11 +21,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -31,12 +36,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.theme.HigMotion
 import com.unifiedledger.ui.theme.LocalUiTokens
-import com.unifiedledger.ui.theme.glass.HigGlassBackdropSource
+import com.unifiedledger.ui.theme.glass.HigGlassBackdropProvider
+import com.unifiedledger.ui.theme.glass.HigGlassLayer
 import com.unifiedledger.ui.theme.glass.HigGlassMaterial
 import com.unifiedledger.ui.theme.glass.HigGlassSurface
 import com.unifiedledger.ui.theme.glass.HigGlassSurfaceKind
+import com.unifiedledger.ui.theme.glass.HigSheetFillSurface
 import com.unifiedledger.ui.theme.glass.rememberHigGlassBackdrop
+import kotlinx.coroutines.launch
 
 /** §9.14 的大号 Sheet 顶圆角 38. */
 internal val HIG_SHEET_TOP_RADIUS: Dp = 38.dp
@@ -57,8 +66,8 @@ internal val HIG_SHEET_BAR_HEIGHT: Dp = 52.dp
 /** §6.3 顶栏左右 padding 16. */
 internal val HIG_SHEET_BAR_HORIZONTAL_PADDING: Dp = 16.dp
 
-/** §7.3 挂载点参数：主 Sheet bezel 16（柔和材质的折射高度取 `min(16, 顶圆角)`）. */
-internal val HIG_SHEET_BEZEL: Dp = 16.dp
+/** §6.3 抓取条圆角 2. */
+internal val HIG_SHEET_GRABBER_RADIUS: Dp = 2.dp
 
 /** 抓取条本身的总高：顶部间距 5 + 条高 4（§6.3）。 */
 internal val HIG_SHEET_GRABBER_TOTAL: Dp = 9.dp
@@ -116,9 +125,11 @@ internal data class HigSheetConfirm(
 /**
  * The §7.2 Sheet fill at one appearance: `rgba(255,255,255,.82)` light / `rgba(26,26,26,.80)` dark,
  * with the second-layer Medium variant at the spec's 94% mix. Pure, so the surface and the tests read
- * one decision. The Sheet's own blur and saturation (§7.2 `12px × blurScale` + `saturate(180%)`) are
- * NOT painted here: §7.4 sanctions exactly four glass mounts and a sheet body that blurred itself
- * would be a fifth (D-S3-8), so the body is the flat fill and the sanctioned glass is the top bar.
+ * one decision.
+ *
+ * The §7.2 `12px × blurScale` + `saturate(180%)` that goes UNDER this fill is the sheet BODY material
+ * and comes from `HigSheetFillSurface` (F6): it samples the view behind the sheet, adds no refraction
+ * and is not a §7.4 mount point — the mount is the top bar that frames the body.
  */
 internal fun higSheetFill(
     dark: Boolean,
@@ -162,7 +173,7 @@ private fun HigSheetGrabber() {
                 Modifier
                     .width(tokens.sizes.grabberWidth)
                     .height(tokens.sizes.grabberHeight)
-                    .clip(RoundedCornerShape(2.dp))
+                    .clip(RoundedCornerShape(HIG_SHEET_GRABBER_RADIUS))
                     .background(tokens.fill1),
         )
     }
@@ -171,21 +182,24 @@ private fun HigSheetGrabber() {
 /**
  * The §9.14 sheet container — the third of §7.4's four glass mounts (D-S3-8).
  *
- * Composition: a surface of the §7.2 sheet fill clipped to the variant's shape, whose top strip is the
- * mount itself ([HigSheetGrabber] plus the 52dp three-column bar) and whose body is the caller's
- * content. The bar is a [HigGlassSurface] of the `Soft` material at the sheet's bezel (16), with
- * `minCornerRadius` clamped to the variant's TOP radius (38 large / 34 medium), so the refraction
- * height never exceeds the corner it sits in.
+ * Composition: a surface clipped to the variant's shape, whose top strip is the mount itself
+ * ([HigSheetGrabber] plus the 52dp three-column bar) and whose body is the caller's content.
  *
- * **Sampling (§7.3/D-306).** The [HigGlassBackdropSource] wraps the sheet's own body — its fill and
- * the content — and the bar is composed as its SIBLING above it, so a bar can never sample its own
- * labels. The content starts below the bar ([HIG_SHEET_CONTENT_TOP_INSET]); letting it scroll under
- * the bar is the same refinement S2 registered for the shell's top bar and is not attempted here.
+ * **Two glass layers, in this order (F1/F6).**
+ * - The BODY samples what is behind the sheet: `HigSheetFillSurface` registers nothing and reads the
+ *   handle its host published, applying §7.2's `blur(12dp × scale)` + `saturate(180%)` and then the
+ *   sheet fill. That is the sheet's own material, not a fifth mount.
+ * - The TOP BAR is the mount: it is a [HigGlassSurface] of the `Soft` material whose sampling layer is
+ *   the sheet's own body content, registered one level down by [HigGlassLayer]. The handle for both is
+ *   created here and published by [HigGlassBackdropProvider] ABOVE the two siblings, which is exactly
+ *   the shape F1 fixed: a surface can never sample its own labels, yet it must be able to read a
+ *   published handle.
  *
- * **Drag to dismiss (§9.14).** [onDragDismiss] arms the gesture: a vertical drag on the bar moves the
- * sheet, and a release past `dy > 110dp` or `> 0.6 px/ms` dismisses. `dy ≤ 4dp` is not a drag, so a
- * tap on the bar is never a dismiss. `null` leaves the sheet undraggable — a caller that must not lose
- * typed content simply passes nothing.
+ * **Drag and transition (§8.1/§9.14).** A vertical drag on the bar moves the sheet; a release past
+ * `dy > 110dp` or `> 0.6 px/ms` (after the `dy > 4dp` drag start) dismisses. The dismiss and every other
+ * close path first slide the sheet back down over [HigMotion.MODAL_MS] and only then run the caller's
+ * callback, so the §8.1 modal exits instead of vanishing; `null` [onDragDismiss] leaves the sheet
+ * undraggable.
  *
  * [variant] selects the Medium geometry of §9.15 (inset 6, `34 34 58 58`, no grabber, height follows
  * the content); the Large geometry fills the height its caller gives it, which is how the entry sheet's
@@ -205,12 +219,13 @@ internal fun HigSheet(
     val tokens = LocalUiTokens.current
     val density = LocalDensity.current.density
     val backdrop = rememberHigGlassBackdrop()
+    val scope = rememberCoroutineScope()
     val topRadius =
         when (variant) {
             HigSheetVariant.Large -> HIG_SHEET_TOP_RADIUS
             HigSheetVariant.Medium -> HIG_SHEET_MEDIUM_TOP_RADIUS
         }
-    val shape =
+    val shape: Shape =
         when (variant) {
             HigSheetVariant.Large ->
                 RoundedCornerShape(topStart = HIG_SHEET_TOP_RADIUS, topEnd = HIG_SHEET_TOP_RADIUS)
@@ -228,7 +243,18 @@ internal fun HigSheet(
             HigSheetVariant.Medium -> HIG_SHEET_MEDIUM_CONTENT_TOP_INSET
         }
     var dragOffset by remember { mutableStateOf(0f) }
+    val exit = remember { Animatable(0f) }
     val velocityTracker = remember { VelocityTracker() }
+    // §8.1 modal exit: slide out first, then run the existing close path (the event is unchanged).
+    val closeAfterExit: (() -> Unit) -> Unit = { action ->
+        scope.launch {
+            exit.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = HigMotion.MODAL_MS, easing = HigMotion.standard),
+            )
+            action()
+        }
+    }
     val dragModifier =
         if (onDragDismiss == null) {
             Modifier
@@ -251,7 +277,10 @@ internal fun HigSheet(
                             higSheetIsDrag(dragOffset, density) &&
                                 higSheetDismissByDrag(dragOffset, velocityPxPerS / 1000f, density)
                         dragOffset = 0f
-                        if (dismissed) onDragDismiss?.invoke()
+                        if (dismissed) {
+                            val close = onDragDismiss
+                            if (close != null) closeAfterExit(close)
+                        }
                     },
                 )
             }
@@ -261,40 +290,62 @@ internal fun HigSheet(
             HigSheetVariant.Large -> Modifier.fillMaxSize()
             HigSheetVariant.Medium -> Modifier.fillMaxWidth()
         }
+    // The cancel path animates out first (see [closeAfterExit]); the null case stays a null action so
+    // the bar renders no dead button.
+    val cancelRequest: (() -> Unit)? =
+        if (onCancel == null) {
+            null
+        } else {
+            val action = onCancel
+            { closeAfterExit(action) }
+        }
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
                 .then(if (variant == HigSheetVariant.Medium) Modifier.padding(HIG_SHEET_MEDIUM_INSET) else Modifier)
-                .graphicsLayer { translationY = dragOffset }
-                .clip(shape),
+                .graphicsLayer {
+                    translationY = dragOffset + exit.value * size.height
+                }.clip(shape),
     ) {
-        HigGlassBackdropSource(backdrop = backdrop, modifier = bodyModifier) {
-            Box(bodyModifier) {
-                Box(Modifier.matchParentSize().background(higSheetFill(tokens.dark, variant), shape))
-                Box(Modifier.padding(top = contentTopInset)) {
-                    content()
+        HigSheetFillSurface(
+            level = tokens.glassLevel,
+            shape = shape,
+            fill = higSheetFill(tokens.dark, variant),
+            modifier = bodyModifier,
+        ) {
+            // F1: the handle is published ABOVE the body layer and the bar, so the bar (the mount)
+            // reads a real backdrop while its sampling layer contains only the body content.
+            HigGlassBackdropProvider(backdrop = backdrop) {
+                Box(bodyModifier) {
+                    HigGlassLayer(backdrop = backdrop, modifier = bodyModifier) {
+                        Box(Modifier.padding(top = contentTopInset).navigationBarsPadding()) {
+                            content()
+                        }
+                    }
+                    Column(modifier = Modifier.fillMaxWidth().then(dragModifier)) {
+                        HigGlassSurface(
+                            level = tokens.glassLevel,
+                            material = HigGlassMaterial.Soft,
+                            // §7.3's bezel (16) is the MATERIAL's clamp: the surface passes its own
+                            // corner and `higGlassSpec` takes `min(material.refractionHeight, corner)`.
+                            minCornerRadius = topRadius,
+                            surface = HigGlassSurfaceKind.Sheet,
+                            shape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (variant == HigSheetVariant.Large) {
+                                HigSheetGrabber()
+                            }
+                            HigSheetTopBar(
+                                title = title,
+                                cancelLabel = cancelLabel,
+                                onCancel = cancelRequest,
+                                confirm = confirm,
+                            )
+                        }
+                    }
                 }
-            }
-        }
-        Column(modifier = Modifier.fillMaxWidth().then(dragModifier)) {
-            HigGlassSurface(
-                level = tokens.glassLevel,
-                material = HigGlassMaterial.Soft,
-                minCornerRadius = minOf(topRadius, HIG_SHEET_BEZEL),
-                surface = HigGlassSurfaceKind.Sheet,
-                shape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (variant == HigSheetVariant.Large) {
-                    HigSheetGrabber()
-                }
-                HigSheetTopBar(
-                    title = title,
-                    cancelLabel = cancelLabel,
-                    onCancel = onCancel,
-                    confirm = confirm,
-                )
             }
         }
     }
