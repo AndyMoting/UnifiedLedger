@@ -16,13 +16,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -63,9 +62,9 @@ private const val HIG_INLINE_TOOLBAR_ALPHA_DARK = 0.55f
 private const val HIG_TOPBAR_RESTING_TITLE_ALPHA = 0f
 
 /**
- * §9.1 「标题淡入」在 120–200ms 之间的实现取值（规格只给方向，未给时长；取中值 180ms，配
- * `HigMotion.standard`）。N-4/N-5：标题始终组合（淡入需要它），但静止态挂 `clearAndSetSemantics {}`，
- * 所以 `alpha 0` 的标题不会进入语义树。
+ * §9.1 「标题淡入」在 120–200ms 之间的实现取值（规格只给方向，未给时长；取中值 180ms）。曲线按 §8.1
+ * 「透明度过渡用线性」，即 `HigMotion.linear`。N-4/N-5：标题始终组合（淡入需要它），但静止态挂
+ * `clearAndSetSemantics {}`，所以 `alpha 0` 的标题不会进入语义树。
  */
 private const val HIG_TOPBAR_TITLE_FADE_MS = 180
 
@@ -95,8 +94,8 @@ internal fun higInlineToolbarFill(dark: Boolean): Color =
  * [com.unifiedledger.ui.HigShellScroll.TOOLBAR_INLINE_DP] the caller flips [inline]: the title shows
  * and the whole bar becomes the §7.2 unified toolbar bottom — a tinted flat fill plus the 1dp
  * `separator` hairline — instead of stacking a second glass layer (§7.4 「不叠第二层玻璃」).
- * The title opacity is animated over 180ms with [HigMotion.standard] (§9.1 「标题淡入」, N-5), and in
- * its resting form the same `Text` clears its semantics (`clearAndSetSemantics`) so an invisible
+ * The title opacity is animated over 180ms with [HigMotion.linear] (§8.1「透明度过渡用线性」, N-5), and
+ * in its resting form the same `Text` clears its semantics (`clearAndSetSemantics`) so an invisible
  * title never enters the accessibility tree (N-4).
  *
  * A secondary page passes [onBack]: the leading control becomes the back affordance and, in the inline
@@ -123,11 +122,15 @@ fun HigTopBar(
     onOverflow: (() -> Unit)? = null,
 ) {
     val tokens = LocalUiTokens.current
-    val titleAlpha by animateFloatAsState(
-        targetValue = if (inline) 1f else HIG_TOPBAR_RESTING_TITLE_ALPHA,
-        animationSpec = tween(durationMillis = HIG_TOPBAR_TITLE_FADE_MS, easing = HigMotion.standard),
-        label = "higTopBarTitle",
-    )
+    // M-1/M-2: the fade's curve is §8.1's opacity curve (`HigMotion.linear`), and the value is read
+    // inside a `graphicsLayer` block below, i.e. in the draw phase, so the animation frame does NOT
+    // recompose the bar — the composable stays static while only the layer's alpha changes.
+    val titleAlphaState =
+        animateFloatAsState(
+            targetValue = if (inline) 1f else HIG_TOPBAR_RESTING_TITLE_ALPHA,
+            animationSpec = tween(durationMillis = HIG_TOPBAR_TITLE_FADE_MS, easing = HigMotion.linear),
+            label = "higTopBarTitle",
+        )
     val bar: @Composable () -> Unit = {
         Row(
             modifier =
@@ -153,7 +156,9 @@ fun HigTopBar(
                     maxLines = 1,
                     modifier =
                         Modifier
-                            .alpha(titleAlpha)
+                            // M-2: state is read only in the draw phase (`graphicsLayer` block), never
+                            // in composition, so a fade frame does not recompose the toolbar.
+                            .graphicsLayer { alpha = titleAlphaState.value }
                             // N-4: `alpha(0f)` does not remove a node from the semantics tree, so the
                             // resting form clears the title's semantics entirely — TalkBack must never
                             // read a title the screen paints at opacity 0 (the large title lives in the
