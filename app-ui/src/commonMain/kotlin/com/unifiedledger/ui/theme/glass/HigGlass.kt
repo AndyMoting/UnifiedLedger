@@ -24,19 +24,17 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.unifiedledger.ui.theme.LocalUiTokens
 
-/** §7.1 归一化基线上，六档共用的模糊半径基数（12dp）；`solid` 档为 0. */
-private val HIG_GLASS_BLUR_BASE: Dp = 12.dp
-
 /**
- * The six Liquid Glass levels of spec §7.1 (D-374 item 5), in the spec's order: five personalization
- * levels plus the independent `solid` accessibility fallback. [alpha] is the `lgAlpha` fill
- * opacity and [blurScale] multiplies the shared blur base; `solid` carries no filter at all, so it is
- * also the value `prefers-reduced-transparency` maps to.
+ * The six Liquid Glass transparency levels of spec §7.1 (D-374 item 5), in the spec's order: five
+ * personalization levels plus the independent `solid` accessibility fallback. [alpha] is the `lgAlpha`
+ * fill opacity and [blurScale] multiplies the MATERIAL preset's blur base (see [HigGlassMaterial] —
+ * transparency and material are two separate dimensions, §7.1 vs §7.3). `solid` carries no filter at
+ * all, so it is also the value `prefers-reduced-transparency` maps to.
  */
 enum class HigGlassLevel(
     /** §7.1 `lgAlpha`：玻璃底色的不透明度. */
     val alpha: Float,
-    /** §7.1 `blurScale`：模糊半径的倍数. */
+    /** §7.1 `blurScale`：材质模糊基数的倍数. */
     val blurScale: Float,
 ) {
     /** 超清（个性化最通透）. */
@@ -62,53 +60,82 @@ enum class HigGlassLevel(
 
     /** §7.3：色散只在实色档关闭. */
     val chromaticAberration: Boolean get() = !isSolid
-
-    /** 该档的模糊半径（§7.3：基数 12dp × `blurScale`）. */
-    val blurRadius: Dp get() = HIG_GLASS_BLUR_BASE * blurScale
 }
 
 /**
- * The parameters one [HigGlassLevel] feeds to `drawBackdrop` at one appearance (spec §7.2/§7.3). The
- * tint base follows the §7.2 rule — white in light, 26,26,26 in dark — at the level's alpha; the
- * filter values are the spec's regular ("thick") preset, the one the factory level maps to.
+ * The three Liquid Glass material presets of spec §7.3, the dimension orthogonal to [HigGlassLevel]:
+ * the level decides how transparent the surface is, the material decides how it refracts. Values are
+ * the spec table's — blur base (multiplied by the level's `blurScale`), refraction height ceiling
+ * (clamped by the surface's own corner radius), refraction amount and whether the depth effect runs.
+ */
+enum class HigGlassMaterial(
+    /** §7.3 模糊基数（dp）；实际半径 = 该基数 × 档位 `blurScale`. */
+    val blurBase: Dp,
+    /** §7.3 折射高度上限（dp）；实际取 `min(该值, 表面圆角)`. */
+    val refractionHeight: Dp,
+    /** §7.3 折射强度. */
+    val refractionAmount: Float,
+    /** §7.3 是否启用深度效果. */
+    val depthEffect: Boolean,
+) {
+    /** 通透 Clear. */
+    Clear(1.6f.dp, 6.dp, 0.65f, false),
+
+    /** 柔和 Soft. */
+    Soft(12.dp, 8.dp, 0.38f, false),
+
+    /** 厚润 Thick（= Regular，默认）. */
+    Thick(6.dp, 16.dp, 0.90f, true),
+}
+
+/**
+ * The parameters one [HigGlassLevel] and one [HigGlassMaterial] feed to `drawBackdrop` at one
+ * appearance (spec §7.2/§7.3). The tint base follows the §7.2 rule — white in light, 26,26,26 in dark —
+ * at the level's alpha; the filter values come from the material preset, and the refraction height is
+ * clamped by the surface's own corner radius.
  */
 internal data class HigGlassSpec(
     /** §7.2 底色 tint. */
     val tint: Color,
-    /** 模糊半径. */
+    /** 模糊半径（材质基数 × 档位比例）. */
     val blurRadius: Dp,
-    /** 折射高度（§7.3 厚润预设的上限 16dp；挂载点的 bezel 上限由组件在 S2 给定）. */
+    /** 折射高度（材质上限，被表面圆角夹住）. */
     val refractionHeight: Dp,
-    /** 折射强度（§7.3 厚润预设）. */
+    /** 折射强度（材质预设）. */
     val refractionAmount: Float,
-    /** 折射的深度效果. */
+    /** 折射的深度效果（材质预设）. */
     val depthEffect: Boolean,
-    /** 色散开关. */
+    /** 色散开关（档位决定）. */
     val chromaticAberration: Boolean,
-    /** `saturate` 的近值（§7.3 厚润 180%）. */
+    /** `saturate` 的近值（§7.3 厚润列的 180%）. */
     val saturation: Float,
-    /** `brightness` 的近值（§7.3 厚润 1.04/1.08 → 偏移 0.04/0.08）. */
+    /** `brightness` 的近值（§7.3 厚润列的 1.04/1.08 → 偏移 0.04/0.08）. */
     val brightness: Float,
 )
 
 /**
- * The material parameters of [level] at [dark] (spec §7.2/§7.3). Pure, so the surface and the tests
- * read one decision. The spec's exact Web values are Android approximations (§17 residual 2), and the
- * `solid` level returns the same tint at full opacity with every filter neutralized: no blur, no
- * refraction, no dispersion, no depth effect.
+ * The material parameters of [level] at [dark] under [material] (spec §7.2/§7.3). Pure, so the surface
+ * and the tests read one decision. The spec's exact Web values are Android approximations (§17
+ * residual 2). [minCornerRadius] is the surface's own corner radius: the refraction height is
+ * `min(material.refractionHeight, minCornerRadius)`, and the `Dp.Infinity` default leaves the preset
+ * ceiling in place for a caller that has no corner to clamp against yet. The `solid` level returns the
+ * same tint at full opacity with every filter neutralized: no blur, no refraction, no dispersion, no
+ * depth effect.
  */
 internal fun higGlassSpec(
     level: HigGlassLevel,
     dark: Boolean,
+    material: HigGlassMaterial = HigGlassMaterial.Thick,
+    minCornerRadius: Dp = Dp.Infinity,
 ): HigGlassSpec {
     val tintBase = if (dark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF)
     val solid = level.isSolid
     return HigGlassSpec(
         tint = tintBase.copy(alpha = level.alpha),
-        blurRadius = level.blurRadius,
-        refractionHeight = if (solid) 0.dp else 16.dp,
-        refractionAmount = if (solid) 0f else 0.90f,
-        depthEffect = !solid,
+        blurRadius = if (solid) 0.dp else material.blurBase * level.blurScale,
+        refractionHeight = if (solid) 0.dp else minOf(material.refractionHeight, minCornerRadius),
+        refractionAmount = if (solid) 0f else material.refractionAmount,
+        depthEffect = !solid && material.depthEffect,
         chromaticAberration = level.chromaticAberration,
         saturation = 1.8f,
         brightness = if (dark) 0.08f else 0.04f,
@@ -181,9 +208,11 @@ internal fun HigGlassBackdropSource(
 
 /**
  * D-134 two-piece encapsulation, surface side (spec §7.2/§7.3, ask item 6): the content is drawn as a
- * liquid-glass element of [shape] at the user's [level], sampling the layer registered by the nearest
- * [HigGlassBackdropSource]. The values come from one pure decision ([higGlassSpec]), so every caller
- * renders the same material for the same level.
+ * liquid-glass element of [shape] at the user's [level] and the surface's own [material], sampling the
+ * layer registered by the nearest [HigGlassBackdropSource]. Transparency ([level]) and material
+ * ([material]) are separate dimensions, exactly as §7.1 and §7.3 separate them; [minCornerRadius] is
+ * the surface's corner radius, which clamps the material's refraction height. The values come from one
+ * pure decision ([higGlassSpec]), so every caller renders the same material for the same pair.
  *
  * Degradation order (§7.4):
  * - `solid`, `GLASS_ENABLED = false`, or no published backdrop → a flat token face: `grouped2` fill
@@ -199,6 +228,8 @@ internal fun HigGlassBackdropSource(
 @Composable
 internal fun HigGlassSurface(
     level: HigGlassLevel,
+    material: HigGlassMaterial = HigGlassMaterial.Thick,
+    minCornerRadius: Dp = Dp.Infinity,
     shape: Shape,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -215,7 +246,7 @@ internal fun HigGlassSurface(
             content()
         }
     } else {
-        val spec = higGlassSpec(level, tokens.dark)
+        val spec = higGlassSpec(level, tokens.dark, material, minCornerRadius)
         Box(
             modifier =
                 modifier.drawBackdrop(
