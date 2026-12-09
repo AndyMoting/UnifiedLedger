@@ -36,7 +36,7 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.CategoryKind
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 
 /**
  * P7-01.D shared management surface (spec section 7.1-7.2): the ACCOUNTS tab's manageable
@@ -216,7 +216,7 @@ fun P503CatalogManagementScreen(
  */
 @Composable
 private fun P503CatalogManagementEntry(onOpen: () -> Unit) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Row(
         modifier =
             Modifier

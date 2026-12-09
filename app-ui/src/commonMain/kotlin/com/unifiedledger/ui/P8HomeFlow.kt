@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.application.MonthlyBuckets
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
@@ -156,7 +156,7 @@ internal fun P8SummaryCard(
     // time the card scrolls out of view and back.
     pagerState: PagerState = rememberPagerState { P8SummaryPage.entries.size },
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val pages = P8SummaryPage.entries
     val region = monthlyRegionState(activity, reloadRequired)
     Surface(
@@ -259,7 +259,7 @@ internal fun P8HomeMonthRow(
     onNext: (() -> Unit)?,
     onOpenCalendar: (() -> Unit)? = null,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -298,7 +298,7 @@ internal fun p8SearchCapsuleVisible(
  */
 @Composable
 internal fun P8SearchCapsule(onClick: () -> Unit) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Surface(
         onClick = onClick,
         color = palette.card,
@@ -330,7 +330,7 @@ internal fun P8DayGroupHeader(
     interactionsEnabled: Boolean = true,
     onToggle: () -> Unit,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Row(
         modifier =
             Modifier

@@ -35,7 +35,7 @@ import com.unifiedledger.application.P801CandidateProposalResult
 import com.unifiedledger.application.P801ReconciledLegAudit
 import com.unifiedledger.application.P801ReconciledLegAuditResult
 import com.unifiedledger.domain.AccountId
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 
 /**
  * P8-01a i3a (D-308 items 2/6/8; spec sections 2.2/2.3): the account reconciliation queue, the
@@ -69,7 +69,7 @@ internal fun P503ReconciliationQueueScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     // 返回保滚动位: the surface's scroll state is hoisted so the sampled position, the host sampler
     // and the restore all address the same object (the b3 accounts-list mechanism, reused as-is).
     val listScrollState = rememberScrollState()
@@ -224,7 +224,7 @@ internal fun P503ReconciliationDetailScreen(
     onBind: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val title = if (state.anchorEvidenceId != null && state.anchorPostingId == null) RECONCILIATION_EVIDENCE_ENTRY_TITLE else RECONCILIATION_TITLE
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -285,7 +285,7 @@ internal fun P503ReconciliationDetailScreen(
 @Composable
 private fun ReconciliationAuditSection(
     audit: P801ReconciledLegAuditResult?,
-    palette: com.unifiedledger.ui.theme.P8Palette,
+    palette: com.unifiedledger.ui.theme.UiTokens,
 ) {
     if (audit == null) return
     Text(RECONCILIATION_AUDIT_HEADER, style = MaterialTheme.typography.titleSmall)
@@ -306,7 +306,7 @@ private fun ReconciliationAuditSection(
 @Composable
 private fun ReconciliationAuditBody(
     audit: P801ReconciledLegAudit,
-    palette: com.unifiedledger.ui.theme.P8Palette,
+    palette: com.unifiedledger.ui.theme.UiTokens,
 ) {
     val presentationProfile = LocalUiPresentationProfile.current
     Text(reconciliationAuditHeadlineText(audit, presentationProfile), style = MaterialTheme.typography.bodyMedium)
@@ -454,7 +454,7 @@ private fun ReconciliationProposalBlock(
         Text(
             reconciliationProposalEvidenceText(proposal),
             style = MaterialTheme.typography.bodySmall,
-            color = LocalP8Palette.current.onSurfaceVariant,
+            color = LocalUiTokens.current.onSurfaceVariant,
         )
         Text(
             reconciliationDispositionText(proposal.match.disposition, proposal.match.reason),
@@ -495,7 +495,7 @@ private fun ReconciliationProposalBlock(
 @Composable
 private fun ReconciliationConfirmBlock(
     state: P503AppState.ReconciliationDetail,
-    palette: com.unifiedledger.ui.theme.P8Palette,
+    palette: com.unifiedledger.ui.theme.UiTokens,
     onConfirm: () -> Unit,
 ) {
     val pair = reconciliationSelectedPair(state) ?: return

@@ -46,7 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.SummarizeLedgerActivity
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.glass.GlassBackdropSource
 import com.unifiedledger.ui.theme.glass.rememberGlassBackdrop
 
@@ -77,7 +77,7 @@ fun P503TabShell(
     content: @Composable () -> Unit,
 ) {
     val glassBackdrop = rememberGlassBackdrop()
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val scaffold: @Composable () -> Unit = {
         Scaffold(
             containerColor = palette.page,
@@ -184,7 +184,7 @@ private fun RowScope.P8TabItem(
     label: String,
     onSelectTab: (P503Tab) -> Unit,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val selected = selectedTab == tab
     Column(
         modifier =
@@ -233,7 +233,7 @@ internal fun P8HomeTopBar(
     onOpenDrawer: () -> Unit,
     onOpenLedgerPicker: () -> Unit,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -355,7 +355,7 @@ internal fun P8LedgerDataDrawer(
     onOpenImportBills: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     ModalDrawerSheet(drawerContainerColor = palette.card) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
             Spacer(Modifier.height(16.dp))
@@ -410,7 +410,7 @@ private fun P8DrawerGroupHeader(title: String) {
     Text(
         title,
         style = MaterialTheme.typography.labelLarge,
-        color = LocalP8Palette.current.onSurfaceVariant,
+        color = LocalUiTokens.current.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 8.dp),
     )
 }
@@ -426,7 +426,7 @@ private fun P8DrawerRow(
     suffix: String? = null,
     onClick: () -> Unit,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -451,7 +451,7 @@ private fun P8DrawerRow(
             }
         }
     }
-    HorizontalDivider(color = LocalP8Palette.current.divider)
+    HorizontalDivider(color = LocalUiTokens.current.divider)
 }
 
 /**

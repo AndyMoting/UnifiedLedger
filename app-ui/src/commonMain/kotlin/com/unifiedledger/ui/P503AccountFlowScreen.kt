@@ -26,7 +26,7 @@ import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.TransactionId
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 
 /**
  * P8-00 b3 (V-5; D-301 spec sections 1.3/2.6); read source replaced by P8-06 batch b (D-343
@@ -74,7 +74,7 @@ internal fun P503AccountFlowScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     // 返回保滚动位 (F6): the queue entry samples THIS state and the queue's back restores it.
     val listScrollState = rememberScrollState()
     LaunchedEffect(registerListScroll) { registerListScroll?.invoke(listScrollState) }
@@ -287,7 +287,7 @@ private fun P8AccountFlowRow(
     accountName: String,
     onSelectTransaction: ((TransactionId) -> Unit)?,
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     val presentationProfile = LocalUiPresentationProfile.current
     Column(
         modifier =

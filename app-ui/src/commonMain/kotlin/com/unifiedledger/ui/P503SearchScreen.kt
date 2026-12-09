@@ -40,7 +40,7 @@ import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
-import com.unifiedledger.ui.theme.LocalP8Palette
+import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.LocalDate
 
 /**
@@ -94,7 +94,7 @@ internal fun P503SearchScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
-    val palette = LocalP8Palette.current
+    val palette = LocalUiTokens.current
     // 返回保滚动位: the list state is HOISTED to the screen so the sampled position and the restored
     // one address the same object (the home list's mechanism, reused as-is for D7-5's LazyColumn).
     // P8-06 typed returnTo 批 2: the host samples this state when a row opens the detail and the

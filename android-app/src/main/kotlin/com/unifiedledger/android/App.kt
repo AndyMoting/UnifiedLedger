@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -182,6 +183,7 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionTimes
 import com.unifiedledger.domain.createAssetPaidOrdinaryExpense
 import com.unifiedledger.domain.createAssetReceivedOrdinaryIncome
+import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.BackupExportUseCase
 import com.unifiedledger.ui.BackupSnapshotPort
 import com.unifiedledger.ui.BackupSourcePort
@@ -193,6 +195,9 @@ import com.unifiedledger.ui.ImportConfirmUseCaseSet
 import com.unifiedledger.ui.ImportDuplicateReviewIds
 import com.unifiedledger.ui.ImportFilePickResultChannel
 import com.unifiedledger.ui.ImportTemplateResultChannel
+import com.unifiedledger.ui.LocalAppearanceMode
+import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalHigGlassLevel
 import com.unifiedledger.ui.LedgerFileSystem
 import com.unifiedledger.ui.LedgerLeaseScope
 import com.unifiedledger.ui.LedgerOpenTarget
@@ -226,6 +231,7 @@ import com.unifiedledger.ui.ledgerStorageLayout
 import com.unifiedledger.ui.openExplicitGeneration
 import com.unifiedledger.ui.openGenerationForSelection
 import com.unifiedledger.ui.openStableStorageLedger
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -242,9 +248,14 @@ import kotlin.time.Clock
  * `ledger.db` through the existing AndroidSqliteDriver handle pattern, assembles the same
  * object graph as the desktop root (only the driver and random source differ) and calls the
  * shared [P503App]. Startup is fail-closed: only Retry and Exit are offered on failure.
+ *
+ * D-374 sections 3.2/3.6: this root is the one Android place that selects the HIG design family and
+ * publishes the appearance port, the resolved appearance mode and the persisted glass level. The
+ * values live in composition locals so the shared theme wrapper (both the pre-Ready startup screen and
+ * the main surface) and the shared screens read ONE appearance state.
  */
 @Composable
-fun app() {
+fun app(appearance: AppearancePreferences) {
     // D-203 startup trace: composition-root assembly window begins (the launcher registrations below).
     StartupTrace.emit("compositionRoot.begin")
     val context = LocalContext.current
@@ -316,46 +327,60 @@ fun app() {
 
     val controller = holder?.controller
     val facade = controller?.ledger
-    // Enforced edge-to-edge draws content behind the status bar; a root-level statusBarsPadding
-    // keeps every screen's top controls reachable without touching the shared UI (D-128).
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
-        when {
-            controller != null && controller.state == P503StartupState.Ready && facade != null ->
-                P503App(
-                    facade,
-                    onExit = { activity?.finish() },
-                    backHandler = { enabled, onBack -> BackHandler(enabled, onBack) },
-                    // P7-09 09.0 (spec sections 2.1/2.2; D-225 Q19): the process-scoped
-                    // inbound-navigation channel, so the shared host subscribes and routes the
-                    // neutral requests the Activity's share intake delivers.
-                    externalNavigationChannel = holder?.externalNavigationChannel,
-                    // P7-09 09.A delivery order (spec section 2.2; ACC-D-SHARE-01): this Activity is
-                    // the host the channel may deliver to. A second instance in the same process
-                    // binds its own token, and the previous instance is refused until it resumes.
-                    inboundHostToken = activity,
-                    // P7-09 09.C (spec section 6.4; D-225 Q20): the first refresh leg — a confirmed
-                    // formal write/restore invalidates every widget. The composition reports the
-                    // determinate landing through this platform-neutral observer and the
-                    // process-scoped holder fans it out to the widgets (the same holder the receiver
-                    // reads through, spec section 6.3). A null holder leaves the no-op default.
-                    widgetInvalidation =
-                        WidgetInvalidationObserver { holder?.invalidateAllWidgets() },
-                    // D-369 A: Android opts into the new presentation contract explicitly; the
-                    // shared default remains LEGACY so the desktop root and every test keep their
-                    // existing output.
-                    uiPresentationProfile = ANDROID_UI_PRESENTATION_PROFILE,
-                )
-            else ->
-                P503StartupScreen(
-                    state = controller?.state ?: P503StartupState.StartupError,
-                    onRetry = { controller?.start() },
-                    onExit = { activity?.finish() },
-                    // P7-06 06.D (spec section 5.3): the user-confirmed recovery actions; the
-                    // face itself decides which affordances exist (a verified candidate, the
-                    // legacy guard), so the callbacks can always be handed over.
-                    onAdoptPointer = controller?.let { { it.adoptPointerRecovery() } },
-                    onDiscardAndReUpgrade = controller?.let { { it.discardPointerRecoveryAndReUpgrade() } },
-                )
+    // D-374 sections 3.2/3.6: publish the ONE appearance state this composition renders with. The
+    // port is read through the local by the S2 settings surface; the mode and the glass level are the
+    // values the shared theme wrapper resolves the HIG tokens from, so the pre-Ready startup screen and
+    // the main surface can never disagree about the appearance.
+    CompositionLocalProvider(
+        LocalAppearancePreferences provides appearance,
+        LocalAppearanceMode provides appearance.appearance(),
+        LocalHigGlassLevel provides appearance.glassLevel(),
+    ) {
+        // Enforced edge-to-edge draws content behind the status bar; a root-level statusBarsPadding
+        // keeps every screen's top controls reachable without touching the shared UI (D-128).
+        Box(Modifier.fillMaxSize().statusBarsPadding()) {
+            when {
+                controller != null && controller.state == P503StartupState.Ready && facade != null ->
+                    P503App(
+                        facade,
+                        onExit = { activity?.finish() },
+                        backHandler = { enabled, onBack -> BackHandler(enabled, onBack) },
+                        // P7-09 09.0 (spec sections 2.1/2.2; D-225 Q19): the process-scoped
+                        // inbound-navigation channel, so the shared host subscribes and routes the
+                        // neutral requests the Activity's share intake delivers.
+                        externalNavigationChannel = holder?.externalNavigationChannel,
+                        // P7-09 09.A delivery order (spec section 2.2; ACC-D-SHARE-01): this Activity is
+                        // the host the channel may deliver to. A second instance in the same process
+                        // binds its own token, and the previous instance is refused until it resumes.
+                        inboundHostToken = activity,
+                        // P7-09 09.C (spec section 6.4; D-225 Q20): the first refresh leg — a confirmed
+                        // formal write/restore invalidates every widget. The composition reports the
+                        // determinate landing through this platform-neutral observer and the
+                        // process-scoped holder fans it out to the widgets (the same holder the receiver
+                        // reads through, spec section 6.3). A null holder leaves the no-op default.
+                        widgetInvalidation =
+                            WidgetInvalidationObserver { holder?.invalidateAllWidgets() },
+                        // D-369 A: Android opts into the new presentation contract explicitly; the
+                        // shared default remains LEGACY so the desktop root and every test keep their
+                        // existing output.
+                        uiPresentationProfile = ANDROID_UI_PRESENTATION_PROFILE,
+                        // D-374 section 3.2: Android is the one composition that renders the HIG visual
+                        // family; the shared default stays P8 so the desktop root and every test keep
+                        // their existing output.
+                        uiDesignFamily = UiDesignFamily.HIG,
+                    )
+                else ->
+                    P503StartupScreen(
+                        state = controller?.state ?: P503StartupState.StartupError,
+                        onRetry = { controller?.start() },
+                        onExit = { activity?.finish() },
+                        // P7-06 06.D (spec section 5.3): the user-confirmed recovery actions; the
+                        // face itself decides which affordances exist (a verified candidate, the
+                        // legacy guard), so the callbacks can always be handed over.
+                        onAdoptPointer = controller?.let { { it.adoptPointerRecovery() } },
+                        onDiscardAndReUpgrade = controller?.let { { it.discardPointerRecoveryAndReUpgrade() } },
+                    )
+            }
         }
     }
 }
