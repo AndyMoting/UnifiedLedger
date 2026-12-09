@@ -55,7 +55,8 @@ enum class HigGlassLevel(
     Fully(0.96f, 0.5f),
 
     /** 实色（无障碍回退，独立一项）. */
-    Solid(1.0f, 0f);
+    Solid(1.0f, 0f),
+    ;
 
     /** 实色回退档：平铺 token 面，无模糊、无折射、无色散. */
     val isSolid: Boolean get() = this == Solid
@@ -360,8 +361,7 @@ internal fun HigGlassSurface(
                         shape = shape,
                         ambientColor = Color.Black.copy(alpha = style.shadowAlpha),
                         spotColor = Color.Black.copy(alpha = style.shadowAlpha),
-                    )
-                    .drawBackdrop(
+                    ).drawBackdrop(
                         backdrop = backdrop.requireLayer(),
                         shape = { shape },
                         effects = {

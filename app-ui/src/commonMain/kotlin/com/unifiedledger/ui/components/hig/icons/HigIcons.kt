@@ -295,13 +295,15 @@ private fun higIcon(
     name: String,
     block: ImageVector.Builder.() -> Unit,
 ): ImageVector =
-    ImageVector.Builder(
-        name = name,
-        defaultWidth = HIG_ICON_SIZE,
-        defaultHeight = HIG_ICON_SIZE,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply(block).build()
+    ImageVector
+        .Builder(
+            name = name,
+            defaultWidth = HIG_ICON_SIZE,
+            defaultHeight = HIG_ICON_SIZE,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply(block)
+        .build()
 
 /** Adds one stroked sub-path: round cap/join, no fill (§9.20); the width picks base or emphasis. */
 private fun ImageVector.Builder.higStroke(
@@ -328,7 +330,7 @@ private fun higCirclePath(
     cy: Float,
     radius: Float,
 ): String =
-    "M${cx - radius},${cy}A$radius,$radius 0 1,1 ${cx + radius},${cy}" +
+    "M${cx - radius},${cy}A$radius,$radius 0 1,1 ${cx + radius},$cy" +
         "A$radius,$radius 0 1,1 ${cx - radius},${cy}Z"
 
 /** An SVG-equivalent rounded-rectangle path, four corners at [radius]. */
