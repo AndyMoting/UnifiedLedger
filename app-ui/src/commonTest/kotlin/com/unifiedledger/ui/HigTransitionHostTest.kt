@@ -13,12 +13,18 @@ import kotlin.test.assertTrue
  * D-S2-5/G6 (spec §8.1/§8.2): the push transition's one settle domain and the three mappings built on
  * it. `entrance` is the 460ms push-in animation (`0→1`) and `gesture` is the platform's predictive-back
  * progress (`0→1`, how far the user has pulled the page BACK), so `settle = min(entrance, 1 - gesture)`.
- * The six expected decimals below are the spec's own arithmetic — parent `-28% × settle`, dim
+ * The expected decimals below are the spec's own arithmetic — parent `-28% × settle`, dim
  * `.12 × settle`, page `1 - settle` — asserted without a composition, a clock or a device.
  *
- * `1 - 0.4f` and `1 - 0.9f` are not exactly representable, so the settle vectors compare with a `1e-6`
- * tolerance while the mapped values (products by 1, ½ or 0 of exactly representable constants) compare
- * exactly. The numbers written in the assertions are still the spec's decimals.
+ * **Why the mapping vectors compare with a tolerance.** `HIG_PUSH_PARENT_OFFSET_FRACTION` is negative,
+ * so its product with `0f` is `-0.0f` (IEEE 754 keeps the sign of a zero product). `kotlin.test`'s
+ * `assertEquals(Float, Float)` compares the BOXED values, and `(-0.0f).equals(0f)` is false even though
+ * the production `translationX = -0.0f` is numerically zero and paints exactly like `0f`. The three
+ * mappings are therefore compared with a `1e-6` tolerance while the expected numbers stay the spec's
+ * literals: any real regression of these mappings is at least `1e-2` in magnitude, so the tolerance
+ * still fails on it. The same reason already makes `1 - 0.4f` / `1 - 0.9f` inexact for the settle
+ * vectors. [theParentsRestingOffsetIsSignedZeroButNumericallyZero] pins the signed-zero distinction with
+ * a raw comparison so it is not mistaken for a numerical bug again.
  */
 class HigTransitionHostTest {
     @Test
@@ -31,23 +37,31 @@ class HigTransitionHostTest {
 
     @Test
     fun aFullySettledPageHoldsTheParentAsideAndDimsItWhileThePageRestsAtZero() {
-        assertEquals(-0.28f, pushParentOffsetFraction(1f))
-        assertEquals(0.12f, pushDimAlpha(1f))
-        assertEquals(0f, pushPageOffsetFraction(1f))
+        assertClose(-0.28f, pushParentOffsetFraction(1f))
+        assertClose(0.12f, pushDimAlpha(1f))
+        assertClose(0f, pushPageOffsetFraction(1f))
     }
 
     @Test
     fun aHalfSettledPageShowsHalfOfEveryMapping() {
-        assertEquals(-0.14f, pushParentOffsetFraction(0.5f))
-        assertEquals(0.06f, pushDimAlpha(0.5f))
-        assertEquals(0.5f, pushPageOffsetFraction(0.5f))
+        assertClose(-0.14f, pushParentOffsetFraction(0.5f))
+        assertClose(0.06f, pushDimAlpha(0.5f))
+        assertClose(0.5f, pushPageOffsetFraction(0.5f))
     }
 
     @Test
     fun aGestureThatHasPulledThePageAllTheWayBackRestoresTheParentAndHidesThePageOffscreen() {
-        assertEquals(0f, pushParentOffsetFraction(0f))
-        assertEquals(0f, pushDimAlpha(0f))
-        assertEquals(1f, pushPageOffsetFraction(0f))
+        assertClose(0f, pushParentOffsetFraction(0f))
+        assertClose(0f, pushDimAlpha(0f))
+        assertClose(1f, pushPageOffsetFraction(0f))
+    }
+
+    @Test
+    fun theParentsRestingOffsetIsSignedZeroButNumericallyZero() {
+        // The raw IEEE comparison says -0.0f == 0f (the painted translationX is zero). The boxed
+        // `assertEquals` is what disagrees, which is why the mapping vectors above use a tolerance.
+        assertTrue(pushParentOffsetFraction(0f) == 0f, "the resting parent offset must be numerically zero")
+        assertTrue(pushParentOffsetFraction(-1f) == 0f, "a clamped-to-zero input is numerically zero too")
     }
 
     @Test
@@ -55,20 +69,20 @@ class HigTransitionHostTest {
         // At entrance = 1: settle = 1 - p, so the page sits at p × 100% and the parent at -28% × (1 - p)
         // (§8.2). This is the equivalence the previous max(entrance, gesture) mapping lost.
         val halfPulled = pushSettle(1f, 0.5f)
-        assertEquals(0.5f, pushPageOffsetFraction(halfPulled))
-        assertEquals(-0.14f, pushParentOffsetFraction(halfPulled))
-        assertEquals(0.06f, pushDimAlpha(halfPulled))
+        assertClose(0.5f, pushPageOffsetFraction(halfPulled))
+        assertClose(-0.14f, pushParentOffsetFraction(halfPulled))
+        assertClose(0.06f, pushDimAlpha(halfPulled))
     }
 
     @Test
     fun theMappingsClampTheirInputIntoTheUnitInterval() {
         // A platform reporting past the edge must never drive a view off its bound (§8.2 回原位).
-        assertEquals(-0.28f, pushParentOffsetFraction(2f))
-        assertEquals(0.12f, pushDimAlpha(2f))
-        assertEquals(0f, pushPageOffsetFraction(2f))
-        assertEquals(0f, pushParentOffsetFraction(-1f))
-        assertEquals(0f, pushDimAlpha(-1f))
-        assertEquals(1f, pushPageOffsetFraction(-1f))
+        assertClose(-0.28f, pushParentOffsetFraction(2f))
+        assertClose(0.12f, pushDimAlpha(2f))
+        assertClose(0f, pushPageOffsetFraction(2f))
+        assertClose(0f, pushParentOffsetFraction(-1f))
+        assertClose(0f, pushDimAlpha(-1f))
+        assertClose(1f, pushPageOffsetFraction(-1f))
         assertEquals(1f, pushSettle(2f, -1f))
         assertEquals(0f, pushSettle(-1f, 2f))
     }
