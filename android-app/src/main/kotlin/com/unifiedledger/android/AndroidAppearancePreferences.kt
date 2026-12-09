@@ -55,11 +55,9 @@ class AndroidAppearancePreferences(
         store.edit().putString(KEY_GLASS_LEVEL, level.name).apply()
     }
 
-    private fun readAppearanceMode(stored: String?): AppearanceMode =
-        AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
+    private fun readAppearanceMode(stored: String?): AppearanceMode = AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
 
-    private fun readGlassLevel(stored: String?): HigGlassLevel =
-        HigGlassLevel.entries.firstOrNull { it.name == stored } ?: HigGlassLevel.Default
+    private fun readGlassLevel(stored: String?): HigGlassLevel = HigGlassLevel.entries.firstOrNull { it.name == stored } ?: HigGlassLevel.Default
 
     private companion object {
         /** 独立文件（spec §3.6），不与账本存储共用. */

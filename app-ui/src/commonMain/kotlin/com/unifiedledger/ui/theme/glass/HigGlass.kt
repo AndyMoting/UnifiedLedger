@@ -250,8 +250,7 @@ internal class HigGlassBackdrop private constructor(
     /** Whether this handle carries a sampling layer (false on the fallback path). */
     internal val hasLayer: Boolean get() = layer != null
 
-    internal fun requireLayer(): LayerBackdrop =
-        requireNotNull(layer) { "the HIG glass layer is only available while GLASS_ENABLED is true" }
+    internal fun requireLayer(): LayerBackdrop = requireNotNull(layer) { "the HIG glass layer is only available while GLASS_ENABLED is true" }
 
     internal companion object {
         internal fun ofLayer(layer: LayerBackdrop): HigGlassBackdrop = HigGlassBackdrop(layer)

@@ -319,5 +319,4 @@ internal fun uiTokensFor(
  * Repeats [tints] over the eight §4.3 slots (the four P8 tints rotate to fill eight). An
  * empty list degrades to `Color.Unspecified` rather than inventing a colour.
  */
-private fun eightSlots(tints: List<Color>): List<Color> =
-    if (tints.isEmpty()) List(8) { Color.Unspecified } else List(8) { index -> tints[index % tints.size] }
+private fun eightSlots(tints: List<Color>): List<Color> = if (tints.isEmpty()) List(8) { Color.Unspecified } else List(8) { index -> tints[index % tints.size] }
