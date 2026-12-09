@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -345,6 +346,22 @@ internal fun HigGlassBackdropSource(
 }
 
 /**
+ * Whether `lens()` can run on [shape] at all (K2): backdrop 2.0.1 implements the refraction only for
+ * corner-based shapes, i.e. the ones whose outline a signed-distance field can describe, and its
+ * `lens()` THROWS for anything else rather than doing nothing (Lens.kt:57, :62-114, :117).
+ *
+ * The effect list runs at ATTACH time (`DrawBackdropModifier` → `BackdropEffectScope`), so that throw
+ * does not surface as a drawing glitch: it unwinds `applyChanges` mid-way, leaves a half-attached
+ * LayoutNode (owner == null) and the next frame dies in `measureAndLayout` with "LayoutNode should be
+ * attached to an owner". Guarding here turns a wrong shape into a visual downgrade (blur + colour
+ * controls only) instead of a crash.
+ *
+ * `RoundedCornerShape(0.dp)` satisfies it: a zero-radius corner shape's outline is still
+ * `Outline.Rectangle`, so it paints identically to `RectangleShape` while carrying the SDF contract.
+ */
+internal fun higGlassShapeSupportsLens(shape: Shape): Boolean = shape is CornerBasedShape
+
+/**
  * Whether a glass surface paints the GLASS branch at one state (spec §7.4): the build must have the
  * engine on, the user's level must not be the solid accessibility fallback, and a real sampling layer
  * must be published. Pure, so the four mounts' branch decision is asserted without a composition — the
@@ -480,12 +497,21 @@ internal fun HigGlassSurface(
                         effects = {
                             colorControls(brightness = spec.brightness, saturation = spec.saturation)
                             blur(radius = spec.blurRadius.toPx())
-                            lens(
-                                refractionHeight = spec.refractionHeight.toPx(),
-                                refractionAmount = spec.refractionAmount,
-                                depthEffect = spec.depthEffect,
-                                chromaticAberration = spec.chromaticAberration,
-                            )
+                            // K2: backdrop 2.0.1's `lens()` only implements a signed-distance field for
+                            // corner-based shapes and THROWS for every other shape — it runs when the
+                            // modifier attaches (`DrawBackdropModifier` → `BackdropEffectScope`), so the
+                            // throw unwinds `applyChanges` and leaves a half-attached LayoutNode behind
+                            // (the "LayoutNode should be attached to an owner" cascade). A shape outside
+                            // that contract therefore degrades to blur + colour controls instead of
+                            // putting an attach-time exception into the change list.
+                            if (higGlassShapeSupportsLens(shape)) {
+                                lens(
+                                    refractionHeight = spec.refractionHeight.toPx(),
+                                    refractionAmount = spec.refractionAmount,
+                                    depthEffect = spec.depthEffect,
+                                    chromaticAberration = spec.chromaticAberration,
+                                )
+                            }
                         },
                         highlight = { Highlight.Default },
                         shadow = null,
