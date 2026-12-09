@@ -10,10 +10,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -237,8 +240,9 @@ private val HIG_SHELL_TOP_INSET = 54.dp
  * [HigGlassBackdropSource] around the CONTENT slot only (so the two glass mounts sample what is behind
  * them and never their own labels, §7.3/D-306), and then the chrome above it — [HigTopBar] at the top,
  * [HigTabBar] at the bottom, [HigComposeFab] and [HigPendingAccessory] over it. Content is inset 54 at
- * the top (the toolbar) and [com.unifiedledger.ui.theme.UiSizes.contentBottomInset] at the bottom
- * (D-S2-6's Tab-bar/FAB clearance).
+ * the top (the toolbar) and [com.unifiedledger.ui.theme.UiSizes.contentBottomInset] plus the
+ * `navigationBars` bottom inset at the bottom (D-S2-6's Tab-bar/FAB clearance, raised by the same inset
+ * that lifts the chrome — N-2).
  *
  * Forms: the toolbar turns inline once the content has scrolled 36dp (§9.1) and the Tab bar minimizes
  * past 120dp (§9.2), both derived from the same pixel accumulator whose thresholds are the spec's dp
@@ -278,6 +282,13 @@ internal fun HigShell(
         }
     val scrollConnection = remember(scroll) { HigShellNestedScrollConnection(scroll) }
     val backdrop = rememberHigGlassBackdrop()
+    // N-2: the content must clear the SAME navigation-bar inset the chrome is raised by (P1-3). With a
+    // 3-button bar (~48dp) the Tab bar's top edge sits at 25 + 62 + 48 = 135dp while the old fixed
+    // `contentBottomInset` is 120dp, so the last row was covered by ~15dp. Reading the inset here (the
+    // same `WindowInsets.navigationBars` source the chrome's `navigationBarsPadding()` uses) and adding
+    // it to the content's bottom padding keeps the reserved strip exactly as tall as the raised chrome.
+    // The glass backdrop source stays `fillMaxSize()`, so its sampling range is unchanged.
+    val navigationBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val tabForm = higTabBarForm(shellPageOpen = shellPage != null, minimized = scroll.tabMinimized)
     val shellBody: @Composable () -> Unit = {
         Box(modifier = Modifier.fillMaxSize().nestedScroll(scrollConnection)) {
@@ -289,7 +300,10 @@ internal fun HigShell(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .padding(top = HIG_SHELL_TOP_INSET, bottom = tokens.sizes.contentBottomInset),
+                            .padding(
+                                top = HIG_SHELL_TOP_INSET,
+                                bottom = tokens.sizes.contentBottomInset + navigationBarBottom,
+                            ),
                 ) {
                     content()
                 }

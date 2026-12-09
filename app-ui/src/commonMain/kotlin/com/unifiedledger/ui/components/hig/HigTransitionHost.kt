@@ -12,6 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import com.unifiedledger.ui.HigBackProgress
 import com.unifiedledger.ui.theme.HigMotion
 
@@ -81,6 +82,12 @@ internal fun pushDimAlpha(settle: Float): Float = HIG_PUSH_DIM_ALPHA * settle.co
  *
  * The progress comes from [LocalHigBackProgress], i.e. from the very holder the platform writes
  * (§3.4), or from [progress] when a caller composes the host outside that seam.
+ *
+ * **Pointer pass-through (the second review's N-1).** While pushed, the dim layer doubles as the
+ * hit-test barrier: it is a `pointerInput` node that claims the pointer and never consumes, so a tap
+ * on a gap in the page (between cards, captions or body text) stops there instead of falling through
+ * to the translated parent that is still composed underneath. The node is only created in the
+ * `pushed = true` branch; the resting root must keep its content fully interactive.
  */
 @Composable
 fun HigTransitionHost(
@@ -118,12 +125,28 @@ fun HigTransitionHost(
             parent()
         }
         if (pushed) {
+            // N-1: the dim layer is ALSO the pointer barrier. A pushed page's own composables only
+            // cover the glyphs; the gaps between its cards, captions and body text are empty space, and
+            // without a hit-test node here the gesture would pass THROUGH the page layer and be handled
+            // by the parent underneath, which is translated but still composed (首页 → 抽屉 →
+            // 外观与显示 → tapping a section caption opened a transaction detail). This node claims the
+            // hit test and never consumes; the page is composed above it, so the page's own controls
+            // still win. It exists ONLY in the `pushed = true` branch — adding it unconditionally would
+            // make the resting HIG root swallow the home screen's first tap.
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .background(HIG_PUSH_DIM_INK.copy(alpha = pushDimAlpha(settle))),
+                        .background(HIG_PUSH_DIM_INK.copy(alpha = pushDimAlpha(settle)))
+                        .pointerInput(pushed) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent()
+                                }
+                            }
+                        },
             )
+
             Box(
                 modifier =
                     Modifier
