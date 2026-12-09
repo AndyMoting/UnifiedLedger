@@ -470,7 +470,8 @@ internal fun HigEntrySheet(
                                 onOccurredAtTextChange(newText)
                                 val parsed = parseOccurredAt.parse(newText, ledgerClock)
                                 occurredAtParseError =
-                                    parsed is ParseManualExpenseOccurredAt.Result.Invalid && newText.isNotBlank()
+                                    parsed is ParseManualExpenseOccurredAt.Result.Invalid &&
+                                    newText.isNotBlank()
                                 if (parsed is ParseManualExpenseOccurredAt.Result.Valid) {
                                     onUpdateOccurredAt(parsed.instant)
                                 }
