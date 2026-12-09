@@ -87,7 +87,7 @@
 ### 3.4 动效与返回桥
 
 - `HigMotion` 承载 §8 的曲线与时长常量。
-- `commonMain` 侧新增平台中立的 `HigBackProgress`（`0f..1f` 进度 + 方向 + 取消）与 `P503App(higBackBridge: (@Composable (enabled: Boolean, onBack: () -> Unit, progress: () -> Float) -> Unit)? = null)`；默认 `null` 时行为与现行 `backHandler` 一致，桌面根与既有测试不改。
+- `commonMain` 侧新增平台中立的 `HigBackProgress`（`0f..1f` 进度 + 方向 + 取消）与 `P503App(higBackBridge: (@Composable (enabled: Boolean, onBack: () -> Unit, onProgress: (Float) -> Unit, onCancel: () -> Unit) -> Unit)? = null)`；改成上报形状是因为进度的产生点在 Android 侧的 `PredictiveBackHandler` 回调里，`commonMain` 的读取方无法反向拉取它。默认 `null` 时行为与现行 `backHandler` 一致，桌面根与既有测试不改。
 - `android-app` 侧根用 `androidx.activity.compose.PredictiveBackHandler` 实现该桥（`activity-compose:1.13.0` 在类路径、`targetSdk=37` 默认启用预测返回回调），进度喂 `HigTransitionHost`，`onBack` 在手势完成时执行。
 - 新增轻量 `HigTransitionHost`：状态切换时保留上一帧（≤520ms）用于父视图平移/压暗，状态本身不引入返回栈。
 

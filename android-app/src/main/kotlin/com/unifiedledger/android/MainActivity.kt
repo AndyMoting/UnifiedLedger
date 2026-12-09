@@ -5,15 +5,19 @@ import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearanceMode
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalHigGlassLevel
 import com.unifiedledger.ui.P503Theme
 import com.unifiedledger.ui.theme.UiDesignFamily
+import kotlinx.coroutines.flow.collect
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,6 +66,10 @@ class MainActivity : ComponentActivity() {
                 LocalAppearancePreferences provides appearance,
                 LocalAppearanceMode provides appearance.appearance(),
                 LocalHigGlassLevel provides appearance.glassLevel(),
+                // D-S2-8 (spec §3.6): the display-only amount mask, read from the same port as the other
+                // two settings. A settings write is a snapshot write, so this provider recomposes every
+                // amount renderer that reads `LocalAmountMask`. Nothing here can touch a stored amount.
+                LocalAmountMask provides appearance.amountMasked(),
             ) {
                 // D-134 D2-D1: pre-Ready screens render outside P503App, so the shared dual theme
                 // wraps the whole root; nesting with P503App's inner wrapper is harmless.
@@ -223,5 +231,37 @@ class MainActivity : ComponentActivity() {
         }
         StartupTrace.emit("entry.inboundIntake kind=${request::class.simpleName}")
         holder.externalNavigationChannel.deliver(request)
+    }
+}
+
+/**
+ * D-S2-5/G6 (spec §3.4/§8.2; D-374 决定 8): the HIG predictive-back BRIDGE, implemented on the platform
+ * side with the classpath's own `androidx.activity.compose.PredictiveBackHandler` — no new dependency and
+ * no self-built left-edge gesture detector (§8.2).
+ *
+ * The shape [com.unifiedledger.ui.P503App] accepts is a REPORTER, not a puller: the progress is produced
+ * by the system's gesture callback, so the shared UI cannot fetch it. Every sample is handed to
+ * [onProgress] (the composition's one `HigBackProgress` holder, which the pushed surfaces read), a
+ * completed gesture runs [onBack] (the host's back action, exactly what the plain `BackHandler` path
+ * dispatches), and [onCancel] runs in `finally` — i.e. on a let-go-without-completing too — so a cancelled
+ * gesture returns the parent view to its resting position instead of leaving it half-unwound.
+ *
+ * `enabled = false` installs no callback at all, which is the shell-root behaviour: the root screen never
+ * intercepts the gesture, so the system closes the app exactly as it did before this slice.
+ */
+@Composable
+internal fun higPredictiveBackBridge(
+    enabled: Boolean,
+    onBack: () -> Unit,
+    onProgress: (Float) -> Unit,
+    onCancel: () -> Unit,
+) {
+    PredictiveBackHandler(enabled = enabled) { progressEvents ->
+        try {
+            progressEvents.collect { event -> onProgress(event.progress) }
+            onBack()
+        } finally {
+            onCancel()
+        }
     }
 }

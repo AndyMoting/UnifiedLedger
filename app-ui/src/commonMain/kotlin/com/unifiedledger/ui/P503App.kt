@@ -160,6 +160,10 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.TransactionVoidFactKind
+import com.unifiedledger.ui.components.hig.HigDrawer
+import com.unifiedledger.ui.components.hig.LocalHigBackProgress
+import com.unifiedledger.ui.hig.about.HigAboutScreen
+import com.unifiedledger.ui.hig.settings.HigSettingsScreen
 import com.unifiedledger.ui.theme.HigShape
 import com.unifiedledger.ui.theme.HigType
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
@@ -381,16 +385,23 @@ fun P503App(
     // root and every test) on its current output; Android's composition root passes
     // [UiDesignFamily.HIG] and the shared screens keep reading one token layer ([LocalUiTokens]).
     uiDesignFamily: UiDesignFamily = UiDesignFamily.P8,
-    // D-374 section 3.4: the predictive-back bridge of the HIG family. Null (the desktop root and every
-    // test) leaves the existing [backHandler] channel exactly as it is — no second back stack, no
-    // changed event flow. The Android root supplies the bridge once the shell wires its
-    // `PredictiveBackHandler` (S2); it receives the surface's enabled fact, the onBack action and the
-    // gesture progress provider.
-    higBackBridge: (@Composable (enabled: Boolean, onBack: () -> Unit, progress: () -> Float) -> Unit)? = null,
+    // D-374 section 3.4 / D-S2-5: the predictive-back bridge of the HIG family. Null (the desktop root
+    // and every test) leaves the existing [backHandler] channel exactly as it is — no second back stack,
+    // no changed event flow. The Android root supplies the bridge over
+    // `androidx.activity.compose.PredictiveBackHandler`; it receives the surface's enabled fact, the
+    // onBack action, and the two REPORTS the gesture needs: `onProgress` for every sample the system
+    // hands over and `onCancel` for the let-go-without-completing case. The shared
+    // [HigBackProgress] holder below is what the pushed surfaces read.
+    higBackBridge: (@Composable (enabled: Boolean, onBack: () -> Unit, onProgress: (Float) -> Unit, onCancel: () -> Unit) -> Unit)? = null,
 ) {
+    // D-S2-5 (spec §3.4/§8.2): the one progress holder this composition owns. The bridge reports into
+    // it and the pushed HIG surfaces read it through [LocalHigBackProgress], so the platform's gesture
+    // and the shared transition never need a second channel.
+    val higBackProgress = remember { HigBackProgress() }
     CompositionLocalProvider(
         LocalUiPresentationProfile provides uiPresentationProfile,
         LocalUiDesignFamily provides uiDesignFamily,
+        LocalHigBackProgress provides higBackProgress,
     ) {
         P503AppContent(
             ledger = ledger,
@@ -400,6 +411,7 @@ fun P503App(
             inboundHostToken = inboundHostToken,
             widgetInvalidation = widgetInvalidation,
             higBackBridge = higBackBridge,
+            higBackProgress = higBackProgress,
         )
     }
 }
@@ -439,9 +451,13 @@ private fun P503AppContent(
     // `rememberUpdatedState` at its use site below, so a recomposition with a fresh observer cannot
     // leave the remembered coordinator holding a stale one.
     widgetInvalidation: WidgetInvalidationObserver = WidgetInvalidationObserver {},
-    // D-374 section 3.4: the HIG predictive-back bridge, passed through to the single back-channel use
-    // site below. Null keeps the `backHandler` path byte-equivalent.
-    higBackBridge: (@Composable (enabled: Boolean, onBack: () -> Unit, progress: () -> Float) -> Unit)? = null,
+    // D-374 section 3.4 / D-S2-5: the HIG predictive-back bridge, passed through to the single
+    // back-channel use site below, together with the progress holder it reports into. Null keeps the
+    // `backHandler` path byte-equivalent.
+    higBackBridge: (@Composable (enabled: Boolean, onBack: () -> Unit, onProgress: (Float) -> Unit, onCancel: () -> Unit) -> Unit)? = null,
+    // D-S2-5: the composition's one progress holder (created by [P503App]); the bridge writes it and
+    // the pushed surfaces read it through the `LocalHigBackProgress` the caller already published.
+    higBackProgress: HigBackProgress,
 ) {
     val reducer = remember(ledger) { P503ReducerImpl(ledger.parseAmount, ledger.currency, ledger.ledgerClock) }
     val validation = remember(ledger) { P503DraftValidation(ledger.parseAmount, ledger.parseOccurredAt, ledger.ledgerClock) }
@@ -824,7 +840,17 @@ private fun P503AppContent(
     /** The visible held request on the live surface: the reducer's slot, else the host fallback. */
     fun visibleHeldNavigation(): PendingExternalNavigation? = state.pendingExternalNavigationSlot() ?: hostHeldNavigation
 
+    // D-S2-4 (spec §3.6; D-374 section 3.6): the appearance port this composition reads and writes. The
+    // three settings' single truth lives here, never in [state] — the settings page reads this same port
+    // through `LocalAppearancePreferences`, and the call below is the write half.
+    val appearancePreferences = LocalAppearancePreferences.current
+
     fun dispatch(event: P503UiEvent) {
+        // D-S2-4: the three appearance settings are display-only facts whose truth is the port, so every
+        // dispatch of one of them is applied there FIRST (the reducer's own guard then returns the state
+        // untouched). Nothing else about the state machine changes; a non-settings event costs one
+        // predicate and is ignored.
+        applyAppearanceSettingsEvent(appearancePreferences, event)
         // D-140 (spec 2.2): 全新草稿流事件重置 hoisted 文本（枚举表：#1 唯一）。P7-02.D E-2:
         // 再记一笔开启的新编辑流与 StartNewExpense 同列，同样必须重置，否则旧键入文本会覆盖
         // 新的时钟 instant。
@@ -1454,14 +1480,20 @@ private fun P503AppContent(
         if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back)
         if (returnsToImportReview) requestImportReview()
     }
-    // D-374 section 3.4: the HIG family may install the system predictive-back bridge instead of the
-    // platform's plain back handler. The bridge receives the same gate and the same action, plus the
-    // gesture progress the shared host renders from; with no bridge (the desktop root and every test)
-    // this is the previous `backHandler` call unchanged. S1 passes the resting progress, because the
-    // transition host that consumes it lands with the shell in S2.
+    // D-374 section 3.4 / D-S2-5: the HIG family installs the system predictive-back bridge instead of
+    // the platform's plain back handler. The bridge receives the same gate and the same action, plus the
+    // two reports the gesture needs — the per-sample progress and the cancellation — which it writes
+    // into this composition's one [HigBackProgress] holder, the very value
+    // [com.unifiedledger.ui.components.hig.LocalHigBackProgress] publishes to the pushed surfaces. With
+    // no bridge (the desktop root and every test) this is the previous `backHandler` call unchanged.
     val backBridge = higBackBridge
     if (backBridge != null) {
-        backBridge(backGate, onBack) { 0f }
+        backBridge(
+            backGate,
+            onBack,
+            { progress -> higBackProgress.update(progress) },
+            higBackProgress::cancel,
+        )
     } else {
         backHandler?.invoke(backGate, onBack)
     }
@@ -7532,6 +7564,51 @@ private fun P503AppContent(
                                     )
                                 }
                             }
+                        // D-S2-3 (spec §10.7): the two shell-page route intents, closed over the drawer so
+                        // the drawer is gone before the page pushes in (the §11.3 consume order: 抽屉 →
+                        // 页面). They are the same lambdas the HIG drawer's rows and the shell's argument
+                        // list use, so there is one wiring point for each page.
+                        val openSettings: () -> Unit = {
+                            drawerClose()
+                            dispatch(P503UiEvent.OpenShellPage(P503ShellPage.SETTINGS))
+                        }
+                        val openAbout: () -> Unit = {
+                            drawerClose()
+                            dispatch(P503UiEvent.OpenShellPage(P503ShellPage.ABOUT))
+                        }
+                        // D-S2-1/D-S2-3 (spec §10.7): the HIG shell's two push-in pages, built HERE because
+                        // the host owns the events. `null` (every P8 composition, which cannot open one)
+                        // renders the plain shell, so the P8 branch never sees a page slot. Each page reads
+                        // the appearance port itself (D-S2-4) and reports its three intents back as the
+                        // settings events, whose truth is that same port.
+                        // P2-5 (§9.1): the pushed page's back label is the shell tab it was pushed
+                        // from — `‹ 账户` when the accounts tab opened 外观与显示, `‹ 分析` from the
+                        // analysis tab — never a hard-coded `首页`. `higShellBackLabel` is the pure
+                        // projection of exactly that rule.
+                        val shellBackLabel = higShellBackLabel(current.selectedTab)
+                        val shellPageSlot: (@Composable () -> Unit)? =
+                            when (current.shellPage) {
+                                P503ShellPage.SETTINGS -> {
+                                    {
+                                        HigSettingsScreen(
+                                            onBack = { dispatch(P503UiEvent.CloseShellPage) },
+                                            backLabel = shellBackLabel,
+                                            onSelectAppearanceMode = { mode -> dispatch(P503UiEvent.SelectAppearanceMode(mode)) },
+                                            onToggleAmountMask = { dispatch(P503UiEvent.ToggleAmountMask) },
+                                            onSelectGlassLevel = { level -> dispatch(P503UiEvent.SelectGlassLevel(level)) },
+                                        )
+                                    }
+                                }
+                                P503ShellPage.ABOUT -> {
+                                    {
+                                        HigAboutScreen(
+                                            onBack = { dispatch(P503UiEvent.CloseShellPage) },
+                                            backLabel = shellBackLabel,
+                                        )
+                                    }
+                                }
+                                null -> null
+                            }
                         P503TabShell(
                             selectedTab = if (current.importSurface) null else current.selectedTab,
                             onSelectTab = { tab ->
@@ -7556,7 +7633,52 @@ private fun P503AppContent(
                                 },
                             topBar = homeTopBar,
                             drawerState = drawerState,
-                            drawerContent = {
+                            // D-S2-1/D-S2-3: the two shell-page route intents the HIG drawer's
+                            // 设置/关于 rows dispatch. The drawer content below is the host's, so it uses
+                            // these same lambdas; the shell keeps them on its signature for the hosts that
+                            // build their drawer elsewhere.
+                            onOpenSettings = openSettings,
+                            onOpenAbout = openAbout,
+                            // D-S2-3: the pushed page slot (null on P8, which cannot open one).
+                            shellPage = shellPageSlot,
+                            drawerContent = drawerContent@{
+                                // D-S2-3 (§9.5): the 设置/关于 rows exist only under the HIG family, so the
+                                // HIG drawer is a different composable. The P8 drawer below is untouched
+                                // (its bytes, its rows, its three-state wiring), which is what keeps the
+                                // P8 drawer's render and its 1,652 presentation assertions identical.
+                                if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+                                    HigDrawer(
+                                        ledgerTitle = current.state.ledgerId.value,
+                                        onOpenLedgerManagement = {
+                                            drawerClose()
+                                            dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
+                                        },
+                                        onOpenBackupRestore = {
+                                            drawerClose()
+                                            dispatch(P503UiEvent.OpenBackupExport)
+                                        },
+                                        backupRestoreWired = backupExportEntryVisible(ledger.surfaces.backupExport),
+                                        restoreWired = backupRestoreEntryVisible(ledger.surfaces.backupRestore),
+                                        onOpenReadableExport = {
+                                            drawerClose()
+                                            dispatch(P503UiEvent.OpenReadableExport)
+                                        },
+                                        readableExportWired = readableExportEntryVisible(ledger.surfaces.readableExport),
+                                        onOpenRecycleBin = {
+                                            drawerClose()
+                                            requestRecycleBin()
+                                        },
+                                        recycleBinWired = ledger.surfaces.recycleBin,
+                                        onOpenImportBills = {
+                                            drawerClose()
+                                            dispatch(P503UiEvent.OpenImportSurface)
+                                        },
+                                        onOpenSettings = openSettings,
+                                        onOpenAbout = openAbout,
+                                        onClose = drawerClose,
+                                    )
+                                    return@drawerContent
+                                }
                                 P8LedgerDataDrawer(
                                     ledgerTitle = "当前账本 · ${current.state.ledgerId.value}",
                                     onOpenLedgerManagement = {
@@ -8736,7 +8858,11 @@ private fun isBackEnabled(state: P503AppState): Boolean =
     when (state) {
         // P7-01.D: on the ACCOUNTS tab back closes an open catalog dialog, or leaves for HOME.
         // P8-00 shell (D-301): the drawer-only import surface returns to the tab cursor first.
-        is P503AppState.OverviewEmpty -> state.importSurface || state.selectedTab == P503Tab.ACCOUNTS
+        // D-S2-3 (spec §10.7): an open HIG shell page is the topmost carrier and Back closes it, so the
+        // channel must be ENABLED for it even on the HOME root — that is what lets the predictive-back
+        // gesture reach the page (G6). P8 can never set the field, so its gate is unchanged.
+        is P503AppState.OverviewEmpty ->
+            state.shellPage != null || state.importSurface || state.selectedTab == P503Tab.ACCOUNTS
         // P7-03.C: the read-only detail returns to the preserved overview (C03).
         is P503AppState.TransactionDetail -> true
         // P8-00 b3 (V-5): the account-flow surface returns to the preserved overview (the C03
