@@ -73,6 +73,11 @@ import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.hig.entry.HigEntryHost
+import com.unifiedledger.ui.hig.entry.HigEntrySheet
+import com.unifiedledger.ui.hig.entry.HigEntrySheetActions
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.toLocalDateTime
@@ -163,7 +168,76 @@ fun P503EditScreen(
     banner: (@Composable () -> Unit)? = null,
     onClose: (() -> Unit)? = null,
     onDialogVisibilityChanged: (Boolean) -> Unit = {},
+    // D-S3-2 (spec §3.2; D-S3-10): the parent view the HIG sheet is presented over — the host's slot,
+    // because only the composition root holds the carried overview snapshot. It is the LAST parameter
+    // and defaults to null, so every existing construction (all of them) keeps compiling and the P8 body
+    // below is byte-identical. The HIG branch reads it; the P8 branch never does.
+    higParentView: (@Composable () -> Unit)? = null,
 ) {
+    // D-S3-2 (spec §3.2/§9.14/§10.4): the family dispatches INSIDE this screen, exactly as
+    // `P503TabShell` dispatches inside the shell (D-S2-1) — the guard only WRAPS the P8 body, which is
+    // why every P8 pixel, size and string below stays byte-identical. The HIG branch is the 记账 Sheet
+    // (D-S3-1: same draft, same validation, same events, same strings, same submit chain) and the
+    // actions bundle below is a one-to-one pass-through of the parameters, never a re-derivation.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigEntryHost(parent = higParentView) {
+            HigEntrySheet(
+                draft = draft,
+                validation = validation,
+                currency = currency,
+                ledgerClock = ledgerClock,
+                parseOccurredAt = parseOccurredAt,
+                occurredAtText = occurredAtText,
+                onOccurredAtTextChange = onOccurredAtTextChange,
+                onUpdateOccurredAt = onUpdateOccurredAt,
+                onContinue = onContinue,
+                onClose = onClose,
+                actions =
+                    HigEntrySheetActions(
+                        onSelectEntryType = onSelectEntryType,
+                        onUpdateAmount = onUpdateAmount,
+                        onUpdateNote = onUpdateNote,
+                        onUpdatePaymentAccount = onUpdatePaymentAccount,
+                        onUpdateCategory = onUpdateCategory,
+                        onToggleTag = onToggleTag,
+                        onSelectMerchant = onSelectMerchant,
+                        onUpdateReceivingAccount = onUpdateReceivingAccount,
+                        onUpdateIncomeCategory = onUpdateIncomeCategory,
+                        onUpdateTransferSourceAccount = onUpdateTransferSourceAccount,
+                        onUpdateTransferDestinationAccount = onUpdateTransferDestinationAccount,
+                        onUpdateTransferDestinationCredit = onUpdateTransferDestinationCredit,
+                        onUpdateTransferFee = onUpdateTransferFee,
+                        onUpdateTransferFeeCategory = onUpdateTransferFeeCategory,
+                        onUpdateLendCounterparty = onUpdateLendCounterparty,
+                        onUpdateLendFundingAccount = onUpdateLendFundingAccount,
+                        onUpdateLendAmount = onUpdateLendAmount,
+                        onUpdateCollectCounterparty = onUpdateCollectCounterparty,
+                        onUpdateCollectDestinationAccount = onUpdateCollectDestinationAccount,
+                        onUpdateCollectTotal = onUpdateCollectTotal,
+                        onUpdateCollectPrincipal = onUpdateCollectPrincipal,
+                        onUpdateCollectInterest = onUpdateCollectInterest,
+                        onUpdateCollectInterestCategory = onUpdateCollectInterestCategory,
+                        onSelectRefundOriginal = onSelectRefundOriginal,
+                        onRetryRefundCandidates = onRetryRefundCandidates,
+                        onEvaluateExpression = onEvaluateExpression,
+                        onApplyExpression = onApplyExpression,
+                        onCounterpartyEvent = onCounterpartyEvent,
+                        onCounterpartyFormSubmit = onCounterpartyFormSubmit,
+                    ),
+                options = options,
+                incomeOptions = incomeOptions,
+                transferOptions = transferOptions,
+                lendingOptions = lendingOptions,
+                refundEntryAvailable = refundEntryAvailable,
+                refundCandidates = refundCandidates,
+                tagMerchantOptions = tagMerchantOptions,
+                expressionPreview = expressionPreview,
+                counterpartyDialog = counterpartyDialog,
+                banner = banner,
+            )
+        }
+        return
+    }
     var occurredAtParseError by remember { mutableStateOf(false) }
     var datePickerOpen by remember { mutableStateOf(false) }
     var timePickerOpen by remember { mutableStateOf(false) }

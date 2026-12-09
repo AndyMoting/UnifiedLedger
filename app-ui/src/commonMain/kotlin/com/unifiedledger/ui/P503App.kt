@@ -8618,6 +8618,11 @@ private fun P503AppContent(
                                     null
                                 },
                             onDialogVisibilityChanged = { editDialogOpen = it },
+                            // D-S3-2 (spec §9.14/§10.4; task book §0): the HIG entry sheet's parent view —
+                            // the carried overview snapshot rendered by the EXISTING overview screen (the
+                            // next batch swaps this slot for the HIG home). `null` snapshot = no parent, so
+                            // no invented surface. The P8 branch never reads it.
+                            higParentView = higEntryParentView(current.overview),
                         )
                     }
                     is P503AppState.AwaitingConfirmation ->
@@ -8728,6 +8733,7 @@ private fun P503AppContent(
                                     null
                                 },
                             onDialogVisibilityChanged = { editDialogOpen = it },
+                            higParentView = higEntryParentView(current.overview),
                         )
                     is P503AppState.DomainRejected ->
                         P503EditScreen(
@@ -8793,6 +8799,7 @@ private fun P503AppContent(
                                     null
                                 },
                             onDialogVisibilityChanged = { editDialogOpen = it },
+                            higParentView = higEntryParentView(current.overview),
                         )
                     is P503AppState.InfrastructureFailure ->
                         when (current.context) {
@@ -9573,5 +9580,25 @@ internal fun armAfterImportBatchConfirmation(
 ) {
     if (shouldArmImportBatchConfirmed(landedState)) {
         coordinator.onImportBatchConfirmed(reportWrite = p806ImportBatchHasDeterminateWrite(landedState))
+    }
+}
+
+/**
+ * D-S3-2 (spec §9.14/§10.4; task book §0): the HIG entry sheet's parent view.
+ *
+ * The slot is the composition root's job because only the root holds the flow's carried overview
+ * snapshot — the sheet host renders it scaled and dimmed behind the scrim, and the existing
+ * `P503OverviewScreen` is what paints it for this batch (the next batch swaps the slot for the HIG
+ * home). The parent is composed once per host lifetime, so closing the sheet restores its position and
+ * scroll through the existing mechanism rather than a re-read (G7), and it takes no pointer input:
+ * interactions are disabled because the sheet's scrim is the hit barrier.
+ *
+ * A `null` snapshot yields no parent at all — an entry flow entered without a carried overview (every
+ * test construction) therefore renders no invented surface behind the sheet.
+ */
+private fun higEntryParentView(snapshot: com.unifiedledger.application.LedgerCurrentState?): (@Composable () -> Unit)? {
+    if (snapshot == null) return null
+    return {
+        P503OverviewScreen(state = snapshot, interactionsEnabled = false)
     }
 }
