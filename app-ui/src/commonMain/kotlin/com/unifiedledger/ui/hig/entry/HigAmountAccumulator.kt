@@ -20,6 +20,10 @@ package com.unifiedledger.ui.hig.entry
  * §11.4 input rule implies; the alternative (keeping `05`) would show a shape the parser accepts but
  * nobody types.
  *
+ * Those three bounds gate the TYPED path only. A value SEEDED from an existing draft
+ * ([fromText]) is held verbatim even when it is past a bound ([overLimit]) — the editor must show what
+ * the draft holds, and the keypad then refuses further input instead of rewriting it (G2).
+ *
  * Pure: no state, no clock, no Compose API — so every bound is asserted in `commonTest`.
  */
 internal class HigAmountAccumulator private constructor(
@@ -43,6 +47,15 @@ internal class HigAmountAccumulator private constructor(
 
     /** The digits after the decimal point (empty when there is none). */
     private val decimals: String get() = raw.substringAfter(HIG_AMOUNT_DECIMAL_POINT, "")
+
+    /**
+     * G2: this state already holds MORE than §11.4 allows — a seeded draft text that the P8 free-text
+     * field accepted (its parser has no digit ceiling) can be longer than nine digits or carry more than
+     * two decimals. Such a state is displayed and written VERBATIM; every keypad append is refused
+     * below, so typing can never silently rewrite the seeded amount into a truncated one.
+     */
+    val overLimit: Boolean
+        get() = digitCount > HIG_AMOUNT_MAX_DIGITS || decimals.length > HIG_AMOUNT_MAX_DECIMALS
 
     /**
      * Appends one digit. A non-digit is ignored; so is a digit that would exceed either §11.4 bound —
@@ -88,30 +101,25 @@ internal class HigAmountAccumulator private constructor(
 
         /**
          * Seeds the accumulator from a draft's existing amount text — the retained intent and the
-         * record-again path both arrive with one. Everything the state machine cannot hold is
-         * dropped: grouping separators, a leading sign, a third decimal, a tenth digit and any
-         * non-numeric character; a text with no digit at all seeds the empty state. The 9-digit ceiling
-         * is counted over the WHOLE text, so `123456789.5` seeds `123456789` and `12345678.9` seeds all
-         * nine of its digits (F3).
+         * record-again path both arrive with one.
+         *
+         * G2: the seed is FAITHFUL to the text. Only what is not a number at all is dropped (grouping
+         * separators, a leading sign, any non-numeric character); a text whose digits or decimals exceed
+         * the §11.4 bounds is held VERBATIM and flagged by [overLimit] instead of being truncated. A
+         * truncated seed would make the first frame show something the draft does not contain, and the
+         * first keystroke would then write that truncated value back — a silent amount change on data
+         * the P8 free-text field is allowed to carry (that parser has no digit ceiling).
+         *
+         * A text with no digit at all seeds the empty state.
          */
         fun fromText(text: String): HigAmountAccumulator {
             val normalized = text.replace(HIG_AMOUNT_GROUPING_SEPARATOR, "")
             val builder = StringBuilder(normalized.length)
-            var digits = 0
-            var decimals = 0
             var seenPoint = false
             for (character in normalized) {
                 when {
-                    character in HIG_AMOUNT_DIGITS &&
-                        digits < HIG_AMOUNT_MAX_DIGITS &&
-                        (!seenPoint || decimals < HIG_AMOUNT_MAX_DECIMALS) -> {
-                        builder.append(character)
-                        digits++
-                        if (seenPoint) decimals++
-                    }
-                    character == HIG_AMOUNT_DECIMAL_POINT.charAt(0) &&
-                        !seenPoint &&
-                        digits < HIG_AMOUNT_MAX_DIGITS -> {
+                    character in HIG_AMOUNT_DIGITS -> builder.append(character)
+                    character == HIG_AMOUNT_DECIMAL_POINT.charAt(0) && !seenPoint -> {
                         builder.append(character)
                         seenPoint = true
                     }

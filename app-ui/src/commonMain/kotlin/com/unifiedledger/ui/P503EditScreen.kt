@@ -192,11 +192,6 @@ fun P503EditScreen(
                 onUpdateOccurredAt = onUpdateOccurredAt,
                 onContinue = onContinue,
                 onClose = onClose,
-                // F2 (§11.3): the sheet's second layer (account / counterparty / original-transaction)
-                // reports its visibility through the SAME gate the P8 body's three dialogs use, so the
-                // host's back gate (`backEnabled && !editDialogOpen`, P503App) keeps a system Back from
-                // discarding the draft while an overlay is up.
-                onOverlayVisibilityChanged = onDialogVisibilityChanged,
                 actions =
                     HigEntrySheetActions(
                         onSelectEntryType = onSelectEntryType,

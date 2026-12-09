@@ -21,7 +21,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,12 +29,10 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -323,9 +320,7 @@ private enum class HigEntryPicker { PrimaryAccount, SecondaryAccount, Counterpar
  *
  * The second layer (§9.15) is composed here as the sheet's sibling so it can escape the sheet's clip:
  * the account / counterparty / original-transaction pickers are the same Medium container, and the one
- * that is open closes before the sheet does. Its visibility is reported through
- * [onOverlayVisibilityChanged] so the host's existing back gate keeps a system Back from discarding the
- * draft while a layer is up (F2); the platform leg that ROUTES Back to that layer first stays open.
+ * that is open closes before the sheet does, through its own 关闭 or by selecting a row.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -340,8 +335,6 @@ internal fun HigEntrySheet(
     onUpdateOccurredAt: (Instant) -> Unit,
     onContinue: (() -> Unit)?,
     onClose: (() -> Unit)?,
-    // F2 (§11.3): the same report the P8 body gives through `onDialogVisibilityChanged`.
-    onOverlayVisibilityChanged: (Boolean) -> Unit = {},
     actions: HigEntrySheetActions = HigEntrySheetActions(),
     options: ManualExpenseOptions = ManualExpenseOptions(emptyList(), emptyList()),
     incomeOptions: ManualIncomeOptions = ManualIncomeOptions(emptyList(), emptyList()),
@@ -394,10 +387,6 @@ internal fun HigEntrySheet(
     // F2 (§11.3): report a second layer's visibility to the host's back gate, exactly like the P8 body
     // reports its three dialogs — the existing `onDialogVisibilityChanged` gate keeps a system Back from
     // discarding the draft while the overlay is up.
-    val overlayVisible = openPicker != null || datePickerOpen || timePickerOpen || counterpartyDialog != null
-    val latestOverlayVisibilityChanged by rememberUpdatedState(onOverlayVisibilityChanged)
-    LaunchedEffect(overlayVisible) { latestOverlayVisibilityChanged(overlayVisible) }
-    DisposableEffect(Unit) { onDispose { latestOverlayVisibilityChanged(false) } }
     val saveEnabled = higEntrySaveEnabled(errors, draft.amountText, currency.precision)
     val dirty = higEntryIsDirty(draft, currency.precision)
     val continueAction: () -> Unit = {
@@ -1056,6 +1045,7 @@ private fun HigEntryDialogs(
     counterpartyDialog: CounterpartyDialog?,
     actions: HigEntrySheetActions,
 ) {
+    val tokens = LocalUiTokens.current
     if (datePickerOpen) {
         val dateState =
             rememberDatePickerState(
@@ -1098,11 +1088,11 @@ private fun HigEntryDialogs(
         Dialog(onDismissRequest = { onTimePickerOpenChange(false) }) {
             Surface(
                 modifier = Modifier.higDismissOnEscape { onTimePickerOpenChange(false) },
-                shape = MaterialTheme.shapes.extraLarge,
+                shape = RoundedCornerShape(tokens.radii.groupedCard),
                 tonalElevation = 6.dp,
             ) {
                 Column(Modifier.padding(24.dp)) {
-                    Text("选择时间", style = MaterialTheme.typography.titleLarge)
+                    Text("选择时间", style = tokens.type.headline, color = tokens.label)
                     TimePicker(state = timeState)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1174,6 +1164,7 @@ private fun HigCounterpartyFormDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val tokens = LocalUiTokens.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -1186,7 +1177,7 @@ private fun HigCounterpartyFormDialog(
                     singleLine = true,
                 )
                 Box(Modifier.padding(top = 8.dp)) {
-                    Text("币种跟随当前账本（CNY）", style = MaterialTheme.typography.bodySmall)
+                    Text("币种跟随当前账本（CNY）", style = tokens.type.footnote, color = tokens.label2)
                 }
             }
         },

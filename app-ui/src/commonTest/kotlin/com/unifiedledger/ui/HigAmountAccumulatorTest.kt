@@ -69,11 +69,27 @@ class HigAmountAccumulatorTest {
     }
 
     @Test
-    fun nineDigitsAcrossBothSidesAreValidSeeds() {
+    fun aSeededAmountIsHeldVerbatimEvenPastTheCeiling() {
+        // G2: the editor must show what the draft holds. A >9-digit seed is NOT truncated, and every
+        // keypad append is refused, so one keystroke can never write a truncated amount back.
+        val overLimit = HigAmountAccumulator.fromText("12345678.99")
+        assertEquals("12345678.99", overLimit.raw)
+        assertEquals("12345678.99", overLimit.displayText)
+        assertTrue(overLimit.overLimit)
+        assertEquals("12345678.99", overLimit.appendDigit('9').displayText)
+        assertEquals("12345678.99", overLimit.appendDecimalPoint().displayText)
+
+        val tooManyDecimals = HigAmountAccumulator.fromText("1.234")
+        assertEquals("1.234", tooManyDecimals.displayText)
+        assertTrue(tooManyDecimals.overLimit)
+        assertEquals("1.234", tooManyDecimals.appendDigit('5').displayText)
+
+        // A seed inside both bounds is unremarkable and behaves like the typed state.
         assertEquals("1234567.89", HigAmountAccumulator.fromText("1234567.89").raw)
-        // The ceiling is counted over the whole text: a tenth digit after the point is dropped.
-        assertEquals("123456789", HigAmountAccumulator.fromText("123456789.5").raw)
+        assertFalse(HigAmountAccumulator.fromText("1234567.89").overLimit)
         assertEquals("12345678.9", HigAmountAccumulator.fromText("12345678.9").raw)
+        assertFalse(HigAmountAccumulator.fromText("12345678.9").overLimit)
+        assertFalse(HigAmountAccumulator.fromText("35.80").overLimit)
     }
 
     @Test
@@ -142,14 +158,14 @@ class HigAmountAccumulatorTest {
     }
 
     @Test
-    fun fromTextSeedsTheDraftAmountAndDropsWhatTheShapeCannotHold() {
+    fun fromTextSeedsTheDraftAmountAndKeepsItsShape() {
         assertEquals("1234.56", HigAmountAccumulator.fromText("1234.56").raw)
         // Grouping separators dissolve, a leading sign is not part of the typed shape.
         assertEquals("1234.56", HigAmountAccumulator.fromText("1,234.56").raw)
         assertEquals("1234.56", HigAmountAccumulator.fromText("-1234.56").raw)
-        // A third decimal and a tenth digit are dropped, never rounded.
-        assertEquals("1.23", HigAmountAccumulator.fromText("1.239").raw)
-        assertEquals("123456789", HigAmountAccumulator.fromText("1234567890").raw)
+        // G2: nothing numeric is dropped either — the seed is what the draft holds, verbatim.
+        assertEquals("1.239", HigAmountAccumulator.fromText("1.239").raw)
+        assertEquals("1234567890", HigAmountAccumulator.fromText("1234567890").raw)
         // A text with no digit at all seeds the empty state, so the placeholder shows.
         assertTrue(HigAmountAccumulator.fromText("not an amount").isEmpty)
         assertTrue(HigAmountAccumulator.fromText("").isEmpty)

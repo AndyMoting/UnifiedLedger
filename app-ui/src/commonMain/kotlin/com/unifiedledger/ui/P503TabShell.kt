@@ -787,10 +787,8 @@ fun P503AnalysisScreen(
             summary.totalsByCurrency.forEach { total ->
                 Text(
                     "${total.currency.code}：" +
-                        "支出 " +
-                        formatMinorUnits(total.expenseMinorUnits, total.currency.precision) +
-                        "，收入 " +
-                        formatMinorUnits(total.incomeMinorUnits, total.currency.precision),
+                        "支出 " + formatMinorUnits(total.expenseMinorUnits, total.currency.precision) +
+                        "，收入 " + formatMinorUnits(total.incomeMinorUnits, total.currency.precision),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
