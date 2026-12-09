@@ -119,7 +119,7 @@ internal class HigAmountAccumulator private constructor(
             for (character in normalized) {
                 when {
                     character in HIG_AMOUNT_DIGITS -> builder.append(character)
-                    character == HIG_AMOUNT_DECIMAL_POINT.charAt(0) && !seenPoint -> {
+                    character == HIG_AMOUNT_DECIMAL_POINT[0] && !seenPoint -> {
                         builder.append(character)
                         seenPoint = true
                     }
