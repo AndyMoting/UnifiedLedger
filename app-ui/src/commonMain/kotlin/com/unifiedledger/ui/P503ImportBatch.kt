@@ -42,6 +42,10 @@ import com.unifiedledger.domain.PostingSetId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.ui.hig.screens.HigImportBatchConfirmScreen
+import com.unifiedledger.ui.hig.screens.HigImportBatchSubmittingScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
  * P7-04.D batch confirmation and recovery shared value types and screens (D-146; spec sections
@@ -297,6 +301,19 @@ internal fun P503ImportBatchConfirmScreen(
     onExcludeItem: (ImportCandidateId) -> Unit,
     onCancel: () -> Unit,
 ) {
+    // D-S4-4-1 (spec §10.7): the family dispatches inside the screen, so the P8 body below stays
+    // byte-identical and the desktop root and every existing test keep their current output.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigImportBatchConfirmScreen(
+            state = state,
+            parseAmount = parseAmount,
+            defaultCurrency = defaultCurrency,
+            onAuthorize = onAuthorize,
+            onExcludeItem = onExcludeItem,
+            onCancel = onCancel,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {
@@ -366,6 +383,17 @@ internal fun P503ImportBatchSubmittingScreen(
     onAbandon: () -> Unit,
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
 ) {
+    // D-S4-4-1 (spec §10.7): the family dispatches inside the screen; the P8 body below stays
+    // byte-identical, and the exits keep the SAME availability projection in both families.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigImportBatchSubmittingScreen(
+            state = state,
+            onResume = onResume,
+            onAbandon = onAbandon,
+            onCheckUnknownItem = onCheckUnknownItem,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {

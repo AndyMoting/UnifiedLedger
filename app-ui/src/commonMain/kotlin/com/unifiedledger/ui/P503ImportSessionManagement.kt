@@ -27,6 +27,10 @@ import com.unifiedledger.application.ImportSessionUndoRejectionCode
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.ui.hig.screens.HigImportSessionPanel
+import com.unifiedledger.ui.hig.screens.HigImportSessionScopeBanner
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.coroutines.CancellationException
 
 /*
@@ -583,6 +587,12 @@ internal fun ImportSessionManagementPanel(
     management: ImportSessionManagementView,
     wiring: ImportSessionManagementWiring,
 ) {
+    // D-S4-4-1 (spec §10.7): the family dispatches inside the panel, so the P8 body below stays
+    // byte-identical and the desktop root and every existing test keep their current output.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigImportSessionPanel(management, wiring)
+        return
+    }
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -716,6 +726,12 @@ internal fun ImportSessionScopeBanner(
     inputRef: String,
     onReturnToAll: () -> Unit,
 ) {
+    // D-S4-4-1 (spec §10.7): the family dispatches inside the banner; the P8 body below stays
+    // byte-identical, so the filtered-list scope keeps the same copy and the same exit in both.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigImportSessionScopeBanner(inputRef, onReturnToAll)
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
