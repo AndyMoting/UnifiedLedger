@@ -2,7 +2,6 @@ package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,7 +13,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.EntryType
@@ -24,6 +22,7 @@ import com.unifiedledger.application.ManualLendingBehavior
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.P503AppState
+import com.unifiedledger.ui.components.hig.HIG_SUMMARY_ABSENCE_TEXT
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
@@ -32,7 +31,6 @@ import com.unifiedledger.ui.components.hig.HigDisclosure
 import com.unifiedledger.ui.components.hig.HigEmptyState
 import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.components.hig.HigKvRow
-import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.HigLoading
 import com.unifiedledger.ui.components.hig.HigLoadingStyle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
@@ -49,8 +47,12 @@ internal const val HIG_LENDING_TOTAL_LENT: String = "总借出"
 internal const val HIG_LENDING_TOTAL_BORROWED: String = "总借入"
 internal const val HIG_LENDING_COUNTERPARTIES: String = "往来对象"
 
-/** The frozen missing-value dash of the P8 lending card pair (`P503AssetsScreen`'s 「—」), never a 0. */
-internal const val HIG_LENDING_DASH: String = "—"
+/**
+ * The frozen missing-value dash: the existing §9.9 absence glyph [HIG_SUMMARY_ABSENCE_TEXT], aliased
+ * here so the page reads the one home of that meaning instead of repeating its literal (N1), and never
+ * a fabricated `0`.
+ */
+internal const val HIG_LENDING_DASH: String = HIG_SUMMARY_ABSENCE_TEXT
 
 /** The existing product word the account-flow balance line already uses (`余额`), reused verbatim. */
 internal const val HIG_LENDING_BALANCE_WORD: String = "余额"
@@ -130,30 +132,26 @@ internal fun higLendingCheckedAdd(
  * HERE, through the display mask, so the visible string and the announced string are the same value
  * (G4). The MISSING-value form is the page's dash, never a fabricated `0.00`: an empty result means
  * the ledger has no lending position at all.
+ *
+ * An OVERFLOW states nothing for the WHOLE face: an incomplete sum is not a sum (the
+ * `higDayNetExpenses` precedent), so the sentence falls back to the dash instead of presenting a
+ * partial per-currency line — or the remaining currencies — as the total.
  */
 internal fun higLendingLentTotals(
     positions: List<LendingPositionView>,
     masked: Boolean,
 ): List<HigLendingCurrencyTotal> {
     val sums = LinkedHashMap<CurrencyUnit, Long>()
-    val overflowed = HashSet<CurrencyUnit>()
     for (position in positions) {
         val currency = position.currency
-        if (currency in overflowed) continue
         val current = sums[currency]
         val sum =
             if (current == null) {
                 position.principalBalanceMinor
             } else {
-                higLendingCheckedAdd(current, position.principalBalanceMinor)
+                higLendingCheckedAdd(current, position.principalBalanceMinor) ?: return emptyList()
             }
-        if (sum == null) {
-            // An unrepresentable total is omitted whole; a partially summed number would be a lie.
-            overflowed.add(currency)
-            sums.remove(currency)
-        } else {
-            sums[currency] = sum
-        }
+        sums[currency] = sum
     }
     return sums.map { (currency, minorUnits) ->
         HigLendingCurrencyTotal(
@@ -296,15 +294,9 @@ internal fun HigLendingPositionsScreen(
     val masked = LocalAmountMask.current
     val presentation = remember(state.loaded, masked) { higLendingPositionsPresentation(state.loaded.orEmpty(), masked) }
     Column(modifier = modifier.fillMaxSize().background(tokens.grouped)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(end = tokens.spacing.s16), verticalAlignment = Alignment.CenterVertically) {
-            HigLargeTitle(title = HIG_ACCOUNTS_LENDING_POSITION_TITLE, modifier = Modifier.weight(1f))
-            HigButton(
-                text = HIG_SMALL_PAGE_BACK,
-                onClick = onClose,
-                variant = HigButtonVariant.Plain,
-                size = HigButtonSize.Medium,
-            )
-        }
+        // The ONE shared §9.1-style small-page header of this package (title + the existing 返回 key):
+        // S4-2's `HigSmallPageHeader`, not a fourth hand-written copy of the same row.
+        HigSmallPageHeader(title = HIG_ACCOUNTS_LENDING_POSITION_TITLE, onBack = onClose)
         Column(
             modifier =
                 Modifier

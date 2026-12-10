@@ -155,10 +155,15 @@ class HigLendingPositionsTest {
 
     @Test
     fun backReturnsTheExactPreservedOverview() {
+        // The whole path carries ONE overview instance: open → request → landing → Back returns it.
         val opened = open()
         assertSame(opened.overview, reducer.reduce(opened, P503UiEvent.Back))
-        // The same rule holds while a payload is on screen.
-        val landed = landing(1L, listOf(position()))
+        val requested = assertIs<P503AppState.LendingPositions>(reducer.reduce(opened, P503UiEvent.RequestLendingPositions(1L)))
+        val landed =
+            assertIs<P503AppState.LendingPositions>(
+                reducer.reduce(requested, P503UiEvent.LendingPositionsLanded(1L, listOf(position()))),
+            )
+        assertSame(opened.overview, landed.overview)
         assertSame(opened.overview, reducer.reduce(landed, P503UiEvent.Back))
     }
 
@@ -167,7 +172,14 @@ class HigLendingPositionsTest {
         // The landing hop is state-ungated: a month read issued before the page opened can complete
         // while it is open, so it converges the carried overview instead of reaching `unhandled`.
         val opened = open()
-        val activity = MonthlyActivity(ledgerId = ledgerId, month = YearMonth(2026, 12), currencies = emptyList())
+        val activity =
+            MonthlyActivity(
+                ledgerId = ledgerId,
+                month = YearMonth(2026, 12),
+                currencies = emptyList(),
+                expenseCategories = emptyList(),
+                incomeCategories = emptyList(),
+            )
         val updated =
             assertIs<P503AppState.LendingPositions>(
                 reducer.reduce(opened, P503UiEvent.MonthlyActivityResult(MonthlyActivityResult.Success(activity), emptyList())),
@@ -205,8 +217,10 @@ class HigLendingPositionsTest {
     }
 
     @Test
-    fun anUnrepresentableTotalIsOmittedInsteadOfFabricated() {
-        // Checked add: an overflowing currency is dropped whole (never saturated or truncated).
+    fun anOverflowingTotalStatesNothingForTheWholeFace() {
+        // Checked add: an unrepresentable total states NOTHING for the whole 总借出 sentence — an
+        // incomplete sum is not a sum (the higDayNetExpenses precedent), so no partial per-currency
+        // line and no surviving sibling currency is presented as the total.
         assertNull(higLendingCheckedAdd(Long.MAX_VALUE, 1L))
         assertNull(higLendingCheckedAdd(Long.MIN_VALUE, -1L))
         assertEquals(0L, higLendingCheckedAdd(-1L, 1L))
@@ -217,8 +231,8 @@ class HigLendingPositionsTest {
                 position(name = "丙", currency = usd, minorUnits = 700L),
             )
         val totals = higLendingLentTotals(positions, masked = false)
-        assertEquals(listOf("USD"), totals.map { total -> total.currencyCode })
-        assertEquals("USD 7.00", higLendingTotalsText(totals))
+        assertEquals(emptyList(), totals)
+        assertEquals(HIG_LENDING_DASH, higLendingTotalsText(totals))
     }
 
     @Test
