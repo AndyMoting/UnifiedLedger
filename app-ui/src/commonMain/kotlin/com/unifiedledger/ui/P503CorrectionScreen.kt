@@ -32,6 +32,10 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.VoidReasonCode
+import com.unifiedledger.ui.hig.screens.HigRestoreConfirmScreen
+import com.unifiedledger.ui.hig.screens.HigVoidConfirmScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 // P7-05 slice 1b screens (D-156; spec sections 3.5/4.4). The three surfaces are thin renderers over
 // the pure presentation decisions in P503CorrectionPresentation.kt: the correction form plus its
@@ -332,6 +336,19 @@ internal fun P503VoidConfirmScreen(
     onCancel: (() -> Unit)?,
     onRecheck: (() -> Unit)? = null,
 ) {
+    // D-S4-2-1 (spec §10.7): the family dispatches inside this one screen function, so the P8 body
+    // below stays byte-identical. The file's other three surfaces (修正/转账修正/回收站) are NOT
+    // touched by this batch — they belong to S4-3.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigVoidConfirmScreen(
+            state = state,
+            onUpdateReason = onUpdateReason,
+            onConfirm = onConfirm,
+            onCancel = onCancel,
+            onRecheck = onRecheck,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {
@@ -475,6 +492,19 @@ internal fun P503RestoreConfirmScreen(
     onClose: (() -> Unit)?,
     onRecheck: (() -> Unit)? = null,
 ) {
+    // D-S4-2-1 (spec §10.7): the same in-screen family dispatch for the nested restore confirmation;
+    // the P8 body below is unchanged and the file's other surfaces stay untouched (S4-3).
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigRestoreConfirmScreen(
+            restore = restore,
+            row = row,
+            onUpdateReason = onUpdateReason,
+            onConfirm = onConfirm,
+            onClose = onClose,
+            onRecheck = onRecheck,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {

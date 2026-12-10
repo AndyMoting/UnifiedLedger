@@ -18,6 +18,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.hig.screens.HigStartupScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
  * Startup fail-closed state (spec section 8). The platform composition root owns the
@@ -56,6 +59,18 @@ fun P503StartupScreen(
     onAdoptPointer: (() -> Unit)? = null,
     onDiscardAndReUpgrade: (() -> Unit)? = null,
 ) {
+    // D-S4-2-1/D-S4-2-4 (spec §10.7): the family dispatches inside the screen; the P8 body below
+    // stays byte-identical, so every sentence the device readiness contract waits for is untouched.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigStartupScreen(
+            state = state,
+            onRetry = onRetry,
+            onExit = onExit,
+            onAdoptPointer = onAdoptPointer,
+            onDiscardAndReUpgrade = onDiscardAndReUpgrade,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

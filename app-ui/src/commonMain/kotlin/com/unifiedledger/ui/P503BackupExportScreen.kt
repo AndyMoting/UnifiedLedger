@@ -24,6 +24,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.hig.screens.HigBackupExportScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 // P7-06 06.B (D-177; spec sections 3/5/6) screens. The export surface is a thin renderer over the
 // pure presentation decisions in P503BackupExportPresentation.kt: a masked password field, the
@@ -55,6 +58,18 @@ internal fun P503BackupExportScreen(
     onOpenRestore: (() -> Unit)?,
     onCancel: (() -> Unit)?,
 ) {
+    // D-S4-2-1 (spec §10.7): the family dispatches inside the screen, so the P8 body below stays
+    // byte-identical and the desktop root and every existing test keep their current output.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigBackupExportScreen(
+            state = state,
+            onUpdatePassword = onUpdatePassword,
+            onConfirm = onConfirm,
+            onOpenRestore = onOpenRestore,
+            onCancel = onCancel,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {

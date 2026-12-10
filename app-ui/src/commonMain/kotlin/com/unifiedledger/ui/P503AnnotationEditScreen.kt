@@ -27,6 +27,9 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
+import com.unifiedledger.ui.hig.screens.HigAnnotationEditScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 // P7-08 08.B-2 (D-221 residual R-221-1; spec section 4.4). The annotation-edit surface: an existing
 // not-yet-voided transaction's tag/merchant association is replaced as one whole new revision through
@@ -59,6 +62,20 @@ internal fun P503TransactionAnnotationEditScreen(
     onConfirm: (() -> Unit)?,
     onCancel: (() -> Unit)?,
 ) {
+    // D-S4-2-1/D-S4-2-6 (spec §10.7): the family dispatches inside the screen, so the P8 body below
+    // stays byte-identical and the form's selection/limit semantics are untouched.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigAnnotationEditScreen(
+            state = state,
+            tagOptions = tagOptions,
+            merchantOptions = merchantOptions,
+            onToggleTag = onToggleTag,
+            onSelectMerchant = onSelectMerchant,
+            onConfirm = onConfirm,
+            onCancel = onCancel,
+        )
+        return
+    }
     val intent = state.intent
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
