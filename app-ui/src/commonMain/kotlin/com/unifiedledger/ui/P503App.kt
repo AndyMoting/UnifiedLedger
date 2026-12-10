@@ -7955,6 +7955,10 @@ private fun P503AppContent(
                                     {
                                         HigAboutScreen(
                                             onBack = { dispatch(P503UiEvent.CloseShellPage) },
+                                            // D-S5f-1 (spec §10.7): the one version fact the platform root
+                                            // publishes; a null (desktop, tests, or a missing package name)
+                                            // renders no version section at all, never a placeholder.
+                                            versionLabel = higAboutVersionLabel(LocalAppVersion.current),
                                             backLabel = shellBackLabel,
                                         )
                                     }

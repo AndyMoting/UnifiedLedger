@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.theme.HigMotion
 import com.unifiedledger.ui.theme.LocalUiTokens
@@ -75,11 +75,15 @@ fun HigSwitch(
 ) {
     val tokens = LocalUiTokens.current
     val trackShape = RoundedCornerShape(HIG_SWITCH_RADIUS)
-    val knobOffset by animateDpAsState(
-        targetValue = if (checked) HIG_SWITCH_KNOB_TRAVEL else 0.dp,
-        animationSpec = tween(durationMillis = HIG_SWITCH_TRANSITION_MS, easing = HigMotion.standard),
-        label = "higSwitchKnob",
-    )
+    // D-S5f-3: the animation is sampled in the LAYOUT phase (`Modifier.offset {}` below), not here.
+    // Reading `.value` in the composition recomposed this switch on every frame of the 220ms travel;
+    // the offset lambda instead invalidates only the knob's placement and paints the same pixels.
+    val knobOffset =
+        animateDpAsState(
+            targetValue = if (checked) HIG_SWITCH_KNOB_TRAVEL else 0.dp,
+            animationSpec = tween(durationMillis = HIG_SWITCH_TRANSITION_MS, easing = HigMotion.standard),
+            label = "higSwitchKnob",
+        )
     Box(
         modifier =
             modifier
@@ -117,7 +121,7 @@ fun HigSwitch(
                 modifier =
                     Modifier
                         .padding(HIG_SWITCH_KNOB_INSET)
-                        .offset(x = knobOffset)
+                        .offset { IntOffset(knobOffset.value.roundToPx(), 0) }
                         .shadow(
                             elevation = HIG_SWITCH_KNOB_ELEVATION,
                             shape = CircleShape,

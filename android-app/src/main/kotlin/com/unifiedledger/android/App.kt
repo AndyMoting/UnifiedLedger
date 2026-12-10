@@ -1,6 +1,7 @@
 package com.unifiedledger.android
 
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
@@ -15,6 +16,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -203,6 +205,7 @@ import com.unifiedledger.ui.LedgerStartupResult
 import com.unifiedledger.ui.LedgerStorageFailure
 import com.unifiedledger.ui.LedgerStorageLayout
 import com.unifiedledger.ui.LedgerStorageRejectedException
+import com.unifiedledger.ui.LocalAppVersion
 import com.unifiedledger.ui.P503App
 import com.unifiedledger.ui.P503LedgerFacade
 import com.unifiedledger.ui.P503StartupScreen
@@ -323,51 +326,68 @@ fun app() {
 
     val controller = holder?.controller
     val facade = controller?.ledger
+    // D-S5f-1 (spec §10.7): the ONE application-version fact this process publishes. `PackageManager`
+    // is the only honest source here — the repository has no `BuildConfig` field and this slice adds no
+    // Gradle configuration. Read once per composition identity and fail closed to `null` on a missing
+    // package or an empty name, so the about page renders NO version section rather than a placeholder.
+    val appVersion: String? =
+        remember(context) {
+            runCatching {
+                context.packageManager
+                    .getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+                    .versionName
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
     // Enforced edge-to-edge draws content behind the status bar; a root-level statusBarsPadding
     // keeps every screen's top controls reachable without touching the shared UI (D-128).
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         when {
             controller != null && controller.state == P503StartupState.Ready && facade != null ->
-                P503App(
-                    facade,
-                    onExit = { activity?.finish() },
-                    backHandler = { enabled, onBack -> BackHandler(enabled, onBack) },
-                    // P7-09 09.0 (spec sections 2.1/2.2; D-225 Q19): the process-scoped
-                    // inbound-navigation channel, so the shared host subscribes and routes the
-                    // neutral requests the Activity's share intake delivers.
-                    externalNavigationChannel = holder?.externalNavigationChannel,
-                    // P7-09 09.A delivery order (spec section 2.2; ACC-D-SHARE-01): this Activity is
-                    // the host the channel may deliver to. A second instance in the same process
-                    // binds its own token, and the previous instance is refused until it resumes.
-                    inboundHostToken = activity,
-                    // P7-09 09.C (spec section 6.4; D-225 Q20): the first refresh leg — a confirmed
-                    // formal write/restore invalidates every widget. The composition reports the
-                    // determinate landing through this platform-neutral observer and the
-                    // process-scoped holder fans it out to the widgets (the same holder the receiver
-                    // reads through, spec section 6.3). A null holder leaves the no-op default.
-                    widgetInvalidation =
-                        WidgetInvalidationObserver { holder?.invalidateAllWidgets() },
-                    // D-369 A: Android opts into the new presentation contract explicitly; the
-                    // shared default remains LEGACY so the desktop root and every test keep their
-                    // existing output.
-                    uiPresentationProfile = ANDROID_UI_PRESENTATION_PROFILE,
-                    // D-374 section 3.2: Android is the one composition that renders the HIG visual
-                    // family; the shared default stays P8 so the desktop root and every test keep
-                    // their existing output.
-                    uiDesignFamily = UiDesignFamily.HIG,
-                    // D-S2-5/G6 (spec section 3.4): the predictive-back bridge. The shared host decides
-                    // whether the current surface intercepts the gesture (its `enabled` fact), runs the
-                    // same back action the plain `BackHandler` path runs, and receives the gesture's two
-                    // reports; `higPredictiveBackBridge` is the one place `PredictiveBackHandler` is used.
-                    higBackBridge = { enabled, onBack, onProgress, onCancel ->
-                        higPredictiveBackBridge(
-                            enabled = enabled,
-                            onBack = onBack,
-                            onProgress = onProgress,
-                            onCancel = onCancel,
-                        )
-                    },
-                )
+                // D-S5f-1 (spec §10.7): publish the version fact this process read from
+                // `PackageManager`. The about page is the one consumer, and `null` (a missing package
+                // or a blank name) renders no version section rather than a placeholder.
+                CompositionLocalProvider(LocalAppVersion provides appVersion) {
+                    P503App(
+                        facade,
+                        onExit = { activity?.finish() },
+                        backHandler = { enabled, onBack -> BackHandler(enabled, onBack) },
+                        // P7-09 09.0 (spec sections 2.1/2.2; D-225 Q19): the process-scoped
+                        // inbound-navigation channel, so the shared host subscribes and routes the
+                        // neutral requests the Activity's share intake delivers.
+                        externalNavigationChannel = holder?.externalNavigationChannel,
+                        // P7-09 09.A delivery order (spec section 2.2; ACC-D-SHARE-01): this Activity is
+                        // the host the channel may deliver to. A second instance in the same process
+                        // binds its own token, and the previous instance is refused until it resumes.
+                        inboundHostToken = activity,
+                        // P7-09 09.C (spec section 6.4; D-225 Q20): the first refresh leg — a confirmed
+                        // formal write/restore invalidates every widget. The composition reports the
+                        // determinate landing through this platform-neutral observer and the
+                        // process-scoped holder fans it out to the widgets (the same holder the receiver
+                        // reads through, spec section 6.3). A null holder leaves the no-op default.
+                        widgetInvalidation =
+                            WidgetInvalidationObserver { holder?.invalidateAllWidgets() },
+                        // D-369 A: Android opts into the new presentation contract explicitly; the
+                        // shared default remains LEGACY so the desktop root and every test keep their
+                        // existing output.
+                        uiPresentationProfile = ANDROID_UI_PRESENTATION_PROFILE,
+                        // D-374 section 3.2: Android is the one composition that renders the HIG visual
+                        // family; the shared default stays P8 so the desktop root and every test keep
+                        // their existing output.
+                        uiDesignFamily = UiDesignFamily.HIG,
+                        // D-S2-5/G6 (spec section 3.4): the predictive-back bridge. The shared host decides
+                        // whether the current surface intercepts the gesture (its `enabled` fact), runs the
+                        // same back action the plain `BackHandler` path runs, and receives the gesture's two
+                        // reports; `higPredictiveBackBridge` is the one place `PredictiveBackHandler` is used.
+                        higBackBridge = { enabled, onBack, onProgress, onCancel ->
+                            higPredictiveBackBridge(
+                                enabled = enabled,
+                                onBack = onBack,
+                                onProgress = onProgress,
+                                onCancel = onCancel,
+                            )
+                        },
+                    )
+                }
             else ->
                 // S4-2 (P1-1 fix): this root is ALWAYS the HIG family, but the pre-Ready startup
                 // screen is composed OUTSIDE `P503App` — the only other place that publishes
