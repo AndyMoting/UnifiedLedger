@@ -163,6 +163,8 @@ import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.ui.components.hig.HigDrawer
 import com.unifiedledger.ui.components.hig.LocalHigBackProgress
 import com.unifiedledger.ui.hig.about.HigAboutScreen
+import com.unifiedledger.ui.hig.screens.HigDetailPush
+import com.unifiedledger.ui.hig.screens.higDetailBackLabel
 import com.unifiedledger.ui.hig.settings.HigSettingsScreen
 import com.unifiedledger.ui.theme.HigShape
 import com.unifiedledger.ui.theme.HigType
@@ -7641,6 +7643,10 @@ private fun P503AppContent(
                             onOpenAbout = openAbout,
                             // D-S2-3: the pushed page slot (null on P8, which cannot open one).
                             shellPage = shellPageSlot,
+                            // D-S3-2-6: only the HOME tab hands its chrome avoidance to the screen so the
+                            // flow can scroll through the toolbar and the Tab bar; the import surface (the
+                            // null tab cursor) and the other tabs keep the full inset.
+                            contentChromeInset = current.importSurface || current.selectedTab != P503Tab.HOME,
                             drawerContent = drawerContent@{
                                 // D-S2-3 (§9.5): the 设置/关于 rows exist only under the HIG family, so the
                                 // HIG drawer is a different composable. The P8 drawer below is untouched
@@ -7833,6 +7839,17 @@ private fun P503AppContent(
                                             // composition, and the LEGACY profile ignores them.
                                             catalogSnapshot = cachedCatalogSnapshot,
                                             ledgerCatalog = cachedAuthoritativeCatalog,
+                                            // D-S3-2-9 (§10.1 item 2): the HIG large title's 「账本 · 期间」
+                                            // line opens the ledger surface through the SAME lambda the P8
+                                            // ledger chip above dispatches (the P8 body never reads it).
+                                            onOpenLedgerPicker = {
+                                                drawerClose()
+                                                dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
+                                            },
+                                            // D-S3-2-3 / r1 P2-12: the ledger's configured currency is the
+                                            // preferred currency of the HIG day totals (no second read — the
+                                            // facade value is already a composition input).
+                                            targetCurrency = ledger.currency,
                                             onSelectMonth = ::selectMonth,
                                             // P8-06 batch 4 (D-362 1): 收支日历 renders the entry only
                                             // when the graph wires its read AND the initial month
@@ -7996,64 +8013,118 @@ private fun P503AppContent(
                         // dead button, F1). The per-entry capability gates below AND with this
                         // entry-gate — each callback survives only when BOTH halves pass.
                         val subSurfaceEntries = detailSubSurfaceEntriesVisible(current.returnTo)
-                        P503TransactionDetailScreen(
-                            detail = detail,
-                            // Back = CloseTransactionDetail semantics (tab/month preserved, C03).
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            // P7-05 (D-156; spec section 3.5): the correction/void entries. The screen's
-                            // affordance gate treats a non-null callback as "the host resolved this entry",
-                            // so the host passes the callback ONLY when it can actually resolve the target
-                            // now — the detail is a Success AND the correction origin resolves against the
-                            // current catalog (an unwired facade, a still-loading catalog or an
-                            // unresolvable amount leg passes `null`, so the page renders no dead button,
-                            // the F1 precedent). The void entry needs only the wired use case.
-                            onEditTransaction =
-                                if (subSurfaceEntries.edit && detail is TransactionDetailResult.Success && correctionOriginResolvable(detail.detail)) {
-                                    { target -> openTransactionEdit(target) }
-                                } else {
-                                    null
+                        val detailSurface: @Composable () -> Unit = {
+                            P503TransactionDetailScreen(
+                                detail = detail,
+                                // Back = CloseTransactionDetail semantics (tab/month preserved, C03).
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                // P7-05 (D-156; spec section 3.5): the correction/void entries. The screen's
+                                // affordance gate treats a non-null callback as "the host resolved this entry",
+                                // so the host passes the callback ONLY when it can actually resolve the target
+                                // now — the detail is a Success AND the correction origin resolves against the
+                                // current catalog (an unwired facade, a still-loading catalog or an
+                                // unresolvable amount leg passes `null`, so the page renders no dead button,
+                                // the F1 precedent). The void entry needs only the wired use case.
+                                onEditTransaction =
+                                    if (subSurfaceEntries.edit && detail is TransactionDetailResult.Success && correctionOriginResolvable(detail.detail)) {
+                                        { target -> openTransactionEdit(target) }
+                                    } else {
+                                        null
+                                    },
+                                onVoidTransaction =
+                                    if (subSurfaceEntries.void && ledger.surfaces.voidTransaction) ({ target -> openVoidConfirm(target) }) else null,
+                                // P7-08 08.B-2 (spec section 4.4): the annotation-edit entry, passed only when
+                                // the host can resolve the target's CAS tokens right now (wired command + id
+                                // source + read port AND a readable transaction); otherwise `null` renders no
+                                // button rather than a form with fabricated tokens.
+                                onEditAnnotation =
+                                    if (subSurfaceEntries.annotationEdit && detail is TransactionDetailResult.Success && annotationEditResolvable(detail.detail)) {
+                                        { target -> openTransactionAnnotationEdit(target) }
+                                    } else {
+                                        null
+                                    },
+                                // P7-08 08.D (spec section 3.5): the read-only annotation history read under the
+                                // same lease as the detail, plus the current-name resolver for the stable tag ids
+                                // (spec section 2.2: rename keeps the id and shows the current name).
+                                annotationHistory = current.annotationHistory,
+                                tagNameOf = { id ->
+                                    cachedTagMerchantAuthority?.tags?.firstOrNull { it.id == id }?.name ?: id
                                 },
-                            onVoidTransaction =
-                                if (subSurfaceEntries.void && ledger.surfaces.voidTransaction) ({ target -> openVoidConfirm(target) }) else null,
-                            // P7-08 08.B-2 (spec section 4.4): the annotation-edit entry, passed only when
-                            // the host can resolve the target's CAS tokens right now (wired command + id
-                            // source + read port AND a readable transaction); otherwise `null` renders no
-                            // button rather than a form with fabricated tokens.
-                            onEditAnnotation =
-                                if (subSurfaceEntries.annotationEdit && detail is TransactionDetailResult.Success && annotationEditResolvable(detail.detail)) {
-                                    { target -> openTransactionAnnotationEdit(target) }
-                                } else {
-                                    null
+                                // P8-00 b3 (V-6): the read-only version history read under the same lease
+                                // (the annotation-history twin); null renders no block.
+                                versionHistory = current.versionHistory,
+                                // D-372 batch 4 (recovery §15): the route-replacement entry. It is
+                                // rendered only when the HOME-only edit gate, the five wiring probes and
+                                // an AVAILABLE preview all pass (the ONE predicate lives in the
+                                // presentation layer), so a secondary read-only detail and an unproven
+                                // preview both render no button; the host repeats the gate on click.
+                                onReplaceRoute =
+                                    if (routeReplacementEntryVisible(
+                                            returnTo = current.returnTo,
+                                            wired = ledger.surfaces.routeReplacement,
+                                            preview = current.routeReplacementPreview,
+                                            graphGeneration = current.routeReplacementGraphGeneration,
+                                        )
+                                    ) {
+                                        { target -> openRouteReplacement(target) }
+                                    } else {
+                                        null
+                                    },
+                                routeReplacementEntryLabel = current.routeReplacementPreview?.let(::routeReplacementOfferTitle),
+                                // D-S3-2-5 / r1 P2-7: the HIG toolbar's back label names the surface this
+                                // detail was opened from (首页 / 账户 / 分析), never a fixed 首页.
+                                backLabel = higDetailBackLabel(current.returnTo),
+                            )
+                        }
+                        // D-S3-2-5 (spec §8.2/§11.2): a HOME-entered detail (`returnTo == null`) is a PUSHED
+                        // page over the REBUILT home parent, so the predictive-back gesture and the parent's
+                        // `-28%`/`.12` state are exactly §8.1/§8.2's. Every other entry (account flow,
+                        // search, report drilldown) keeps the whole-page surface: those are read-only
+                        // detours whose parent belongs to another state, so none is rebuilt for them. The
+                        // parent's payload is `current.overview` — no second read — and its scroll slot is the
+                        // one the open sampled (`originListScroll`).
+                        val higDetailPush =
+                            LocalUiDesignFamily.current == UiDesignFamily.HIG &&
+                                detail is TransactionDetailResult.Success &&
+                                current.returnTo == null
+                        if (higDetailPush) {
+                            HigDetailPush(
+                                state = current.overview.state,
+                                page = detailSurface,
+                                showMonthlyRegion = ledgerViewWired,
+                                selectedMonth = current.overview.selectedMonth,
+                                resolvedCurrentMonth = resolvedCurrentMonth,
+                                selectableMonths = current.overview.selectableMonths,
+                                monthlyActivity = current.overview.monthlyActivity,
+                                monthlyReloadRequired = current.overview.monthlyReloadRequired,
+                                flowRows = flowRows,
+                                onLoadMore = ::requestNextFlowPage,
+                                onRetryLoadMore = ::requestNextFlowPage,
+                                onSelectTransaction = { transactionId -> selectTransaction(transactionId, homeFlowScrollSampler()) },
+                                onSelectMonth = ::selectMonth,
+                                onOpenSearch = if (ledger.surfaces.search) ({ openSearch() }) else null,
+                                onOpenCalendar =
+                                    if (p806CalendarEntryAvailable(calendarWired, current.overview.selectedMonth, resolvedCurrentMonth)) {
+                                        { openCalendar() }
+                                    } else {
+                                        null
+                                    },
+                                restoreScrollTo = current.overview.originListScroll,
+                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                                onSampleScroll = homeFlowScrollSampler,
+                                catalogSnapshot = cachedCatalogSnapshot,
+                                ledgerCatalog = cachedAuthoritativeCatalog,
+                                // The parent is the same home surface, so it offers the same ledger entry;
+                                // the transition's dim layer is the hit-test barrier while it is pushed.
+                                onOpenLedgerPicker = {
+                                    drawerClose()
+                                    dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
                                 },
-                            // P7-08 08.D (spec section 3.5): the read-only annotation history read under the
-                            // same lease as the detail, plus the current-name resolver for the stable tag ids
-                            // (spec section 2.2: rename keeps the id and shows the current name).
-                            annotationHistory = current.annotationHistory,
-                            tagNameOf = { id ->
-                                cachedTagMerchantAuthority?.tags?.firstOrNull { it.id == id }?.name ?: id
-                            },
-                            // P8-00 b3 (V-6): the read-only version history read under the same lease
-                            // (the annotation-history twin); null renders no block.
-                            versionHistory = current.versionHistory,
-                            // D-372 batch 4 (recovery §15): the route-replacement entry. It is
-                            // rendered only when the HOME-only edit gate, the five wiring probes and
-                            // an AVAILABLE preview all pass (the ONE predicate lives in the
-                            // presentation layer), so a secondary read-only detail and an unproven
-                            // preview both render no button; the host repeats the gate on click.
-                            onReplaceRoute =
-                                if (routeReplacementEntryVisible(
-                                        returnTo = current.returnTo,
-                                        wired = ledger.surfaces.routeReplacement,
-                                        preview = current.routeReplacementPreview,
-                                        graphGeneration = current.routeReplacementGraphGeneration,
-                                    )
-                                ) {
-                                    { target -> openRouteReplacement(target) }
-                                } else {
-                                    null
-                                },
-                            routeReplacementEntryLabel = current.routeReplacementPreview?.let(::routeReplacementOfferTitle),
-                        )
+                                targetCurrency = ledger.currency,
+                            )
+                        } else {
+                            detailSurface()
+                        }
                     }
                     // D-372 batch 4 (recovery §14-15): the route-replacement surface. Its own
                     // top-level state; every action is a host callback and the screen reads no

@@ -35,9 +35,13 @@ import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.hig.screens.HigHomeScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.datetime.YearMonth
 
 /**
@@ -107,7 +111,47 @@ fun P503OverviewScreen(
     // without it the row states 未加载 instead of inventing amounts.
     catalogSnapshot: CatalogSnapshotView? = null,
     ledgerCatalog: LedgerCatalog? = null,
+    // D-S3-2-9 (spec §10.1 item 2): the HIG large title's 「{账本} · {期间}」 line is the ledger-picker
+    // entry. The host passes the SAME lambda the P8 ledger chip dispatches, and a null value renders no
+    // live region on the HIG subtitle (the P8 body never reads this parameter, so its output is unchanged).
+    onOpenLedgerPicker: (() -> Unit)? = null,
+    // D-S3-2-3 / r1 P2-12: the ledger's configured currency, used by the HIG day totals as the preferred
+    // currency (the "优先账本配置币种" half of the multi-currency rule). Null keeps the frozen fallback —
+    // one currency as-is, several joined by ` · `. The P8 body never reads this parameter.
+    targetCurrency: CurrencyUnit? = null,
 ) {
+    // D-S3-2-1 (spec §3.2): the design family dispatches INSIDE this screen, and the P8 body below is the
+    // untouched original — the guard only wraps it (the `P503TabShell` guard's shape), so every P8 size,
+    // order and presentation assertion stays byte-identical while the HIG family renders the §10.1 layout
+    // from the SAME projections (D-S3-2-2).
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigHomeScreen(
+            state = state,
+            showMonthlyRegion = showMonthlyRegion,
+            selectedMonth = selectedMonth,
+            resolvedCurrentMonth = resolvedCurrentMonth,
+            selectableMonths = selectableMonths,
+            monthlyActivity = monthlyActivity,
+            monthlyReloadRequired = monthlyReloadRequired,
+            flowRows = flowRows,
+            onLoadMore = onLoadMore,
+            onRetryLoadMore = onRetryLoadMore,
+            onSelectTransaction = onSelectTransaction,
+            onSelectMonth = onSelectMonth,
+            interactionsEnabled = interactionsEnabled,
+            onOpenSearch = onOpenSearch,
+            onOpenCalendar = onOpenCalendar,
+            restoreScrollTo = restoreScrollTo,
+            onScrollRestored = onScrollRestored,
+            onSampleScroll = onSampleScroll,
+            onRegisterListState = onRegisterListState,
+            catalogSnapshot = catalogSnapshot,
+            ledgerCatalog = ledgerCatalog,
+            onOpenLedgerPicker = onOpenLedgerPicker,
+            targetCurrency = targetCurrency,
+        )
+        return
+    }
     val profile = LocalUiPresentationProfile.current
     // P8-00 b3 (V-5 返回保滚动位): the list state is HOISTED to the screen so the sampled
     // position and the restored one refer to the same state object. The restore fires once per

@@ -12,6 +12,7 @@ import com.unifiedledger.application.TransactionDetailLeg
 import com.unifiedledger.application.export.readable.READABLE_EXPORT_HEADERS
 import com.unifiedledger.application.export.readable.readableExportAmountText
 import com.unifiedledger.application.import.wechat.BoundedXlsxReader
+import com.unifiedledger.application.presentationAmountText
 import com.unifiedledger.application.presentationTimes
 import com.unifiedledger.application.statisticsPresentationTime
 import com.unifiedledger.application.transactionKindBusinessName
@@ -352,27 +353,55 @@ class P807Q2ImportSearchExportInstrumentedTest {
             "${P807Q2Flow1Facts.PREFIX} the detail headline must be the exact signed amount",
             ui.hasAppText(transactionHeadline(detail)),
         )
-        // The ANDROID detail card's own four lines (`cTransactionDetailUserLines`, D-369 C): the
-        // role-labelled `Asia/Shanghai` wall clock derived from this detail's raw stored instants —
-        // never the bare UTC instant, which the card no longer prints — the frozen 无 for the
-        // imported row's blank note, and the Chinese business name.
+        // The HIG detail (spec §10.3) prints each fact as a LABEL node and a VALUE node of one
+        // key-value row, so the P8 card's merged `标签：值` lines (`cTransactionDetailUserLines`) no
+        // longer exist on this surface. The SAME evidence is asserted node by node: the role-labelled
+        // `Asia/Shanghai` wall clock derived from this detail's raw stored instants (never the bare UTC
+        // instant), the Chinese business name, and each leg's exact account/amount/category.
         val times = presentationTimes(detail.occurredAt, detail.statisticsAt)
-        sequenceOf(
-            "${times.occurred.role.label}：${times.occurred.text()}",
-            "${times.statistics.role.label}：${times.statistics.text()}",
-            "备注：${detail.note?.takeIf { note -> note.isNotBlank() } ?: "无"}",
-            "类型：${transactionKindBusinessName(detail.kind)}",
-        ).forEach { line ->
-            ui.seekApp(line)
-            assertTrue("${P807Q2Flow1Facts.PREFIX} the detail must show the ledger's own line [$line]", ui.hasAppText(line))
+        listOf(
+            times.occurred.role.label,
+            times.occurred.text(),
+            times.statistics.role.label,
+            times.statistics.text(),
+            "类型",
+            transactionKindBusinessName(detail.kind),
+        ).forEach { nodeText ->
+            ui.seekApp(nodeText)
+            assertTrue(
+                "${P807Q2Flow1Facts.PREFIX} the detail must show the label/value node [$nodeText]",
+                ui.hasAppText(nodeText),
+            )
         }
+        // The confirmed self-entry row's note is the frozen empty string, and the HIG hero falls back to
+        // the business name when the note is blank, so this surface renders NO 备注 row at all. The P8
+        // assertion pinned that absence as the merged line `备注：无`; here it is pinned as the absence.
+        assertNull(
+            "${P807Q2Flow1Facts.PREFIX} a blank note must not invent a 备注 row",
+            ui.awaitNoAppText("备注"),
+        )
         detail.legs.forEach { leg ->
-            val line = detailLegLine(leg)
-            ui.seekApp(line)
-            assertTrue("${P807Q2Flow1Facts.PREFIX} the detail must show the exact leg [$line]", ui.hasAppText(line))
+            ui.seekApp(leg.accountName)
+            assertTrue(
+                "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's account [${leg.accountName}]",
+                ui.hasAppText(leg.accountName),
+            )
+            val amount = detailLegAmountText(leg)
+            ui.seekApp(amount)
+            assertTrue(
+                "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's exact amount [$amount]",
+                ui.hasAppText(amount),
+            )
+            leg.categoryName?.let { name ->
+                ui.seekApp(name)
+                assertTrue(
+                    "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's category chip [$name]",
+                    ui.hasAppText(name),
+                )
+            }
         }
-        ui.scrollBackTo(P807Q2Flow1Facts.TRANSACTION_DETAIL_TITLE)
-        ui.clickApp(P807Q2Flow1Facts.BACK_LABEL)
+        ui.scrollBackTo(P807Q2Flow1Facts.TRANSACTION_DETAIL_BACK_LABEL)
+        ui.clickApp(P807Q2Flow1Facts.TRANSACTION_DETAIL_BACK_LABEL)
         ui.awaitAppText(P807Q2Flow1Facts.SEARCH_RESULTS_ONE)
         log("${P807Q2Flow1Facts.PREFIX} search rows=1 detail=${detail.transactionId.value}")
 
@@ -530,12 +559,14 @@ class P807Q2ImportSearchExportInstrumentedTest {
         return "-" + readableExportAmountText(magnitude, CATALOG_MANAGED_CURRENCY.precision) + " " + CATALOG_MANAGED_CURRENCY.code
     }
 
-    /** `transactionDetailLegContentDescription`'s exact mirror, built from the ledger's own leg read. */
-    private fun detailLegLine(leg: TransactionDetailLeg): String =
-        leg.accountName + " " +
-            readableExportAmountText(leg.amount.minorUnits, leg.amount.currency.precision) + " " +
-            leg.amount.currency.code +
-            (leg.categoryName?.let { name -> "（分类：$name）" } ?: "（无分类）")
+    /**
+     * The exact signed amount text the HIG detail's per-leg row prints: the product's own
+     * `presentationAmountText` (带符号金额 + 空格 + 币种代码), not a re-implementation. The pre-HIG
+     * surface merged the account, the amount and the category into one line
+     * (`transactionDetailLegContentDescription`); HIG renders the account name and this amount as two
+     * separate nodes (§10.3), so the caller asserts them separately.
+     */
+    private fun detailLegAmountText(leg: TransactionDetailLeg): String = presentationAmountText(leg.amount.minorUnits, leg.amount.currency)
 
     /**
      * The design gate: the formal ledger gains exactly one transaction. Polls the live ledger

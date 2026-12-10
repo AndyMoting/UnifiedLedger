@@ -45,7 +45,10 @@ import com.unifiedledger.application.TransactionDetail
 import com.unifiedledger.application.TransactionDetailResult
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.hig.screens.HigTransactionDetailScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.datetime.YearMonth
 
 // P7-03.C/D shared ledger-view presentations (D-145; spec sections 4.2/6.4). All amounts go
@@ -491,7 +494,29 @@ internal fun P503TransactionDetailScreen(
     // display label (改为转账 / 关联退款) resolved from the preview's offer.
     onReplaceRoute: ((TransactionDetail) -> Unit)? = null,
     routeReplacementEntryLabel: String? = null,
+    // D-S3-2-5 / r1 P2-7: the HIG detail's inline back label. The HIG branch reads it; the P8 body never
+    // does (its own header says 交易详情 with a 返回 button), so the default keeps every P8 call site
+    // byte-identical.
+    backLabel: String = higShellBackLabel(P503Tab.HOME),
 ) {
+    // D-S3-2-1 (spec §3.2): the design family dispatches INSIDE the screen and the P8 body below stays the
+    // untouched original (the `P503TabShell` guard's shape). The HIG branch renders §10.3 from the SAME
+    // projections, taking only the two correction entries §10.3 names plus the two data blocks §10's
+    // preamble keeps (资金腿对账 / 标签与商家历史); the body's palette, text and affordances are
+    // byte-identical.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigTransactionDetailScreen(
+            detail = detail,
+            onClose = onClose,
+            onEditTransaction = onEditTransaction,
+            onVoidTransaction = onVoidTransaction,
+            versionHistory = versionHistory,
+            annotationHistory = annotationHistory,
+            tagNameOf = tagNameOf,
+            backLabel = backLabel,
+        )
+        return
+    }
     val palette = LocalUiTokens.current
     // D-369 C: the profile selection point of the secondary surfaces. LEGACY (Desktop's composition
     // root never names a profile) keeps every line of this page byte-identical; ANDROID switches the
