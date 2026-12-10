@@ -35,8 +35,13 @@ private val HIG_SUMMARY_RADIUS = 16.dp
 /** §9.9 hero 与双列之间的 12dp 间距、双列 gap 12. */
 private val HIG_SUMMARY_GAP = 12.dp
 
-/** §5 表外的「汇总卡数值 15/20/600」：`subhead` 的 15/20 加 600 字重与等宽数字. */
-private const val HIG_SUMMARY_VALUE_WEIGHT = FontWeight.SemiBold
+/**
+ * §5 表外的「汇总卡数值 15/20/600」：`subhead` 的 15/20 加 600 字重与等宽数字.
+ *
+ * `private val`, not `const val`: [FontWeight] is not a compile-time-constant type, so a `const val` here
+ * is a compile error (`TYPE_CANT_BE_USED_FOR_CONST_VAL`). The sibling string below stays `const`.
+ */
+private val HIG_SUMMARY_VALUE_WEIGHT = FontWeight.SemiBold
 private const val HIG_SUMMARY_TABULAR_FIGURES = "tnum"
 
 /** The absence glyph of a month whose amounts may not be stated (§9.9 「—」, the frozen P8 dash). */
