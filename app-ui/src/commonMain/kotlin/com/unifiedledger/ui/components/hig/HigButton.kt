@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
@@ -82,7 +83,8 @@ private val HIG_BUTTON_FILLED_INK: Color = Color.White
  * 50/34/28 surface, so a medium or small button reaches the minimum without looking like a large one
  * (§6.3: 中号外扩 5、小号外扩 8). A disabled button keeps its place and drops the WHOLE visible box to
  * `opacity .4` — the §9.13 disabled state is one layer over the capsule and its ink together (P3-10),
- * not a re-tinted label. It is inert (no click, no announcement beyond its label).
+ * not a re-tinted label. It is inert (no click) and publishes the disabled state to accessibility
+ * services, so a key that is not available announces itself as disabled instead of as a plain label.
  */
 @Composable
 fun HigButton(
@@ -101,8 +103,15 @@ fun HigButton(
         modifier =
             modifier
                 .defaultMinSize(minHeight = hitHeight)
-                .then(if (enabled) Modifier.clickable(onClickLabel = text, onClick = onClick) else Modifier)
-                .semantics(mergeDescendants = true) { contentDescription = text },
+                .then(
+                    if (enabled) {
+                        Modifier.clickable(onClickLabel = text, onClick = onClick)
+                    } else {
+                        // r1 P2-2: a disabled key publishes the disabled state too (the P8 Material
+                        // button it replaces announced it); the visual box is untouched.
+                        Modifier.semantics { disabled() }
+                    },
+                ).semantics(mergeDescendants = true) { contentDescription = text },
         contentAlignment = Alignment.Center,
     ) {
         Box(

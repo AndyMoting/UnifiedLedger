@@ -53,6 +53,10 @@ import com.unifiedledger.application.SelfEntryMatchBasis
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.hig.screens.HigImportCandidateScreen
+import com.unifiedledger.ui.hig.screens.HigImportEntryScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
  * P7-04.C import review shared value types and screens (D-146; spec sections 3.3.1/4.5/6.1/6.2/6.4).
@@ -653,6 +657,29 @@ internal fun P503ImportScreen(
      */
     onGroupKeepImport: (() -> Unit)? = null,
 ) {
+    // D-S4-4-1 (spec §10.7): the family dispatches inside the screen, so the P8 body below stays
+    // byte-identical and the desktop root and every existing test keep their current output.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigImportEntryScreen(
+            view = view,
+            platform = platform,
+            onRefresh = onRefresh,
+            onLoadMore = onLoadMore,
+            onStartFilePick = onStartFilePick,
+            onRequestTemplateDownload = onRequestTemplateDownload,
+            onSelectCandidate = onSelectCandidate,
+            onToggleSelection = onToggleSelection,
+            onGroupDisposition = onGroupDisposition,
+            onGroupConfirm = onGroupConfirm,
+            onGroupClose = onGroupClose,
+            onRequestBatchConfirm = onRequestBatchConfirm,
+            onCheckUnknownItem = onCheckUnknownItem,
+            onUseForReconciliation = onUseForReconciliation,
+            sessions = sessions,
+            onGroupKeepImport = onGroupKeepImport,
+        )
+        return
+    }
     // A-VIS (J1/J4, R1; D-330 Q3 re-anchor): the 整组确认页's comparison payloads still default
     // to fully expanded — one R1 product decision the re-anchoring keeps — and one card-level
     // switch lets the user collapse them all as a density reduction. (The D-330 bounding governs
@@ -1217,6 +1244,30 @@ internal fun P503ImportCandidateDetailScreen(
     onRequestBatchConfirm: () -> Unit,
     onClose: () -> Unit,
 ) {
+    // D-S4-4-1 (spec §10.7): the family dispatches inside the screen; the P8 body below stays
+    // byte-identical, so the desktop root and every existing test keep their current output.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigImportCandidateScreen(
+            state = state,
+            defaultCurrency = defaultCurrency,
+            validation = validation,
+            catalogAccounts = catalogAccounts,
+            expenseCategories = expenseCategories,
+            incomeCategories = incomeCategories,
+            catalogLoading = catalogLoading,
+            onUpdateDecisionField = onUpdateDecisionField,
+            onToggleSelection = onToggleSelection,
+            onSubmitDuplicateReview = onSubmitDuplicateReview,
+            routeRepairWired = routeRepairWired,
+            onSubmitImportRoute = onSubmitImportRoute,
+            onReloadImportRouteDetail = onReloadImportRouteDetail,
+            onRememberImportMapping = onRememberImportMapping,
+            onReopenImportCandidate = onReopenImportCandidate,
+            onRequestBatchConfirm = onRequestBatchConfirm,
+            onClose = onClose,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {
