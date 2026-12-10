@@ -19,9 +19,10 @@ import androidx.compose.runtime.setValue
  * emits no decreasing samples after a let-go-without-completing, so a `cancel()` that snapped
  * [progress] to zero would return the page in ONE frame. `cancel()` therefore records the progress it
  * was released from ([releaseSerial] changes once per release) and the host animates a
- * `1f → 0f` ramp over ~200 ms on the shared curve, reading that ramp in the draw phase. The holder
- * itself owns no coroutine and no clock: [releasedGesture] is the pure projection the host samples per
- * frame, and `commonTest` asserts the state machine without a composition.
+ * `1f → 0f` ramp over ~200 ms on the shared curve, reading that ramp in the draw phase, then reports it
+ * spent with [releaseConsumed] so no later host replays it. The holder itself owns no coroutine and no
+ * clock: [releasedGesture] is the pure projection the host samples per frame, and `commonTest` asserts
+ * the state machine without a composition.
  */
 class HigBackProgress {
     /** 手势进度，`0f..1f`；0 表示没有进行中的手势. */
@@ -37,15 +38,21 @@ class HigBackProgress {
 
     /**
      * The progress the last bounded release started from — zero when no release is pending. It is
-     * cleared by the next [update] (a new gesture supersedes the release) and by [commit] (a completed
-     * gesture must not be unwound).
+     * cleared by the next [update] (a new gesture supersedes the release), by [commit] (a completed
+     * gesture must not be unwound) and by [releaseConsumed] once a host has painted the release.
      */
     private var releaseFrom: Float by mutableFloatStateOf(0f)
 
+    /** Whether a bounded release is still waiting for a pushed host to paint it. */
+    val releasePending: Boolean get() = releaseFrom > 0f
+
     /**
-     * Increments once per bounded release. The host keys its ramp animation on this value, so the
-     * release starts exactly when the holder decides one is due and a repeated cancel of the same
-     * gesture cannot restart it.
+     * Strictly increasing, one increment per bounded release. The host keys its ramp animation on this
+     * value, so the release starts exactly when the holder decides one is due, a repeated cancel of the
+     * same gesture cannot restart it, and a newer release always gets a fresh ramp. It is NOT reset by
+     * [releaseConsumed]: reusing a serial would let a `remember(serial)` ramp at `0f` swallow a release
+     * that arrives before the next recomposition. The "already played" fact is [releasePending], which
+     * is what a host composed later reads.
      */
     var releaseSerial: Int by mutableIntStateOf(0)
         private set
@@ -102,6 +109,21 @@ class HigBackProgress {
      * host performs in the draw phase.
      */
     fun releasedGesture(ramp: Float): Float = (progress + releaseFrom * ramp.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+
+    /**
+     * Marks the bounded release identified by [serial] as fully played out (r1 P2-1). Without this, a
+     * host composed AFTER the animation — `HigDetailPush` creates one per pushed page — would read the
+     * old released-from value with a fresh `1f` ramp and replay the release as a phantom unwind.
+     *
+     * The [serial] argument is the release the caller actually painted; a stale consumer that finishes
+     * after a NEWER cancel has started passes a mismatching serial and clears nothing, so the newer
+     * release is never swallowed. Only the pending marker is cleared ([releaseSerial] stays monotonic by
+     * design), so a later host sees [releasePending] `false` and paints no release at all.
+     */
+    fun releaseConsumed(serial: Int) {
+        if (serial != releaseSerial) return
+        releaseFrom = 0f
+    }
 
     companion object {
         /** 无方向. */

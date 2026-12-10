@@ -5,6 +5,7 @@ import com.unifiedledger.ui.components.hig.pushSettle
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -21,7 +22,9 @@ import kotlin.test.assertTrue
  * the holder records the progress it was released from and the host unwinds a `1f → 0f` ramp over
  * ~200 ms on the shared curve. The tests below pin that state machine — release on
  * `update → cancel`, no release after `commit()` or after a gesture that had already reached the far
- * end, and a new sample superseding the release — plus the projection the draw phase samples.
+ * end, a new sample superseding the release, the "played out" hand-off that keeps a later host from
+ * replaying a spent release (r1 P2-1), and the stale-consumer guard — plus the projection the draw
+ * phase samples.
  */
 class HigS5FixTest {
     @Test
@@ -121,6 +124,44 @@ class HigS5FixTest {
         val restSettle = pushSettle(1f, holder.releasedGesture(0f))
         assertClose(1f, restSettle)
         assertClose(0f, pushPageOffsetFraction(restSettle))
+    }
+
+    @Test
+    fun aConsumedReleaseLeavesNoPhantomForTheNextHost() {
+        // r1 P2-1: `HigDetailPush` creates a transition host per pushed page. A release that played out
+        // must leave NOTHING a later host can replay, or that host's fresh `1f` ramp would paint the old
+        // released-from value as a phantom unwind.
+        val holder = HigBackProgress()
+        holder.update(0.4f)
+        holder.cancel()
+        assertTrue(holder.releasePending)
+        holder.releaseConsumed(serial = 1)
+        assertFalse(holder.releasePending)
+        // A NEW host instance (same holder, same old serial, fresh ramp at 1f) paints no release.
+        assertClose(0f, holder.releasedGesture(1f))
+        assertEquals(1, holder.releaseSerial, "the serial stays monotonic so the trigger is never reused")
+        // A later cancel is a fresh release and still animates.
+        holder.update(0.6f)
+        holder.cancel()
+        assertEquals(2, holder.releaseSerial)
+        assertTrue(holder.releasePending)
+        assertClose(0.6f, holder.releasedGesture(1f))
+    }
+
+    @Test
+    fun aStaleConsumerCannotClearANewerRelease() {
+        val holder = HigBackProgress()
+        holder.update(0.4f)
+        holder.cancel()
+        holder.update(0.6f)
+        holder.cancel()
+        // The older release's host finishes late and reports ITS serial; the newer release survives.
+        holder.releaseConsumed(serial = 1)
+        assertEquals(2, holder.releaseSerial)
+        assertTrue(holder.releasePending)
+        assertClose(0.6f, holder.releasedGesture(1f))
+        holder.releaseConsumed(serial = 2)
+        assertFalse(holder.releasePending)
     }
 
     private fun assertClose(

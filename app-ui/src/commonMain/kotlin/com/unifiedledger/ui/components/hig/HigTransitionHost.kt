@@ -115,17 +115,28 @@ fun HigTransitionHost(
     // D-S5f-2: a cancel is handed over as "released from `p`" plus a serial. A NEW ramp instance is
     // created on that serial, starting at 1f (the release point), so the first frame after the cancel
     // paints exactly where the finger left the page and only the following frames decay to rest. The
-    // holder's own `releaseSerial` read here is a once-per-cancel trigger, not a per-frame read.
+    // holder's own `releaseSerial`/`releasePending` reads here are once-per-cancel triggers, not
+    // per-frame reads.
     val heldProgress = LocalHigBackProgress.current
     val explicitProgress = progress
     val releaseSerial = heldProgress.releaseSerial
+    val releasePending = heldProgress.releasePending
     val releaseRamp = remember(releaseSerial) { Animatable(1f) }
-    LaunchedEffect(releaseRamp) {
-        if (releaseSerial > 0) {
-            releaseRamp.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = HIG_PUSH_RELEASE_MS, easing = HigMotion.standard),
-            )
+    LaunchedEffect(releaseRamp, pushed) {
+        // r1 P2-1: only a PUSHED host owns a release (the shell host sits at pushed = false while a page
+        // is up, and its settle is 0 regardless), and the release is reported SPENT when the ramp ends
+        // for ANY reason — completed or torn down with the page — so a host composed later
+        // (`HigDetailPush` builds one per pushed page) cannot replay it from the stale released-from
+        // value. The stale-consumer guard lives in `releaseConsumed(serial)`.
+        if (pushed && releasePending) {
+            try {
+                releaseRamp.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = HIG_PUSH_RELEASE_MS, easing = HigMotion.standard),
+                )
+            } finally {
+                heldProgress.releaseConsumed(releaseSerial)
+            }
         }
     }
     val entrance = remember { Animatable(0f) }
