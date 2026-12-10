@@ -2668,6 +2668,51 @@ sealed interface P503UiEvent {
         val failure: TagMerchantFilterFailureCode? = null,
         val unwired: Boolean = false,
     ) : P503UiEvent
+
+    // ---- S4-5c tag/merchant browse (spec §10.1 item 6/§12.4; D-S4-5c-1..6; zero formal effect) ----
+    // Discipline (table 6.2a): every event below is absorbed in every state outside its designed
+    // effect and throws nowhere; the central guard covers the family, so a late/stale dispatch can
+    // never reach `unhandled`. The read shape is the lending-positions family's (host-minted token +
+    // single-flight marker + landing gate).
+
+    /**
+     * Opens the read-only 标签 / 商家 browse page from the HOME's two small gray keys. [kind] selects
+     * the catalog namespace the page lists and is fixed for the life of the page. The reducer performs
+     * NO IO: the host requests the ONE selection-options read right after this event. Effect only on
+     * [P503AppState.OverviewEmpty]; absorbed everywhere else.
+     */
+    data class OpenBrowse(
+        val kind: com.unifiedledger.domain.CatalogItemKind,
+    ) : P503UiEvent
+
+    /**
+     * Requests the page's read: the read on open and the explicit retry after a failure.
+     * [requestToken] is the HOST-assigned monotonic identity (the lending-positions shape, whose
+     * sequence outlives the surface): a token not newer than the stored one is absorbed unchanged, so
+     * a duplicate request never re-reads and a reopen cannot be matched by an older read's token.
+     * Effect on [P503AppState.Browse] is the single-flight marker + the token (不切态 — the host action
+     * owns the read); absorbed everywhere else.
+     */
+    data class RetryBrowse(
+        val requestToken: Long,
+    ) : P503UiEvent
+
+    /**
+     * The page's ONE selection-options read landed. Applies only while [requestToken] is still the
+     * surface's ACTIVE request and that read is still in flight; a superseded or duplicated landing is
+     * dropped whole.
+     *
+     * [options] `null` is a failed read ([failure] true, or a not-Ready runtime that produced no
+     * payload) or a graph that bound no catalog read at all ([unwired] true) — neither is ever applied
+     * as an empty list (fail-closed). An EMPTY [options] list is the genuine "this ledger has no such
+     * item yet" and is applied as-is. Absorbed in every state other than [P503AppState.Browse].
+     */
+    data class LandBrowse(
+        val requestToken: Long,
+        val options: List<com.unifiedledger.domain.CatalogItem>? = null,
+        val failure: Boolean = false,
+        val unwired: Boolean = false,
+    ) : P503UiEvent
 }
 
 /**

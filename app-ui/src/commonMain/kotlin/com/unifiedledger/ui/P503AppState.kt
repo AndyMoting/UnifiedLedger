@@ -27,6 +27,8 @@ import com.unifiedledger.application.TypedEntryDraft
 import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.BudgetScope
+import com.unifiedledger.domain.CatalogItem
+import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.CurrencyUnit
@@ -1445,6 +1447,47 @@ sealed interface P503AppState {
         /** The first typed read failure; the surface states it instead of a partial ranking. */
         val failure: TagMerchantFilterFailureCode? = null,
         /** This graph bound no merchant accumulation read: its own face, never an empty ranking. */
+        val unwired: Boolean = false,
+        /** The host's monotonic request identity of the read. */
+        val requestToken: Long = 0L,
+    ) : P503AppState
+
+    /**
+     * S4-5c (spec §10.1 item 6/§12.4/§9.6/§9.19/§9.22; D-S4-5c-1..6): the read-only 标签 / 商家 browse
+     * page reached from the HOME's two small gray keys under the search field.
+     *
+     * [overview] is carried whole so every exit restores the exact tab/month/payload (the
+     * preserved-overview discipline every pushed read-only page follows). [kind] selects WHICH catalog
+     * namespace the page lists (`TAG` = 标签, `MERCHANT` = 商家): the kind is fixed at open and never
+     * switched in place, so the page has exactly one face shape.
+     *
+     * D-S4-5c-1: the payload is ONE `P503LedgerFacade.tagMerchantSelectionOptions()` read taken by the
+     * host inside one lease at the open (and again on an explicit retry) — already filtered to
+     * `active && !tombstoned`, so the selectable rule keeps its single home in the facade. [loaded] is
+     * the last ACCEPTED option list for [kind]; `null` means "no successful payload was ever applied".
+     *
+     * FAIL-CLOSED (D-S4-5c-1; the V-7/D-089 discipline): [failure] and [unwired] are separate facts
+     * and neither is ever presented as a successful empty list — a failed read is 读取失败 (retryable)
+     * and an unwired graph states its own face instead of 「还没有标签」. An EMPTY accepted list is the
+     * genuine "this ledger has no such item yet" and renders the empty state.
+     *
+     * [loading] is the single-flight marker; [requestToken] is the HOST's monotonic identity of the
+     * read, so a late payload from an earlier request (a previous open included) is dropped whole.
+     *
+     * No `listScroll` slot exists on purpose: the page has exactly one level (no inner navigation) and
+     * nothing scrolls through the shell chrome.
+     */
+    data class Browse(
+        val overview: OverviewEmpty,
+        /** Which catalog namespace the page lists; fixed at open. */
+        val kind: CatalogItemKind,
+        /** The last accepted option list of [kind]; `null` = no successful payload was applied yet. */
+        val loaded: List<CatalogItem>? = null,
+        /** True while the page's read is in flight (a duplicate request is absorbed). */
+        val loading: Boolean = false,
+        /** The read failed (retryable); never presented as an empty list. */
+        val failure: Boolean = false,
+        /** This graph bound no tag/merchant catalog read: its own face, never an empty list. */
         val unwired: Boolean = false,
         /** The host's monotonic request identity of the read. */
         val requestToken: Long = 0L,
