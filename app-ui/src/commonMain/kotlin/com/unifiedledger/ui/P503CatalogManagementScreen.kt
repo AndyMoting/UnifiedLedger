@@ -114,6 +114,10 @@ fun P503CatalogManagementScreen(
     // (the 返回保滚动位 mechanism). Nulls keep every pre-b3 call site compiling (read-only rows,
     // no capture — the b2 shape).
     onOpenAccountFlow: ((com.unifiedledger.domain.AccountId) -> Unit)? = null,
+    // S4-5a (spec §12.2): the HIG accounts page's 借贷头寸 row entry. The open callback carries the
+    // whole route (dispatch + the ONE lending read), so the page stays event-free; `null` keeps the
+    // §10.2 placeholder row inert and every pre-existing call site compiling.
+    onOpenLendingPositions: (() -> Unit)? = null,
     registerListScroll: ((androidx.compose.foundation.ScrollState) -> Unit)? = null,
     sampleListScroll: (() -> ListScrollPosition?)? = null,
     // P8-00 b3: the position to restore (the state's sampled capture, consumed by the reducer
@@ -145,6 +149,7 @@ fun P503CatalogManagementScreen(
                         onEvent = onEvent,
                         onRefresh = onRefresh,
                         onOpenAccountFlow = onOpenAccountFlow,
+                        onOpenLendingPositions = onOpenLendingPositions,
                         registerListScroll = registerListScroll,
                         sampleListScroll = sampleListScroll,
                         restoreScrollTo = restoreScrollTo,

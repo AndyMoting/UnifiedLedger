@@ -8,6 +8,7 @@ import com.unifiedledger.application.EntryPinTarget
 import com.unifiedledger.application.EntryType
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.LedgerCurrentState
+import com.unifiedledger.application.LendingPositionView
 import com.unifiedledger.application.ManualEntryCommitResolution
 import com.unifiedledger.application.ManualEntrySubmissionResult
 import com.unifiedledger.application.ManualExpenseCommitResolution
@@ -2570,6 +2571,44 @@ sealed interface P503UiEvent {
      * re-sharing the same oversize file cannot help. Zero formal effect, never a silent drop.
      */
     data object ShareImportTooLargeLanded : P503UiEvent
+
+    // ---- S4-5a lending positions (spec §12.2; D-S4-5a-1..4; zero formal effect) ----
+    // Discipline (table 6.2a): every event below is absorbed in every state outside its designed
+    // effect and throws nowhere; the central guard covers the family, so a late/stale dispatch can
+    // never reach `unhandled`.
+
+    /**
+     * Opens the read-only lending-positions page from the ACCOUNTS tab's 借贷 group row, carrying the
+     * exact overview so every exit restores the exact tab/month/payload. The reducer performs NO IO:
+     * the host requests the whole-ledger listing as a background read right after this event
+     * (D-S4-5a-2), so opening itself never reads. Effect only on [P503AppState.OverviewEmpty];
+     * absorbed everywhere else.
+     */
+    data object OpenLendingPositions : P503UiEvent
+
+    /**
+     * Requests the page's read: the read on open and the explicit retry after a failure.
+     * [requestToken] is the HOST-assigned monotonic identity: a token not newer than the stored one is
+     * absorbed unchanged. Effect on [P503AppState.LendingPositions] is the single-flight marker + the
+     * token (不切态 — the host action owns the read); absorbed everywhere else.
+     */
+    data class RequestLendingPositions(
+        val requestToken: Long,
+    ) : P503UiEvent
+
+    /**
+     * One whole-ledger listing landed (the ONE `LendingPositionReadPort.listPositions` read). It
+     * applies only while [requestToken] is still the surface's ACTIVE request and that read is still
+     * in flight; a superseded or duplicated landing is dropped whole. [positions] `null` is a failed
+     * read ([unwired] false) or a graph that bound no lending-position port at all ([unwired] true) —
+     * neither is ever applied as an empty listing (fail-closed). Absorbed in every state other than
+     * [P503AppState.LendingPositions].
+     */
+    data class LendingPositionsLanded(
+        val requestToken: Long,
+        val positions: List<LendingPositionView>?,
+        val unwired: Boolean = false,
+    ) : P503UiEvent
 }
 
 /**

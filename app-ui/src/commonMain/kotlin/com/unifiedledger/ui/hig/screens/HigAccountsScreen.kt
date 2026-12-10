@@ -62,6 +62,10 @@ internal const val HIG_ACCOUNTS_MANAGEMENT_HEADER: String = "管理"
  * for 借入 both belong to a later batch (§12.2 / plan appendix B), so the rows state the existing
  * honest dashes and stay inert — exactly the P8 card pair's 总借入/总借出 placeholders, never a
  * fabricated zero.
+ *
+ * S4-5a (spec §12.2): the 借贷头寸 row is now the page's entry — enabled only when the host passed an
+ * open callback (an unwired graph keeps this inert placeholder, so no dead affordance appears), while
+ * the 借入 side keeps its existing dash because no product source exists.
  */
 internal const val HIG_ACCOUNTS_LENDING_POSITION_TITLE: String = "借贷头寸"
 internal const val HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE: String = "借出 — · 借入 —"
@@ -89,6 +93,9 @@ internal const val HIG_ACCOUNTS_NET_WORTH_LABEL: String = "净资产"
 internal enum class HigAccountsRowAction {
     OPEN_ACCOUNT_FLOW,
     OPEN_MANAGEMENT,
+
+    /** S4-5a (spec §12.2): the 借贷 group's 借贷头寸 row opens the read-only lending-positions page. */
+    OPEN_LENDING_POSITIONS,
     NONE,
 }
 
@@ -184,12 +191,17 @@ internal fun higAccountsGroupTotalText(
  *
  * `accounts` empty is NOT the same as "no catalog": [showsLoading] is the caller's `snapshot == null`
  * fact, while an empty account list states the existing 还没有可管理的账户 line under a loaded catalog.
+ *
+ * [lendingPositionsWired] is the S4-5a entry's availability: the host resolves it by the presence of its
+ * open callback, so a composition without that route keeps the §10.2 placeholder row inert instead of
+ * painting a dead key.
  */
 internal fun higAccountsPresentation(
     accounts: List<ManageableAccountView>,
     balances: List<AccountCurrencyBalance>,
     masked: Boolean,
     snapshotLoaded: Boolean,
+    lendingPositionsWired: Boolean = false,
 ): HigAccountsPresentation {
     if (!snapshotLoaded) {
         return HigAccountsPresentation(
@@ -249,6 +261,7 @@ internal fun higAccountsPresentation(
                 // row. Only the §10.2 summary card negates the liability total (task book D-S3-3-2).
                 liabilityTotals = blocks.map { block -> block.currency to block.liabilityMinor },
                 masked = masked,
+                lendingPositionsWired = lendingPositionsWired,
             ),
         showsLoading = false,
         showsEmptyAccounts = accounts.isEmpty(),
@@ -258,7 +271,9 @@ internal fun higAccountsPresentation(
 /**
  * The four groups of §10.2, always in this order and always all four (G1). 资产/负债 carry their group
  * total (per currency, never merged); 借贷 deliberately has none (§10.2 item 6) and 管理 is a single
- * navigation row. The 借贷 rows are inert placeholders, so no composition offers a dead destination.
+ * navigation row. The 借贷头寸 row is the S4-5a entry and exists only while [lendingPositionsWired]
+ * holds — otherwise it stays the inert placeholder §10.2 shipped, never a dead destination; the
+ * 借贷账户 row is inert in both cases (§17 item 4's 暂未开放).
  */
 internal fun higAccountsGroups(
     assetRows: List<HigAccountsRow> = emptyList(),
@@ -266,6 +281,7 @@ internal fun higAccountsGroups(
     assetTotals: List<Pair<CurrencyUnit, Long>> = emptyList(),
     liabilityTotals: List<Pair<CurrencyUnit, Long>> = emptyList(),
     masked: Boolean = false,
+    lendingPositionsWired: Boolean = false,
 ): List<HigAccountsGroupView> {
     val groups =
         listOf(
@@ -291,8 +307,13 @@ internal fun higAccountsGroups(
                             title = HIG_ACCOUNTS_LENDING_POSITION_TITLE,
                             subtitle = HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE,
                             value = null,
-                            enabled = false,
-                            action = HigAccountsRowAction.NONE,
+                            enabled = lendingPositionsWired,
+                            action =
+                                if (lendingPositionsWired) {
+                                    HigAccountsRowAction.OPEN_LENDING_POSITIONS
+                                } else {
+                                    HigAccountsRowAction.NONE
+                                },
                         ),
                         HigAccountsRow(
                             title = HIG_ACCOUNTS_LENDING_ACCOUNT_TITLE,
@@ -336,8 +357,9 @@ internal fun higAccountsGroupHeader(
  * Data is the SAME snapshot × balances the P8 region reads; the only interactions are the existing ones
  * — an account row opens the account flow through the host's wired callback (an unwired host keeps the
  * read-only row, the P8 b2 shape), the management row dispatches `OpenCatalogManagement`, and the
- * toolbar ＋ (the shell's, D-S3-3-3) dispatches `OpenAccountCreateDialog`. The screen itself owns no
- * event and no write.
+ * toolbar ＋ (the shell's, D-S3-3-3) dispatches `OpenAccountCreateDialog`. S4-5a adds ONE route: the
+ * 借贷 group's 借贷头寸 row calls [onOpenLendingPositions], and a null callback keeps it inert. The
+ * screen itself owns no event and no write.
  *
  * The scroll state is hoisted HERE exactly like the P8 surface's: the host registers it (the sampler
  * source) and a returning account flow consumes its one-shot restore (返回保滚动位).
@@ -349,6 +371,7 @@ internal fun HigAccountsScreen(
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit = {},
     onOpenAccountFlow: ((AccountId) -> Unit)? = null,
+    onOpenLendingPositions: (() -> Unit)? = null,
     registerListScroll: ((ScrollState) -> Unit)? = null,
     sampleListScroll: (() -> ListScrollPosition?)? = null,
     restoreScrollTo: ListScrollPosition? = null,
@@ -366,13 +389,15 @@ internal fun HigAccountsScreen(
         }
     }
     val snapshot = state.catalogSnapshot
+    val lendingPositionsWired = onOpenLendingPositions != null
     val presentation =
-        remember(snapshot, state.state.balances, masked) {
+        remember(snapshot, state.state.balances, masked, lendingPositionsWired) {
             higAccountsPresentation(
                 accounts = snapshot?.manageableAccounts.orEmpty(),
                 balances = state.state.balances,
                 masked = masked,
                 snapshotLoaded = snapshot != null,
+                lendingPositionsWired = lendingPositionsWired,
             )
         }
     Column(
@@ -417,6 +442,7 @@ internal fun HigAccountsScreen(
                 group = group,
                 onEvent = onEvent,
                 onOpenAccountFlow = onOpenAccountFlow,
+                onOpenLendingPositions = onOpenLendingPositions,
                 sampleListScroll = sampleListScroll,
             )
         }
@@ -444,6 +470,7 @@ private fun HigAccountsGroupSection(
     group: HigAccountsGroupView,
     onEvent: (P503UiEvent) -> Unit,
     onOpenAccountFlow: ((AccountId) -> Unit)?,
+    onOpenLendingPositions: (() -> Unit)?,
     sampleListScroll: (() -> ListScrollPosition?)?,
 ) {
     val tokens = LocalUiTokens.current
@@ -467,6 +494,7 @@ private fun HigAccountsGroupSection(
                             row = row,
                             onOpenManagement = { onEvent(P503UiEvent.OpenCatalogManagement) },
                             onOpenAccountFlow = onOpenAccountFlow,
+                            onOpenLendingPositions = onOpenLendingPositions,
                             sampleListScroll = sampleListScroll,
                         ),
                 )
@@ -476,19 +504,22 @@ private fun HigAccountsGroupSection(
 }
 
 /**
- * Resolves one row's action into a click. The mapping is the §10.2 one: an inert row (the 借贷
- * placeholders) and an unwired account-flow host both yield `null` — no dead affordance, and the P8
- * b2 read-only row shape when the graph did not wire the flow — while the management row always
- * dispatches the existing `OpenCatalogManagement` event.
+ * Resolves one row's action into a click. The mapping is the §10.2 one: an inert row (the 借贷账户
+ * placeholder, or an unwired 借贷头寸 row) and an unwired account-flow host both yield `null` — no dead
+ * affordance, and the P8 b2 read-only row shape when the graph did not wire the flow — while the
+ * management row always dispatches the existing `OpenCatalogManagement` event and the S4-5a
+ * 借贷头寸 row calls the host's open callback (no scroll sampling: the page carries no list slot).
  */
 internal fun higAccountsRowClick(
     row: HigAccountsRow,
     onOpenManagement: () -> Unit,
     onOpenAccountFlow: ((AccountId) -> Unit)?,
     sampleListScroll: (() -> ListScrollPosition?)?,
+    onOpenLendingPositions: (() -> Unit)? = null,
 ): (() -> Unit)? {
     if (!row.enabled) return null
     if (row.action == HigAccountsRowAction.OPEN_MANAGEMENT) return onOpenManagement
+    if (row.action == HigAccountsRowAction.OPEN_LENDING_POSITIONS) return onOpenLendingPositions
     val accountId = row.accountId ?: return null
     val open = onOpenAccountFlow ?: return null
     if (row.action != HigAccountsRowAction.OPEN_ACCOUNT_FLOW) return null

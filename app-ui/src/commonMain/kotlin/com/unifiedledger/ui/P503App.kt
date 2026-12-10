@@ -164,7 +164,9 @@ import com.unifiedledger.ui.components.hig.HigDrawer
 import com.unifiedledger.ui.components.hig.LocalHigBackProgress
 import com.unifiedledger.ui.hig.about.HigAboutScreen
 import com.unifiedledger.ui.hig.screens.HigDetailPush
+import com.unifiedledger.ui.hig.screens.HigLendingPositionsScreen
 import com.unifiedledger.ui.hig.screens.higDetailBackLabel
+import com.unifiedledger.ui.hig.screens.higLendingPositionsBackEnabled
 import com.unifiedledger.ui.hig.settings.HigSettingsScreen
 import com.unifiedledger.ui.theme.HigShape
 import com.unifiedledger.ui.theme.HigType
@@ -2441,6 +2443,67 @@ private fun P503AppContent(
             ),
         )
         startReportDrilldownRead()
+    }
+
+    // ------------------------------------------------ S4-5a lending-positions host surface
+
+    /**
+     * The monotonic lending-positions request-token sequence (the calendar sequence's shape). It
+     * outlives the surface state, so close + reopen — even on the same ledger — hands out tokens newer
+     * than any read the previous open still carries.
+     */
+    val lendingPositionsRequestSequence = remember(ledger) { LendingPositionsRequestSequence() }
+
+    /**
+     * Starts the ONE whole-ledger lending read for the surface's current request (the read on open and
+     * the explicit retry). The token is minted here and stored synchronously by the reducer; the read
+     * runs OFF the UI thread under a lease (`ledger.probe`, the same lease order the refund-candidate
+     * read uses) and lands on the main dispatcher.
+     *
+     * FAIL-CLOSED (D-S4-5a-2; G4): a not-Ready runtime, a throwing port and a rejected read all land
+     * `positions = null` (the failure arm) — never an empty listing, so the surface can never present
+     * a failed read as 「no position」. A graph without the port lands the dedicated `unwired` arm.
+     */
+    fun startLendingPositionsRead() {
+        val current = latestState.value as? P503AppState.LendingPositions ?: return
+        val requestToken = lendingPositionsRequestSequence.next()
+        dispatch(P503UiEvent.RequestLendingPositions(requestToken))
+        val requesting = latestState.value as? P503AppState.LendingPositions ?: return
+        if (!requesting.loading || requesting.requestToken != requestToken) return
+        val ledgerId = requesting.overview.state.ledgerId
+        scope.launch(Dispatchers.Default) {
+            var unwired = false
+            val positions =
+                ledger.probe { facade ->
+                    val port = facade.lendingPositions
+                    if (port == null) {
+                        unwired = true
+                        null
+                    } else {
+                        runCatching { port.listPositions(ledgerId) }.getOrNull()
+                    }
+                }
+            scope.launch {
+                dispatch(
+                    P503UiEvent.LendingPositionsLanded(
+                        requestToken = requestToken,
+                        positions = positions,
+                        unwired = unwired,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Opens the read-only lending-positions page from the ACCOUNTS tab's 借贷 group row, then reads the
+     * ledger ONCE (D-S4-5a-2). The page itself performs no IO, so opening is the only read trigger and a
+     * retry is the failure face's explicit action.
+     */
+    fun openLendingPositions() {
+        if (latestState.value !is P503AppState.OverviewEmpty) return
+        dispatch(P503UiEvent.OpenLendingPositions)
+        startLendingPositionsRead()
     }
 
     /**
@@ -7924,6 +7987,10 @@ private fun P503AppContent(
                                                 },
                                             registerListScroll = { accountsListState = it },
                                             sampleListScroll = accountsScrollSampler,
+                                            // S4-5a (spec §12.2; D-S4-5a-5): the 借贷 group row's entry —
+                                            // the HIG accounts page dispatches nothing itself, so the open
+                                            // (event + the ONE whole-ledger read) is host-owned here.
+                                            onOpenLendingPositions = { openLendingPositions() },
                                             // P8-00 b3 (V-5 返回保滚动位): the restore + one-shot consume.
                                             restoreScrollTo = (current as? P503AppState.OverviewEmpty)?.originListScroll,
                                             onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
@@ -8287,6 +8354,15 @@ private fun P503AppContent(
                                 },
                             restoreScrollTo = current.listScroll,
                             onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                        )
+                    // S4-5a (spec §12.2; D-S4-5a-1..4): the read-only lending-positions page — ONE
+                    // whole-ledger read taken at the entry, zero writes; 返回 closes back to the
+                    // preserved overview (tab/month/payload kept) with no re-read.
+                    is P503AppState.LendingPositions ->
+                        HigLendingPositionsScreen(
+                            state = current,
+                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            onRetry = ::startLendingPositionsRead,
                         )
                     // P8-01a i3a (spec sections 2.2/2.3): the account reconciliation queue.
                     is P503AppState.ReconciliationQueue ->
@@ -9009,6 +9085,22 @@ private fun P503AppContent(
     }
 }
 
+/**
+ * S4-5a (spec §12.2; D-S4-5a-2): the host-owned monotonic request-token sequence of the
+ * lending-positions read. It lives with the composition, so a close + reopen hands out NEWER tokens —
+ * a read still in flight from the previous open can never match the reopened surface. Called from the
+ * main thread only.
+ */
+private class LendingPositionsRequestSequence {
+    private var last = 0L
+
+    /** The next monotonic token (never reused, never decreasing). */
+    fun next(): Long {
+        last += 1
+        return last
+    }
+}
+
 /** P5-04.2: the editor flow intercepts system back only with an overview to close back to. */
 private fun isBackEnabled(state: P503AppState): Boolean =
     when (state) {
@@ -9030,6 +9122,10 @@ private fun isBackEnabled(state: P503AppState): Boolean =
         // P8-06 batch 4 (D-362 1): the monthly calendar closes back to the preserved overview (its
         // own month cursor and payload discarded with the surface; no read on close).
         is P503AppState.Calendar -> true
+        // S4-5a (spec §12.2; D-S4-5a-1): the lending-positions page closes back to the preserved
+        // overview (its one read is absorbable, so there is no submitting marker to intercept). The
+        // branch MUST be here: this `when` has an `else -> false` that the compiler never flags.
+        is P503AppState.LendingPositions -> higLendingPositionsBackEnabled()
         // P8-01a i3a (spec section 2.2): the queue returns to the carried account flow, and the
         // candidate/confirm/audit surface returns to its carried queue (or the overview for entry B).
         is P503AppState.ReconciliationQueue -> true
