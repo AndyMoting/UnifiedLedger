@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.AccountKind
 import com.unifiedledger.application.ExpenseCategoryOption
 import com.unifiedledger.application.ImportCandidateDetailResult
@@ -51,6 +53,7 @@ import com.unifiedledger.ui.ImportDuplicateReviewUiDecision
 import com.unifiedledger.ui.ImportMappingNotice
 import com.unifiedledger.ui.ImportRefundRouteOffer
 import com.unifiedledger.ui.ImportRouteWriteState
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalUiPresentationProfile
 import com.unifiedledger.ui.P503AppState
 import com.unifiedledger.ui.P503ImportDecisionValidation
@@ -63,6 +66,7 @@ import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.components.hig.HigFloatingField
 import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.components.hig.HigRow
+import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.importCandidateAmountText
 import com.unifiedledger.ui.importCandidateClassLabel
 import com.unifiedledger.ui.importCandidateMetaText
@@ -92,6 +96,7 @@ import com.unifiedledger.ui.importRouteDetailShowsDraftForm
 import com.unifiedledger.ui.importRouteReviewFlagText
 import com.unifiedledger.ui.importSessionReviewMarkerText
 import com.unifiedledger.ui.initialDetailExpandedRows
+import com.unifiedledger.ui.selectable
 import com.unifiedledger.ui.theme.LocalUiTokens
 
 /** §10.7: the page's own heading, verbatim from the P8 body's title row (D-S4-4-3: 文案不新造). */
@@ -296,6 +301,9 @@ internal fun HigImportCandidateScreen(
 ) {
     val tokens = LocalUiTokens.current
     val profile = LocalUiPresentationProfile.current
+    // D-S4-4-6/r1 P1-2: the SAME display mask the entry rows and the batch titles read — the detail's
+    // own amount line is masked here too, so opening a candidate can never bypass the mask.
+    val masked = LocalAmountMask.current
     Column(modifier = Modifier.fillMaxSize().background(tokens.grouped)) {
         HigSmallPageHeader(title = HIG_IMPORT_CANDIDATE_TITLE, onBack = onClose)
         Column(
@@ -365,7 +373,7 @@ internal fun HigImportCandidateScreen(
                             style = tokens.type.headline,
                             color = if (rowClass.selectable) tokens.tintInk else tokens.negativeInk,
                         )
-                        Text(importCandidateAmountText(row), style = tokens.type.body, color = tokens.label)
+                        Text(higMaskedAmount(importCandidateAmountText(row), masked), style = tokens.type.body, color = tokens.label)
                         Text(importCandidateMetaText(row, profile), style = tokens.type.footnote, color = tokens.label2)
                         importSessionReviewMarkerText(row.sessionReviewMarker)?.let { markerText ->
                             Text(markerText, style = tokens.type.footnote, color = tokens.label2)
@@ -747,6 +755,8 @@ private fun HigImportDecisionForm(
             label = HIG_IMPORT_FIELD_ORIGINAL,
             text = form.originalTransactionId?.value ?: "",
             onTextChange = { text -> onUpdate(ImportDecisionFieldUpdate.OriginalTransaction(TransactionId(text))) },
+            // r1 N-3: the §9.12 full-page field is 52dp high; the sheet's 48dp is not this surface.
+            inSheet = false,
         )
     }
     if (face.legAmountsEditable) {
@@ -756,12 +766,14 @@ private fun HigImportDecisionForm(
             text = form.assetLegAmountText,
             onTextChange = { text -> onUpdate(ImportDecisionFieldUpdate.AssetLegAmountText(text)) },
             numeric = true,
+            inSheet = false,
         )
         HigFloatingField(
             label = HIG_IMPORT_FIELD_CREDIT_LEG,
             text = form.creditLegAmountText,
             onTextChange = { text -> onUpdate(ImportDecisionFieldUpdate.CreditLegAmountText(text)) },
             numeric = true,
+            inSheet = false,
         )
     }
     if (face.requiresConfirmedAt) {
@@ -772,6 +784,7 @@ private fun HigImportDecisionForm(
             onTextChange = { text -> onUpdate(ImportDecisionFieldUpdate.ConfirmedAtText(text)) },
             isError = form.confirmedAtText.isBlank(),
             supportingText = if (form.confirmedAtText.isBlank()) HIG_IMPORT_CONFIRMED_AT_SUPPORT else null,
+            inSheet = false,
         )
     }
 }
@@ -944,7 +957,8 @@ private fun HigImportRepairRouteSection(
  * The candidate detail's duplicate-review section (`ImportDuplicateReviewSection`): the same four
  * read faces, the per-row comparison disclosure with its own description, the possible-existing
  * source sentence, the recorded disposition line and the same three-value action set (a FlowRow, so
- * a narrow screen wraps instead of squeezing).
+ * a narrow screen wraps instead of squeezing). r1 P2-3: the eager review rows share ONE §9.6
+ * `grouped2` card with `separator` hairlines instead of one card per row.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -963,54 +977,68 @@ private fun HigImportDuplicateReviewSection(
         is ImportDuplicateReviewsResult.Reviews -> {
             Text(HIG_IMPORT_DUP_TITLE, style = tokens.type.headline, color = tokens.label)
             Spacer(Modifier.height(tokens.spacing.s4))
-            duplicates.reviews.forEachIndexed { reviewIndex, reviewRow ->
-                val rowExpanded = reviewRow.duplicateCandidateId in expandedReviewRows
-                HigCard {
-                    Text(HIG_IMPORT_DUP_TYPE_PREFIX + reviewRow.kind, style = tokens.type.footnote, color = tokens.label2)
-                    Text(HIG_IMPORT_DUP_STATUS_PREFIX + reviewRow.latestStatus.name, style = tokens.type.footnote, color = tokens.label2)
-                    Text(
-                        importComparisonSnapshotText(reviewRow.comparisonSnapshot, rowExpanded),
-                        style = tokens.type.footnote,
-                        color = tokens.label2,
-                    )
-                    // J4: the disclosure control carries an explicit description so the full
-                    // comparison stays reachable while collapsed.
-                    HigButton(
-                        text = importDuplicateReviewComparisonToggleText(rowExpanded),
-                        onClick = {
-                            expandedReviewRows =
-                                if (rowExpanded) {
-                                    expandedReviewRows - reviewRow.duplicateCandidateId
-                                } else {
-                                    expandedReviewRows + reviewRow.duplicateCandidateId
-                                }
-                        },
-                        variant = HigButtonVariant.Plain,
-                        size = HigButtonSize.Medium,
+            HigGroupedList(flush = true) {
+                duplicates.reviews.forEachIndexed { reviewIndex, reviewRow ->
+                    val rowExpanded = reviewRow.duplicateCandidateId in expandedReviewRows
+                    Column(
                         modifier =
-                            Modifier.semantics {
-                                contentDescription =
-                                    importDuplicateReviewComparisonToggleDescription(
-                                        expanded = rowExpanded,
-                                        itemOrdinal = reviewIndex + 1,
-                                    )
-                            },
-                    )
-                    // P704C-SPEC-04: the possibly-existing source projection keeps its exact sentence.
-                    Text(
-                        importPossibleExistingSourceText(reviewRow.possibleExistingSource),
-                        style = tokens.type.footnote,
-                        color = tokens.label2,
-                    )
-                    reviewRow.reviewDecision?.let { decision ->
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+                    ) {
+                        Text(HIG_IMPORT_DUP_TYPE_PREFIX + reviewRow.kind, style = tokens.type.footnote, color = tokens.label2)
+                        Text(HIG_IMPORT_DUP_STATUS_PREFIX + reviewRow.latestStatus.name, style = tokens.type.footnote, color = tokens.label2)
                         Text(
-                            HIG_IMPORT_DUP_REVIEWED_PREFIX +
-                                decision +
-                                HIG_IMPORT_DUP_REVIEWED_MIDDLE +
-                                reviewRow.reviewReasonToken.orEmpty() +
-                                HIG_IMPORT_DUP_REVIEWED_SUFFIX,
+                            importComparisonSnapshotText(reviewRow.comparisonSnapshot, rowExpanded),
                             style = tokens.type.footnote,
                             color = tokens.label2,
+                        )
+                        // J4: the disclosure control carries an explicit description so the full
+                        // comparison stays reachable while collapsed.
+                        HigButton(
+                            text = importDuplicateReviewComparisonToggleText(rowExpanded),
+                            onClick = {
+                                expandedReviewRows =
+                                    if (rowExpanded) {
+                                        expandedReviewRows - reviewRow.duplicateCandidateId
+                                    } else {
+                                        expandedReviewRows + reviewRow.duplicateCandidateId
+                                    }
+                            },
+                            variant = HigButtonVariant.Plain,
+                            size = HigButtonSize.Medium,
+                            modifier =
+                                Modifier.semantics {
+                                    contentDescription =
+                                        importDuplicateReviewComparisonToggleDescription(
+                                            expanded = rowExpanded,
+                                            itemOrdinal = reviewIndex + 1,
+                                        )
+                                },
+                        )
+                        // P704C-SPEC-04: the possibly-existing source projection keeps its exact sentence.
+                        Text(
+                            importPossibleExistingSourceText(reviewRow.possibleExistingSource),
+                            style = tokens.type.footnote,
+                            color = tokens.label2,
+                        )
+                        reviewRow.reviewDecision?.let { decision ->
+                            Text(
+                                HIG_IMPORT_DUP_REVIEWED_PREFIX +
+                                    decision +
+                                    HIG_IMPORT_DUP_REVIEWED_MIDDLE +
+                                    reviewRow.reviewReasonToken.orEmpty() +
+                                    HIG_IMPORT_DUP_REVIEWED_SUFFIX,
+                                style = tokens.type.footnote,
+                                color = tokens.label2,
+                            )
+                        }
+                    }
+                    if (reviewIndex < duplicates.reviews.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = tokens.separator,
+                            modifier = Modifier.padding(start = tokens.spacing.s16),
                         )
                     }
                 }

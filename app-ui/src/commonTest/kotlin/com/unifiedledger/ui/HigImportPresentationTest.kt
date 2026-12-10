@@ -1,7 +1,12 @@
 package com.unifiedledger.ui
 
 import com.unifiedledger.application.ImportCandidateId
+import com.unifiedledger.application.ImportCompleteness
+import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportRequestId
+import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportRouteKind
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_BATCH_EMPTY
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_BATCH_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_CANDIDATE_TITLE
@@ -235,4 +240,59 @@ class HigImportPresentationTest {
         assertEquals("不是重复", HIG_IMPORT_DUP_DISTINCT)
         assertEquals("略过相似", HIG_IMPORT_DUP_DISMISS)
     }
+
+    @Test
+    fun batchTitleMasksOnlyTheAmountSegment() {
+        val entry = ImportBatchConfirmItem(candidateId = ImportCandidateId("c-1"), row = pendingRow(), draft = ImportDecisionDraft())
+        assertEquals("候选 c-1：1234.56 CNY", higImportBatchConfirmTitle(entry, masked = false))
+        val maskedTitle = higImportBatchConfirmTitle(entry, masked = true)
+        assertEquals("候选 c-1：$HIG_AMOUNT_MASK_TOKEN CNY", maskedTitle)
+        // The mask replaces the numeric run only: the candidate id keeps its own digits.
+        assertTrue(maskedTitle.contains("c-1"))
+    }
+
+    @Test
+    fun submittingExitsFollowTheFrozenAvailability() {
+        val item =
+            ImportBatchSubmittingItem(
+                item = ImportBatchItem(candidateId = ImportCandidateId("c-1"), requestId = ImportRequestId("req-1")),
+                outcome = null,
+            )
+        val active =
+            P503AppState.ImportBatchSubmitting(
+                overview = P503AppState.OverviewEmpty(state = LedgerCurrentStateForTests.empty(LedgerId("ledger-1"))),
+                confirmedAt = "2026-12-11T00:00:00Z",
+                items = listOf(item),
+            )
+        // An active run (undispatched items, not paused) renders no exit key.
+        assertFalse(importBatchExitAvailable(active))
+        // A paused run (an Unknown landed) renders both exits.
+        assertTrue(importBatchExitAvailable(active.copy(dispatchPaused = true)))
+        // The residual stopped sub-state (all dispatched, an Unknown remains) renders them too.
+        val unknownResidual = active.copy(items = listOf(item.copy(outcome = ImportBatchItemOutcome.Unknown)))
+        assertTrue(importBatchExitAvailable(unknownResidual))
+    }
+
+    private fun pendingRow(): ImportReviewRow =
+        ImportReviewRow(
+            candidateId = ImportCandidateId("c-1"),
+            candidateKind = "ordinary_flow",
+            sourceInputRef = "s-1",
+            amountMinor = 123456L,
+            currencyCode = "CNY",
+            currencyPrecision = 2,
+            occurredAt = null,
+            directionToken = null,
+            statusToken = null,
+            fundingState = ImportFundingState.SETTLED,
+            completeness = ImportCompleteness.VALID_COMPLETE,
+            contentHash = "hash-c-1",
+            candidateStatus = "pending_confirmation",
+            requiresConfirmation = true,
+            confidence = "high",
+            duplicateStatus = null,
+            paymentProfileVariant = null,
+            paymentProfileAssetLegKindToken = null,
+            paymentProfileCreditLegKindToken = null,
+        )
 }

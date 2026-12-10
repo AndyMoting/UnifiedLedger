@@ -27,6 +27,7 @@ import com.unifiedledger.ui.components.hig.HigBannerKind
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
+import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.importSessionDetailLines
 import com.unifiedledger.ui.importSessionListItemLines
 import com.unifiedledger.ui.importSessionManagementNoticeText
@@ -146,8 +147,17 @@ internal fun HigImportSessionPanel(
         higImportSessionEmptyText(management)?.let { emptyLine ->
             Text(emptyLine, style = tokens.type.footnote, color = tokens.label2)
         }
-        management.sessions.forEach { item ->
-            HigImportSessionRow(item = item, onOpen = { wiring.openSession(item.inputRef) })
+        if (management.sessions.isNotEmpty()) {
+            // r1 P2-3: the eager session rows share ONE §9.6 `grouped2` card with separator hairlines.
+            HigGroupedList(flush = true) {
+                management.sessions.forEachIndexed { index, item ->
+                    HigImportSessionRow(
+                        item = item,
+                        onOpen = { wiring.openSession(item.inputRef) },
+                        showDivider = index < management.sessions.lastIndex,
+                    )
+                }
+            }
         }
         if (management.nextAfterInputRef != null) {
             HigButton(
@@ -161,22 +171,42 @@ internal fun HigImportSessionPanel(
     HorizontalDivider(thickness = 1.dp, color = tokens.separator)
 }
 
-/** One bounded session row: the P8 panel's own identity/count lines plus its open hint, clickable. */
+/**
+ * One bounded session row: the P8 panel's own identity/count lines plus its open hint. The row sits in
+ * the page's one §9.6 grouped card (r1 P2-3) and the click carries NO `onClickLabel` (r1 N-1: the P8
+ * body's plain `clickable {}` announces the row's own text, not the hint twice).
+ */
 @Composable
 private fun HigImportSessionRow(
     item: ImportSessionListItem,
     onOpen: () -> Unit,
+    showDivider: Boolean,
 ) {
     val tokens = LocalUiTokens.current
-    HigImportSessionCard(modifier = Modifier.clickable(onClickLabel = HIG_IMPORT_SESSION_OPEN_HINT, onClick = onOpen)) {
-        importSessionListItemLines(item).forEachIndexed { index, line ->
-            Text(
-                text = line,
-                style = if (index == 0) tokens.type.body else tokens.type.footnote,
-                color = if (index == 0) tokens.label else tokens.label2,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpen)
+                    .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+        ) {
+            importSessionListItemLines(item).forEachIndexed { index, line ->
+                Text(
+                    text = line,
+                    style = if (index == 0) tokens.type.body else tokens.type.footnote,
+                    color = if (index == 0) tokens.label else tokens.label2,
+                )
+            }
+            Text(HIG_IMPORT_SESSION_OPEN_HINT, style = tokens.type.footnote, color = tokens.tintInk)
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = tokens.separator,
+                modifier = Modifier.padding(start = tokens.spacing.s16),
             )
         }
-        Text(HIG_IMPORT_SESSION_OPEN_HINT, style = tokens.type.footnote, color = tokens.tintInk)
     }
 }
 

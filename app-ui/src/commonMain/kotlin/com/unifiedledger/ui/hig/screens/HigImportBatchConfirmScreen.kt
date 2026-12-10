@@ -3,7 +3,6 @@ package com.unifiedledger.ui.hig.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,15 +10,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.domain.CurrencyUnit
@@ -32,6 +31,7 @@ import com.unifiedledger.ui.P503AppState
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
+import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.importBatchConfirmItemSummary
 import com.unifiedledger.ui.importBatchConfirmItemTitle
@@ -114,14 +114,18 @@ internal fun HigImportBatchConfirmScreen(
             if (items.isEmpty()) {
                 Text(HIG_IMPORT_BATCH_EMPTY, style = tokens.type.body, color = tokens.label2)
             } else {
-                items.forEach { entry ->
-                    HigBatchItemCard(
-                        entry = entry,
-                        masked = masked,
-                        parseAmount = parseAmount,
-                        defaultCurrency = defaultCurrency,
-                        onExcludeItem = onExcludeItem,
-                    )
+                // r1 P2-3: the eager item rows share ONE §9.6 `grouped2` card with separator hairlines.
+                HigGroupedList(flush = true) {
+                    items.forEachIndexed { index, entry ->
+                        HigBatchItemRow(
+                            entry = entry,
+                            masked = masked,
+                            parseAmount = parseAmount,
+                            defaultCurrency = defaultCurrency,
+                            onExcludeItem = onExcludeItem,
+                            showDivider = index < items.lastIndex,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(tokens.spacing.s12))
@@ -138,34 +142,48 @@ internal fun HigImportBatchConfirmScreen(
 }
 
 /**
- * One authorization-page item: the P8 body's title and decision summary, plus the per-item exclusion
- * key that exists only while the page is open and only for an item that still has a row.
+ * One authorization-page row: the P8 body's title and decision summary, plus the per-item exclusion
+ * key that exists only while the page is open and only for an item that still has a row. The row
+ * lives inside the page's one §9.6 grouped card (r1 P2-3), so consecutive rows are separated by the
+ * §9.6 `separator` hairline rather than by their own card.
  */
 @Composable
-private fun HigBatchItemCard(
+private fun HigBatchItemRow(
     entry: ImportBatchConfirmItem,
     masked: Boolean,
     parseAmount: ParseManualExpenseAmount,
     defaultCurrency: CurrencyUnit,
     onExcludeItem: (ImportCandidateId) -> Unit,
+    showDivider: Boolean,
 ) {
     val tokens = LocalUiTokens.current
-    HigBatchCard {
-        Text(higImportBatchConfirmTitle(entry, masked), style = tokens.type.body, color = tokens.label)
-        Text(
-            importBatchConfirmItemSummary(entry, parseAmount, defaultCurrency),
-            style = tokens.type.footnote,
-            color = tokens.label2,
-        )
-        // D-372 / PRODUCT_REQUIREMENTS L103: every presented item stays individually visible and can
-        // be excluded BEFORE authorization; an authorized (in-flight) batch has no such action.
-        if (entry.row != null) {
-            HigButton(
-                text = importBatchExcludeItemText(),
-                onClick = { onExcludeItem(entry.candidateId) },
-                variant = HigButtonVariant.Plain,
-                size = HigButtonSize.Medium,
-                modifier = Modifier.semantics { contentDescription = importBatchExcludeItemText() },
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+        ) {
+            Text(higImportBatchConfirmTitle(entry, masked), style = tokens.type.body, color = tokens.label)
+            Text(
+                importBatchConfirmItemSummary(entry, parseAmount, defaultCurrency),
+                style = tokens.type.footnote,
+                color = tokens.label2,
+            )
+            // D-372 / PRODUCT_REQUIREMENTS L103: every presented item stays individually visible and
+            // can be excluded BEFORE authorization; an authorized (in-flight) batch has no such action.
+            if (entry.row != null) {
+                HigButton(
+                    text = importBatchExcludeItemText(),
+                    onClick = { onExcludeItem(entry.candidateId) },
+                    variant = HigButtonVariant.Plain,
+                    size = HigButtonSize.Medium,
+                    modifier = Modifier.semantics { contentDescription = importBatchExcludeItemText() },
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = tokens.separator,
+                modifier = Modifier.padding(start = tokens.spacing.s16),
             )
         }
     }
@@ -206,11 +224,14 @@ internal fun HigImportBatchSubmittingScreen(
         ) {
             Text(HIG_IMPORT_SUBMITTING_NOTE, style = tokens.type.footnote, color = tokens.label2)
             Spacer(Modifier.height(tokens.spacing.s8))
-            state.items.forEach { itemState ->
-                HigImportSubmittingItemCard(
-                    itemState = itemState,
-                    onCheckUnknownItem = onCheckUnknownItem,
-                )
+            HigGroupedList(flush = true) {
+                state.items.forEachIndexed { index, itemState ->
+                    HigImportSubmittingItemRow(
+                        itemState = itemState,
+                        onCheckUnknownItem = onCheckUnknownItem,
+                        showDivider = index < state.items.lastIndex,
+                    )
+                }
             }
             if (importBatchExitAvailable(state)) {
                 Spacer(Modifier.height(tokens.spacing.s12))
@@ -242,45 +263,40 @@ internal fun HigImportBatchSubmittingScreen(
     }
 }
 
-/** One dispatch-page item: its candidate identity, its own progress sentence and the Unknown check key. */
+/** One dispatch-page row: the candidate identity, its own progress sentence and the Unknown check key. */
 @Composable
-private fun HigImportSubmittingItemCard(
+private fun HigImportSubmittingItemRow(
     itemState: ImportBatchSubmittingItem,
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
+    showDivider: Boolean,
 ) {
     val tokens = LocalUiTokens.current
-    HigBatchCard {
-        Text(
-            HIG_IMPORT_SUBMITTING_CANDIDATE_PREFIX + itemState.item.candidateId.value,
-            style = tokens.type.body,
-            color = tokens.label,
-        )
-        Text(importBatchItemProgressText(itemState), style = tokens.type.footnote, color = tokens.label2)
-        if (itemState.outcome is ImportBatchItemOutcome.Unknown) {
-            HigButton(
-                text = HIG_IMPORT_SUBMITTING_CHECK,
-                onClick = { onCheckUnknownItem(itemState.item.candidateId) },
-                variant = HigButtonVariant.Tinted,
-                size = HigButtonSize.Medium,
-                modifier = Modifier.semantics { contentDescription = HIG_IMPORT_SUBMITTING_CHECK_DESCRIPTION },
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+        ) {
+            Text(
+                HIG_IMPORT_SUBMITTING_CANDIDATE_PREFIX + itemState.item.candidateId.value,
+                style = tokens.type.body,
+                color = tokens.label,
+            )
+            Text(importBatchItemProgressText(itemState), style = tokens.type.footnote, color = tokens.label2)
+            if (itemState.outcome is ImportBatchItemOutcome.Unknown) {
+                HigButton(
+                    text = HIG_IMPORT_SUBMITTING_CHECK,
+                    onClick = { onCheckUnknownItem(itemState.item.candidateId) },
+                    variant = HigButtonVariant.Tinted,
+                    size = HigButtonSize.Medium,
+                    modifier = Modifier.semantics { contentDescription = HIG_IMPORT_SUBMITTING_CHECK_DESCRIPTION },
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = tokens.separator,
+                modifier = Modifier.padding(start = tokens.spacing.s16),
             )
         }
     }
-}
-
-/** One §9.6 solid card of the two batch faces (`grouped2`, radius 12, 16/12 inner padding). */
-@Composable
-private fun HigBatchCard(content: @Composable ColumnScope.() -> Unit) {
-    val tokens = LocalUiTokens.current
-    val shape = RoundedCornerShape(tokens.radii.listCard)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = tokens.spacing.s4)
-                .clip(shape)
-                .background(tokens.grouped2)
-                .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
-        content = content,
-    )
 }

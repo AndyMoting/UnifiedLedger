@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -36,7 +38,6 @@ import com.unifiedledger.application.ImportFormatAvailability
 import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.application.ImportPlatformKind
 import com.unifiedledger.application.ImportReviewRow
-import com.unifiedledger.ui.C_TECHNICAL_INFO_HEADER
 import com.unifiedledger.ui.IMPORT_USED_FOR_RECONCILIATION_TEXT
 import com.unifiedledger.ui.ImportCandidateClass
 import com.unifiedledger.ui.ImportComparisonExpansion
@@ -50,14 +51,15 @@ import com.unifiedledger.ui.ImportSessionScopeBanner
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalUiPresentationProfile
 import com.unifiedledger.ui.RECONCILIATION_EVIDENCE_ENTRY_TITLE
+import com.unifiedledger.ui.TechnicalInfoRow
 import com.unifiedledger.ui.UiPresentationProfile
+import com.unifiedledger.ui.cTechnicalInfoDisclosure
 import com.unifiedledger.ui.classifyImportCandidate
 import com.unifiedledger.ui.components.hig.HigBanner
 import com.unifiedledger.ui.components.hig.HigBannerKind
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigDisclosure
 import com.unifiedledger.ui.components.hig.HigEmptyState
 import com.unifiedledger.ui.components.hig.HigKvRow
 import com.unifiedledger.ui.components.hig.HigLargeTitle
@@ -95,6 +97,7 @@ import com.unifiedledger.ui.importReviewRenderItems
 import com.unifiedledger.ui.importSessionReviewMarkerText
 import com.unifiedledger.ui.initialGroupCardRowsExpanded
 import com.unifiedledger.ui.initialGroupComparisonExpansion
+import com.unifiedledger.ui.selectable
 import com.unifiedledger.ui.theme.LocalUiTokens
 
 /** §10.7: the page's own heading, verbatim from the P8 body's title row (D-S4-4-3: 文案不新造). */
@@ -206,18 +209,6 @@ internal fun HigImportEntryScreen(
             .orEmpty()
     val groupKeepImport = importGroupKeepImportState(view)
     Column(modifier = Modifier.fillMaxSize().background(tokens.grouped)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(end = tokens.spacing.s16),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HigLargeTitle(title = HIG_IMPORT_TITLE, modifier = Modifier.weight(1f))
-            HigButton(
-                text = HIG_IMPORT_REFRESH,
-                onClick = onRefresh,
-                variant = HigButtonVariant.Plain,
-                size = HigButtonSize.Medium,
-            )
-        }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
@@ -245,8 +236,28 @@ internal fun HigImportEntryScreen(
                     }
                 }
             }
-            // The title row became the page chrome above, so its render item is consumed here. Every
-            // other item keeps its model order, key and contentType untouched.
+            // D-S4-4-1/r1 P1-3: the P8 body's FIRST review render item (`TitleBar`, stableKey
+            // "title-bar") stays a LIST item at the SAME position the P8 render model gives it
+            // (directly after the session-management entry) and scrolls away with the list. The
+            // in-repo device harness uses 「刷新清单」 as its visible-only-at-the-top anchor
+            // (seekBackToTop), so pinning the row outside the LazyColumn would turn every
+            // back-to-top into a no-op.
+            item(key = "hig-import-title", contentType = "titleBar") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HigLargeTitle(title = HIG_IMPORT_TITLE, modifier = Modifier.weight(1f))
+                    HigButton(
+                        text = HIG_IMPORT_REFRESH,
+                        onClick = onRefresh,
+                        variant = HigButtonVariant.Plain,
+                        size = HigButtonSize.Medium,
+                    )
+                }
+            }
+            // The title row is rendered by the list item above, so its render item is consumed here.
+            // Every other item keeps its model order, key and contentType untouched.
             val bodyItems =
                 importReviewRenderItems(
                     view,
@@ -502,11 +513,13 @@ private fun HigImportOverviewItem(
                     Text(groupDispositionItemOutcomeText(item.state, profile), style = tokens.type.footnote, color = tokens.label2)
                     if (profile == UiPresentationProfile.ANDROID) {
                         // D-369 C: the identifiers and the raw outcome stay complete behind the
-                        // shared disclosure (the §9.21 control) instead of the normal rows.
-                        HigDisclosure(title = C_TECHNICAL_INFO_HEADER, toggleKey = item.state.item.duplicateCandidateId) {
-                            val rows = groupDispositionItemTechnicalRows(item.state) + groupDispositionItemOutcomeTechnicalRows(item.state)
-                            rows.forEach { row -> HigKvRow(label = row.label, value = row.value, mono = true) }
-                        }
+                        // shared disclosure (the §9.21 control) instead of the normal rows. r1 P2-1:
+                        // the announcement is the P8 body's OWN [cTechnicalInfoDisclosure] sentence
+                        // (header + 共 N 项 + 展开/收起), not a title-only stand-in.
+                        HigImportTechnicalInfo(
+                            rows = groupDispositionItemTechnicalRows(item.state) + groupDispositionItemOutcomeTechnicalRows(item.state),
+                            toggleKey = item.state.item.duplicateCandidateId,
+                        )
                     }
                 }
             }
@@ -623,7 +636,7 @@ private fun HigImportCandidateRow(
                         modifier = Modifier.semantics { contentDescription = HIG_IMPORT_SELECT_DESCRIPTION },
                     )
                 } else {
-                    Spacer(Modifier.width(48.dp))
+                    Spacer(Modifier.width(tokens.sizes.touchLowerBound))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(higMaskedAmount(importCandidateAmountText(row), masked), style = tokens.type.body, color = tokens.label)
@@ -692,4 +705,44 @@ internal fun HigImportSectionHeader(text: String) {
         color = tokens.label2,
         modifier = Modifier.fillMaxWidth().padding(top = tokens.spacing.s12, bottom = tokens.spacing.s8),
     )
+}
+
+/**
+ * r1 P2-1: the technical-information disclosure whose announcement is the P8 body's OWN sentence.
+ *
+ * The P8 body renders `TechnicalInfoSection` over `cTechnicalInfoDisclosure`: the header is the
+ * 「技术信息」 line, the control's label is 展开技术信息/收起技术信息 and the merged announcement is the
+ * disclosure's own sentence (the 共 N 项 count plus the expand/collapse wording). The §9.21 visual
+ * shell is reused here (48dp header, label3 chevron, §9.6 kv rows in the body), but the semantics stay
+ * that projection, so TalkBack hears the P8 sentence instead of a title-only stand-in; the expanded
+ * body is stripped of its own semantics exactly as the P8 body does.
+ */
+@Composable
+private fun HigImportTechnicalInfo(
+    rows: List<TechnicalInfoRow>,
+    toggleKey: Any,
+) {
+    val tokens = LocalUiTokens.current
+    var expanded by remember(toggleKey) { mutableStateOf(false) }
+    val disclosure = cTechnicalInfoDisclosure(rows, expanded)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClickLabel = disclosure.toggleLabel) { expanded = !expanded }
+                    .semantics(mergeDescendants = true) { contentDescription = disclosure.spokenText() }
+                    .padding(vertical = tokens.spacing.s4),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(disclosure.header, style = tokens.type.body, color = tokens.label, modifier = Modifier.weight(1f))
+            Text(if (expanded) "▾" else "▸", style = tokens.type.footnote, color = tokens.label3)
+        }
+        if (expanded) {
+            Column(modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+                disclosure.visibleRows.forEach { row -> HigKvRow(label = row.label, value = row.value, mono = true) }
+            }
+        }
+    }
 }

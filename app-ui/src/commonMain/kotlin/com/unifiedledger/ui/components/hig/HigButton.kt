@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
@@ -101,8 +102,15 @@ fun HigButton(
         modifier =
             modifier
                 .defaultMinSize(minHeight = hitHeight)
-                .then(if (enabled) Modifier.clickable(onClickLabel = text, onClick = onClick) else Modifier)
-                .semantics(mergeDescendants = true) { contentDescription = text },
+                .then(
+                    if (enabled) {
+                        Modifier.clickable(onClickLabel = text, onClick = onClick)
+                    } else {
+                        // r1 P2-2: a disabled key publishes the disabled state too (the P8 Material
+                        // button it replaces announced it); the visual box is untouched.
+                        Modifier.semantics { disabled() }
+                    },
+                ).semantics(mergeDescendants = true) { contentDescription = text },
         contentAlignment = Alignment.Center,
     ) {
         Box(
