@@ -17,6 +17,7 @@ import com.unifiedledger.application.ManualIncomeCommitResolution
 import com.unifiedledger.application.ManualIncomeSubmissionResult
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.TagMerchantCommandResult
+import com.unifiedledger.application.TagMerchantFilterFailureCode
 import com.unifiedledger.application.TagMerchantTagMatchMode
 import com.unifiedledger.application.TransactionAnnotationHistoryEntry
 import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
@@ -2607,6 +2608,64 @@ sealed interface P503UiEvent {
     data class LendingPositionsLanded(
         val requestToken: Long,
         val positions: List<LendingPositionView>?,
+        val unwired: Boolean = false,
+    ) : P503UiEvent
+
+    // ---- S4-5b merchant accumulation (spec §12.3; D-S4-5b-1..4; zero formal effect) ----
+    // Discipline (table 6.2a): every event below is absorbed in every state outside its designed
+    // effect and throws nowhere; the central guard covers the family, so a late/stale dispatch can
+    // never reach `unhandled`. The period shape is the monthly calendar family's
+    // ([P503UiEvent.OpenCalendar]/[P503UiEvent.SelectCalendarMonth]) and the read shape is the
+    // lending-positions family's (host-minted token + single-flight marker + landing gate).
+
+    /**
+     * Opens the read-only 商家累计 page from the ANALYSIS tab's 更多分析 「商家」 row. [month] is the
+     * page's initial period cursor, resolved by the HOST from the overview's selected month (the
+     * `OpenCalendar` shape: no guessed month, so an unresolvable month renders no row at all). The
+     * reducer performs NO IO: the host requests the page's reads right after this event. Effect only
+     * on [P503AppState.OverviewEmpty]; absorbed everywhere else.
+     */
+    data class OpenMerchantAccumulation(
+        val month: kotlinx.datetime.YearMonth,
+    ) : P503UiEvent
+
+    /**
+     * Moves ONLY the page's own period cursor (never the overview's month) and drops the previous
+     * month's payload whole, so the new month can never be rendered with the old month's ranking.
+     * The host dispatches its read right after this event. Effect only on
+     * [P503AppState.MerchantAccumulation]; absorbed everywhere else.
+     */
+    data class SelectMerchantAccumulationMonth(
+        val month: kotlinx.datetime.YearMonth,
+    ) : P503UiEvent
+
+    /**
+     * Requests the page's read: the read on open and the explicit retry after a failure.
+     * [requestToken] is the HOST-assigned monotonic identity: a token not newer than the stored one is
+     * absorbed unchanged. Effect on [P503AppState.MerchantAccumulation] is the single-flight marker +
+     * the token (不切态 — the host action owns the reads); absorbed everywhere else.
+     */
+    data class RequestMerchantAccumulation(
+        val requestToken: Long,
+    ) : P503UiEvent
+
+    /**
+     * The page's per-merchant month landed: the WHOLE ranking in ONE event, because the N reads are
+     * one all-or-nothing unit (D-S4-5b-2). Applies only while [requestToken] is still the surface's
+     * ACTIVE request and that read is still in flight; a superseded or duplicated landing is dropped
+     * whole.
+     *
+     * [rows] `null` is a failed read ([failure] names the FIRST typed failure; a null code means the
+     * read never produced one, e.g. a not-Ready runtime) or a graph that bound no accumulation read
+     * at all ([unwired] true) — neither is ever applied as an empty ranking (fail-closed).
+     * [rows] with a per-currency map left empty is a GENUINE "no activity that month" for that
+     * merchant and is applied as-is. Absorbed in every state other than
+     * [P503AppState.MerchantAccumulation].
+     */
+    data class MerchantAccumulationLanded(
+        val requestToken: Long,
+        val rows: List<MerchantAccumulationRow>?,
+        val failure: TagMerchantFilterFailureCode? = null,
         val unwired: Boolean = false,
     ) : P503UiEvent
 }

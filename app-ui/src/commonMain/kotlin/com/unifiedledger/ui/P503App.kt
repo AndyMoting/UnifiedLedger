@@ -114,6 +114,7 @@ import com.unifiedledger.application.ManualTransferRequestSnapshot
 import com.unifiedledger.application.ManualTransferSaveInput
 import com.unifiedledger.application.ManualTransferSaveResult
 import com.unifiedledger.application.ManualTransferSubmissionResult
+import com.unifiedledger.application.MerchantMonthlyAccumulationResult
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.MonthlyTrend
 import com.unifiedledger.application.P802_SEARCH_PAGE_SIZE
@@ -131,6 +132,7 @@ import com.unifiedledger.application.SummarizeLedgerActivity
 import com.unifiedledger.application.TagMerchantAuthority
 import com.unifiedledger.application.TagMerchantCommandResult
 import com.unifiedledger.application.TagMerchantFilterCursor
+import com.unifiedledger.application.TagMerchantFilterFailureCode
 import com.unifiedledger.application.TransactionCorrectionRequestIdentity
 import com.unifiedledger.application.TransactionDetail
 import com.unifiedledger.application.TransactionDetailResult
@@ -165,8 +167,11 @@ import com.unifiedledger.ui.components.hig.LocalHigBackProgress
 import com.unifiedledger.ui.hig.about.HigAboutScreen
 import com.unifiedledger.ui.hig.screens.HigDetailPush
 import com.unifiedledger.ui.hig.screens.HigLendingPositionsScreen
+import com.unifiedledger.ui.hig.screens.HigMerchantAccumulationScreen
 import com.unifiedledger.ui.hig.screens.higDetailBackLabel
 import com.unifiedledger.ui.hig.screens.higLendingPositionsBackEnabled
+import com.unifiedledger.ui.hig.screens.higMerchantAccumulationBackEnabled
+import com.unifiedledger.ui.hig.screens.higMerchantAccumulationShiftedMonth
 import com.unifiedledger.ui.hig.settings.HigSettingsScreen
 import com.unifiedledger.ui.theme.HigShape
 import com.unifiedledger.ui.theme.HigType
@@ -506,6 +511,11 @@ private fun P503AppContent(
     // The 08.C catalog-management wiring probe, learned once off-thread (the 08.B-2
     // annotationEditWired precedent — no new LedgerSurfaces field, no main-thread facade read).
     var tagMerchantCatalogWired by remember(ledger) { mutableStateOf(false) }
+    // S4-5b (spec §12.3; D-S4-5b-5): the merchant-accumulation wiring probe, learned once off-thread in
+    // the SAME leased read as the two probes above (the tagMerchantCatalogWired precedent — no new
+    // LedgerSurfaces field, no main-thread facade read). An unwired root leaves it false, so the
+    // ANALYSIS page renders no dead 「商家」 row.
+    var merchantAccumulationWired by remember(ledger) { mutableStateOf(false) }
     // P7-08 08.B-2 (spec section 4.4): whether the annotation-edit entry can be offered. The
     // command, its id source and its read port live on the facade behind the lease, so the host
     // cannot test them on the main thread; the flag is learned once off-thread (the runtime is
@@ -565,6 +575,14 @@ private fun P503AppContent(
                             facade.executeTagMerchantCommand != null,
                         )
                     }
+                // S4-5b (spec §12.3; D-S4-5b-5): the merchant-accumulation wiring probe, learned once
+                // off-thread in the SAME load (the tagMerchantCatalogWired precedent — no new
+                // LedgerSurfaces field, no main-thread facade read). A pure null check of the use case and
+                // the authority supplier; never an invocation, so no ledger read costs this probe.
+                val merchantAccumulationWiredOutcome =
+                    ledger.leased { facade, _ ->
+                        facade.queryMerchantAccumulation != null && facade.tagMerchantCatalogReader != null
+                    }
                 scope.launch {
                     when (outcome) {
                         is LeaseOutcome.Completed ->
@@ -614,6 +632,9 @@ private fun P503AppContent(
                             if (authority != null) cachedTagMerchantAuthority = authority
                             tagMerchantCatalogWired = catalogWired
                         }
+                    (merchantAccumulationWiredOutcome as? LeaseOutcome.Completed)
+                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                        ?.let { merchantAccumulationWired = it.value }
                 }
             }
         }
@@ -2504,6 +2525,128 @@ private fun P503AppContent(
         if (latestState.value !is P503AppState.OverviewEmpty) return
         dispatch(P503UiEvent.OpenLendingPositions)
         startLendingPositionsRead()
+    }
+
+    // ------------------------------------------------ S4-5b merchant-accumulation host surface
+
+    /**
+     * The monotonic merchant-accumulation request-token sequence (the lending-positions sequence's
+     * shape). It outlives the surface state, so close + reopen — and every period step — hands out
+     * tokens newer than any read the previous request still carries.
+     */
+    val merchantAccumulationRequestSequence = remember(ledger) { MerchantAccumulationRequestSequence() }
+
+    /**
+     * Starts the page's read for its current request: the read on open, the read after a period step and
+     * the explicit retry. The token is minted here and stored synchronously by the reducer; the reads run
+     * OFF the UI thread under ONE lease (`ledger.probe`, the same lease order the lending-positions read
+     * uses) and land on the main dispatcher.
+     *
+     * D-S4-5b-2: [com.unifiedledger.application.QueryMerchantMonthlyAccumulation] is a
+     * single-merchant/single-month use case, so listing N merchants costs N reads. Each read compares the
+     * SAME expected `TagMerchantAuthority.catalogItemVersion` (that dedicated counter — never
+     * `facade.currentCatalogVersion`, a different one), taken from the SAME lease's authority load. The
+     * FIRST failure drops the whole page: `rows = null`, so no partial ranking and no fabricated zero can
+     * reach the screen.
+     *
+     * FAIL-CLOSED (D-S4-5b-2; G4): a not-Ready runtime, a null authority/selection projection and a
+     * throwing facade all land the failure arm — never an empty ranking. A graph without the use case or
+     * the authority supplier lands the dedicated `unwired` arm.
+     */
+    fun startMerchantAccumulationRead() {
+        val current = latestState.value as? P503AppState.MerchantAccumulation ?: return
+        val requestToken = merchantAccumulationRequestSequence.next()
+        dispatch(P503UiEvent.RequestMerchantAccumulation(requestToken))
+        val requesting = latestState.value as? P503AppState.MerchantAccumulation ?: return
+        if (!requesting.loading || requesting.requestToken != requestToken) return
+        val ledgerId = requesting.overview.state.ledgerId
+        val month = requesting.month
+        scope.launch(Dispatchers.Default) {
+            var unwired = false
+            var failure: TagMerchantFilterFailureCode? = null
+            val rows: List<MerchantAccumulationRow>? =
+                ledger.probe { facade ->
+                    val query = facade.queryMerchantAccumulation
+                    val reader = facade.tagMerchantCatalogReader?.invoke()
+                    if (query == null || reader == null) {
+                        unwired = true
+                        null
+                    } else {
+                        // ONE authority load supplies the version the reads compare AND the display
+                        // names (the leased pairing this host already makes for the selector); the
+                        // SELECTABLE merchant list comes from the facade's own projection, so the
+                        // `active && !tombstoned` rule keeps its single home. A catalog mutation between
+                        // the two loads can only ever produce a typed generation mismatch below — never
+                        // a ranking built from two different catalog generations.
+                        val authority = runCatching { reader.load(ledgerId) }.getOrNull()
+                        val options = runCatching { facade.tagMerchantSelectionOptions() }.getOrNull()
+                        when {
+                            options == null || authority == null -> {
+                                failure = TagMerchantFilterFailureCode.FILTER_UNAVAILABLE
+                                null
+                            }
+                            // A ledger with no selectable merchant reads nothing at all: the genuine
+                            // 「no merchant」 fact of the page's empty state.
+                            options.merchants.isEmpty() -> emptyList()
+                            else -> {
+                                val expectedCatalogItemVersion = authority.catalogItemVersion
+                                val landed = ArrayList<MerchantAccumulationRow>(options.merchants.size)
+                                for (merchant in options.merchants) {
+                                    when (val result = query.query(ledgerId, MerchantId(merchant.id), month, expectedCatalogItemVersion)) {
+                                        is MerchantMonthlyAccumulationResult.Success ->
+                                            landed +=
+                                                MerchantAccumulationRow(
+                                                    merchantId = MerchantId(merchant.id),
+                                                    name = merchant.name,
+                                                    netExpenseByCurrency = result.netExpenseByCurrency,
+                                                )
+                                        is MerchantMonthlyAccumulationResult.Failed -> {
+                                            failure = result.failureCode
+                                            break
+                                        }
+                                    }
+                                }
+                                if (failure == null) landed else null
+                            }
+                        }
+                    }
+                }
+            scope.launch {
+                dispatch(
+                    P503UiEvent.MerchantAccumulationLanded(
+                        requestToken = requestToken,
+                        rows = rows,
+                        failure = failure,
+                        unwired = unwired,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Opens the read-only merchant-accumulation page from the ANALYSIS tab's 更多分析 「商家」 row, then
+     * reads the page's month. The initial cursor is the host-resolved month (the overview's selected
+     * month first — `openCalendar`'s shape), so a month the product cannot state never opens the page and
+     * no guessed month is ever read.
+     */
+    fun openMerchantAccumulation() {
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val month = overview.selectedMonth ?: resolvedCurrentMonth ?: return
+        dispatch(P503UiEvent.OpenMerchantAccumulation(month))
+        startMerchantAccumulationRead()
+    }
+
+    /**
+     * D-S4-5b-3: moves ONLY the page's own month cursor by one frozen-domain step
+     * ([higMerchantAccumulationShiftedMonth], the same `monthStepEdges` admission the switch paints),
+     * then reads that month. A closed edge is a no-op: no state change, no wasted read.
+     */
+    fun shiftMerchantAccumulationMonth(offset: Int) {
+        val current = latestState.value as? P503AppState.MerchantAccumulation ?: return
+        val month = higMerchantAccumulationShiftedMonth(current, offset) ?: return
+        dispatch(P503UiEvent.SelectMerchantAccumulationMonth(month))
+        startMerchantAccumulationRead()
     }
 
     /**
@@ -8116,6 +8259,17 @@ private fun P503AppContent(
                                                     null
                                                 },
                                             onOpenBudgetConfig = if (budgetWired) ({ openBudgetConfig(BudgetScope.Total) }) else null,
+                                            // S4-5b (spec §10.5 item 8/§12.3): the 更多分析 「商家」 row. It is
+                                            // offered only when the graph bound the accumulation read AND the
+                                            // page's initial month resolves (the same gate `openMerchantAccumulation`
+                                            // applies), so no row can open a page that cannot read, and no guessed
+                                            // month is ever opened.
+                                            onOpenMerchantAccumulation =
+                                                if (merchantAccumulationWired && (current.selectedMonth ?: resolvedCurrentMonth) != null) {
+                                                    { openMerchantAccumulation() }
+                                                } else {
+                                                    null
+                                                },
                                         )
                                     }
                                 }
@@ -8363,6 +8517,17 @@ private fun P503AppContent(
                             state = current,
                             onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
                             onRetry = ::startLendingPositionsRead,
+                        )
+                    // S4-5b (spec §12.3; D-S4-5b-1..4): the read-only merchant-accumulation page — the N
+                    // per-merchant reads of one month taken at the entry and on every period step, zero
+                    // writes; 返回 closes back to the preserved overview (tab/month/payload kept) with no
+                    // re-read.
+                    is P503AppState.MerchantAccumulation ->
+                        HigMerchantAccumulationScreen(
+                            state = current,
+                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            onShiftMonth = ::shiftMerchantAccumulationMonth,
+                            onRetry = ::startMerchantAccumulationRead,
                         )
                     // P8-01a i3a (spec sections 2.2/2.3): the account reconciliation queue.
                     is P503AppState.ReconciliationQueue ->
@@ -9101,6 +9266,22 @@ private class LendingPositionsRequestSequence {
     }
 }
 
+/**
+ * S4-5b (spec §12.3; D-S4-5b-1): the host-owned monotonic request-token sequence of the
+ * merchant-accumulation read (the lending-positions sequence's shape). It lives with the composition, so
+ * a close + reopen — and every period step — hands out NEWER tokens — a read still in flight from the
+ * previous request can never match the reopened surface. Called from the main thread only.
+ */
+private class MerchantAccumulationRequestSequence {
+    private var last = 0L
+
+    /** The next monotonic token (never reused, never decreasing). */
+    fun next(): Long {
+        last += 1
+        return last
+    }
+}
+
 /** P5-04.2: the editor flow intercepts system back only with an overview to close back to. */
 private fun isBackEnabled(state: P503AppState): Boolean =
     when (state) {
@@ -9126,6 +9307,10 @@ private fun isBackEnabled(state: P503AppState): Boolean =
         // overview (its one read is absorbable, so there is no submitting marker to intercept). The
         // branch MUST be here: this `when` has an `else -> false` that the compiler never flags.
         is P503AppState.LendingPositions -> higLendingPositionsBackEnabled()
+        // S4-5b (spec §12.3; D-S4-5b-1): the merchant-accumulation page closes back to the preserved
+        // overview (its N reads are absorbable, so there is no submitting marker to intercept). The
+        // branch MUST be here: this `when` has an `else -> false` that the compiler never flags.
+        is P503AppState.MerchantAccumulation -> higMerchantAccumulationBackEnabled()
         // P8-01a i3a (spec section 2.2): the queue returns to the carried account flow, and the
         // candidate/confirm/audit surface returns to its carried queue (or the overview for entry B).
         is P503AppState.ReconciliationQueue -> true

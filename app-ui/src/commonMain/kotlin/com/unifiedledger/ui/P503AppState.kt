@@ -21,6 +21,7 @@ import com.unifiedledger.application.PaymentAccountOption
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.SearchFailureCode
 import com.unifiedledger.application.TagMerchantFilterCursor
+import com.unifiedledger.application.TagMerchantFilterFailureCode
 import com.unifiedledger.application.TagMerchantTagMatchMode
 import com.unifiedledger.application.TypedEntryDraft
 import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
@@ -28,6 +29,7 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CounterpartyId
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
@@ -1407,6 +1409,48 @@ sealed interface P503AppState {
     ) : P503AppState
 
     /**
+     * S4-5b (spec §12.3/§9.6/§9.19/§10.5; D-S4-5b-1..4): the read-only 商家累计 page reached from the
+     * ANALYSIS tab's 更多分析 「商家」 row.
+     *
+     * [overview] is carried whole so every exit restores the exact tab/month/payload (the preserved-
+     * overview discipline every pushed read-only page follows). [month] is the page's OWN period
+     * cursor: the host resolves it from the overview at open (the `OpenCalendar` shape) and a switch
+     * inside the page never writes it back to the overview.
+     *
+     * The read is N single-merchant reads, one per selectable merchant of [month], because
+     * `QueryMerchantMonthlyAccumulation` is a single-merchant/single-month use case. The host runs
+     * them inside ONE lease over ONE authority load, and EVERY read compares the expected
+     * `TagMerchantAuthority.catalogItemVersion` (never `facade.currentCatalogVersion`, which is a
+     * different counter).
+     *
+     * FAIL-CLOSED (D-S4-5b-2; the V-7/D-089 discipline): [failure] and [unwired] are separate facts
+     * and neither is ever presented as a successful empty ranking — the FIRST failing merchant drops
+     * the WHOLE page (no partial ranking, no fabricated zero). [loaded] is the last ACCEPTED payload
+     * and `null` means "no successful payload was ever applied"; an entry whose per-currency map is
+     * empty is a merchant with no activity that month and is never rendered as `0.00`.
+     *
+     * [loading] is the single-flight marker; [requestToken] is the HOST's monotonic identity of the
+     * read, so a late payload from an earlier request (another month included) is dropped whole.
+     *
+     * No `listScroll` slot exists on purpose: the page has exactly one level (no inner navigation).
+     */
+    data class MerchantAccumulation(
+        val overview: OverviewEmpty,
+        /** The page's own period cursor; the host resolves it from the overview at open. */
+        val month: YearMonth,
+        /** The last accepted payload; `null` = no successful payload was applied yet. */
+        val loaded: List<MerchantAccumulationRow>? = null,
+        /** True while the page's read is in flight (a duplicate request is absorbed). */
+        val loading: Boolean = false,
+        /** The first typed read failure; the surface states it instead of a partial ranking. */
+        val failure: TagMerchantFilterFailureCode? = null,
+        /** This graph bound no merchant accumulation read: its own face, never an empty ranking. */
+        val unwired: Boolean = false,
+        /** The host's monotonic request identity of the read. */
+        val requestToken: Long = 0L,
+    ) : P503AppState
+
+    /**
      * P5-04.3: carries the flow context so the host can run a read-only commit-status
      * check and the flow can leave via Recovered/RequestIdentityConflict; nullable fields
      * follow the InfrastructureFailure SUBMISSION precedent.
@@ -1435,6 +1479,25 @@ sealed interface P503AppState {
 
     data object Recovered : P503AppState
 }
+
+/**
+ * S4-5b (spec §12.3; D-S4-5b-2/D-S4-5b-4): ONE merchant's landed month of ordinary net expense —
+ * the payload the host lands for [P503AppState.MerchantAccumulation].
+ *
+ * [netExpenseByCurrency] is the application's OWN exact minor-unit map (`支出为正、退款负向抵减`);
+ * the currencies are never merged and never converted (D-120). An EMPTY map is a genuine "this
+ * merchant had no matching transaction this month" and never becomes a displayed `0.00`: the page
+ * keeps the entry (so 「no merchant at all」 and 「no spending this month」 stay distinguishable) and
+ * the projection drops it from the ranking.
+ *
+ * The display name is resolved by the host from the SAME authority load the read's expected
+ * `catalogItemVersion` comes from, so a rename cannot pair a new name with an old read.
+ */
+data class MerchantAccumulationRow(
+    val merchantId: MerchantId,
+    val name: String,
+    val netExpenseByCurrency: Map<CurrencyUnit, Long>,
+)
 
 /**
  * P8-06 batch 3 (D-362 1; spec sections 3.7/3.9/3.10.4): the typed condition one
