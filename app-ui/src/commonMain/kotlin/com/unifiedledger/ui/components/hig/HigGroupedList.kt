@@ -90,6 +90,19 @@ fun HigGroupedList(
  * role = …)` so the `selected` state reaches TalkBack instead of living only in the [checked] glyph, and
  * the caller wraps the [HigGroupedList] in `Modifier.selectableGroup()`. Rows with `selectionRole = null`
  * (every navigation row) keep the plain `clickable` semantics — a navigational row is not a radio option.
+ *
+ * **Selection rows are not navigation rows (S4-2 r1 P2-3/P2-2b).** A MULTI-SELECT row (the
+ * `Role.Checkbox` shape) never paints the `chevron-right` navigation affordance: an unchecked option
+ * would otherwise look like a row that opens a sub-page. Its trailing mark is the [checked] glyph
+ * alone. A single-choice row (`Role.RadioButton`, or the pre-existing selection rows of the settings
+ * and account-picker surfaces) keeps its current shape: the chevron is not suppressed there in this
+ * batch — unifying all selection rows is an S5 §9.17 consistency pass.
+ *
+ * An inert selection row (`enabled = false`, or a caller that deliberately leaves `onClick` null, e.g.
+ * the 停用保留 rows) still PUBLISHES its choice semantics through the disabled branch of
+ * `selectable(selected, enabled = false, role = …)`: TalkBack keeps hearing the role, the selected
+ * state and the disabled state, exactly as the disabled Material `Checkbox`/`RadioButton` it replaces
+ * did, instead of dropping to a bare label.
  */
 @Composable
 fun HigRow(
@@ -116,15 +129,26 @@ fun HigRow(
                     .heightIn(min = HIG_ROW_MIN_HEIGHT)
                     .then(
                         when {
-                            !clickable -> Modifier
-                            selectionRole != null ->
+                            clickable ->
+                                when (selectionRole) {
+                                    null -> Modifier.clickable(onClickLabel = title) { onClick?.invoke() }
+                                    else ->
+                                        Modifier.selectable(
+                                            selected = checked,
+                                            enabled = true,
+                                            role = selectionRole,
+                                            onClick = { onClick?.invoke() },
+                                        )
+                                }
+                            // r1 P2-2b: an inert choice row keeps its role / selected / disabled state.
+                            selectionRole == null -> Modifier
+                            else ->
                                 Modifier.selectable(
                                     selected = checked,
-                                    enabled = enabled,
+                                    enabled = false,
                                     role = selectionRole,
-                                    onClick = { onClick?.invoke() },
+                                    onClick = {},
                                 )
-                            else -> Modifier.clickable(onClickLabel = title) { onClick?.invoke() }
                         },
                     ).semantics(mergeDescendants = true) { contentDescription = description }
                     .padding(horizontal = HIG_ROW_HORIZONTAL_PADDING, vertical = HIG_ROW_VERTICAL_PADDING),
@@ -179,7 +203,10 @@ fun HigRow(
                     tint = tokens.tintInk,
                     modifier = Modifier.size(HIG_ROW_ICON_SIZE),
                 )
-            } else if (clickable) {
+            } else if (clickable && selectionRole != Role.Checkbox) {
+                // r1 P2-3 (narrowed by the lead's ruling): a MULTI-SELECT row is not a navigation row —
+                // an unchecked checkbox option paints no `chevron-right`. Single-choice rows keep their
+                // pre-existing shape (S5 §9.17 consistency polish).
                 Box(Modifier.size(tokens.spacing.s8))
                 Icon(
                     imageVector = HigIcons.chevR,

@@ -22,6 +22,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.hig.screens.HigReadableExportScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 // P8-05 批 b (D-331 spec sections 4 批 b / D-E8-D-E10; V-7) screens. A thin renderer over the pure
 // presentation decisions in P503ReadableExportPresentation.kt (the P503BackupExportScreen
@@ -49,6 +52,17 @@ internal fun P503ReadableExportScreen(
     onRequestCancel: (() -> Unit)?,
     onCancel: (() -> Unit)?,
 ) {
+    // D-S4-2-1 (spec §10.7): the family dispatches inside the screen, so the P8 body below stays
+    // byte-identical and the desktop root and every existing test keep their current output.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigReadableExportScreen(
+            state = state,
+            onStart = onStart,
+            onRequestCancel = onRequestCancel,
+            onCancel = onCancel,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {

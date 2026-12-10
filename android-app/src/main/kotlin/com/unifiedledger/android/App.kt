@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -226,6 +227,7 @@ import com.unifiedledger.ui.ledgerStorageLayout
 import com.unifiedledger.ui.openExplicitGeneration
 import com.unifiedledger.ui.openGenerationForSelection
 import com.unifiedledger.ui.openStableStorageLedger
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -367,16 +369,26 @@ fun app() {
                     },
                 )
             else ->
-                P503StartupScreen(
-                    state = controller?.state ?: P503StartupState.StartupError,
-                    onRetry = { controller?.start() },
-                    onExit = { activity?.finish() },
-                    // P7-06 06.D (spec section 5.3): the user-confirmed recovery actions; the
-                    // face itself decides which affordances exist (a verified candidate, the
-                    // legacy guard), so the callbacks can always be handed over.
-                    onAdoptPointer = controller?.let { { it.adoptPointerRecovery() } },
-                    onDiscardAndReUpgrade = controller?.let { { it.discardPointerRecoveryAndReUpgrade() } },
-                )
+                // S4-2 (P1-1 fix): this root is ALWAYS the HIG family, but the pre-Ready startup
+                // screen is composed OUTSIDE `P503App` — the only other place that publishes
+                // `LocalUiDesignFamily` — so without this provider the shared screen would read the
+                // P8 default and the startup surface's HIG face (loading, failure and the pointer
+                // recovery face) would be unreachable dead code on the one path that renders it.
+                // Providing the root's own constant here does not branch any behaviour: the P8 body
+                // of `P503StartupScreen` is untouched and the desktop root (which publishes nothing)
+                // keeps its P8 output.
+                CompositionLocalProvider(LocalUiDesignFamily provides UiDesignFamily.HIG) {
+                    P503StartupScreen(
+                        state = controller?.state ?: P503StartupState.StartupError,
+                        onRetry = { controller?.start() },
+                        onExit = { activity?.finish() },
+                        // P7-06 06.D (spec section 5.3): the user-confirmed recovery actions; the
+                        // face itself decides which affordances exist (a verified candidate, the
+                        // legacy guard), so the callbacks can always be handed over.
+                        onAdoptPointer = controller?.let { { it.adoptPointerRecovery() } },
+                        onDiscardAndReUpgrade = controller?.let { { it.discardPointerRecoveryAndReUpgrade() } },
+                    )
+                }
         }
     }
 }
