@@ -636,7 +636,7 @@ private fun HigImportCandidateRow(
                         modifier = Modifier.semantics { contentDescription = HIG_IMPORT_SELECT_DESCRIPTION },
                     )
                 } else {
-                    Spacer(Modifier.width(tokens.sizes.touchLowerBound))
+                    Spacer(Modifier.width(tokens.spacing.s48))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(higMaskedAmount(importCandidateAmountText(row), masked), style = tokens.type.body, color = tokens.label)
