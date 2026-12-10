@@ -32,6 +32,7 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.VoidReasonCode
+import com.unifiedledger.ui.hig.screens.HigRecycleBinScreen
 import com.unifiedledger.ui.hig.screens.HigRestoreConfirmScreen
 import com.unifiedledger.ui.hig.screens.HigVoidConfirmScreen
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
@@ -431,6 +432,17 @@ internal fun P503RecycleBinScreen(
     onOpenRestore: (com.unifiedledger.domain.TransactionId) -> Unit,
     onClose: (() -> Unit)?,
 ) {
+    // D-S4-3-1 (spec §10.7): the same in-screen family dispatch as the S4-2 pages. Only THIS function of
+    // the file dispatches (S4-3): the correction, void, restore-confirm and terminal surfaces keep their
+    // own guards and the P8 body below is unchanged.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigRecycleBinScreen(
+            state = state,
+            onOpenRestore = onOpenRestore,
+            onClose = onClose,
+        )
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
     ) {

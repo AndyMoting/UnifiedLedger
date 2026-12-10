@@ -40,7 +40,10 @@ import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.hig.screens.HigSearchScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.datetime.LocalDate
 
 /**
@@ -94,6 +97,32 @@ internal fun P503SearchScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
+    // D-S4-3-1 (spec §10.7): the same in-screen family dispatch as the S4-2 pages. The HIG face renders
+    // the SAME projections and dispatches the SAME events; the P8 body below is unchanged and byte-identical.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigSearchScreen(
+            state = state,
+            accountNames = accountNames,
+            tagOptions = tagOptions,
+            merchantOptions = merchantOptions,
+            onKeywordChange = onKeywordChange,
+            onSelectWindow = onSelectWindow,
+            onUpdateCustomStart = onUpdateCustomStart,
+            onUpdateCustomEnd = onUpdateCustomEnd,
+            onToggleTag = onToggleTag,
+            onSetTagMatch = onSetTagMatch,
+            onSelectMerchant = onSelectMerchant,
+            onSubmit = onSubmit,
+            onLoadMore = onLoadMore,
+            onRetryLoadMore = onRetryLoadMore,
+            onClose = onClose,
+            onSelectTransaction = onSelectTransaction,
+            registerListState = registerListState,
+            restoreScrollTo = restoreScrollTo,
+            onScrollRestored = onScrollRestored,
+        )
+        return
+    }
     val palette = LocalUiTokens.current
     // 返回保滚动位: the list state is HOISTED to the screen so the sampled position and the restored
     // one address the same object (the home list's mechanism, reused as-is for D7-5's LazyColumn).

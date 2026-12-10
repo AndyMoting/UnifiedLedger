@@ -38,25 +38,48 @@ import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.ui.hig.screens.HigAccountsScreen
+import com.unifiedledger.ui.hig.screens.HigCatalogManagementScreen
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
- * D-S3-3-1 + the r1 P1-1 fix: whether the HIG accounts surface owns this composition.
+ * D-S3-3-1 + the r1 P1-1 fix + D-S4-3-3: which HIG surface owns this composition, decided as ONE pure
+ * three-state function.
  *
- * The accounts tab has TWO faces under HIG: the §10.2 first screen (this HIG surface) and the
- * existing 账户与分类管理 route (not reskinned this batch). The route flag is reducer-carried
+ * The ACCOUNTS tab has two faces under HIG: the §10.2 first screen, and the 账户与分类管理 route the
+ * 「管理」 row opens (S4-3 gives that route its own HIG face). The route flag is reducer-carried
  * ([P503AppState.OverviewEmpty.catalogManagementSurface]) and the 「管理」 group row dispatches
- * `OpenCatalogManagement`, so the guard must read it: HIG renders the accounts surface only while the
- * route is CLOSED, and a set flag falls through to the P8 body — which is exactly the management
- * surface the row promised. The condition is pure, so the route hand-off is asserted without a
- * composition.
+ * `OpenCatalogManagement`, so the guard reads it: a CLOSED route lands on the §10.2 accounts surface,
+ * a SET route lands on the §10.7 management surface, and the P8 family keeps the P8 body. Pure, so all
+ * three states are asserted without a composition.
+ */
+internal enum class HigCatalogSurface {
+    ACCOUNTS,
+    MANAGEMENT,
+    P8,
+}
+
+/** The three-state decision over the design family and the reducer's management-route flag. */
+internal fun higCatalogSurface(
+    designFamily: UiDesignFamily,
+    catalogManagementSurface: Boolean,
+): HigCatalogSurface =
+    when {
+        designFamily != UiDesignFamily.HIG -> HigCatalogSurface.P8
+        catalogManagementSurface -> HigCatalogSurface.MANAGEMENT
+        else -> HigCatalogSurface.ACCOUNTS
+    }
+
+/**
+ * The S3-3 predicate, kept as the one-boolean view of [higCatalogSurface] (the §10.2 accounts surface
+ * owns the composition only while the management route is CLOSED). It delegates, so the two shapes can
+ * never disagree and the S3-3 assertion on it stays true.
  */
 internal fun higAccountsSurfaceActive(
     designFamily: UiDesignFamily,
     catalogManagementSurface: Boolean,
-): Boolean = designFamily == UiDesignFamily.HIG && !catalogManagementSurface
+): Boolean = higCatalogSurface(designFamily, catalogManagementSurface) == HigCatalogSurface.ACCOUNTS
 
 /**
  * P7-01.D shared management surface (spec section 7.1-7.2): the ACCOUNTS tab's manageable
@@ -112,18 +135,35 @@ fun P503CatalogManagementScreen(
     // r1 P1-1: the guard also reads the reducer's management-route flag, so the 「管理」 group row's
     // `OpenCatalogManagement` really lands on the existing 账户与分类管理 surface (this batch does not
     // reskin it): HIG owns the first screen, a SET flag falls through to the P8 body below.
-    if (higAccountsSurfaceActive(LocalUiDesignFamily.current, state.catalogManagementSurface)) {
+    val higSurface = higCatalogSurface(LocalUiDesignFamily.current, state.catalogManagementSurface)
+    if (higSurface != HigCatalogSurface.P8) {
         Box(Modifier.fillMaxSize()) {
-            HigAccountsScreen(
-                state = state,
-                onEvent = onEvent,
-                onRefresh = onRefresh,
-                onOpenAccountFlow = onOpenAccountFlow,
-                registerListScroll = registerListScroll,
-                sampleListScroll = sampleListScroll,
-                restoreScrollTo = restoreScrollTo,
-                onScrollRestored = onScrollRestored,
-            )
+            when (higSurface) {
+                HigCatalogSurface.ACCOUNTS ->
+                    HigAccountsScreen(
+                        state = state,
+                        onEvent = onEvent,
+                        onRefresh = onRefresh,
+                        onOpenAccountFlow = onOpenAccountFlow,
+                        registerListScroll = registerListScroll,
+                        sampleListScroll = sampleListScroll,
+                        restoreScrollTo = restoreScrollTo,
+                        onScrollRestored = onScrollRestored,
+                    )
+                HigCatalogSurface.MANAGEMENT ->
+                    HigCatalogManagementScreen(
+                        state = state,
+                        onEvent = onEvent,
+                        onRefresh = onRefresh,
+                        tagMerchantAuthority = tagMerchantAuthority,
+                        registerListScroll = registerListScroll,
+                        restoreScrollTo = restoreScrollTo,
+                        onScrollRestored = onScrollRestored,
+                    )
+                HigCatalogSurface.P8 -> Unit
+            }
+            // The shared catalog dialog host stays mounted on BOTH HIG branches, which is what makes the
+            // ＋ actually open 新增账户 and keeps every management dialog's form, gate and `onSubmit` path.
             CatalogDialogHost(dialog = state.catalogDialog, onEvent = onEvent, onSubmit = onSubmit)
         }
         return
