@@ -51,7 +51,7 @@
 - 语义色与四级 fill 未在 2026 版 HIG 逐项复核；fill 四级沿用 UIKit 公开值。
 - 间距与圆角中未标 measured 的项是惯例值；尺寸取第三方对 iOS 27 kit 27.0.2 的实测（导航 54、大标题工具栏 125、列表 52/68、Tab 54/62/95、按钮 50/34/28、菜单与 alert 34、Large Sheet 38、抓取条 58×4）。
 - 玻璃的 CSS 模糊、折射、色散是 Web 近似，不是 Apple 运行时参数；Android 侧以 `backdrop 2.0.1` 的 `lens`/`blur`/`vibrancy` 参数表达（§7.3）。
-- 深色下 ultra/clear 两档在 action menu 与 accessory 上有独立 tint 覆盖（H:114-115），本规格按 §7.2 的覆盖值实现。
+- 深色下 ultra/clear 两档在 action menu 上有独立 tint 覆盖（H:114-115），本规格按 §7.2 的覆盖值实现；底部 accessory 不接玻璃，不适用该覆盖（§9.4）。
 
 ### 2.1 许可边界（硬约束）
 
@@ -256,7 +256,7 @@
 | 搜索框 | 高 36，圆角 10，左右 16、上 12，内 padding 0/12 |
 | 输入框 | 高 52（Sheet 内 48），圆角 12，border 1dp `separatorOpaque`，内 padding `19 12 6` |
 | 单选行 | 最小高 44，圆角 12，padding `8 10`，行间 6 |
-| 多选行 | 最小高 52，padding `10 16`，勾选框 22×22 圆角 7 |
+| 多选行 | 不在本设计内（§9.17）：核对域按单选、批量面属导入审核面 |
 | 开关 | 51×31，圆角 16，滑块 27，左 2、选中位移 20 |
 | 分段控件 | 外 padding 2、圆角 10、gap 2；项高 32、圆角 8 |
 | 操作条 | padding `12 16 34`，按钮间距 10，上边 1dp `separator` |
@@ -296,7 +296,7 @@
 
 ### 7.2 玻璃的构成（H:43-53、H:231-245、H:94-104）
 
-- **底色 tint**：`rgba(rgb, α)`。浅色 `rgb = 255,255,255`；深色 `rgb = 26,26,26`。深色 `ultra` 档在操作菜单与底部 accessory 上覆盖为 `rgba(26,26,26,.62)`，`clear` 档覆盖为 `.60`。
+- **底色 tint**：`rgba(rgb, α)`。浅色 `rgb = 255,255,255`；深色 `rgb = 26,26,26`。深色 `ultra` 档在操作菜单上覆盖为 `rgba(26,26,26,.62)`，`clear` 档覆盖为 `.60`。
 - **描边 ring**：`#DBDBDB`（浅）/ `#A6A6A6`（深），以 0.5dp 线宽、60%（深 48%）不透明度混入边框。
 - **边光 rim 三段**：浅 `rgba(255,255,255,.72 / .36 / .12)`；深 `rgba(255,255,255,.36 / .18 / .07)`。边框用 135° 线性渐变，止点按表面取：常规玻璃与工具栏 `rim1 → rim3(30%) → rim3(64%) → rim2`，操作菜单 `rim3(42%)`，Sheet `rim3(45%)`；内顶高光 `inset 0 1px 0 rim1`。
 - **gloss**：浅 `rgba(255,255,255,.12)`，深 `rgba(255,255,255,.06)`，自上而下 `gloss → transparent 38% → transparent 72% → rim2 45%`。
@@ -314,7 +314,7 @@
 | 厚润 Thick（=Regular） | .90 / .24 / .65 | `blur(6px×scale) saturate(180%) brightness(1.04/1.08)` | `blur(6dp×scale)` + `lens(h = min(16dp, minCornerRadius), amount = .90, chromatic = .65)`，`depthEffect = true` |
 
 - `vibrancy()` 与 `colorControls` 承载 `saturate`/`brightness` 两个近似；`chromaticAberration` 在实色档关闭。
-- 位移强度沿用 H 的挂载点参数 `bezel/disp`（折射高度/位移强度，单位 dp）：工具栏 12/9、Tab 栏 16/14、底部 accessory 10/8、主 Sheet 16/10（柔和）、第二层 Sheet 14/8（柔和）、悬浮操作菜单 14/8。
+- 位移强度沿用 H 的挂载点参数 `bezel/disp`（折射高度/位移强度，单位 dp）：工具栏 12/9、Tab 栏 16/14、主 Sheet 16/10（柔和）、第二层 Sheet 14/8（柔和）、悬浮操作菜单 14/8。底部 accessory 不在这份参数表内：它是平铺实色面、不接玻璃（§9.4），§7.4 的四处挂载点也不含它。
 - 页面内容永不进入玻璃采样源；同屏不叠玻璃。
 
 ### 7.4 挂载点与降级
@@ -682,7 +682,7 @@
 | 五项入口投影 | 借贷头寸、商家累计、浏览分页、再记一笔、日组合计的呈现字段 |
 | 设计族组合 | 四种 `(profile, 设计族)` 组合的构造与渲染 |
 
-既有 20 个 `*PresentationTest`（9,475 行）不改；「1,652 条」是 2026-12-09 实施任务书登记、本规格与 `D-374` 沿用的基线标签（口径 = 呈现断言条数，不等于单文件 `assertEquals` 计数），本规格不重新定义，改动与否以「新增或删除断言」为判据。
+既有 `*PresentationTest` 不改；现值与计数口径见 §15（本仓库实测 28 个文件 / 2,181 次 `assert*` 调用）。「20 个 / 9,475 行」与「1,652 条」是 2026-12-09 实施任务书与 S0 时登记的基线标签（口径 = 呈现断言条数，不等于单文件 `assertEquals` 计数），本规格不重新定义它们，改动与否以「新增或删除断言」为判据。
 
 ### 14.2 CI 门
 
@@ -725,7 +725,7 @@
 | `D-373` 的 `E-RES-01` | **保留** | 不因本规格变化，也不声称云端 PASS |
 | 2026-12-08「五项入口只加进预览、不动 `app-ui`」的裁决 | **由本规格取代** | 五项入口进 `app-ui`（§12） |
 | `P8Tokens.kt` | **保留为纯数据层** | `p8Tokens(palette)` 的取值来源，桌面与 `LEGACY` 组合继续消费；`S5` 不删 |
-| `theme/glass/Glass.kt` | **保留（S5 判定）** | `HigGlass.kt` 已接管 HIG 的四挂载点，但 P8 路径仍组合 `rememberGlassBackdrop()` / `GlassBackdropSource`（`P503TabShell.kt`），删除须等 P8 退场，本批不做；调用点清单见 `local/artifacts/hig-restyle-2026-12-11/evidence.md` |
+| `theme/glass/Glass.kt` | **S5 删除** | `HigGlass.kt` 接管后删除；删除前保持两文件并存以稳定桌面编译面 |
 
 ---
 
