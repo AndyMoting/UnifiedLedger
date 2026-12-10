@@ -134,8 +134,15 @@ internal fun higEntryChips(
 /**
  * The row's one TalkBack sentence: the same strings the row paints, in reading order — the title, every
  * chip, both business times and each exact amount line (already masked at the render site), or the
- * projection's honest absence copy. Mirrors `homeRowAndroidContentDescription`'s field order, so the HIG
- * and P8 rows cannot announce different facts for the same transaction.
+ * projection's honest absence copy.
+ *
+ * It follows `homeRowAndroidContentDescription`'s FIELD ORDER but not its amount-line content: the P8
+ * sentence prefixes each amount with the leg's account name (`P503OverviewScreen.kt` builds
+ * `"${line.accountName} ${line.amount.text}"`), while the HIG row's amount column is the exact amount
+ * alone (§9.7 「金额列」). The account name therefore leaves the HIG row's visible column AND its sentence;
+ * it stays reachable on the detail page's per-leg rows. Folding it back into this row is a visual +
+ * accessibility tradeoff, registered for S4 (writer openIssue 13) — this KDoc states the difference rather
+ * than claiming the two rows announce identical facts.
  */
 internal fun higEntryRowDescription(
     title: String,
