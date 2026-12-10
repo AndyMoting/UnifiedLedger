@@ -61,7 +61,6 @@ import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.components.hig.HigEmptyState
-import com.unifiedledger.ui.components.hig.HigKvRow
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.groupCardCollapseRowsDescription
@@ -171,6 +170,12 @@ internal fun higImportEmptyStateTitle(item: ImportReviewRenderItem): String? =
  * Strings, counts, grouping order, events, disabled conditions and the keep-import two-value
  * semantics are all passed through untouched (D-S4-4-2/D-S4-4-5); the only added display layer is
  * the amount mask on the candidate amount line (D-S4-4-6). Zero glass mount is added (D-S4-4-4).
+ *
+ * Device contract (device shard 1): every P8 label：value line stays ONE observable Text. The
+ * format entries and the template row keep the P8 row rhythm (6dp vertical inside the solid card)
+ * so the recently-imported summary line, which the P8 body placed inside the first viewport, stays
+ * inside the first viewport here too (the harness reads only isVisibleToUser nodes and never
+ * scrolls for that await). The section bands use the tight 8/4 padding for the same reason.
  */
 @Composable
 internal fun HigImportEntryScreen(
@@ -357,7 +362,7 @@ private fun HigImportOverviewItem(
         is ImportReviewRenderItem.FormatEntry ->
             HigImportCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s6),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -378,7 +383,7 @@ private fun HigImportOverviewItem(
         ImportReviewRenderItem.TemplateDownloadEntry ->
             HigImportCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s6),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -703,7 +708,7 @@ internal fun HigImportSectionHeader(text: String) {
         text = text,
         style = tokens.type.footnote,
         color = tokens.label2,
-        modifier = Modifier.fillMaxWidth().padding(top = tokens.spacing.s12, bottom = tokens.spacing.s8),
+        modifier = Modifier.fillMaxWidth().padding(top = tokens.spacing.s8, bottom = tokens.spacing.s4),
     )
 }
 
@@ -713,9 +718,11 @@ internal fun HigImportSectionHeader(text: String) {
  * The P8 body renders `TechnicalInfoSection` over `cTechnicalInfoDisclosure`: the header is the
  * 「技术信息」 line, the control's label is 展开技术信息/收起技术信息 and the merged announcement is the
  * disclosure's own sentence (the 共 N 项 count plus the expand/collapse wording). The §9.21 visual
- * shell is reused here (48dp header, label3 chevron, §9.6 kv rows in the body), but the semantics stay
- * that projection, so TalkBack hears the P8 sentence instead of a title-only stand-in; the expanded
- * body is stripped of its own semantics exactly as the P8 body does.
+ * shell is reused here (48dp header, label3 chevron), but the semantics stay that projection, so
+ * TalkBack hears the P8 sentence instead of a title-only stand-in; the expanded body is ONE Text with
+ * the projection's own `label：value` lines (device shard 1: P8 exposes that single observable node,
+ * so the face must not split it into per-row nodes) and is stripped of its own semantics exactly as
+ * the P8 body does.
  */
 @Composable
 private fun HigImportTechnicalInfo(
@@ -740,9 +747,15 @@ private fun HigImportTechnicalInfo(
             Text(if (expanded) "▾" else "▸", style = tokens.type.footnote, color = tokens.label3)
         }
         if (expanded) {
-            Column(modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}) {
-                disclosure.visibleRows.forEach { row -> HigKvRow(label = row.label, value = row.value, mono = true) }
-            }
+            // Device/text contract (device shard 1): the P8 body expands the technical area as ONE
+            // Text (label：value joined by newlines), so the observable node is that single string.
+            // Per-row kv nodes would split it.
+            Text(
+                text = disclosure.visibleText(),
+                style = tokens.type.footnote,
+                color = tokens.label2,
+                modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+            )
         }
     }
 }
