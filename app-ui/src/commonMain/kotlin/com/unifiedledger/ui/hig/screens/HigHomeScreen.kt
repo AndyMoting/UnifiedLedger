@@ -345,6 +345,15 @@ internal fun HigHomeScreen(
         if (emptyLedger) {
             item(key = "empty") { HigEmptyLedger() }
         } else if (flow != null) {
+            // §10.1 does not list a 「流水 · 共 N 笔」 row, but the device ready contract does: the
+            // instrumentation suite proves the home rendered with `LedgerReadyCopy.PREFIXES`
+            // (账本为空 / 流水 · 共  / 当前交易（最近), which mirrors the Python guard's READY_MARKERS. The
+            // existing P8 line is therefore kept verbatim from `P503OverviewScreen` — no new copy — so a
+            // non-empty HIG home still satisfies the readiness probe instead of timing out. Registered as a
+            // deliberate deviation from §10.1's list.
+            item(key = "flow-header") {
+                HigFlowSectionHeader(text = "流水 · 共 ${flow.total} 笔")
+            }
             val hasMorePages = flow.nextCursor != null
             dayGroups.forEachIndexed { index, group ->
                 item(key = "day-${group.date}") {
@@ -407,6 +416,13 @@ internal fun HigHomeScreen(
                 )
             }
         } else {
+            // The bounded current-state branch states the same P8 line verbatim, so the readiness probe
+            // (「当前交易（最近 」) also matches when the monthly payload has not been loaded (R-Q06-4).
+            item(key = "current-header") {
+                HigFlowSectionHeader(
+                    text = "当前交易（最近 ${state.transactions.size} 笔，共 ${state.transactionTotal} 笔）",
+                )
+            }
             items(state.transactions, key = { row -> row.transactionId.value }) { row ->
                 HigCurrentVersionRow(
                     row = row,
@@ -459,6 +475,21 @@ private fun HigEmptyLedger() {
         Spacer(Modifier.height(tokens.spacing.s4))
         Text(text = HIG_EMPTY_LEDGER_BODY, style = tokens.type.subhead, color = tokens.label2)
     }
+}
+
+/**
+ * The flow section header: the existing P8 section line, rendered in the HIG `headline` role (the token
+ * layer's section-title role) with the §6.1 page edge the list no longer carries. No new copy.
+ */
+@Composable
+private fun HigFlowSectionHeader(text: String) {
+    val tokens = LocalUiTokens.current
+    Text(
+        text = text,
+        style = tokens.type.headline,
+        color = tokens.label,
+        modifier = Modifier.fillMaxWidth().padding(start = tokens.spacing.s16, end = tokens.spacing.s16, top = tokens.spacing.s12),
+    )
 }
 
 /** The flow footer row: loading, the scroll-end trigger or the explicit retry. */
