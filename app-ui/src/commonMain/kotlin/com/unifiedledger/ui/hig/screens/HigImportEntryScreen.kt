@@ -362,7 +362,7 @@ private fun HigImportOverviewItem(
         is ImportReviewRenderItem.FormatEntry ->
             HigImportCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s6),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -383,7 +383,7 @@ private fun HigImportOverviewItem(
         ImportReviewRenderItem.TemplateDownloadEntry ->
             HigImportCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s6),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
