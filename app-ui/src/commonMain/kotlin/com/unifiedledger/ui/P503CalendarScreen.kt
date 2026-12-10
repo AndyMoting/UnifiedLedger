@@ -26,7 +26,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.P806CalendarDayView
 import com.unifiedledger.application.P806CalendarView
+import com.unifiedledger.ui.hig.screens.HigCalendarScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
  * P8-06 batch 4 (D-362 1; spec sections 3.7/3.8/3.10): the read-only monthly calendar. The header
@@ -55,6 +58,20 @@ internal fun P503CalendarScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
+    // D-S4-3-1 (spec §10.7): the same in-screen family dispatch as the S4-2 pages. The HIG face keeps the
+    // calendar's OWN month cursor and the same face decisions; the P8 body below is byte-identical.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigCalendarScreen(
+            state = state,
+            onClose = onClose,
+            onShiftMonth = onShiftMonth,
+            onRetry = onRetry,
+            onOpenDay = onOpenDay,
+            restoreScrollTo = restoreScrollTo,
+            onScrollRestored = onScrollRestored,
+        )
+        return
+    }
     val palette = LocalUiTokens.current
     // D-369 C: the retained-payload read instant follows the composition's presentation profile
     // (LEGACY keeps the raw UTC text; ANDROID shows the Asia/Shanghai wall clock). The six calendar

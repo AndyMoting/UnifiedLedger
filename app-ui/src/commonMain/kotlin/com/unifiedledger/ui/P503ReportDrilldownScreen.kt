@@ -20,7 +20,10 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.hig.screens.HigReportDrilldownScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
  * P8-06 batch 3 (D-362 1/2; spec sections 3.7/3.9/3.10.4): the read-only report drilldown — ONE
@@ -53,6 +56,21 @@ internal fun P503ReportDrilldownScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
+    // D-S4-3-1 (spec §10.7): the same in-screen family dispatch as the S4-2 pages. The HIG face renders
+    // the SAME projections and the SAME callbacks; the P8 body below is unchanged and byte-identical.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigReportDrilldownScreen(
+            state = state,
+            accountNames = accountNames,
+            onClose = onClose,
+            onLoadMore = onLoadMore,
+            onRetryLoadMore = onRetryLoadMore,
+            onSelectTransaction = onSelectTransaction,
+            restoreScrollTo = restoreScrollTo,
+            onScrollRestored = onScrollRestored,
+        )
+        return
+    }
     val palette = LocalUiTokens.current
     val listScrollState = rememberScrollState()
     // The read-only detail round trip restores this page's own position, consumed once.
