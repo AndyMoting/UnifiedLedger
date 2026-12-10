@@ -33,11 +33,14 @@ import kotlinx.datetime.YearMonth
  * shell's Tab bar and FAB are absent because the detail state owns the whole surface — unchanged from
  * today's full-screen detail.
  *
- * **Glass (r1 P2-8).** The parent gets the same two-piece mount the shell uses: a handle created here,
- * published with [HigGlassBackdropProvider], and the parent's content registered as the sampling layer with
- * [HigGlassLayer]. Without it the parent's resting `HigTopBar` fell back to the flat token face while the
- * resting home toolbar was real glass — the same surface would have changed material purely because a
- * detail was pushed over it. No new §7.4 mount point is introduced: the toolbar it serves already is one.
+ * **Glass (r1 P2-8, r2 P1-②).** The parent gets the same two-piece mount the shell uses: a handle created
+ * here, published with [HigGlassBackdropProvider], and the HOME CONTENT registered as the sampling layer with
+ * [HigGlassLayer]. The resting `HigTopBar` is composed as that layer's SIBLING, never inside it: its resting
+ * form is a `HigGlassSurface`, and a glass surface must not sample its own labels (`HigGlass`'s contract,
+ * D-306) — the shell composes exactly this shape. Without the mount the parent's toolbar fell back to the
+ * flat token face while the resting home toolbar was real glass — the same surface would have changed material
+ * purely because a detail was pushed over it. No new §7.4 mount point is introduced: the toolbar it serves
+ * already is one.
  *
  * **Accessibility (r1 P2-9).** The dim layer is a pointer barrier, not a semantics one, so the parent's own
  * nodes are cleared ([clearAndSetSemantics]) while the page is up: TalkBack reads the pushed page only.
@@ -83,8 +86,13 @@ internal fun HigDetailPush(
         HigTransitionHost(
             pushed = true,
             parent = {
-                HigGlassLayer(backdrop = backdrop, modifier = Modifier.fillMaxSize()) {
-                    Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                // r2 P1-②: the sampling layer wraps ONLY the home content, and the resting toolbar is its
+                // SIBLING — exactly the shell's structure (`P503TabShell`: layer around the content slot,
+                // bar composed beside it). A `HigGlassSurface` must never enter the source it samples
+                // (`HigGlass.kt`'s contract, D-306): the bar's own title and round buttons would otherwise be
+                // re-sampled by the bar's own glass.
+                Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                    HigGlassLayer(backdrop = backdrop, modifier = Modifier.fillMaxSize()) {
                         HigHomeScreen(
                             state = state,
                             showMonthlyRegion = showMonthlyRegion,
@@ -109,8 +117,8 @@ internal fun HigDetailPush(
                             onOpenLedgerPicker = onOpenLedgerPicker,
                             targetCurrency = targetCurrency,
                         )
-                        HigTopBar(title = HIG_HOME_TITLE, modifier = Modifier.align(Alignment.TopCenter))
                     }
+                    HigTopBar(title = HIG_HOME_TITLE, modifier = Modifier.align(Alignment.TopCenter))
                 }
             },
             page = page,

@@ -190,21 +190,37 @@ internal fun higDetailCategoryChips(detail: TransactionDetail): List<HigEntryChi
 }
 
 /**
- * The inline toolbar's back label of one detail entry (r1 P2-7).
- *
- * A HOME-entered detail goes back to the home tab; an account-flow, search or report-drilldown detail goes
- * back to the surface it was opened from. The four labels are the frozen tab words themselves — the same
- * helper the shell uses for a pushed shell page — so no screen writes a second copy of them, and a
- * secondary detail never claims to return 首页.
+ * The inline toolbar's back label of one entry tab (r1 P2-7, r2 P2-1): the frozen tab word itself, through
+ * the same [higShellBackLabel] the shell uses for a pushed shell page. Pure and total, so the label rule is
+ * asserted without constructing a carried return surface.
  */
-internal fun higDetailBackLabel(returnTo: TransactionDetailReturnTo?): String =
+internal fun higDetailBackLabelFor(tab: P503Tab): String = higShellBackLabel(tab)
+
+/**
+ * The tab a detail was opened from — the entry tab whose label the back affordance states.
+ *
+ * `null` is the HOME flow row; an account-flow detail is entered from the accounts tab and a report
+ * drilldown from the analysis tab. A search-result detail is pushed from the HOME tab: the search capsule
+ * lives only on the home screen (`openSearch` is its sole caller) and the reducer fills that state's
+ * `originTab` from the same carried overview (`carriedSearch.overview.selectedTab`), so the entry tab is
+ * 首页 — the label follows this one mapping rather than a literal, and a future search entry from another
+ * tab changes only this function. (A dedicated 「搜索」 word would be a product wording decision; the r2
+ * review registers it, this batch does not invent it.)
+ */
+internal fun higDetailOriginTab(returnTo: TransactionDetailReturnTo?): P503Tab =
     when (returnTo) {
         null,
         is TransactionDetailReturnTo.Search,
-        -> higShellBackLabel(P503Tab.HOME)
-        is TransactionDetailReturnTo.AccountsFlow -> higShellBackLabel(P503Tab.ACCOUNTS)
-        is TransactionDetailReturnTo.ReportDrilldown -> higShellBackLabel(P503Tab.ANALYSIS)
+        -> P503Tab.HOME
+        is TransactionDetailReturnTo.AccountsFlow -> P503Tab.ACCOUNTS
+        is TransactionDetailReturnTo.ReportDrilldown -> P503Tab.ANALYSIS
     }
+
+/**
+ * The inline toolbar's back label of one detail entry: the entry tab's own frozen word (r1 P2-7).
+ * A secondary detail never claims to return 首页 unless 首页 is the tab it was opened from.
+ */
+internal fun higDetailBackLabel(returnTo: TransactionDetailReturnTo?): String = higDetailBackLabelFor(higDetailOriginTab(returnTo))
 
 /**
  * The 「资金腿对账」 rows (r1 P2-11): one line per leg stating that account's eligibility/status, plus the

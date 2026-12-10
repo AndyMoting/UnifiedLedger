@@ -177,7 +177,7 @@ internal fun higDayNetExpenses(
 }
 
 /**
- * Whether the day header at [groupIndex] may state its net expense, given the loaded page set (r1 P2-6).
+ * Whether the day at [isOldestGroup] may state its net expense, given the loaded page set (r1 P2-6).
  *
  * The flow pages arrive newest-first, so while [hasMorePages] holds the OLDEST loaded day group may still
  * be extended by the next page: its sum is a partial sum that would change under the reader and would

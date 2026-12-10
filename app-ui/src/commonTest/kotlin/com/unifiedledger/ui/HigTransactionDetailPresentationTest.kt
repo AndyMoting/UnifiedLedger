@@ -33,6 +33,7 @@ import com.unifiedledger.ui.hig.screens.higAnnotationHistoryLines
 import com.unifiedledger.ui.hig.screens.higDetailAmountInk
 import com.unifiedledger.ui.hig.screens.higDetailAuditRows
 import com.unifiedledger.ui.hig.screens.higDetailBackLabel
+import com.unifiedledger.ui.hig.screens.higDetailBackLabelFor
 import com.unifiedledger.ui.hig.screens.higDetailCategoryChips
 import com.unifiedledger.ui.hig.screens.higReconciliationRows
 import com.unifiedledger.ui.hig.screens.higVersionEdgeText
@@ -244,11 +245,16 @@ class HigTransactionDetailPresentationTest {
     // ---- the inline toolbar's back label (r1 P2-7) ----
 
     @Test
-    fun theBackLabelNamesTheSurfaceTheDetailWasOpenedFrom() {
+    fun theBackLabelIsTheEntryTabsFrozenWord() {
+        // The label rule is asserted through `higDetailBackLabelFor(tab)` — the `returnTo` → tab mapping is
+        // three `is` branches over a frozen sealed domain whose variants carry whole surfaces (constructing
+        // one in a test is not worth its cost), so that mapping stays code-reviewed + device-walked and is
+        // registered as not automated (r2 P1-①).
+        assertEquals("首页", higDetailBackLabelFor(P503Tab.HOME))
+        assertEquals("账户", higDetailBackLabelFor(P503Tab.ACCOUNTS))
+        assertEquals("分析", higDetailBackLabelFor(P503Tab.ANALYSIS))
+        // `null` is a VALUE (the HOME entry), so this half of the mapping is covered here.
         assertEquals("首页", higDetailBackLabel(null))
-        assertEquals("首页", higDetailBackLabel(TransactionDetailReturnTo.Search))
-        assertEquals("账户", higDetailBackLabel(TransactionDetailReturnTo.AccountsFlow))
-        assertEquals("分析", higDetailBackLabel(TransactionDetailReturnTo.ReportDrilldown))
     }
 
     // ---- fixtures -------------------------------------------------------------------------
