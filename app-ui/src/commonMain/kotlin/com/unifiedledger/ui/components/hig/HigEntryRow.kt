@@ -26,12 +26,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.unifiedledger.application.HomeRowAndroidPresentation
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.PresentationCategory
 import com.unifiedledger.application.PresentationTimeRole
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.ui.HomeRowAndroidPresentation
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.components.hig.icons.HigIcons
