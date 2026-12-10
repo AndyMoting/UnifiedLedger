@@ -27,8 +27,19 @@ internal const val HIG_BUDGET_LIMIT_LABEL: String = "总额"
 
 /**
  * The budget card's progress face: the used and total amounts (already formatted and masked), the
- * whole-percent text and the bar's DISPLAY ratio. `null` means "no monitored total budget", i.e. the
- * card states nothing and the existing budget region keeps its own copy.
+ * whole-percent text and the bar's DISPLAY ratio.
+ *
+ * `null` means "no progress face can be drawn", which is FOUR reachable states, and the card then states
+ * the existing copy through `higAnalysisBudgetStateText` instead of painting a bar:
+ *
+ * 1. no landed TOTAL observation at all (not loaded / no configured scope / read failed), and
+ * 2. a configured-but-CLOSED total (`limitMinorUnits == null`),
+ * 3. a MONITORED total whose percentage the fail-closed rule refuses — a zero limit (`limit <= 0`) and
+ * 4. a refund month (negative net expense, `used < 0`) — and an intermediate overflow.
+ *
+ * Cases 2–4 used to carry the claim that the "existing budget region keeps its own copy"; since r1 that
+ * region is no longer composed on the HIG page (it reads no mask switch), so the state sentence is the
+ * card's own fallback and it masks the amounts it prints (r2/v1).
  */
 internal data class HigBudgetProgress(
     val usedText: String,

@@ -329,8 +329,9 @@ internal fun higAccountsGroupHeader(
 ): String = "$title · $count 个账户"
 
 /**
- * The §10.2 accounts tab: the large title 「账户」 with the ledger's name as its subtitle, the signed
- * net-worth summary card, then the four groups (资产 / 负债 / 借贷 / 管理).
+ * The §10.2 accounts tab: the large title 「账户」 over the active ledger's IDENTITY (`ledgerId.value` —
+ * this batch has no ledger display-name source, the S3-2 home page's precedent), the signed net-worth
+ * summary card, then the four groups (资产 / 负债 / 借贷 / 管理).
  *
  * Data is the SAME snapshot × balances the P8 region reads; the only interactions are the existing ones
  * — an account row opens the account flow through the host's wired callback (an unwired host keeps the

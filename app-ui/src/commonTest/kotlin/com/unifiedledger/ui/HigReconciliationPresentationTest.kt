@@ -35,6 +35,7 @@ import com.unifiedledger.ui.hig.screens.higReconciliationDetailTitle
 import com.unifiedledger.ui.hig.screens.higReconciliationEvidenceLine
 import com.unifiedledger.ui.hig.screens.higReconciliationPendingCount
 import com.unifiedledger.ui.hig.screens.higReconciliationPendingTitle
+import com.unifiedledger.ui.hig.screens.higReconciliationProposalEvidenceLine
 import com.unifiedledger.ui.hig.screens.higReconciliationQueueRowAmount
 import com.unifiedledger.ui.hig.screens.higReconciliationQueueRowTitle
 import com.unifiedledger.ui.hig.screens.higReconciliationSummaryLine
@@ -201,6 +202,24 @@ class HigReconciliationPresentationTest {
     fun theEvidenceLineIsTheFrozenProjectionWhenUnmasked() {
         val evidence = evidenceRow()
         assertEquals(reconciliationEvidenceText(evidence), higReconciliationEvidenceLine(evidence, masked = false))
+    }
+
+    // ---- v1 A8: the proposal header masks the SAME evidence amount as the confirm block and bind rows ----
+
+    @Test
+    fun theProposalEvidenceHeaderMasksTheSameAmountAsTheConfirmBlock() {
+        val proposal = proposal()
+        // Unmasked output is unchanged: the header stays the frozen evidence sentence.
+        assertEquals(
+            reconciliationProposalEvidenceText(proposal),
+            higReconciliationProposalEvidenceLine(proposal, masked = false),
+        )
+        val maskedLine = higReconciliationProposalEvidenceLine(proposal, masked = true)
+        assertTrue(maskedLine.contains("••••"))
+        assertFalse(maskedLine.contains("100.00"))
+        // One evidence amount, one mask decision: the header equals the evidence line the confirm block
+        // and the bindable rows already used.
+        assertEquals(higReconciliationEvidenceLine(proposal.evidence, masked = true), maskedLine)
     }
 
     // ---- §10.6 item 6: the bottom bar's existing enabled condition ----

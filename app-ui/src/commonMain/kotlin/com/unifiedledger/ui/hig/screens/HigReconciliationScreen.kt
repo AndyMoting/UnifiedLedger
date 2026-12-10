@@ -94,7 +94,6 @@ import com.unifiedledger.ui.reconciliationNaturalDayDistanceText
 import com.unifiedledger.ui.reconciliationNoBindableEvidenceText
 import com.unifiedledger.ui.reconciliationNoCandidateEvidenceText
 import com.unifiedledger.ui.reconciliationNoticeText
-import com.unifiedledger.ui.reconciliationProposalEvidenceText
 import com.unifiedledger.ui.reconciliationProposalFailureText
 import com.unifiedledger.ui.reconciliationQueueEmptyText
 import com.unifiedledger.ui.reconciliationQueueFace
@@ -258,6 +257,20 @@ internal fun higReconciliationBindableEvidenceLine(
     val rejection = evidence.projection?.rejectionCode?.let { code -> " · " + reconciliationFailureText(code) } ?: ""
     return higReconciliationEvidenceLine(evidence, masked) + rejection
 }
+
+/**
+ * One proposal's evidence row line (the candidate block's header) with only the amount masked — the SAME
+ * entry point the confirm block and the bindable rows use ([higReconciliationEvidenceLine]).
+ *
+ * v1 A8: this header used to render the frozen `reconciliationProposalEvidenceText` directly, which
+ * formats the raw amount internally, so the same evidence amount was masked in the four-element block
+ * and the bind list but plaintext in this header. With `masked = false` the result is the frozen string
+ * verbatim (asserted), so no unmasked output changed.
+ */
+internal fun higReconciliationProposalEvidenceLine(
+    proposal: P801CandidateProposal,
+    masked: Boolean,
+): String = higReconciliationEvidenceLine(proposal.evidence, masked)
 
 /**
  * §10.6 item 4's selected summary: the frozen FOUR elements of `reconciliationConfirmLines` with only
@@ -668,8 +681,11 @@ private fun HigReconciliationProposals(
     val tokens = LocalUiTokens.current
     val choiceRows = higReconciliationCandidateRows(state, profile, masked)
     proposals.forEachIndexed { proposalIndex, proposal ->
+        // v1 A8: the evidence header goes through the SAME mask entry point as the four-element block
+        // and the bindable rows — one evidence amount must never be masked in one place and plaintext in
+        // another on this screen.
         Text(
-            text = reconciliationProposalEvidenceText(proposal),
+            text = higReconciliationProposalEvidenceLine(proposal, masked),
             style = tokens.type.footnote,
             color = tokens.label2,
             modifier = Modifier.padding(top = tokens.spacing.s12),
