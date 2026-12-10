@@ -1,0 +1,624 @@
+package com.unifiedledger.ui.hig.screens
+
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import com.unifiedledger.application.AccountCurrencyBalance
+import com.unifiedledger.application.ManageableAccountView
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.ListScrollPosition
+import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.P503AppState
+import com.unifiedledger.ui.P503UiEvent
+import com.unifiedledger.ui.accountBalanceText
+import com.unifiedledger.ui.accountKindText
+import com.unifiedledger.ui.assetAccountGroups
+import com.unifiedledger.ui.assetNetWorthBlocks
+import com.unifiedledger.ui.components.hig.HigButton
+import com.unifiedledger.ui.components.hig.HigButtonSize
+import com.unifiedledger.ui.components.hig.HigButtonVariant
+import com.unifiedledger.ui.components.hig.HigDayHeader
+import com.unifiedledger.ui.components.hig.HigGroupedList
+import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.components.hig.HigRow
+import com.unifiedledger.ui.components.hig.higMaskedAmount
+import com.unifiedledger.ui.components.hig.summaryValueStyle
+import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.theme.LocalUiTokens
+
+/** §10.2 item 2: the page's large title. The toolbar title is the same frozen tab word (§9.2). */
+internal const val HIG_ACCOUNTS_TITLE: String = "账户"
+
+/** §10.2 items 4–7's group headers. 资产/负债/管理 are the §10.2 words; 借贷 is the §10.2 组头. */
+internal const val HIG_ACCOUNTS_ASSETS_HEADER: String = "资产"
+internal const val HIG_ACCOUNTS_LIABILITIES_HEADER: String = "负债"
+internal const val HIG_ACCOUNTS_LENDING_HEADER: String = "借贷"
+internal const val HIG_ACCOUNTS_MANAGEMENT_HEADER: String = "管理"
+
+/**
+ * §10.2 item 6: the placeholder rows of the 借贷 group. The lending-position page and a product source
+ * for 借入 both belong to a later batch (§12.2 / plan appendix B), so the rows state the existing
+ * honest dashes and stay inert — exactly the P8 card pair's 总借入/总借出 placeholders, never a
+ * fabricated zero.
+ */
+internal const val HIG_ACCOUNTS_LENDING_POSITION_TITLE: String = "借贷头寸"
+internal const val HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE: String = "借出 — · 借入 —"
+
+/** §10.2 item 6's disabled placeholder row of the (unimplemented) 借贷账户, §17 item 4's 暂未开放. */
+internal const val HIG_ACCOUNTS_LENDING_ACCOUNT_TITLE: String = "借贷账户"
+internal const val HIG_ACCOUNTS_LENDING_ACCOUNT_SUBTITLE: String = "暂未开放"
+
+/** §10.2 item 7: the management row and its existing P8 subtitle (the catalog entry's own copy). */
+internal const val HIG_ACCOUNTS_MANAGEMENT_TITLE: String = "账户与分类管理"
+internal const val HIG_ACCOUNTS_MANAGEMENT_SUBTITLE: String = "新增、改名、停用、置顶、分类、标签与商家"
+
+/** The existing empty/loading voice of the accounts surface (`P503CatalogManagementScreen`), verbatim. */
+internal const val HIG_ACCOUNTS_EMPTY_TEXT: String = "还没有可管理的账户。"
+internal const val HIG_ACCOUNTS_LOADING_TEXT: String = "正在读取目录，请点击“刷新目录”。"
+internal const val HIG_ACCOUNTS_REFRESH_TEXT: String = "刷新目录"
+
+/** §9.9's 1dp separator inside the summary card (the §9.9 card's own hairline). */
+private val HIG_ACCOUNTS_DIVIDER = 1.dp
+
+/** §10.2 item 3's three summary words; 净资产 is the existing P8 net-worth label. */
+internal const val HIG_ACCOUNTS_NET_WORTH_LABEL: String = "净资产"
+
+/** The action a row resolves to; `NONE` is the inert placeholder shape (§9.6). */
+internal enum class HigAccountsRowAction {
+    OPEN_ACCOUNT_FLOW,
+    OPEN_MANAGEMENT,
+    NONE,
+}
+
+/** §10.2's four groups IN ORDER (G1: 资产 → 负债 → 借贷 → 管理). */
+internal enum class HigAccountsGroup {
+    ASSETS,
+    LIABILITIES,
+    LENDING,
+    MANAGEMENT,
+}
+
+/** One group: its header text, the optional group total (§10.2 items 4/5 only) and its rows. */
+internal data class HigAccountsGroupView(
+    val group: HigAccountsGroup,
+    val header: String,
+    val totalText: String?,
+    val rows: List<HigAccountsRow>,
+)
+
+/** One row of one group: what it paints plus the ACTION the screen resolves (never a lambda). */
+internal data class HigAccountsRow(
+    val title: String,
+    val subtitle: String?,
+    val value: String?,
+    val enabled: Boolean,
+    val action: HigAccountsRowAction,
+    val accountId: AccountId? = null,
+)
+
+/** One per-currency summary block of §10.2 item 3 (负债 already carries its negative sign). */
+internal data class HigAccountsSummaryBlock(
+    val currencyCode: String,
+    val netWorthText: String,
+    val assetText: String,
+    val liabilityText: String,
+)
+
+/**
+ * The whole §10.2 projection: the summary blocks, the four groups in order and the two empty states.
+ * Pure over the SAME inputs the P8 region reads (`manageableAccounts` × `balances`), so the two design
+ * families cannot disagree about an account or an amount (D-S3-3-2: no new 口径).
+ */
+internal data class HigAccountsPresentation(
+    val summaryBlocks: List<HigAccountsSummaryBlock>,
+    val groups: List<HigAccountsGroupView>,
+    val showsLoading: Boolean,
+    val showsEmptyAccounts: Boolean,
+)
+
+/**
+ * The display negation of one group/summary amount. `Long.MIN_VALUE` cannot be negated exactly in a
+ * `Long` (its magnitude is one past `Long.MAX_VALUE`), so that one end degrades to `Long.MAX_VALUE`:
+ * the value stays NEGATIVE in sign and is off by one minor unit, which is a display-only approximation
+ * (amounts are never written back) and is pinned by test. Every reachable amount negates exactly.
+ */
+internal fun higNegatedMinorUnits(
+    minorUnits: Long,
+): Long = if (minorUnits == Long.MIN_VALUE) Long.MAX_VALUE else -minorUnits
+
+/** The code-first amount text of the P8 account rows and net-worth lines (`formatMinorUnits`). */
+internal fun higAccountsAmountText(
+    currency: CurrencyUnit,
+    minorUnits: Long,
+): String = "${currency.code} ${formatMinorUnits(minorUnits, currency.precision)}"
+
+/**
+ * One group total string: one entry per currency, never a merged single number (D-120). The amounts go
+ * through [higMaskedAmount] HERE, at the one place they become text (r1 P1-2), so a masked ledger never
+ * shows a plaintext group total beside its already-masked summary card and rows.
+ */
+internal fun higAccountsGroupTotalText(
+    entries: List<Pair<CurrencyUnit, Long>>,
+    masked: Boolean,
+): String? =
+    if (entries.isEmpty()) {
+        null
+    } else {
+        entries.joinToString(" · ") { (currency, minorUnits) ->
+            higMaskedAmount(higAccountsAmountText(currency, minorUnits), masked)
+        }
+    }
+
+/**
+ * The §10.2 projection.
+ *
+ * The summary blocks and the account rows come from the region's own pure folds
+ * ([assetNetWorthBlocks] / [assetAccountGroups]), i.e. the balance row's currency else the account's
+ * declared one and its display amount else 0 — the P8 口径, untouched. The one deliberate display
+ * change is the task book's: 负债 shows with its negative sign (`higNegatedMinorUnits`), because the
+ * §10.2 summary states 资产/负债 as the two signed halves of 净资产. Amounts are masked HERE, at the
+ * one place they become text, so the visible string and the TalkBack sentence are the same value
+ * (D-S3-3-7); the data, the exports and the projections keep the exact minor units.
+ *
+ * `accounts` empty is NOT the same as "no catalog": [showsLoading] is the caller's `snapshot == null`
+ * fact, while an empty account list states the existing 还没有可管理的账户 line under a loaded catalog.
+ */
+internal fun higAccountsPresentation(
+    accounts: List<ManageableAccountView>,
+    balances: List<AccountCurrencyBalance>,
+    masked: Boolean,
+    snapshotLoaded: Boolean,
+): HigAccountsPresentation {
+    if (!snapshotLoaded) {
+        return HigAccountsPresentation(
+            summaryBlocks = emptyList(),
+            groups = higAccountsGroups(),
+            showsLoading = true,
+            showsEmptyAccounts = false,
+        )
+    }
+    val balancesByAccountId = balances.associateBy { balance -> balance.accountId }
+    val blocks = assetNetWorthBlocks(accounts, balances)
+    val groups = assetAccountGroups(accounts, balancesByAccountId)
+    val assetRows =
+        groups.assetRows.map { row ->
+            HigAccountsRow(
+                title = row.account.name + if (row.account.active) "" else " 已停用",
+                subtitle = accountKindText(row.account.kind),
+                value = higMaskedAmount(accountBalanceText(row.minorUnits, row.currency), masked),
+                enabled = true,
+                action = HigAccountsRowAction.OPEN_ACCOUNT_FLOW,
+                accountId = row.account.accountId,
+            )
+        }
+    val liabilityRows =
+        groups.liabilityRows.map { row ->
+            HigAccountsRow(
+                title = row.account.name + if (row.account.active) "" else " 已停用",
+                subtitle = accountKindText(row.account.kind),
+                value = higMaskedAmount(accountBalanceText(row.minorUnits, row.currency), masked),
+                enabled = true,
+                action = HigAccountsRowAction.OPEN_ACCOUNT_FLOW,
+                accountId = row.account.accountId,
+            )
+        }
+    val summaryBlocks =
+        blocks.map { block ->
+            HigAccountsSummaryBlock(
+                currencyCode = block.currency.code,
+                netWorthText = higMaskedAmount(higAccountsAmountText(block.currency, block.netMinor), masked),
+                assetText = higMaskedAmount(higAccountsAmountText(block.currency, block.assetMinor), masked),
+                liabilityText =
+                    higMaskedAmount(
+                        higAccountsAmountText(block.currency, higNegatedMinorUnits(block.liabilityMinor)),
+                        masked,
+                    ),
+            )
+        }
+    return HigAccountsPresentation(
+        summaryBlocks = summaryBlocks,
+        groups =
+            higAccountsGroups(
+                assetRows = assetRows,
+                liabilityRows = liabilityRows,
+                assetTotals = blocks.map { block -> block.currency to block.assetMinor },
+                // r1 P2-1: the group header total follows the ROW口径 (the account row's signed display
+                // amount, positive for a liability here), so a group never states −40.00 above a +40.00
+                // row. Only the §10.2 summary card negates the liability total (task book D-S3-3-2).
+                liabilityTotals = blocks.map { block -> block.currency to block.liabilityMinor },
+                masked = masked,
+            ),
+        showsLoading = false,
+        showsEmptyAccounts = accounts.isEmpty(),
+    )
+}
+
+/**
+ * The four groups of §10.2, always in this order and always all four (G1). 资产/负债 carry their group
+ * total (per currency, never merged); 借贷 deliberately has none (§10.2 item 6) and 管理 is a single
+ * navigation row. The 借贷 rows are inert placeholders, so no composition offers a dead destination.
+ */
+internal fun higAccountsGroups(
+    assetRows: List<HigAccountsRow> = emptyList(),
+    liabilityRows: List<HigAccountsRow> = emptyList(),
+    assetTotals: List<Pair<CurrencyUnit, Long>> = emptyList(),
+    liabilityTotals: List<Pair<CurrencyUnit, Long>> = emptyList(),
+    masked: Boolean = false,
+): List<HigAccountsGroupView> {
+    val groups =
+        listOf(
+            HigAccountsGroupView(
+                group = HigAccountsGroup.ASSETS,
+                header = higAccountsGroupHeader(HIG_ACCOUNTS_ASSETS_HEADER, assetRows.size),
+                totalText = higAccountsGroupTotalText(assetTotals, masked),
+                rows = assetRows,
+            ),
+            HigAccountsGroupView(
+                group = HigAccountsGroup.LIABILITIES,
+                header = higAccountsGroupHeader(HIG_ACCOUNTS_LIABILITIES_HEADER, liabilityRows.size),
+                totalText = higAccountsGroupTotalText(liabilityTotals, masked),
+                rows = liabilityRows,
+            ),
+            HigAccountsGroupView(
+                group = HigAccountsGroup.LENDING,
+                header = HIG_ACCOUNTS_LENDING_HEADER,
+                totalText = null,
+                rows =
+                    listOf(
+                        HigAccountsRow(
+                            title = HIG_ACCOUNTS_LENDING_POSITION_TITLE,
+                            subtitle = HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE,
+                            value = null,
+                            enabled = false,
+                            action = HigAccountsRowAction.NONE,
+                        ),
+                        HigAccountsRow(
+                            title = HIG_ACCOUNTS_LENDING_ACCOUNT_TITLE,
+                            subtitle = HIG_ACCOUNTS_LENDING_ACCOUNT_SUBTITLE,
+                            value = null,
+                            enabled = false,
+                            action = HigAccountsRowAction.NONE,
+                        ),
+                    ),
+            ),
+            HigAccountsGroupView(
+                group = HigAccountsGroup.MANAGEMENT,
+                header = HIG_ACCOUNTS_MANAGEMENT_HEADER,
+                totalText = null,
+                rows =
+                    listOf(
+                        HigAccountsRow(
+                            title = HIG_ACCOUNTS_MANAGEMENT_TITLE,
+                            subtitle = HIG_ACCOUNTS_MANAGEMENT_SUBTITLE,
+                            value = null,
+                            enabled = true,
+                            action = HigAccountsRowAction.OPEN_MANAGEMENT,
+                        ),
+                    ),
+            ),
+        )
+    return groups
+}
+
+/** The group header of a counted group: the existing P8 「{组} · N 个账户」 form (no new copy). */
+internal fun higAccountsGroupHeader(
+    title: String,
+    count: Int,
+): String = "$title · $count 个账户"
+
+/**
+ * The §10.2 accounts tab: the large title 「账户」 over the active ledger's IDENTITY (`ledgerId.value` —
+ * this batch has no ledger display-name source, the S3-2 home page's precedent), the signed net-worth
+ * summary card, then the four groups (资产 / 负债 / 借贷 / 管理).
+ *
+ * Data is the SAME snapshot × balances the P8 region reads; the only interactions are the existing ones
+ * — an account row opens the account flow through the host's wired callback (an unwired host keeps the
+ * read-only row, the P8 b2 shape), the management row dispatches `OpenCatalogManagement`, and the
+ * toolbar ＋ (the shell's, D-S3-3-3) dispatches `OpenAccountCreateDialog`. The screen itself owns no
+ * event and no write.
+ *
+ * The scroll state is hoisted HERE exactly like the P8 surface's: the host registers it (the sampler
+ * source) and a returning account flow consumes its one-shot restore (返回保滚动位).
+ */
+@Composable
+internal fun HigAccountsScreen(
+    state: P503AppState.OverviewEmpty,
+    onEvent: (P503UiEvent) -> Unit,
+    modifier: Modifier = Modifier,
+    onRefresh: () -> Unit = {},
+    onOpenAccountFlow: ((AccountId) -> Unit)? = null,
+    registerListScroll: ((ScrollState) -> Unit)? = null,
+    sampleListScroll: (() -> ListScrollPosition?)? = null,
+    restoreScrollTo: ListScrollPosition? = null,
+    onScrollRestored: () -> Unit = {},
+) {
+    val tokens = LocalUiTokens.current
+    val masked = LocalAmountMask.current
+    val listScrollState = rememberScrollState()
+    LaunchedEffect(registerListScroll) { registerListScroll?.invoke(listScrollState) }
+    val pendingRestore = restoreScrollTo
+    LaunchedEffect(pendingRestore) {
+        if (pendingRestore != null) {
+            runCatching { listScrollState.scrollTo(pendingRestore.firstVisibleItemScrollOffset) }
+            onScrollRestored()
+        }
+    }
+    val snapshot = state.catalogSnapshot
+    val presentation =
+        remember(snapshot, state.state.balances, masked) {
+            higAccountsPresentation(
+                accounts = snapshot?.manageableAccounts.orEmpty(),
+                balances = state.state.balances,
+                masked = masked,
+                snapshotLoaded = snapshot != null,
+            )
+        }
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .verticalScroll(listScrollState)
+                .padding(bottom = tokens.sizes.contentBottomInset),
+    ) {
+        HigLargeTitle(title = HIG_ACCOUNTS_TITLE, subtitle = state.state.ledgerId.value)
+        state.catalogNotice?.let { notice ->
+            HigCatalogNotice(message = notice.message, error = notice.error) {
+                onEvent(P503UiEvent.DismissCatalogNotice)
+            }
+        }
+        if (presentation.showsLoading) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8)) {
+                Text(text = HIG_ACCOUNTS_LOADING_TEXT, style = tokens.type.footnote, color = tokens.label2)
+                Spacer(Modifier.height(tokens.spacing.s8))
+                HigButton(
+                    text = HIG_ACCOUNTS_REFRESH_TEXT,
+                    onClick = onRefresh,
+                    variant = HigButtonVariant.Gray,
+                    size = HigButtonSize.Medium,
+                )
+            }
+            return@Column
+        }
+        if (presentation.summaryBlocks.isNotEmpty()) {
+            HigAccountsSummaryCard(blocks = presentation.summaryBlocks)
+        }
+        if (presentation.showsEmptyAccounts) {
+            Text(
+                text = HIG_ACCOUNTS_EMPTY_TEXT,
+                style = tokens.type.footnote,
+                color = tokens.label2,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
+            )
+        }
+        presentation.groups.forEach { group ->
+            HigAccountsGroupSection(
+                group = group,
+                onEvent = onEvent,
+                onOpenAccountFlow = onOpenAccountFlow,
+                sampleListScroll = sampleListScroll,
+            )
+        }
+        // r1 P2-5: the P8 header row that carried 刷新目录 is skipped with the rest of the P8 chrome, so
+        // the recovery path stays reachable here — the SAME existing `onRefresh`, in the HIG material.
+        Column(Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8)) {
+            HigButton(
+                text = HIG_ACCOUNTS_REFRESH_TEXT,
+                onClick = onRefresh,
+                variant = HigButtonVariant.Gray,
+                size = HigButtonSize.Medium,
+            )
+        }
+        Spacer(Modifier.height(tokens.spacing.s24))
+    }
+}
+
+/**
+ * One §10.2 group: its header (with the optional per-currency total) and its grouped list. A group with
+ * no rows paints its header only — an empty account kind stays stated instead of disappearing, and the
+ * 借贷 / 管理 groups always carry their rows.
+ */
+@Composable
+private fun HigAccountsGroupSection(
+    group: HigAccountsGroupView,
+    onEvent: (P503UiEvent) -> Unit,
+    onOpenAccountFlow: ((AccountId) -> Unit)?,
+    sampleListScroll: (() -> ListScrollPosition?)?,
+) {
+    val tokens = LocalUiTokens.current
+    Column(Modifier.fillMaxWidth().padding(top = tokens.spacing.s16)) {
+        HigDayHeader(
+            leftText = group.header,
+            trailingText = group.totalText,
+            modifier = Modifier.padding(horizontal = tokens.spacing.s16),
+        )
+        if (group.rows.isEmpty()) return@Column
+        HigGroupedList {
+            group.rows.forEachIndexed { index, row ->
+                HigRow(
+                    title = row.title,
+                    subtitle = row.subtitle,
+                    value = row.value,
+                    enabled = row.enabled,
+                    showDivider = index < group.rows.lastIndex,
+                    onClick =
+                        higAccountsRowClick(
+                            row = row,
+                            onOpenManagement = { onEvent(P503UiEvent.OpenCatalogManagement) },
+                            onOpenAccountFlow = onOpenAccountFlow,
+                            sampleListScroll = sampleListScroll,
+                        ),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Resolves one row's action into a click. The mapping is the §10.2 one: an inert row (the 借贷
+ * placeholders) and an unwired account-flow host both yield `null` — no dead affordance, and the P8
+ * b2 read-only row shape when the graph did not wire the flow — while the management row always
+ * dispatches the existing `OpenCatalogManagement` event.
+ */
+internal fun higAccountsRowClick(
+    row: HigAccountsRow,
+    onOpenManagement: () -> Unit,
+    onOpenAccountFlow: ((AccountId) -> Unit)?,
+    sampleListScroll: (() -> ListScrollPosition?)?,
+): (() -> Unit)? {
+    if (!row.enabled) return null
+    if (row.action == HigAccountsRowAction.OPEN_MANAGEMENT) return onOpenManagement
+    val accountId = row.accountId ?: return null
+    val open = onOpenAccountFlow ?: return null
+    if (row.action != HigAccountsRowAction.OPEN_ACCOUNT_FLOW) return null
+    return {
+        sampleListScroll?.invoke()
+        open(accountId)
+    }
+}
+
+/**
+ * The §10.2 item 3 summary card: the §9.9 block (radius 16, `8 16 0` margin, 16 padding, `grouped2`)
+ * with the net-worth hero over the two signed columns 资产 / 负债. Multiple currencies stack as blocks —
+ * never one combined figure (D-120).
+ *
+ * Each block is one merged semantics node whose sentence is built from the SAME three masked strings the
+ * block paints (D-S3-3-7: masking reaches the announced text through the same door).
+ */
+@Composable
+private fun HigAccountsSummaryCard(blocks: List<HigAccountsSummaryBlock>) {
+    val tokens = LocalUiTokens.current
+    Surface(
+        color = tokens.grouped2,
+        shape = RoundedCornerShape(tokens.radii.groupedCard),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(start = tokens.spacing.s16, end = tokens.spacing.s16, top = tokens.spacing.s8),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(tokens.spacing.s16)) {
+            blocks.forEachIndexed { index, block ->
+                if (index > 0) {
+                    Spacer(Modifier.height(tokens.spacing.s20))
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {
+                            contentDescription =
+                                listOf(
+                                    HIG_ACCOUNTS_NET_WORTH_LABEL,
+                                    block.netWorthText,
+                                    HIG_ACCOUNTS_ASSETS_HEADER,
+                                    block.assetText,
+                                    HIG_ACCOUNTS_LIABILITIES_HEADER,
+                                    block.liabilityText,
+                                ).joinToString("，")
+                        },
+                ) {
+                    Text(text = HIG_ACCOUNTS_NET_WORTH_LABEL, style = tokens.type.caption1, color = tokens.label2)
+                    Text(
+                        text = block.netWorthText,
+                        style = higAccountsHeroValueStyle(tokens.type.title2),
+                        color = tokens.label,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(tokens.spacing.s12))
+                    HorizontalDivider(thickness = HIG_ACCOUNTS_DIVIDER, color = tokens.separator)
+                    Spacer(Modifier.height(tokens.spacing.s12))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.s12),
+                    ) {
+                        HigAccountsSummaryColumn(
+                            label = HIG_ACCOUNTS_ASSETS_HEADER,
+                            value = block.assetText,
+                            modifier = Modifier.weight(1f),
+                        )
+                        HigAccountsSummaryColumn(
+                            label = HIG_ACCOUNTS_LIABILITIES_HEADER,
+                            value = block.liabilityText,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One §9.9 column: the `caption1 label2` label over the 15/20/600 tabular value. */
+@Composable
+private fun HigAccountsSummaryColumn(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalUiTokens.current
+    Column(modifier, horizontalAlignment = Alignment.Start) {
+        Text(text = label, style = tokens.type.caption1, color = tokens.label2)
+        Text(text = value, style = higAccountsColumnValueStyle(tokens.type.subhead), color = tokens.label, maxLines = 1)
+    }
+}
+
+/** §9.9 hero value: the `title2` role with tabular figures (§5 金额/数值角色加 `tnum`). */
+internal fun higAccountsHeroValueStyle(base: TextStyle): TextStyle = base.copy(fontFeatureSettings = HIG_TABULAR_FIGURES)
+
+/** §9.9 column value: 15/20/600 tabular, the same role the month card's columns use. */
+internal fun higAccountsColumnValueStyle(base: TextStyle): TextStyle = summaryValueStyle(base)
+
+/** The §5 `tnum` feature tag of the amount roles (one literal, read by both value styles above). */
+private const val HIG_TABULAR_FIGURES = "tnum"
+
+/**
+ * §9.21's banner shape for the catalog notice: the message plus the existing 知道了 dismissal. A notice
+ * is the surface's only feedback for a refused/failed catalog command, so the HIG family keeps it
+ * visible instead of dropping the P8 body that hosted it.
+ */
+@Composable
+private fun HigCatalogNotice(
+    message: String,
+    error: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val tokens = LocalUiTokens.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8)) {
+        Text(
+            text = message,
+            style = tokens.type.footnote,
+            color = if (error) tokens.negativeInk else tokens.tintInk,
+            modifier = Modifier.semantics { contentDescription = message },
+        )
+        Spacer(Modifier.height(tokens.spacing.s8))
+        HigButton(
+            text = HIG_NOTICE_DISMISS_TEXT,
+            onClick = onDismiss,
+            variant = HigButtonVariant.Gray,
+            size = HigButtonSize.Small,
+        )
+    }
+}
+
+/** The existing dismissal word of the catalog notice (`P503CatalogManagementScreen`'s 知道了 button). */
+internal const val HIG_NOTICE_DISMISS_TEXT: String = "知道了"

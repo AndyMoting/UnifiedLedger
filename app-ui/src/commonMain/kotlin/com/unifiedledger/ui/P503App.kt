@@ -7647,6 +7647,12 @@ private fun P503AppContent(
                             // flow can scroll through the toolbar and the Tab bar; the import surface (the
                             // null tab cursor) and the other tabs keep the full inset.
                             contentChromeInset = current.importSurface || current.selectedTab != P503Tab.HOME,
+                            // D-S3-3-3 (spec §10.2 item 1): the HIG accounts toolbar's trailing ＋. It
+                            // dispatches the EXISTING event (the reducer branch 1855 already opens the
+                            // create-account dialog with no route precondition and the shared dialog host
+                            // is mounted on both design-family branches), so this is one named argument on
+                            // one call site — no new event, no reducer branch, and no P8 argument moved.
+                            onAddAccount = { dispatch(P503UiEvent.OpenAccountCreateDialog()) },
                             drawerContent = drawerContent@{
                                 // D-S2-3 (§9.5): the 设置/关于 rows exist only under the HIG family, so the
                                 // HIG drawer is a different composable. The P8 drawer below is untouched
@@ -7999,6 +8005,29 @@ private fun P503AppContent(
                                             // READ-failure page uses; opening/closing the full-screen
                                             // drilldown keeps the analysis position.
                                             scrollState = analysisScrollState,
+                                            // D-S3-3-5 (spec §10.5 items 6/7): the two read-only inputs of
+                                            // the HIG analysis page's trend bars and budget progress card.
+                                            // Additive named arguments: the P8 body never reads them, so no
+                                            // P8 argument moved and no P8 output changes.
+                                            budgetView = current.budgetView,
+                                            targetCurrency = ledger.currency,
+                                            // r1 P1-3 (spec §10.5 item 8): the HIG page's 更多分析 rows.
+                                            // Each one is the SAME host route the P8 surfaces above open,
+                                            // gated by the same capability probes the P8 entries use, so a
+                                            // row exists only where its destination does (no dead row).
+                                            onOpenReportDrilldown =
+                                                if (drilldownWired && p806DrilldownPeriodTarget(reportSlot) != null) {
+                                                    ({ openPeriodReportDrilldown() })
+                                                } else {
+                                                    null
+                                                },
+                                            onOpenCalendar =
+                                                if (p806CalendarEntryAvailable(calendarWired, current.selectedMonth, resolvedCurrentMonth)) {
+                                                    { openCalendar() }
+                                                } else {
+                                                    null
+                                                },
+                                            onOpenBudgetConfig = if (budgetWired) ({ openBudgetConfig(BudgetScope.Total) }) else null,
                                         )
                                     }
                                 }

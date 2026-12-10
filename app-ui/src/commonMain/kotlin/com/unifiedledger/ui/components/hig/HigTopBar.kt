@@ -74,6 +74,12 @@ internal const val HIG_TOPBAR_MENU_DESCRIPTION: String = "打开菜单"
 /** §9.1 的 ··· 按钮说明. */
 internal const val HIG_TOPBAR_OVERFLOW_DESCRIPTION: String = "更多"
 
+/**
+ * §10.2 item 1's trailing ＋ announcement: the existing P8 word for the same action (the catalog
+ * surface's `新增账户` button), so the HIG toolbar states the action with copy the product already has.
+ */
+internal const val HIG_TOPBAR_ADD_DESCRIPTION: String = "新增账户"
+
 /** §9.1 的返回态文案 `‹ 首页`. */
 internal fun higTopBarBackText(backLabel: String): String = "‹ $backLabel"
 
@@ -100,8 +106,8 @@ internal fun higInlineToolbarFill(dark: Boolean): Color =
  *
  * A secondary page passes [onBack]: the leading control becomes the back affordance and, in the inline
  * form, the `‹ 首页` text button of §9.1 (`tintInk`, `body`) labelled [backLabel]. The trailing ···
- * control renders only when a caller supplies [onOverflow], so no composition renders a dead button
- * (the no-dead-affordance convention).
+ * control renders only when a caller supplies [onOverflow], and the trailing ＋ only when it supplies
+ * [onAdd], so no composition renders a dead button (the no-dead-affordance convention).
  *
  * Glass: the resting form is a [HigGlassSurface] of the `Thick` material at the user's [level], with
  * the toolbar's own §7.3 bezel as `minCornerRadius`, so its refraction height is the toolbar's 12
@@ -120,6 +126,14 @@ fun HigTopBar(
     onBack: (() -> Unit)? = null,
     backLabel: String = "首页",
     onOverflow: (() -> Unit)? = null,
+    /**
+     * D-S3-3-3 (§10.2 item 1): the accounts tab's trailing ＋. `null` (every other tab, every P8
+     * composition and every pre-existing call site) paints no trailing control, so no composition ever
+     * carries a dead ＋ (the no-dead-affordance convention). When both this and [onOverflow] are
+     * supplied the ＋ takes the trailing segment: it is the one primary action a screen wires today,
+     * and a bar never paints two trailing controls (which would also unbalance the centred title).
+     */
+    onAdd: (() -> Unit)? = null,
 ) {
     val tokens = LocalUiTokens.current
     // M-1/M-2: the fade's curve is §8.1's opacity curve (`HigMotion.linear`), and the value is read
@@ -172,7 +186,9 @@ fun HigTopBar(
                             ),
                 )
             }
-            if (onOverflow != null) {
+            if (onAdd != null) {
+                GlassIconButton(icon = HigIcons.plus, description = HIG_TOPBAR_ADD_DESCRIPTION, onClick = onAdd)
+            } else if (onOverflow != null) {
                 GlassIconButton(icon = HigIcons.more, description = HIG_TOPBAR_OVERFLOW_DESCRIPTION, onClick = onOverflow)
             } else {
                 // The trailing segment keeps the title geometrically centred even without an action.

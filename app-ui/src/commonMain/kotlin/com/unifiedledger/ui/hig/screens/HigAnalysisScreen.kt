@@ -1,0 +1,538 @@
+package com.unifiedledger.ui.hig.screens
+
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.unifiedledger.application.BudgetMonthResult
+import com.unifiedledger.application.BudgetMonthViewResult
+import com.unifiedledger.application.LedgerCurrentState
+import com.unifiedledger.application.MonthlyActivity
+import com.unifiedledger.application.MonthlyCategoryCurrencyTotal
+import com.unifiedledger.application.MonthlyTrend
+import com.unifiedledger.application.SummarizeLedgerActivity
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.AndroidCategoryShareSection
+import com.unifiedledger.ui.BUDGET_UNCONFIGURED_SHORT_TEXT
+import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.androidCategoryShareSections
+import com.unifiedledger.ui.budgetIsUnconfigured
+import com.unifiedledger.ui.budgetObservationRowText
+import com.unifiedledger.ui.budgetRegionHeadline
+import com.unifiedledger.ui.budgetScopeLabel
+import com.unifiedledger.ui.categoryRegionPlaceholderText
+import com.unifiedledger.ui.categoryShareNoChartText
+import com.unifiedledger.ui.categoryTotalsText
+import com.unifiedledger.ui.components.hig.HigDayHeader
+import com.unifiedledger.ui.components.hig.HigGroupedList
+import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.components.hig.HigPeriodSwitch
+import com.unifiedledger.ui.components.hig.HigProgressBar
+import com.unifiedledger.ui.components.hig.HigRow
+import com.unifiedledger.ui.components.hig.HigShareBars
+import com.unifiedledger.ui.components.hig.HigSummaryCard
+import com.unifiedledger.ui.components.hig.HigTrendBars
+import com.unifiedledger.ui.components.hig.higBudgetProgress
+import com.unifiedledger.ui.components.hig.higBudgetProgressLineText
+import com.unifiedledger.ui.components.hig.higMaskedAmount
+import com.unifiedledger.ui.components.hig.higShareBarRows
+import com.unifiedledger.ui.components.hig.higSummaryPresentation
+import com.unifiedledger.ui.components.hig.higTrendBarSeries
+import com.unifiedledger.ui.components.hig.summaryValueStyle
+import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.monthStepEdges
+import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.trendRegionPlaceholderText
+import com.unifiedledger.ui.trendRegionState
+import kotlinx.datetime.YearMonth
+
+/** §10.5 item 2: the page's large title (the toolbar title is the same frozen tab word, §9.2). */
+internal const val HIG_ANALYSIS_TITLE: String = "分析"
+
+/** §10.5 item 5: the share card's heading, verbatim from the spec. */
+internal const val HIG_ANALYSIS_SHARE_TITLE: String = "分类占比 · 支出"
+
+/** §10.5 item 5's exact detail block: the existing P8 category-table title (`分类明细`). */
+internal const val HIG_ANALYSIS_DETAIL_LABEL: String = "分类明细"
+
+/** The existing explicit uncategorized row label (`P503CategoryRegion`, P703SPEC-09). */
+internal const val HIG_ANALYSIS_UNCATEGORIZED_LABEL: String = "无分类（账户未映射分类）"
+
+/** §10.5 item 6: the trend card's heading, verbatim from the spec. */
+internal const val HIG_ANALYSIS_TREND_TITLE: String = "月度净支出"
+
+/** §10.5 item 8: the group heading, verbatim from the spec. */
+internal const val HIG_ANALYSIS_MORE_HEADER: String = "更多分析"
+
+/** §10.5 item 8's three entry rows, each the EXISTING word of the surface it opens. */
+internal const val HIG_ANALYSIS_REPORT_ROW_TITLE: String = "本期全部明细"
+internal const val HIG_ANALYSIS_CALENDAR_ROW_TITLE: String = "收支日历"
+internal const val HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE: String = "预算配置"
+
+/** §10.5 item 7: the budget card's heading word; the period follows it (`预算 · {期间}`). */
+internal const val HIG_ANALYSIS_BUDGET_LABEL: String = "预算"
+
+/** §10.5 item 2's subtitle fallback when neither month cursor resolves (the P8 home's own word). */
+internal const val HIG_ANALYSIS_DEFAULT_PERIOD: String = "本月"
+
+/** The existing empty-ledger line of the analysis page (`P503AnalysisScreen`), verbatim. */
+internal const val HIG_ANALYSIS_EMPTY_TEXT: String = "账本为空，还没有任何交易。"
+
+/** §10.5 item 7's heading: 「预算 · {期间}」. */
+internal fun higAnalysisBudgetTitle(periodLabel: String): String = "$HIG_ANALYSIS_BUDGET_LABEL · $periodLabel"
+
+/**
+ * The three §10.5 item 8 entry rows, each present only when the host wired its EXISTING route (no dead
+ * row): 本期全部明细 (the period report drilldown), 收支日历 and 预算配置. 「商家」 has no page this batch,
+ * so no row is drawn for it (registered).
+ */
+internal data class HigAnalysisMoreEntries(
+    val reportDrilldown: Boolean,
+    val calendar: Boolean,
+    val budgetConfig: Boolean,
+) {
+    val any: Boolean get() = reportDrilldown || calendar || budgetConfig
+}
+
+/** Builds the entry availability from the host's wired callbacks; pure, so the gate is testable. */
+internal fun higAnalysisMoreEntries(
+    onOpenReportDrilldown: (() -> Unit)?,
+    onOpenCalendar: (() -> Unit)?,
+    onOpenBudgetConfig: (() -> Unit)?,
+): HigAnalysisMoreEntries =
+    HigAnalysisMoreEntries(
+        reportDrilldown = onOpenReportDrilldown != null,
+        calendar = onOpenCalendar != null,
+        budgetConfig = onOpenBudgetConfig != null,
+    )
+
+/** The group exists only when at least one of its rows exists — never an empty 更多分析 header. */
+internal fun higAnalysisShowsMoreAnalysis(entries: HigAnalysisMoreEntries): Boolean = entries.any
+
+/**
+ * The existing trend line of one month with its amounts masked ONE BY ONE (D-S3-3-7). The frozen
+ * `trendMonthLineText` formats its amounts internally, so masking its whole output would also mask the
+ * month number; this restates the SAME words and formats the same fields through `formatMinorUnits`,
+ * then masks only the numeric amounts. With `masked = false` the result is byte-identical to
+ * `trendMonthLineText(month)` (asserted in commonTest).
+ */
+internal fun higTrendMonthLineText(
+    month: MonthlyActivity,
+    masked: Boolean,
+): String {
+    val values =
+        if (month.currencies.isEmpty()) {
+            HIG_TREND_MONTH_EMPTY_TEXT
+        } else {
+            month.currencies.joinToString("；") { row ->
+                "${row.currency.code} $HIG_TREND_ORDINARY_INCOME_LABEL " +
+                    higMaskedAmount(formatMinorUnits(row.ordinaryIncomeMinorUnits, row.currency.precision), masked) +
+                    "，$HIG_TREND_NET_EXPENSE_ROW_LABEL " +
+                    higMaskedAmount(formatMinorUnits(row.netExpenseMinorUnits, row.currency.precision), masked) +
+                    "，$HIG_TREND_BALANCE_LABEL " +
+                    higMaskedAmount(formatMinorUnits(row.balanceMinorUnits, row.currency.precision), masked)
+            }
+        }
+    return "${month.month}：$values"
+}
+
+/** The frozen words of `trendMonthLineText` (no new product copy; only where the mask is applied differs). */
+internal const val HIG_TREND_MONTH_EMPTY_TEXT: String = "该月无交易"
+internal const val HIG_TREND_ORDINARY_INCOME_LABEL: String = "普通收入"
+internal const val HIG_TREND_NET_EXPENSE_ROW_LABEL: String = "净支出"
+internal const val HIG_TREND_BALANCE_LABEL: String = "结余"
+
+/** One row of the share card's exact detail: the category name and its masked exact amount. */
+internal data class HigAnalysisDetailRow(
+    val name: String,
+    val amountText: String,
+)
+
+/**
+ * The share card's exact detail (the P8 「分类明细」 table, r1 P2-3): EVERY category of every currency
+ * section — zero and net-negative ones included — with its exact signed amount. The projection is the
+ * existing `exactRows` (`androidCategoryShareSections`), so no 口径 is re-derived; only the amount is
+ * masked at this one render point.
+ */
+internal fun higAnalysisShareDetailRows(
+    sections: List<AndroidCategoryShareSection>,
+    masked: Boolean,
+): List<HigAnalysisDetailRow> =
+    sections.flatMap { section ->
+        section.exactRows.map { row ->
+            HigAnalysisDetailRow(
+                name = row.name,
+                amountText =
+                    higMaskedAmount(
+                        formatMinorUnits(row.amountMinorUnits, section.currency.precision) + " " + section.currency.code,
+                        masked,
+                    ),
+            )
+        }
+    }
+
+/** The explicit 无分类 totals line with its amounts masked, or `null` when the month has none. */
+internal fun higAnalysisUncategorizedText(
+    totals: List<MonthlyCategoryCurrencyTotal>,
+    masked: Boolean,
+): String? = if (totals.isEmpty()) null else higMaskedAmount(categoryTotalsText(totals), masked)
+
+/**
+ * The TOTAL observation's own line (`P503BudgetPresentation.budgetObservationRowText`'s words) with its
+ * amounts masked ONE BY ONE (r2 P1-1). The frozen line formats 「已用 / 剩余 / 超支」 internally, so
+ * masking its whole output is not the same operation; this restates the SAME words and masks only the
+ * three numeric runs. With `masked = false` the result is byte-identical to the frozen line (asserted in
+ * commonTest).
+ *
+ * A no-limit (configured-but-closed) budget has no amount at all, so the frozen sentence is returned
+ * verbatim — there is nothing to mask in it.
+ */
+internal fun higBudgetTotalRowText(
+    observation: BudgetMonthResult.Success,
+    masked: Boolean,
+): String {
+    val budget = observation.budgetMonth
+    val limit = budget.limitMinorUnits ?: return budgetObservationRowText(observation, { null })
+    val precision = budget.currency.precision
+    val label = budgetScopeLabel(budget.scope, { null })
+    val used = higMaskedAmount(formatMinorUnits(budget.netExpenseMinorUnits, precision), masked)
+    val remaining =
+        budget.remainingMinorUnits
+            ?.let { value -> higMaskedAmount(formatMinorUnits(value, precision), masked) }
+            .orEmpty()
+    val overspent = budget.overspentMinorUnits ?: 0L
+    val base = "$label：已用 $used，剩余 $remaining"
+    return if (overspent > 0L) {
+        "$base，超支 ${higMaskedAmount(formatMinorUnits(overspent, precision), masked)}"
+    } else {
+        base
+    }
+}
+
+/**
+ * The budget card's state line, used exactly when [higBudgetProgress] yields no progress face.
+ *
+ * Reachable states, each mapped to the existing copy: a configured-but-CLOSED total (`limit == null`,
+ * no amount), a MONITORED total whose percentage the fail-closed rules refuse — a zero limit
+ * (`limit <= 0`) and a refund month (`used < 0`) both land here WITH amounts, so this line masks them
+ * (r2 P1-1) — and the unconfigured / not-loaded / inconsistent / unavailable sentences. No state is
+ * invented and no amount escapes the mask.
+ */
+internal fun higAnalysisBudgetStateText(
+    view: BudgetMonthViewResult?,
+    masked: Boolean,
+): String {
+    val total = (view as? BudgetMonthViewResult.Success)?.view?.total
+    if (total != null) return higBudgetTotalRowText(total, masked)
+    return if (budgetIsUnconfigured(view)) BUDGET_UNCONFIGURED_SHORT_TEXT else budgetRegionHeadline(view)
+}
+
+/**
+ * The §10.5 analysis tab: the large title 「分析」 with 「{账本} · {期间}」, the period switch, the
+ * summary card, the 「分类占比 · 支出」 card (bars + the exact detail + 无分类), the 「月度净支出」 card and
+ * the 「更多分析」 entry rows.
+ *
+ * Data comes from the SAME projections the P8 page reads — `monthlyActivity` for the summary, the share
+ * rows and the exact detail; `trend` for the bars or the frozen text lines; `budgetView` for the budget
+ * card. r1 P1-3: the HIG page no longer composes the P8 budget region, the P8 trend region or the P8
+ * report slot — those read no mask switch and would print plaintext amounts beside the masked cards.
+ * Their affordances survive as the 更多分析 rows, each wired to the SAME existing host route the P8
+ * surfaces use (report drilldown / calendar / budget config); the report BODY itself is not inlined.
+ *
+ * Fail-closed everywhere (D-S3-3-5): a not-loaded month states the existing not-loaded copy, a refused
+ * chart states its reason instead of a zero bar, the trend paints bars only on the ledger's configured
+ * currency, and the budget card exists only when the host wired the budget surface. The scroll state is
+ * the host's (`scrollState`), so the report drilldown keeps the page position.
+ */
+@Composable
+internal fun HigAnalysisScreen(
+    state: LedgerCurrentState,
+    summarizeActivity: SummarizeLedgerActivity,
+    showMonthlyRegion: Boolean = false,
+    selectedMonth: YearMonth? = null,
+    resolvedCurrentMonth: YearMonth? = null,
+    selectableMonths: List<YearMonth> = emptyList(),
+    monthlyActivity: MonthlyActivity? = null,
+    monthlyReloadRequired: Boolean = false,
+    trend: MonthlyTrend? = null,
+    onSelectMonth: (YearMonth) -> Unit = {},
+    onAnalysisMonthShift: (Int) -> Unit = {},
+    interactionsEnabled: Boolean = true,
+    /**
+     * Read ONLY as the wiring fact: `null` means this graph wired no budget surface, so the HIG page
+     * paints no budget card at all (the P8 rule, no dead region). Its CONTENT is deliberately not
+     * composed (r1 P1-3): `P503BudgetRegion` reads no mask switch and would print plaintext amounts
+     * beside the masked cards; the card and the 预算配置 row carry the surface's affordances instead.
+     */
+    budgetRegion: (@Composable () -> Unit)? = null,
+    budgetView: BudgetMonthViewResult? = null,
+    targetCurrency: CurrencyUnit? = null,
+    onOpenReportDrilldown: (() -> Unit)? = null,
+    onOpenCalendar: (() -> Unit)? = null,
+    onOpenBudgetConfig: (() -> Unit)? = null,
+    scrollState: ScrollState,
+) {
+    val tokens = LocalUiTokens.current
+    val masked = LocalAmountMask.current
+    // DEF-B (D-268): the empty-ledger fact is the same aggregate the P8 page reads, never the bounded page.
+    val summary = remember(state, summarizeActivity) { summarizeActivity.summarizeAggregate(state) }
+    val periodLabel = (selectedMonth ?: resolvedCurrentMonth)?.toString() ?: HIG_ANALYSIS_DEFAULT_PERIOD
+    val edges = monthStepEdges(selectedMonth, resolvedCurrentMonth, selectableMonths)
+    val moreEntries = higAnalysisMoreEntries(onOpenReportDrilldown, onOpenCalendar, onOpenBudgetConfig)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(bottom = tokens.sizes.contentBottomInset),
+    ) {
+        HigLargeTitle(title = HIG_ANALYSIS_TITLE, subtitle = "${state.ledgerId.value} · $periodLabel")
+        if (summary.totalTransactionCount == 0) {
+            Text(
+                text = HIG_ANALYSIS_EMPTY_TEXT,
+                style = tokens.type.headline,
+                color = tokens.label,
+                modifier = Modifier.fillMaxWidth().padding(tokens.spacing.s16),
+            )
+        }
+        if (!showMonthlyRegion) return@Column
+        HigPeriodSwitch(
+            label = periodLabel,
+            onPrevious = edges.previous?.let { month -> { onSelectMonth(month) } }?.takeIf { interactionsEnabled },
+            onNext = edges.next?.let { month -> { onSelectMonth(month) } }?.takeIf { interactionsEnabled },
+            // The calendar entry is no longer needed on the switch: its own 更多分析 row (below) is the
+            // one calendar affordance of the page, so the switch renders no second control.
+            onOpenCalendar = null,
+        )
+        HigSummaryCard(
+            presentation =
+                higSummaryPresentation(
+                    activity = monthlyActivity,
+                    reloadRequired = monthlyReloadRequired,
+                    reloadPossible = (selectedMonth ?: resolvedCurrentMonth) != null,
+                ),
+            onReloadMonth =
+                if (monthlyReloadRequired) {
+                    (selectedMonth ?: resolvedCurrentMonth)?.let { month -> { onSelectMonth(month) } }
+                } else {
+                    null
+                },
+        )
+        HigAnalysisShareCard(
+            activity = monthlyActivity,
+            reloadRequired = monthlyReloadRequired,
+            masked = masked,
+        )
+        HigAnalysisTrendCard(
+            trend = trend,
+            reloadRequired = monthlyReloadRequired,
+            targetCurrency = targetCurrency,
+            masked = masked,
+        )
+        if (budgetRegion != null) {
+            // r1 P1-3/P2-4: the P8 budget region is NOT composed here (it reads no mask switch), so the
+            // card is the budget surface of this page: the TOTAL progress face, or the existing state
+            // sentence when no monitored total exists. The 预算配置 row below keeps the route.
+            HigAnalysisCard(title = higAnalysisBudgetTitle(periodLabel)) {
+                val progress = higBudgetProgress(budgetView, masked)
+                if (progress != null) {
+                    Text(
+                        text = higBudgetProgressLineText(progress.usedText, progress.limitText),
+                        style = tokens.type.footnote,
+                        color = tokens.label2,
+                    )
+                    Spacer(Modifier.height(tokens.spacing.s8))
+                    HigProgressBar(fraction = progress.fraction)
+                    Spacer(Modifier.height(tokens.spacing.s4))
+                    Text(
+                        text = progress.percentText,
+                        style = summaryValueStyle(tokens.type.subhead),
+                        color = tokens.label,
+                    )
+                } else {
+                    Text(
+                        text = higAnalysisBudgetStateText(budgetView, masked),
+                        style = tokens.type.footnote,
+                        color = tokens.label2,
+                    )
+                }
+            }
+        }
+        if (higAnalysisShowsMoreAnalysis(moreEntries)) {
+            Column(Modifier.fillMaxWidth().padding(top = tokens.spacing.s20)) {
+                HigDayHeader(
+                    leftText = HIG_ANALYSIS_MORE_HEADER,
+                    modifier = Modifier.padding(horizontal = tokens.spacing.s16),
+                )
+                HigGroupedList {
+                    if (onOpenReportDrilldown != null) {
+                        HigRow(
+                            title = HIG_ANALYSIS_REPORT_ROW_TITLE,
+                            showDivider = onOpenCalendar != null || onOpenBudgetConfig != null,
+                            onClick = onOpenReportDrilldown,
+                        )
+                    }
+                    if (onOpenCalendar != null) {
+                        HigRow(
+                            title = HIG_ANALYSIS_CALENDAR_ROW_TITLE,
+                            showDivider = onOpenBudgetConfig != null,
+                            onClick = onOpenCalendar,
+                        )
+                    }
+                    if (onOpenBudgetConfig != null) {
+                        HigRow(
+                            title = HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE,
+                            showDivider = false,
+                            onClick = onOpenBudgetConfig,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(tokens.spacing.s24))
+    }
+}
+
+/**
+ * §10.5 item 5's card: the per-currency share bars, their explicit refusal reasons, the exact
+ * 「分类明细」 rows (r1 P2-3: every category, zero and negative included) and the explicit 无分类 line.
+ */
+@Composable
+private fun HigAnalysisShareCard(
+    activity: MonthlyActivity?,
+    reloadRequired: Boolean,
+    masked: Boolean,
+) {
+    val tokens = LocalUiTokens.current
+    val placeholder = categoryRegionPlaceholderText(reloadRequired)
+    if (placeholder != null) {
+        HigAnalysisCard(title = HIG_ANALYSIS_SHARE_TITLE) {
+            Text(text = placeholder, style = tokens.type.footnote, color = tokens.label2)
+        }
+        return
+    }
+    val sections = remember(activity) { androidCategoryShareSections(activity?.expenseCategories.orEmpty()) }
+    val uncategorized = activity?.uncategorizedExpenseTotals.orEmpty()
+    if (sections.isEmpty() && uncategorized.isEmpty()) return
+    val detailRows = higAnalysisShareDetailRows(sections, masked)
+    val uncategorizedText = higAnalysisUncategorizedText(uncategorized, masked)
+    HigAnalysisCard(title = HIG_ANALYSIS_SHARE_TITLE) {
+        sections.forEach { section ->
+            if (section.rendersBars) {
+                HigShareBars(rows = higShareBarRows(section.currency, section.chartRows, masked))
+            } else {
+                section.failure?.let { reason ->
+                    Text(text = categoryShareNoChartText(reason), style = tokens.type.footnote, color = tokens.label2)
+                }
+            }
+        }
+        if (detailRows.isNotEmpty()) {
+            Spacer(Modifier.height(tokens.spacing.s12))
+            Text(text = HIG_ANALYSIS_DETAIL_LABEL, style = tokens.type.footnote, color = tokens.label2)
+            detailRows.forEach { row ->
+                HigAnalysisDetailLine(name = row.name, amountText = row.amountText)
+            }
+        }
+        if (uncategorizedText != null) {
+            Spacer(Modifier.height(tokens.spacing.s8))
+            Text(text = HIG_ANALYSIS_UNCATEGORIZED_LABEL, style = tokens.type.footnote, color = tokens.label2)
+            Text(text = uncategorizedText, style = tokens.type.footnote, color = tokens.label2)
+        }
+    }
+}
+
+/** One exact-detail line: the name on the left and the masked amount on the right (one merged node). */
+@Composable
+private fun HigAnalysisDetailLine(
+    name: String,
+    amountText: String,
+) {
+    val tokens = LocalUiTokens.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = "$name，$amountText" },
+    ) {
+        Text(
+            text = name,
+            style = tokens.type.footnote,
+            color = tokens.label,
+        )
+        Text(
+            text = amountText,
+            style = tokens.type.footnote,
+            color = tokens.label2,
+        )
+    }
+}
+
+/**
+ * §10.5 item 6's card: the bars on the ledger's configured currency when the whole window carries it,
+ * otherwise the frozen per-month TEXT totals (never side-by-side currencies: D-120 / D-S3-3-5).
+ */
+@Composable
+private fun HigAnalysisTrendCard(
+    trend: MonthlyTrend?,
+    reloadRequired: Boolean,
+    targetCurrency: CurrencyUnit?,
+    masked: Boolean,
+) {
+    val tokens = LocalUiTokens.current
+    val placeholder = trendRegionPlaceholderText(trendRegionState(trend, reloadRequired))
+    if (placeholder != null) {
+        HigAnalysisCard(title = HIG_ANALYSIS_TREND_TITLE) {
+            Text(text = placeholder, style = tokens.type.footnote, color = tokens.label2)
+        }
+        return
+    }
+    val bars = remember(trend, targetCurrency, masked) { higTrendBarSeries(trend, targetCurrency, masked) }
+    HigAnalysisCard(title = HIG_ANALYSIS_TREND_TITLE) {
+        if (bars.isNotEmpty()) {
+            HigTrendBars(bars = bars)
+        } else {
+            trend?.months?.forEach { month ->
+                Text(
+                    text = higTrendMonthLineText(month, masked),
+                    style = tokens.type.footnote,
+                    color = tokens.label2,
+                )
+            }
+        }
+    }
+}
+
+/** §6.3 卡片: a `grouped2` block, radius 16, `8 16 0` outer margin and 16 padding, with its heading. */
+@Composable
+private fun HigAnalysisCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val tokens = LocalUiTokens.current
+    Surface(
+        color = tokens.grouped2,
+        shape = RoundedCornerShape(tokens.radii.groupedCard),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(start = tokens.spacing.s16, end = tokens.spacing.s16, top = tokens.spacing.s8),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(tokens.spacing.s16)) {
+            Text(text = title, style = tokens.type.title3, color = tokens.label)
+            Spacer(Modifier.height(tokens.spacing.s12))
+            content()
+        }
+    }
+}
