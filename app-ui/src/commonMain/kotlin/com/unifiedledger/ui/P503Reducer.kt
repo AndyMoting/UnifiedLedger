@@ -119,6 +119,8 @@ class P503ReducerImpl(
         if (calendarEventAbsorbed(effective, event)) return effective
         // S4-5a (spec §12.2): the lending-positions family's central guard (the calendar shape).
         if (lendingPositionsEventAbsorbed(effective, event)) return effective
+        // S4-5b (spec §12.3): the merchant-accumulation family's central guard (the same shape).
+        if (merchantAccumulationEventAbsorbed(effective, event)) return effective
         if (reconciliationEventAbsorbed(effective, event)) return effective
         if (refundEntryEventAbsorbed(effective, event)) return effective
         // D-372 batch 4: the route-replacement family's central guard (the refund family's shape).
@@ -166,6 +168,7 @@ class P503ReducerImpl(
                 is P503AppState.ReportDrilldown -> reduceReportDrilldown(effective, event)
                 is P503AppState.Calendar -> reduceCalendar(effective, event)
                 is P503AppState.LendingPositions -> reduceLendingPositions(effective, event)
+                is P503AppState.MerchantAccumulation -> reduceMerchantAccumulation(effective, event)
                 is P503AppState.ReconciliationQueue -> reduceReconciliationQueue(effective, event)
                 is P503AppState.ReconciliationDetail -> reduceReconciliationDetail(effective, event)
                 is P503AppState.ImportCandidateDetail -> reduceImportCandidateDetail(effective, event)
@@ -631,6 +634,27 @@ class P503ReducerImpl(
             is P503UiEvent.RequestLendingPositions,
             is P503UiEvent.LendingPositionsLanded,
             -> state !is P503AppState.LendingPositions
+            else -> false
+        }
+
+    /**
+     * S4-5b (spec §12.3; D-S4-5b-1): the merchant-accumulation event family is state-preserving
+     * outside its designed states (the calendar/lending-positions central-guard shape).
+     * `OpenMerchantAccumulation` has its one effect on [P503AppState.OverviewEmpty]; the month cursor,
+     * the read request and the landing act only on [P503AppState.MerchantAccumulation]. Everywhere else
+     * every family event is absorbed, so a late or stale dispatch can never reach `unhandled` and turn
+     * into an ISE.
+     */
+    private fun merchantAccumulationEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            is P503UiEvent.OpenMerchantAccumulation -> state !is P503AppState.OverviewEmpty
+            is P503UiEvent.SelectMerchantAccumulationMonth,
+            is P503UiEvent.RequestMerchantAccumulation,
+            is P503UiEvent.MerchantAccumulationLanded,
+            -> state !is P503AppState.MerchantAccumulation
             else -> false
         }
 
@@ -2176,6 +2200,13 @@ class P503ReducerImpl(
             // the reducer still performs zero IO.
             P503UiEvent.OpenLendingPositions ->
                 P503AppState.LendingPositions(overview = state)
+            // S4-5b (spec §12.3; D-S4-5b-1): the ANALYSIS tab's 更多分析 「商家」 row opens the read-only
+            // merchant-accumulation page. The exact overview is preserved as the back target and the
+            // page's own mirror cursor starts at the host-resolved month (never written back to the
+            // overview). The host requests the per-merchant reads as a background read right after this
+            // event, so the reducer still performs zero IO.
+            is P503UiEvent.OpenMerchantAccumulation ->
+                P503AppState.MerchantAccumulation(overview = state, month = event.month)
             // P8-01a i3a (spec section 2.2 entry B): the import candidate row's
             // 「用于核对既有分录」 action opens the SAME candidate surface in evidence-focused mode,
             // carrying this overview as its back target. The evidence may have no projection yet
@@ -3467,6 +3498,95 @@ class P503ReducerImpl(
                         loading = false,
                         loaded = event.positions,
                         failure = event.positions == null && !event.unwired,
+                        unwired = event.unwired,
+                    )
+                }
+            // 详情态同语义: a monthly cycle landing updates the carried overview in place.
+            is P503UiEvent.MonthlyActivityResult ->
+                when (val result = event.result) {
+                    is com.unifiedledger.application.MonthlyActivityResult.Success ->
+                        state.copy(
+                            overview =
+                                state.overview.copy(
+                                    monthlyActivity = result.activity,
+                                    selectableMonths = event.selectableMonths,
+                                    monthlyReloadRequired = false,
+                                ),
+                        )
+                    com.unifiedledger.application.MonthlyActivityResult.InvalidState,
+                    com.unifiedledger.application.MonthlyActivityResult.Unavailable,
+                    -> P503AppState.InfrastructureFailure(InfrastructureFailureContext.READ, monthlyOverview = state.overview)
+                }
+            // The refresh family keeps the surface and its preserved overview as it was.
+            is P503UiEvent.InitialLoadResult,
+            P503UiEvent.InitialLoadFailed,
+            is P503UiEvent.RefreshResult,
+            P503UiEvent.RefreshFailed,
+            -> state
+            else -> unhandled(state, event)
+        }
+
+    /**
+     * S4-5b (spec §12.3; D-S4-5b-1..4): the read-only merchant-accumulation page. Back returns the
+     * exact preserved overview (the pushed read-only page shape; the inline 返回 dispatches the same
+     * event).
+     *
+     * `SelectMerchantAccumulationMonth` moves ONLY the page's own cursor and DROPS the previous month's
+     * payload whole, so a new month can never be presented with the old month's ranking — stale numbers
+     * under a new label are worse than an honest LOADING face (fail-closed).
+     * `RequestMerchantAccumulation` starts the single-flight marker + the host's newer token (a
+     * not-newer token is absorbed, so a duplicate request never re-reads), and a landing applies only
+     * while its token is still the ACTIVE request AND that read is still in flight — a superseded or
+     * duplicated payload is dropped whole. A `null` payload lands `failure` (or `unwired`) and NEVER an
+     * empty ranking: the N per-merchant reads are one all-or-nothing unit, so one failed merchant drops
+     * the whole page (no partial ranking, no fabricated zero).
+     *
+     * A monthly cycle landing is APPLIED to the carried overview (the lending/calendar precedent: the
+     * landing hop is state-ungated, so a month read issued before the page opened can complete while it
+     * is open — the pre-fix shape would have been a reachable ISE), and the refresh family keeps the
+     * surface and its preserved overview exactly as it opened. Every other event is absorbed by the
+     * central guards; every pre-existing event stays unlisted (ISE, G-B). The page has zero write
+     * entries.
+     */
+    private fun reduceMerchantAccumulation(
+        state: P503AppState.MerchantAccumulation,
+        event: P503UiEvent,
+    ): P503AppState =
+        when (event) {
+            // System back = the inline 返回: the exact preserved overview (tab/month/payload kept).
+            P503UiEvent.Back -> state.overview
+            is P503UiEvent.SelectMerchantAccumulationMonth ->
+                // The page's OWN cursor only — never `SelectMonth`, never the overview's month — and the
+                // previous month's payload is dropped whole with it.
+                if (event.month == state.month) {
+                    state
+                } else {
+                    state.copy(month = event.month, loaded = null, loading = false, failure = null, unwired = false)
+                }
+            is P503UiEvent.RequestMerchantAccumulation ->
+                if (event.requestToken <= state.requestToken) {
+                    state
+                } else {
+                    state.copy(requestToken = event.requestToken, loading = true, failure = null, unwired = false)
+                }
+            is P503UiEvent.MerchantAccumulationLanded ->
+                if (event.requestToken != state.requestToken || !state.loading) {
+                    // A payload from an earlier request (another month, another open) or a duplicate
+                    // landing of the same request: dropped whole and no re-read is started.
+                    state
+                } else {
+                    state.copy(
+                        loading = false,
+                        loaded = event.rows,
+                        // Fail-closed: a `null` payload is a FAILED read unless the graph bound no read
+                        // at all — never a successful empty ranking, even when the host supplied no
+                        // typed code (a not-Ready runtime).
+                        failure =
+                            when {
+                                event.rows != null -> null
+                                event.unwired -> null
+                                else -> event.failure ?: com.unifiedledger.application.TagMerchantFilterFailureCode.FILTER_UNAVAILABLE
+                            },
                         unwired = event.unwired,
                     )
                 }

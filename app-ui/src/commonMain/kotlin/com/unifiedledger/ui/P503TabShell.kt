@@ -858,6 +858,10 @@ fun P503AnalysisScreen(
     onOpenReportDrilldown: (() -> Unit)? = null,
     onOpenCalendar: (() -> Unit)? = null,
     onOpenBudgetConfig: (() -> Unit)? = null,
+    // S4-5b (spec §12.3): the HIG page's 更多分析 「商家」 row opens the merchant-accumulation page. Null
+    // renders no row (the same no-dead-affordance convention as the three callbacks above), so every
+    // pre-existing call site keeps compiling and the P8 body below reads none of the four.
+    onOpenMerchantAccumulation: (() -> Unit)? = null,
     // P8-06 batch b (D-343 sections 3.1.3/3.7): the INDEPENDENT report region slot, rendered below
     // the whole monthly region with its own period cursor and its own payload — never derived from
     // [monthlyActivity]. The host passes it only when the graph wires the P806 report read; null
@@ -893,6 +897,7 @@ fun P503AnalysisScreen(
             onOpenReportDrilldown = onOpenReportDrilldown,
             onOpenCalendar = onOpenCalendar,
             onOpenBudgetConfig = onOpenBudgetConfig,
+            onOpenMerchantAccumulation = onOpenMerchantAccumulation,
             scrollState = scrollState,
         )
         return

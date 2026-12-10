@@ -77,10 +77,13 @@ internal const val HIG_ANALYSIS_TREND_TITLE: String = "月度净支出"
 /** §10.5 item 8: the group heading, verbatim from the spec. */
 internal const val HIG_ANALYSIS_MORE_HEADER: String = "更多分析"
 
-/** §10.5 item 8's three entry rows, each the EXISTING word of the surface it opens. */
+/** §10.5 item 8's four entry rows, each the EXISTING word of the surface it opens. */
 internal const val HIG_ANALYSIS_REPORT_ROW_TITLE: String = "本期全部明细"
 internal const val HIG_ANALYSIS_CALENDAR_ROW_TITLE: String = "收支日历"
 internal const val HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE: String = "预算配置"
+
+/** §10.5 item 8's first entry row and §12.3's page word: 「商家」. */
+internal const val HIG_ANALYSIS_MERCHANT_ROW_TITLE: String = "商家"
 
 /** §10.5 item 7: the budget card's heading word; the period follows it (`预算 · {期间}`). */
 internal const val HIG_ANALYSIS_BUDGET_LABEL: String = "预算"
@@ -95,16 +98,18 @@ internal const val HIG_ANALYSIS_EMPTY_TEXT: String = "账本为空，还没有�
 internal fun higAnalysisBudgetTitle(periodLabel: String): String = "$HIG_ANALYSIS_BUDGET_LABEL · $periodLabel"
 
 /**
- * The three §10.5 item 8 entry rows, each present only when the host wired its EXISTING route (no dead
- * row): 本期全部明细 (the period report drilldown), 收支日历 and 预算配置. 「商家」 has no page this batch,
- * so no row is drawn for it (registered).
+ * The §10.5 item 8 entry rows, each present only when the host wired its EXISTING route (no dead row):
+ * 「商家」 (S4-5b: the merchant-accumulation page), 本期全部明细 (the period report drilldown), 收支日历
+ * and 预算配置. The field order is NOT the row order: §10.5 item 8 lists the rows 商家、报表下钻、日历、
+ * 预算配置, and the body paints them in that order.
  */
 internal data class HigAnalysisMoreEntries(
     val reportDrilldown: Boolean,
     val calendar: Boolean,
     val budgetConfig: Boolean,
+    val merchant: Boolean,
 ) {
-    val any: Boolean get() = reportDrilldown || calendar || budgetConfig
+    val any: Boolean get() = reportDrilldown || calendar || budgetConfig || merchant
 }
 
 /** Builds the entry availability from the host's wired callbacks; pure, so the gate is testable. */
@@ -112,11 +117,13 @@ internal fun higAnalysisMoreEntries(
     onOpenReportDrilldown: (() -> Unit)?,
     onOpenCalendar: (() -> Unit)?,
     onOpenBudgetConfig: (() -> Unit)?,
+    onOpenMerchantAccumulation: (() -> Unit)? = null,
 ): HigAnalysisMoreEntries =
     HigAnalysisMoreEntries(
         reportDrilldown = onOpenReportDrilldown != null,
         calendar = onOpenCalendar != null,
         budgetConfig = onOpenBudgetConfig != null,
+        merchant = onOpenMerchantAccumulation != null,
     )
 
 /** The group exists only when at least one of its rows exists — never an empty 更多分析 header. */
@@ -283,6 +290,12 @@ internal fun HigAnalysisScreen(
     onOpenReportDrilldown: (() -> Unit)? = null,
     onOpenCalendar: (() -> Unit)? = null,
     onOpenBudgetConfig: (() -> Unit)? = null,
+    /**
+     * S4-5b (spec §10.5 item 8/§12.3): the 更多分析 「商家」 row opens the merchant-accumulation page.
+     * `null` renders no row (an unwired graph, or a period no row could open), so the page never offers
+     * a dead entry.
+     */
+    onOpenMerchantAccumulation: (() -> Unit)? = null,
     scrollState: ScrollState,
 ) {
     val tokens = LocalUiTokens.current
@@ -291,7 +304,7 @@ internal fun HigAnalysisScreen(
     val summary = remember(state, summarizeActivity) { summarizeActivity.summarizeAggregate(state) }
     val periodLabel = (selectedMonth ?: resolvedCurrentMonth)?.toString() ?: HIG_ANALYSIS_DEFAULT_PERIOD
     val edges = monthStepEdges(selectedMonth, resolvedCurrentMonth, selectableMonths)
-    val moreEntries = higAnalysisMoreEntries(onOpenReportDrilldown, onOpenCalendar, onOpenBudgetConfig)
+    val moreEntries = higAnalysisMoreEntries(onOpenReportDrilldown, onOpenCalendar, onOpenBudgetConfig, onOpenMerchantAccumulation)
     Column(
         modifier =
             Modifier
@@ -378,6 +391,15 @@ internal fun HigAnalysisScreen(
                     modifier = Modifier.padding(horizontal = tokens.spacing.s16),
                 )
                 HigGroupedList {
+                    // S4-5b (spec §10.5 item 8): 「商家」 is the FIRST row of the group, and its divider
+                    // depends on whether any of the three existing rows follows it.
+                    if (onOpenMerchantAccumulation != null) {
+                        HigRow(
+                            title = HIG_ANALYSIS_MERCHANT_ROW_TITLE,
+                            showDivider = onOpenReportDrilldown != null || onOpenCalendar != null || onOpenBudgetConfig != null,
+                            onClick = onOpenMerchantAccumulation,
+                        )
+                    }
                     if (onOpenReportDrilldown != null) {
                         HigRow(
                             title = HIG_ANALYSIS_REPORT_ROW_TITLE,
