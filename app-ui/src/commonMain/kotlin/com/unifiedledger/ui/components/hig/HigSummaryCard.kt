@@ -128,6 +128,10 @@ internal fun higMaskedAmount(
 /**
  * The §9.9 home summary card: one `grouped2` block of radius 16 with 16 padding.
  *
+ * `internal`, like [HigSummaryPresentation] itself: the projection is an in-module presentation type, so a
+ * public composable taking it would expose an internal type (`EXPOSED_PARAMETER_TYPE`). The only caller is
+ * the home screen in the same module.
+ *
  * Per currency it paints the hero (「结余」 label in `caption1 label2` over the `title2` tabular value),
  * a 1dp separator and the two equal columns 「净支出（含退款）」/「普通收入」 (each label
  * `caption1 label2`, value 15/20/600 tabular). The three labels are the frozen summary vocabulary
@@ -138,7 +142,7 @@ internal fun higMaskedAmount(
  * (§10.1 item 4).
  */
 @Composable
-fun HigSummaryCard(
+internal fun HigSummaryCard(
     presentation: HigSummaryPresentation,
     modifier: Modifier = Modifier,
     onReloadMonth: (() -> Unit)? = null,
