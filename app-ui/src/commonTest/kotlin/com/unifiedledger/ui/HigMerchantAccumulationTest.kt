@@ -294,30 +294,41 @@ class HigMerchantAccumulationTest {
         val cnyThenUsd = ranked.single { it.name == "甲" }
         // One line per currency, never one merged number (D-120); the existing (code, precision) order.
         assertEquals(listOf("CNY", "USD"), cnyThenUsd.currencies.map { it.currencyCode })
-        assertEquals(listOf("CNY 100.00", "USD 7.00"), cnyThenUsd.currencies.map { it.amountText })
+        // P1 r1: the line's amount text is AMOUNT-ONLY — the code is the row label, never part of the value.
+        assertEquals(listOf("100.00", "7.00"), cnyThenUsd.currencies.map { it.amountText })
         // A refund stays negative (支出为正、退款负向抵减).
-        assertEquals(listOf("CNY -50.00"), ranked.single { it.name == "乙" }.currencies.map { it.amountText })
+        assertEquals(listOf("-50.00"), ranked.single { it.name == "乙" }.currencies.map { it.amountText })
         // The one announcement is composed from the same visible pieces (G4 同源).
         assertEquals("甲，CNY 100.00，USD 7.00", cnyThenUsd.description)
         assertEquals(
             "甲，CNY 100.00，USD 7.00",
             higMerchantNetRowDescription("甲", cnyThenUsd.currencies),
         )
+        // P1 r1: each currency code appears EXACTLY ONCE across the painted line + its announcement —
+        // the label carries it and the amount never repeats it (the pre-r1 shape produced `CNY CNY 100.00`).
+        assertEquals(1, cnyThenUsd.description.split("CNY").size - 1)
+        assertEquals(1, cnyThenUsd.description.split("USD").size - 1)
+        cnyThenUsd.currencies.forEach { line ->
+            assertFalse(line.amountText.contains(line.currencyCode), "${line.currencyCode} repeated inside its own amount")
+        }
     }
 
     @Test
     fun everyAmountRendersThroughTheDisplayMask() {
         val maskedRows = higMerchantNetRows(listOf(row(name = "甲", minorUnits = -12_345L)), masked = true)
-        val line = maskedRows.single().currencies.single()
+        val maskedRow = maskedRows.single()
+        val line = maskedRow.currencies.single()
         assertEquals("CNY", line.currencyCode)
-        // Only the numeric run is masked: the code and the sign survive (D-369 display contract).
-        assertEquals("CNY -${maskAmountText("1")}", line.amountText)
+        // Only the numeric run is masked: the code (the row's label, not the amount) and the sign survive.
+        assertEquals("-${maskAmountText("1")}", line.amountText)
         assertFalse(line.amountText.contains("123.45"))
-        assertTrue(maskedRows.single().description.contains(maskAmountText("1")))
-        assertFalse(maskedRows.single().description.contains("123.45"))
+        assertTrue(maskedRow.description.contains(maskAmountText("1")))
+        assertFalse(maskedRow.description.contains("123.45"))
+        // The masked announcement states the code once (`甲，CNY -••••`), never twice.
+        assertEquals(1, maskedRow.description.split("CNY").size - 1)
         // Nothing is masked when the setting is off (the desktop/test default).
         assertEquals(
-            "CNY -123.45",
+            "-123.45",
             higMerchantNetRows(listOf(row(name = "甲", minorUnits = -12_345L)), masked = false)
                 .single()
                 .currencies
@@ -339,7 +350,8 @@ class HigMerchantAccumulationTest {
     fun thePeriodEdgesAreTheFrozenDomain() {
         val opened = open()
         val edges = higMerchantAccumulationStepEdges(opened)
-        // The frozen `monthStepEdges` rule over the carried selectable months: the nearest open neighbour.
+        // The frozen `monthStepEdges` rule over the carried selectable months: the domain's EXTREME in
+        // that direction (`firstOrNull`/`lastOrNull`), not the adjacent month.
         assertEquals(october, edges.previous)
         assertEquals(null, edges.next)
         assertNull(higMerchantAccumulationShiftedMonth(opened, 1))

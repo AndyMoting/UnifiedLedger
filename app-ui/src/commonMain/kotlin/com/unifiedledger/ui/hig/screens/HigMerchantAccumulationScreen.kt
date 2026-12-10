@@ -32,6 +32,7 @@ import com.unifiedledger.ui.components.hig.HigLoading
 import com.unifiedledger.ui.components.hig.HigLoadingStyle
 import com.unifiedledger.ui.components.hig.HigPeriodSwitch
 import com.unifiedledger.ui.components.hig.higMaskedAmount
+import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.monthStepEdges
 import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.YearMonth
@@ -58,9 +59,10 @@ internal const val HIG_MERCHANT_ACCUMULATION_EMPTY_TEXT: String = "本月没有�
 private val HIG_MERCHANT_ACCUMULATION_DIVIDER = 1.dp
 
 /**
- * One per-currency line of a merchant: the currency code and the already-masked net amount. A currency
- * is never merged with another and never converted (D-120); a positive value is 支出, a negative one is
- * a refund抵减, and the sign survives the mask (G4).
+ * One per-currency line of a merchant: the currency code and the already-masked AMOUNT-ONLY text
+ * (`formatMinorUnits`, never a `code + amount` pair — the code is the row's own [HigMerchantNetRow] label
+ * and must appear exactly once per line). A currency is never merged with another and never converted
+ * (D-120); a positive value is 支出, a negative one is a refund抵减, and the sign survives the mask (G4).
  */
 internal data class HigMerchantCurrencyNet(
     val currencyCode: String,
@@ -70,7 +72,9 @@ internal data class HigMerchantCurrencyNet(
 /**
  * One ranking row: the merchant's name and its per-currency net expense, plus the ONE announcement
  * string the row publishes. [description] is composed from the same two pieces the row paints, so
- * TalkBack never announces an amount the screen does not show (G4 同源).
+ * TalkBack never announces an amount the screen does not show (G4 同源). [merchantId] is the stable
+ * identity the projection's total order ties on (and the natural `LazyColumn` key if the ranking is ever
+ * virtualized); it is never painted.
  */
 internal data class HigMerchantNetRow(
     val merchantId: String,
@@ -105,8 +109,10 @@ internal fun higMerchantNetRowDescription(
  * empty facts stay distinguishable, see [higMerchantAccumulationEmptyText]).
  *
  * Every amount becomes text HERE, through the display mask, so the visible string and the announced
- * string are the same value (G4). Currencies inside a row follow the existing `(code, precision)` order
- * `higDayNetExpenses` already uses, so no currency ever merges with another.
+ * string are the same value (G4). The amount text is AMOUNT-ONLY: the currency code travels as the
+ * line's own [HigMerchantCurrencyNet.currencyCode] label, so a line paints (and announces) the code
+ * exactly once. Currencies inside a row follow the existing `(code, precision)` order `higDayNetExpenses`
+ * already uses, so no currency ever merges with another.
  */
 internal fun higMerchantNetRows(
     rows: List<MerchantAccumulationRow>,
@@ -125,7 +131,7 @@ internal fun higMerchantNetRows(
                     .map { entry ->
                         HigMerchantCurrencyNet(
                             currencyCode = entry.key.code,
-                            amountText = higMaskedAmount(higAccountsAmountText(entry.key, entry.value), masked),
+                            amountText = higMaskedAmount(formatMinorUnits(entry.value, entry.key.precision), masked),
                         )
                     }
             HigMerchantNetRow(
@@ -185,11 +191,11 @@ internal fun higMerchantAccumulationFace(state: P503AppState.MerchantAccumulatio
 /**
  * D-S4-5b-3: the page's ‹ / › edges under the FROZEN `monthStepEdges` admission rule
  * (`P703SPEC-10`), so a step the product would never offer is never painted live and can never be
- * requested. The page's own cursor is the `selectedMonth` argument, its own carried overview supplies the
- * domain, and `resolvedCurrentMonth` is deliberately not consulted: this page's cursor is always
- * explicit (the host resolved it before opening).
+ * requested. The page's own cursor is the `selectedMonth` argument and its own carried overview supplies the
+ * domain; the `resolvedCurrentMonth` argument is `null` on purpose (this page's cursor is always explicit
+ * — the host resolved it before opening), so the shared rule never falls back to a derived month here.
  */
-internal fun higMerchantAccumulationStepEdges(state: P503AppState.MerchantAccumulation): MonthStepEdges = monthStepEdges(state.month, state.overview.selectedMonth, state.overview.selectableMonths)
+internal fun higMerchantAccumulationStepEdges(state: P503AppState.MerchantAccumulation): MonthStepEdges = monthStepEdges(state.month, null, state.overview.selectableMonths)
 
 /**
  * The month one ‹ / › press would move to, or `null` when that edge is closed (out of the frozen
@@ -286,9 +292,9 @@ internal fun HigMerchantAccumulationScreen(
 
 /**
  * The READY body: §9.22's empty block (a read that really found no merchant / no spending this month) or
- * the §12.3 ranking. One block per merchant — its name then one [HigKvRow] per currency, whose value is
- * allowed to wrap so an amount is never truncated (§15) and whose label is the currency code (an existing
- * product word, never new copy).
+ * the §12.3 ranking. One block per merchant — its name then one [HigKvRow] per currency, whose label is
+ * the currency code (an existing product word, never new copy) and whose value is the AMOUNT alone, so the
+ * code is painted exactly once per line; the value is allowed to wrap so an amount is never truncated (§15).
  */
 @Composable
 private fun HigMerchantReadyBody(

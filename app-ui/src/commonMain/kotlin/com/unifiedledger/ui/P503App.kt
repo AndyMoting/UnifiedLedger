@@ -576,9 +576,10 @@ private fun P503AppContent(
                         )
                     }
                 // S4-5b (spec §12.3; D-S4-5b-5): the merchant-accumulation wiring probe, learned once
-                // off-thread in the SAME load (the tagMerchantCatalogWired precedent — no new
-                // LedgerSurfaces field, no main-thread facade read). A pure null check of the use case and
-                // the authority supplier; never an invocation, so no ledger read costs this probe.
+                // off-thread inside the SAME catalog-snapshot load as the probes above — a THIRD
+                // `ledger.leased` null check beside them (the tagMerchantCatalogWired precedent: no new
+                // LedgerSurfaces field, no main-thread facade read). Never an invocation, so no ledger read
+                // costs this probe.
                 val merchantAccumulationWiredOutcome =
                     ledger.leased { facade, _ ->
                         facade.queryMerchantAccumulation != null && facade.tagMerchantCatalogReader != null
