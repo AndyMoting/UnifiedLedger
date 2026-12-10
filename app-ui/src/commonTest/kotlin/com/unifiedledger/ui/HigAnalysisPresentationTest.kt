@@ -244,20 +244,52 @@ class HigAnalysisPresentationTest {
         assertTrue(maskedText.contains("••••"))
     }
 
-    // ---- r1 P2-4: the budget card states the existing copy when no monitored total exists ----
+    // ---- r1 P2-4 / r2 P1-1: the budget card's state line ----
 
     @Test
     fun theBudgetCardStatesTheExistingCopyWithoutAMonitoredTotal() {
         // A present TOTAL with no limit is a configured-but-closed budget: the existing 未监控 sentence.
         assertEquals(
             "总预算：未监控（已配置但已关闭监控）",
-            higAnalysisBudgetStateText(budgetView(limit = null, used = 0L)),
+            higAnalysisBudgetStateText(budgetView(limit = null, used = 0L), masked = false),
         )
         // A loaded month with no configured scope at all: the existing unconfigured sentence.
-        assertEquals(BUDGET_UNCONFIGURED_SHORT_TEXT, higAnalysisBudgetStateText(budgetViewUnconfigured()))
+        assertEquals(BUDGET_UNCONFIGURED_SHORT_TEXT, higAnalysisBudgetStateText(budgetViewUnconfigured(), masked = false))
         // The two failure families keep the existing region headline.
-        assertEquals("预算数据未加载。", higAnalysisBudgetStateText(null))
-        assertEquals("预算数据不可用（本地数据库读取失败）。", higAnalysisBudgetStateText(BudgetMonthViewResult.Unavailable))
+        assertEquals("预算数据未加载。", higAnalysisBudgetStateText(null, masked = false))
+        assertEquals(
+            "预算数据不可用（本地数据库读取失败）。",
+            higAnalysisBudgetStateText(BudgetMonthViewResult.Unavailable, masked = false),
+        )
+    }
+
+    @Test
+    fun aMonitoredZeroLimitStatesOnlyMaskedAmounts() {
+        // A zero limit is a VALID monitored budget (P503BudgetPresentation's draft admits it), but no
+        // percentage can be stated for it, so the card falls back to the frozen sentence — with amounts.
+        val view = budgetView(limit = 0L, used = 5_000L)
+        assertNull(higBudgetProgress(view, masked = false))
+        assertEquals(
+            budgetObservationRowText(totalObservation(0L, 5_000L), { null }),
+            higAnalysisBudgetStateText(view, masked = false),
+        )
+        val maskedText = higAnalysisBudgetStateText(view, masked = true)
+        assertEquals("总预算：已用 ••••，剩余 -••••，超支 ••••", maskedText)
+        assertFalse(maskedText.contains("50.00"))
+    }
+
+    @Test
+    fun aRefundMonthStatesOnlyMaskedAmounts() {
+        // A negative net expense (refunds above spending) cannot state a percentage either.
+        val view = budgetView(limit = 10_000L, used = -1_000L)
+        assertNull(higBudgetProgress(view, masked = false))
+        assertEquals(
+            budgetObservationRowText(totalObservation(10_000L, -1_000L), { null }),
+            higAnalysisBudgetStateText(view, masked = false),
+        )
+        val maskedText = higAnalysisBudgetStateText(view, masked = true)
+        assertEquals("总预算：已用 -••••，剩余 ••••", maskedText)
+        assertFalse(maskedText.contains("110.00"))
     }
 
     @Test
@@ -335,6 +367,15 @@ class HigAnalysisPresentationTest {
                 categories = emptyList(),
             ),
         )
+
+    /** The TOTAL observation of the fixture month (always present in [budgetView]). */
+    private fun totalObservation(
+        limit: Long?,
+        used: Long,
+    ): BudgetMonthResult.Success {
+        val view = budgetView(limit, used) as BudgetMonthViewResult.Success
+        return requireNotNull(view.view.total)
+    }
 
     /** A loaded month with NO configured scope: the existing 「还没有设置预算。」 state. */
     private fun budgetViewUnconfigured(): BudgetMonthViewResult =

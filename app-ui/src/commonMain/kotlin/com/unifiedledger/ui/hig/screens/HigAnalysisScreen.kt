@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.unifiedledger.application.BudgetMonthResult
 import com.unifiedledger.application.BudgetMonthViewResult
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.MonthlyActivity
@@ -31,6 +32,7 @@ import com.unifiedledger.ui.androidCategoryShareSections
 import com.unifiedledger.ui.budgetIsUnconfigured
 import com.unifiedledger.ui.budgetObservationRowText
 import com.unifiedledger.ui.budgetRegionHeadline
+import com.unifiedledger.ui.budgetScopeLabel
 import com.unifiedledger.ui.categoryRegionPlaceholderText
 import com.unifiedledger.ui.categoryShareNoChartText
 import com.unifiedledger.ui.categoryTotalsText
@@ -189,15 +191,52 @@ internal fun higAnalysisUncategorizedText(
 ): String? = if (totals.isEmpty()) null else higMaskedAmount(categoryTotalsText(totals), masked)
 
 /**
- * The budget card's state line when no monitored TOTAL exists. A present TOTAL observation with no
- * limit is a configured-but-CLOSED budget: the existing per-row sentence states 「未监控」 (the only
- * reachable non-progress state with a total). Otherwise the existing copy applies — the unconfigured
- * sentence for a loaded month without any budget, else the region headline (not loaded / inconsistent /
- * unavailable). No state is invented.
+ * The TOTAL observation's own line (`P503BudgetPresentation.budgetObservationRowText`'s words) with its
+ * amounts masked ONE BY ONE (r2 P1-1). The frozen line formats 「已用 / 剩余 / 超支」 internally, so
+ * masking its whole output is not the same operation; this restates the SAME words and masks only the
+ * three numeric runs. With `masked = false` the result is byte-identical to the frozen line (asserted in
+ * commonTest).
+ *
+ * A no-limit (configured-but-closed) budget has no amount at all, so the frozen sentence is returned
+ * verbatim — there is nothing to mask in it.
  */
-internal fun higAnalysisBudgetStateText(view: BudgetMonthViewResult?): String {
+internal fun higBudgetTotalRowText(
+    observation: BudgetMonthResult.Success,
+    masked: Boolean,
+): String {
+    val budget = observation.budgetMonth
+    val limit = budget.limitMinorUnits ?: return budgetObservationRowText(observation, { null })
+    val precision = budget.currency.precision
+    val label = budgetScopeLabel(budget.scope, { null })
+    val used = higMaskedAmount(formatMinorUnits(budget.netExpenseMinorUnits, precision), masked)
+    val remaining =
+        budget.remainingMinorUnits
+            ?.let { value -> higMaskedAmount(formatMinorUnits(value, precision), masked) }
+            .orEmpty()
+    val overspent = budget.overspentMinorUnits ?: 0L
+    val base = "$label：已用 $used，剩余 $remaining"
+    return if (overspent > 0L) {
+        "$base，超支 ${higMaskedAmount(formatMinorUnits(overspent, precision), masked)}"
+    } else {
+        base
+    }
+}
+
+/**
+ * The budget card's state line, used exactly when [higBudgetProgress] yields no progress face.
+ *
+ * Reachable states, each mapped to the existing copy: a configured-but-CLOSED total (`limit == null`,
+ * no amount), a MONITORED total whose percentage the fail-closed rules refuse — a zero limit
+ * (`limit <= 0`) and a refund month (`used < 0`) both land here WITH amounts, so this line masks them
+ * (r2 P1-1) — and the unconfigured / not-loaded / inconsistent / unavailable sentences. No state is
+ * invented and no amount escapes the mask.
+ */
+internal fun higAnalysisBudgetStateText(
+    view: BudgetMonthViewResult?,
+    masked: Boolean,
+): String {
     val total = (view as? BudgetMonthViewResult.Success)?.view?.total
-    if (total != null) return budgetObservationRowText(total, { null })
+    if (total != null) return higBudgetTotalRowText(total, masked)
     return if (budgetIsUnconfigured(view)) BUDGET_UNCONFIGURED_SHORT_TEXT else budgetRegionHeadline(view)
 }
 
@@ -325,7 +364,7 @@ internal fun HigAnalysisScreen(
                     )
                 } else {
                     Text(
-                        text = higAnalysisBudgetStateText(budgetView),
+                        text = higAnalysisBudgetStateText(budgetView, masked),
                         style = tokens.type.footnote,
                         color = tokens.label2,
                     )
