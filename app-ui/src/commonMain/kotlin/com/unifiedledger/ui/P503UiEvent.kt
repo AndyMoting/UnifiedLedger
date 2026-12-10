@@ -222,9 +222,19 @@ sealed interface P503UiEvent {
      * is the authoritative catalog view the host snapshots at re-record time, so invalid
      * objects are not carried over; a `null` payload (legacy call sites) keeps the frozen
      * pre-D carry-over behavior.
+     *
+     * D-S4-1-3 (spec §12.1): [intent] is the SAME retained intent the host already holds for the
+     * overview affordance, handed in by the HIG result face's 「再记一笔」 key. `null` (every
+     * pre-existing call site) keeps the exact current behaviour: the overview branch reads its own
+     * retained intent and a transient result state absorbs the event. A non-null payload lets a
+     * transient result (Created/NoChange/Recovered, which carry no fields) start the new editor
+     * straight from the intent, replacing the result face instead of stacking an overview entry.
+     * The field is APPENDED with a default, so the 147 references to the three result objects and
+     * every existing `SaveAndRecordAgain` construction are untouched.
      */
     data class SaveAndRecordAgain(
         val revalidation: RetainedIntentRevalidation? = null,
+        val intent: RetainedEntryIntent? = null,
     ) : P503UiEvent
 
     /**
@@ -309,6 +319,18 @@ sealed interface P503UiEvent {
 
     /** System back: closes the editor flow back to the originating overview tab (P5-04.2). */
     data object Back : P503UiEvent
+
+    /**
+     * D-S4-1-3 (spec §12.1): the completion leg of the HIG result face's 「完成」 key — leave the
+     * result surface and return to the overview through the host's EXISTING authoritative refresh.
+     *
+     * The reducer performs no IO and a transient result state carries no overview snapshot, so the
+     * event is absorbed in EVERY state (the central guard in [P503ReducerImpl.reduce]) and the host
+     * decides the leg, exactly like the appearance settings: the refresh it issues is what lands
+     * `OverviewEmpty`. P8 never dispatches it (its result face keeps its automatic refresh), so its
+     * behaviour is unchanged.
+     */
+    data object FinishResult : P503UiEvent
 
     // ---- P7-01.D catalog management events (spec section 7) ----
     data class OpenAccountCreateDialog(

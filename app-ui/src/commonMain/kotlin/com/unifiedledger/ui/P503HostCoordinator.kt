@@ -13,6 +13,7 @@ import com.unifiedledger.application.RecycleBinResult
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.TypedEntryDraft
 import com.unifiedledger.application.VoidTransactionResult
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlin.concurrent.Volatile
 
 /**
@@ -242,6 +243,10 @@ internal class P503HostCoordinator(
     // holder's widget fan-out; the no-op default keeps the desktop root and every existing JVM
     // construction site compiling unchanged (the R-222-4 default-value convention).
     private val widgetInvalidation: WidgetInvalidationObserver = WidgetInvalidationObserver {},
+    // D-S4-1-4 (spec §12.1): the design family the host is rendering. The composition root passes it
+    // (only it can read LocalUiDesignFamily) and the default is P8, so every existing construction —
+    // the desktop root and every JVM test — keeps the frozen P8 behaviour.
+    private val designFamily: () -> UiDesignFamily = { UiDesignFamily.P8 },
 ) {
     /** The transient-result instance whose automatic refresh has already been dispatched. */
     private var refreshAfterResultServed: P503AppState? = null
@@ -331,32 +336,16 @@ internal class P503HostCoordinator(
             is P503AppState.NoChange,
             is P503AppState.Recovered,
             -> {
-                if (refreshAfterResultServed == state) {
+                if (higFamily()) {
+                    // D-S4-1-4 (spec §12.1): under HIG the result face is a DESTINATION, not a
+                    // one-frame flash — the user leaves it with 「再记一笔」 or 「完成」, and the
+                    // completion leg ([finishResult]) is what serves this same refresh. The P8 leg
+                    // below is byte-for-byte the pre-S4-1 behaviour.
+                    null
+                } else if (refreshAfterResultServed == state) {
                     null
                 } else {
-                    refreshAfterResultServed = state
-                    // P8-06 batch b (D-343 section 3.7): the determinate write INVALIDATES the
-                    // report memory and the old in-flight identity BEFORE the refresh is issued, so
-                    // the guard holds from the write start (a failed refresh followed by a manual
-                    // retry can never re-seed the pre-write payload).
-                    beginReportWrite()
-                    onRefresh()
-                    // Trigger (e): the authoritative refresh of a determinate success re-requests
-                    // the monthly payload for the fresh overview (P703SPEC-04). A-02 FIX-MONTH-1
-                    // (D-152): the re-request is armed here and COMPLETED by the host after the
-                    // refreshed overview lands ([consumeMonthlyReRequestAfterRefresh]) — the
-                    // A-PERF async rework moved the read off the UI thread, so a synchronous
-                    // request beside the refresh would read the still-transient result state and
-                    // its payload would be absorbed, leaving the month card AWAITING.
-                    pendingMonthlyReRequestAfterRefresh = true
-                    // P7-09 09.C (spec section 6.4; D-225 Q20): the manual-entry determinate
-                    // success (Created/NoChange/Recovered) is the spec's "已知正式写入成功" leg, so it
-                    // invalidates every widget through the SAME reused success branch (no second
-                    // success rule). Runs AFTER the arm bookkeeping, best-effort, so a widget-side
-                    // failure can never skip the (e) re-request arm or escape into the composition
-                    // (QUAL-001).
-                    invalidateWidgetsBestEffort(widgetInvalidation)
-                    HostAction.RefreshAfterResult
+                    serveResultRefresh(state)
                 }
             }
 
@@ -384,6 +373,64 @@ internal class P503HostCoordinator(
                 null
             }
         }
+
+    /**
+     * D-S4-1-3/4 (spec §12.1): the HIG result face's completion leg — 「完成」, and the close of a
+     * draft the result face started. It serves the SAME authoritative refresh the P8 family runs
+     * automatically on a determinate success (report-write invalidation, the (e) monthly re-request
+     * arm and the widget invalidation all ride it unchanged), and its landing is what returns the
+     * surface to `OverviewEmpty`. The reducer absorbs [P503UiEvent.FinishResult] itself (it performs
+     * no IO), so this call IS the leg.
+     *
+     * P8 is untouched: the leg exists only for the HIG family and P8 never dispatches the event, so
+     * this returns `null` there and nothing changes.
+     */
+    internal fun finishResult(state: P503AppState): HostAction? {
+        if (!higFamily()) return null
+        // D-S4-1-3 r1: the served-instance guard applies to the three RESULT objects only. A draft the
+        // result face started (`Editing`) is always served: its refresh can fail, and a failed refresh
+        // leaves the state instance untouched (`RefreshFailed` is absorbed), so a guard keyed on that
+        // instance would silently turn the sheet's only close key into a no-op for the rest of the
+        // surface's life. A repeated call is safe — the host's `refresh()` single-flights and
+        // coalesces concurrent loads, so a second serve costs at most one re-read, never a write.
+        if (state !is P503AppState.Editing && refreshAfterResultServed == state) return null
+        return serveResultRefresh(state)
+    }
+
+    /** Whether the composition renders the HIG design family (D-S4-1-4); P8 by default. */
+    private fun higFamily(): Boolean = designFamily() == UiDesignFamily.HIG
+
+    /**
+     * The one authoritative-refresh-after-determinate-success leg (P7-03 (e), P7-09 09.C, P8-06 b):
+     * arm the guard, fence the report region, refresh, arm the monthly re-request and invalidate the
+     * widgets — in that order, exactly as the pre-S4-1 branch did. Both [decide]'s P8 path and the
+     * HIG [finishResult] leg call it, so the two families can never drift apart.
+     */
+    private fun serveResultRefresh(state: P503AppState): HostAction {
+        refreshAfterResultServed = state
+        // P8-06 batch b (D-343 section 3.7): the determinate write INVALIDATES the
+        // report memory and the old in-flight identity BEFORE the refresh is issued, so
+        // the guard holds from the write start (a failed refresh followed by a manual
+        // retry can never re-seed the pre-write payload).
+        beginReportWrite()
+        onRefresh()
+        // Trigger (e): the authoritative refresh of a determinate success re-requests
+        // the monthly payload for the fresh overview (P703SPEC-04). A-02 FIX-MONTH-1
+        // (D-152): the re-request is armed here and COMPLETED by the host after the
+        // refreshed overview lands ([consumeMonthlyReRequestAfterRefresh]) — the
+        // A-PERF async rework moved the read off the UI thread, so a synchronous
+        // request beside the refresh would read the still-transient result state and
+        // its payload would be absorbed, leaving the month card AWAITING.
+        pendingMonthlyReRequestAfterRefresh = true
+        // P7-09 09.C (spec section 6.4; D-225 Q20): the manual-entry determinate
+        // success (Created/NoChange/Recovered) is the spec's "已知正式写入成功" leg, so it
+        // invalidates every widget through the SAME reused success branch (no second
+        // success rule). Runs AFTER the arm bookkeeping, best-effort, so a widget-side
+        // failure can never skip the (e) re-request arm or escape into the composition
+        // (QUAL-001).
+        invalidateWidgetsBestEffort(widgetInvalidation)
+        return HostAction.RefreshAfterResult
+    }
 
     /**
      * P7-03.C: the (a)/(d) decision, called at every `LaunchedEffect(state)` evaluation with the

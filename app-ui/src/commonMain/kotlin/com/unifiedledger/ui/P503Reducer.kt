@@ -148,6 +148,12 @@ class P503ReducerImpl(
         // therefore the one place that decides their silence. The host
         // (`P503HostCoordinator.applyAppearanceSettingsEvent`) is what writes the port.
         if (isAppearanceSettingsEvent(event)) return effective
+        // D-S4-1-3 (spec §12.1): the HIG result face's 「完成」 leg. The reducer performs no IO and a
+        // transient result object carries no overview snapshot, so the event is absorbed in EVERY
+        // state here — the central guard (the appearance-settings shape) is what keeps a stale
+        // dispatch from reaching `unhandled` and turning into an ISE. The host's existing
+        // authoritative refresh is what lands the overview, and P8 never dispatches the event.
+        if (event is P503UiEvent.FinishResult) return effective
         externalNavigationTransition(effective, event)?.let { return it }
         val reduced =
             when (effective) {
@@ -1769,58 +1775,8 @@ class P503ReducerImpl(
             // cleared. A null payload (legacy call sites) keeps the frozen pre-D carry-over.
             is P503UiEvent.SaveAndRecordAgain ->
                 state.retainedIntent?.let { intent ->
-                    val accounts = event.revalidation?.accountIds
-                    val expenseCategories = event.revalidation?.expenseCategoryIds
-                    val incomeCategories = event.revalidation?.incomeCategoryIds
-                    val account = intent.paymentAccountId?.takeIf { accounts == null || it in accounts }
-                    val expenseCategory = intent.categoryId?.takeIf { expenseCategories == null || it in expenseCategories }
-                    val incomeCategory = intent.categoryId?.takeIf { incomeCategories == null || it in incomeCategories }
-                    // P702SPEC-02: truncate to whole seconds (D-138 second-precision formats;
-                    // kotlin.time.Instant.toString() would carry a fractional part and the frozen
-                    // lenient parser rejects it, blocking Continue on every re-record). The
-                    // "occurredAt = current clock instant" semantics are kept at second precision.
-                    val now = ledgerClock?.now()?.let { kotlin.time.Instant.fromEpochSeconds(it.epochSeconds) }
                     P503AppState.Editing(
-                        draft =
-                            when (intent.type) {
-                                com.unifiedledger.application.EntryType.EXPENSE ->
-                                    ExpenseDraft(account, expenseCategory, "", now, "")
-                                com.unifiedledger.application.EntryType.INCOME ->
-                                    IncomeDraft(account, incomeCategory, "", now, "")
-                                com.unifiedledger.application.EntryType.TRANSFER ->
-                                    // The destination account and the fee never carry over; the
-                                    // fee resets to 0.00 and a zero fee must not carry a fee
-                                    // category (E-1 migration table, T-4).
-                                    TransferDraft(
-                                        sourceAccountId = account,
-                                        destinationAccountId = null,
-                                        destinationCredit = "",
-                                        fee = com.unifiedledger.application.DEFAULT_TRANSFER_FEE_TEXT,
-                                        feeCategoryId = null,
-                                        occurredAt = now,
-                                        note = "",
-                                    )
-                                com.unifiedledger.application.EntryType.LEND ->
-                                    LendDraft(counterpartyId = null, amount = "", fundingAccountId = account, occurredAt = now, note = "")
-                                com.unifiedledger.application.EntryType.COLLECT ->
-                                    CollectDraft(
-                                        counterpartyId = null,
-                                        totalReceived = "",
-                                        principal = "",
-                                        interest = "",
-                                        interestCategoryId = incomeCategory,
-                                        destinationAccountId = account,
-                                        occurredAt = now,
-                                        note = "",
-                                    )
-                                // P8-03 i2b (D-312; V-18; spec section 2.2 「再记一笔」冻结):
-                                // a refund's re-record is an EMPTY expense draft — no inherited
-                                // category, no original primary account and no arrival account may
-                                // ride the retained intent into it, and the amount/note are empty
-                                // with the occurrence time at now.
-                                com.unifiedledger.application.EntryType.REFUND_RECEIPT ->
-                                    ExpenseDraft(null, null, "", now, "")
-                            },
+                        draft = retainedIntentDraft(intent, event.revalidation),
                         requestId = null,
                         overview = state.state,
                         originTab = intent.originTab,
@@ -6432,7 +6388,24 @@ class P503ReducerImpl(
             // flow closes back to the overview.
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
-            is P503UiEvent.RefreshResult,
+            -> state
+            // D-S4-1-3 (spec §12.1): an editor the HIG result face's 「再记一笔」 started carries NO
+            // overview (a transient result object holds none), so the completion leg's authoritative
+            // refresh is what returns that draft's surface to the overview. Every pre-existing
+            // editor carries one and absorbs the refresh exactly as before. This is its OWN arm:
+            // the initial-load pair above stays the plain absorption it was (P1 r1 — a merged arm
+            // has no union type, so `event.currentState` would not resolve there).
+            is P503UiEvent.RefreshResult ->
+                if (state.overview == null) {
+                    P503AppState.OverviewEmpty(
+                        state = event.currentState,
+                        selectedTab = state.originTab,
+                        retainedIntent = event.retainedIntent,
+                        pinnedTargets = event.pinnedTargets ?: state.pinnedTargets,
+                    )
+                } else {
+                    state
+                }
             P503UiEvent.RefreshFailed,
             -> state
             // P7-03.C/D: the read-only ledger-view events are absorbed inside the editor (§6.2a).
@@ -7077,6 +7050,72 @@ class P503ReducerImpl(
             ManualLendingCommitResolution.Unavailable -> state.copy(lastCheckOutcome = UnknownCommitCheckOutcome.UNAVAILABLE)
         }
 
+    /**
+     * D-S4-1-3 (spec §12.1): the NEW draft one retained intent starts, resolved against the current
+     * authoritative catalog. Objects the catalog no longer offers are cleared; a `null`
+     * [revalidation] (legacy call sites) keeps the frozen pre-D carry-over. The amount, the note and
+     * the old confirmation never carry over, the destination account and the transfer fee reset, and
+     * `occurredAt` is the clock instant at whole seconds.
+     *
+     * P702SPEC-02: truncate to whole seconds (D-138 second-precision formats; kotlin.time.Instant
+     * would otherwise carry a fractional part that the frozen lenient parser rejects, blocking
+     * Continue on every re-record). The "occurredAt = current clock instant" semantics are kept at
+     * second precision.
+     *
+     * Both callers share this ONE construction: the overview's 「再记一笔」 affordance (which keeps the
+     * overview it already carries) and the HIG result face's same key (which has no overview to
+     * carry). Behaviour for the overview path is unchanged — the identical expression moved here.
+     */
+    private fun retainedIntentDraft(
+        intent: RetainedEntryIntent,
+        revalidation: RetainedIntentRevalidation?,
+    ): TypedEntryDraft {
+        val accounts = revalidation?.accountIds
+        val expenseCategories = revalidation?.expenseCategoryIds
+        val incomeCategories = revalidation?.incomeCategoryIds
+        val account = intent.paymentAccountId?.takeIf { accounts == null || it in accounts }
+        val expenseCategory = intent.categoryId?.takeIf { expenseCategories == null || it in expenseCategories }
+        val incomeCategory = intent.categoryId?.takeIf { incomeCategories == null || it in incomeCategories }
+        val now = ledgerClock?.now()?.let { kotlin.time.Instant.fromEpochSeconds(it.epochSeconds) }
+        return when (intent.type) {
+            com.unifiedledger.application.EntryType.EXPENSE ->
+                ExpenseDraft(account, expenseCategory, "", now, "")
+            com.unifiedledger.application.EntryType.INCOME ->
+                IncomeDraft(account, incomeCategory, "", now, "")
+            com.unifiedledger.application.EntryType.TRANSFER ->
+                // The destination account and the fee never carry over; the fee resets to 0.00 and
+                // a zero fee must not carry a fee category (E-1 migration table, T-4).
+                TransferDraft(
+                    sourceAccountId = account,
+                    destinationAccountId = null,
+                    destinationCredit = "",
+                    fee = com.unifiedledger.application.DEFAULT_TRANSFER_FEE_TEXT,
+                    feeCategoryId = null,
+                    occurredAt = now,
+                    note = "",
+                )
+            com.unifiedledger.application.EntryType.LEND ->
+                LendDraft(counterpartyId = null, amount = "", fundingAccountId = account, occurredAt = now, note = "")
+            com.unifiedledger.application.EntryType.COLLECT ->
+                CollectDraft(
+                    counterpartyId = null,
+                    totalReceived = "",
+                    principal = "",
+                    interest = "",
+                    interestCategoryId = incomeCategory,
+                    destinationAccountId = account,
+                    occurredAt = now,
+                    note = "",
+                )
+            // P8-03 i2b (D-312; V-18; spec section 2.2 「再记一笔」冻结): a refund's re-record is an
+            // EMPTY expense draft — no inherited category, no original primary account and no
+            // arrival account may ride the retained intent into it, and the amount/note are empty
+            // with the occurrence time at now.
+            com.unifiedledger.application.EntryType.REFUND_RECEIPT ->
+                ExpenseDraft(null, null, "", now, "")
+        }
+    }
+
     private fun reduceTransientResult(
         event: P503UiEvent,
         current: P503AppState,
@@ -7095,6 +7134,21 @@ class P503ReducerImpl(
                     pinnedTargets = event.pinnedTargets ?: emptySet(),
                 )
             P503UiEvent.RefreshFailed -> P503AppState.InfrastructureFailure(InfrastructureFailureContext.READ)
+            // D-S4-1-3 (spec §12.1): the HIG result face's 「再记一笔」 key hands the host's retained
+            // intent in on the event. A non-null intent REPLACES the result face with the same
+            // type/account draft and pushes no overview entry (the result object carries no fields
+            // and no overview, so the new editor's own completion leg is what returns to the
+            // overview). A `null` intent — every P8 call site and the legacy overview event — keeps
+            // the existing absorption byte-for-byte, which is the whole reason the field is defaulted.
+            is P503UiEvent.SaveAndRecordAgain ->
+                event.intent?.let { intent ->
+                    P503AppState.Editing(
+                        draft = retainedIntentDraft(intent, event.revalidation),
+                        requestId = null,
+                        overview = null,
+                        originTab = intent.originTab,
+                    )
+                } ?: current
             // P7-02: new entry-foundation events are absorbed in every transient result state.
             is P503UiEvent.SelectEntryType,
             is P503UiEvent.UpdateNote,
@@ -7122,7 +7176,9 @@ class P503ReducerImpl(
             P503UiEvent.DismissCounterpartyDialog,
             P503UiEvent.ApplyExpressionResult,
             is P503UiEvent.EvaluateEntryExpression,
-            is P503UiEvent.SaveAndRecordAgain,
+            // D-S4-1-3: `SaveAndRecordAgain` is handled above (it either starts the new editor or,
+            // with a null intent, absorbs exactly as it did before the field existed), so it is no
+            // longer a bare absorb label in this state.
             is P503UiEvent.TogglePin,
             // P7-03.C/D: the read-only ledger-view events are absorbed in every transient state.
             is P503UiEvent.SelectTransaction,

@@ -3399,6 +3399,11 @@ private fun P503AppContent(
     // coordinator below always calls the LATEST observer (the `P503EditScreen` precedent), instead of
     // pinning the first-recomposition instance inside a `remember {}` that outlives it.
     val currentWidgetInvalidation by rememberUpdatedState(widgetInvalidation)
+    // D-S4-1-4 (spec §12.1): the design family is a composition fact, so it is read here (the only
+    // scope that can read `LocalUiDesignFamily`) and handed to the remembered coordinator through
+    // `rememberUpdatedState`, exactly like the widget observer above. The coordinator's default is
+    // P8, so every construction that does not pass it keeps the frozen P8 behaviour.
+    val currentDesignFamily by rememberUpdatedState(LocalUiDesignFamily.current)
     val coordinator =
         remember {
             P503HostCoordinator(
@@ -3436,6 +3441,9 @@ private fun P503AppContent(
                         null
                     }
                 },
+                // D-S4-1-4 (spec §12.1): the family the HIG refresh gate reads. P8 (the default)
+                // keeps `decide()`'s automatic refresh for Created/NoChange/Recovered unchanged.
+                designFamily = { currentDesignFamily },
             )
         }
     // A-02 FIX-MONTH-1 (D-152): forward wiring — see [landingHopCoordinator] above refresh().
@@ -3486,6 +3494,19 @@ private fun P503AppContent(
         // only after the authoritative refresh has landed on an eligible page (a non-Overview landing
         // retains the debt instead of losing the contract's refresh).
         coordinator.consumeOwedReportReRequest(state)
+    }
+
+    /**
+     * D-S4-1-3/4 (spec §12.1): the HIG result face's completion leg — the 「完成」 key, and the close
+     * of a draft that face started. The reducer absorbs [P503UiEvent.FinishResult] itself (it owns no
+     * IO and a transient result object carries no overview), so this call IS the decision: the
+     * coordinator runs the SAME authoritative refresh the P8 family runs automatically on a
+     * determinate success, and that refresh's landing is what returns the surface to the overview.
+     * Under P8 the coordinator returns null and nothing changes.
+     */
+    fun completeResult() {
+        dispatch(P503UiEvent.FinishResult)
+        coordinator.finishResult(latestState.value)
     }
 
     // ---------------------------------------------------------------- P7-04.C import host surface
@@ -8714,6 +8735,13 @@ private fun P503AppContent(
                             onClose =
                                 if (current.overview != null) {
                                     { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
+                                } else if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+                                    // D-S4-1-3 (spec §12.1): a draft the HIG result face's 「再记一笔」
+                                    // started carries no overview (the transient result object holds
+                                    // none), so its close is the SAME completion leg 「完成」 uses —
+                                    // no dead key and no accidental process exit. Every other editor
+                                    // and the whole P8 family keep the arms above/below unchanged.
+                                    { completeResult() }
                                 } else {
                                     null
                                 },
@@ -8753,7 +8781,28 @@ private fun P503AppContent(
                     P503AppState.Created,
                     P503AppState.NoChange,
                     P503AppState.Recovered,
-                    -> P503ResultScreen(current)
+                    ->
+                        P503ResultScreen(
+                            state = current,
+                            // D-S4-1-3 (spec §12.1): 「再记一笔」 hands the host's retained intent (the
+                            // same one the overview affordance uses) to the reducer, which starts the
+                            // same type/account draft and replaces this result face — no overview
+                            // entry is pushed. Without a retained intent the key is not drawn at all.
+                            onRecordAgain =
+                                retainedIntent?.let { intent ->
+                                    {
+                                        dispatch(
+                                            P503UiEvent.SaveAndRecordAgain(
+                                                revalidation = retainedIntentRevalidation(),
+                                                intent = intent,
+                                            ),
+                                        )
+                                    }
+                                },
+                            // 「完成」 asks for the §12.1 completion leg (the existing authoritative
+                            // refresh); it exists for the HIG family only.
+                            onDone = { completeResult() },
+                        )
                     is P503AppState.UnknownCommit ->
                         P503UnknownCommitScreen(
                             current,
