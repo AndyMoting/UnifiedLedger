@@ -254,9 +254,25 @@ internal object P807Q2Flow1Facts {
     const val SEARCH_CUSTOM_INVALID_TEXT = "自定义起止无效：开始必须早于结束。"
     const val SEARCH_RESULTS_ONE = "搜索结果 · 共 1 笔"
     const val SEARCH_RESULTS_TWO = "搜索结果 · 共 2 笔"
-    const val TRANSACTION_DETAIL_TITLE = "交易详情"
+
+    /**
+     * The transaction detail's toolbar title. HIG (§10.3) states it as the inline toolbar title `详情`;
+     * the pre-HIG screen said `交易详情`, so this constant follows the rendered surface.
+     */
+    const val TRANSACTION_DETAIL_TITLE = "详情"
+
+    /**
+     * The transaction detail's back affordance. HIG's pushed page carries its exit in the inline
+     * toolbar as the `‹ 上级` text button (§9.1), NOT as a `返回` button; the label is its tab word.
+     */
+    const val TRANSACTION_DETAIL_BACK_LABEL = "‹ 首页"
     const val EXPORT_START_BUTTON = "开始导出"
     const val EXPORT_SUCCESS_PREFIX_3 = "已导出 3 笔"
+
+    /**
+     * The P8 surface's back button text. Unrelated to [TRANSACTION_DETAIL_BACK_LABEL]: the readable
+     * export screen is still a P8 screen in this slice, so its `返回` stays.
+     */
     const val BACK_LABEL = "返回"
 
     /** The self-entry template's frozen header is the generator's own constant (never a copy). */
