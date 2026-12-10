@@ -94,6 +94,11 @@ fun P503OverviewScreen(
     // affordances render only when the host wires a destination (no dead region).
     onOpenSearch: (() -> Unit)? = null,
     onOpenCalendar: (() -> Unit)? = null,
+    // S4-5c (spec §10.1 item 6/§12.4): the HIG home's two small gray browse keys (标签 / 商家). Null
+    // renders no key, so an unwired graph offers neither a dead key nor a page it could never read. The
+    // P8 body below never reads these parameters, so its output is unchanged.
+    onOpenTags: (() -> Unit)? = null,
+    onOpenMerchants: (() -> Unit)? = null,
     // P8-00 b3 (V-5 返回保滚动位): the position to restore (the state's sampled capture, consumed
     // by the reducer once applied) and the sampling callback the rows pass at click time. Null
     // restore / null sampler keep every pre-b3 call site compiling (no capture, no restore).
@@ -141,6 +146,8 @@ fun P503OverviewScreen(
             interactionsEnabled = interactionsEnabled,
             onOpenSearch = onOpenSearch,
             onOpenCalendar = onOpenCalendar,
+            onOpenTags = onOpenTags,
+            onOpenMerchants = onOpenMerchants,
             restoreScrollTo = restoreScrollTo,
             onScrollRestored = onScrollRestored,
             onSampleScroll = onSampleScroll,

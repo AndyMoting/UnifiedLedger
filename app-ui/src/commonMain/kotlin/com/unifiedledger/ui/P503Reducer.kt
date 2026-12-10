@@ -121,6 +121,8 @@ class P503ReducerImpl(
         if (lendingPositionsEventAbsorbed(effective, event)) return effective
         // S4-5b (spec §12.3): the merchant-accumulation family's central guard (the same shape).
         if (merchantAccumulationEventAbsorbed(effective, event)) return effective
+        // S4-5c (spec §10.1 item 6/§12.4): the tag/merchant browse family's central guard.
+        if (browseEventAbsorbed(effective, event)) return effective
         if (reconciliationEventAbsorbed(effective, event)) return effective
         if (refundEntryEventAbsorbed(effective, event)) return effective
         // D-372 batch 4: the route-replacement family's central guard (the refund family's shape).
@@ -169,6 +171,7 @@ class P503ReducerImpl(
                 is P503AppState.Calendar -> reduceCalendar(effective, event)
                 is P503AppState.LendingPositions -> reduceLendingPositions(effective, event)
                 is P503AppState.MerchantAccumulation -> reduceMerchantAccumulation(effective, event)
+                is P503AppState.Browse -> reduceBrowse(effective, event)
                 is P503AppState.ReconciliationQueue -> reduceReconciliationQueue(effective, event)
                 is P503AppState.ReconciliationDetail -> reduceReconciliationDetail(effective, event)
                 is P503AppState.ImportCandidateDetail -> reduceImportCandidateDetail(effective, event)
@@ -655,6 +658,26 @@ class P503ReducerImpl(
             is P503UiEvent.RequestMerchantAccumulation,
             is P503UiEvent.MerchantAccumulationLanded,
             -> state !is P503AppState.MerchantAccumulation
+            else -> false
+        }
+
+    /**
+     * S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the tag/merchant browse event family is
+     * state-preserving outside its designed states (the lending-positions central-guard shape).
+     * `OpenBrowse` has its one effect on [P503AppState.OverviewEmpty]; the read request and the landing
+     * act only on [P503AppState.Browse]. Everywhere else every family event is absorbed, so a late or
+     * stale dispatch — including one that races the page's own close, when the surface is already back
+     * on the overview — can never reach `unhandled` and turn into an ISE.
+     */
+    private fun browseEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            is P503UiEvent.OpenBrowse -> state !is P503AppState.OverviewEmpty
+            is P503UiEvent.RetryBrowse,
+            is P503UiEvent.LandBrowse,
+            -> state !is P503AppState.Browse
             else -> false
         }
 
@@ -2207,6 +2230,12 @@ class P503ReducerImpl(
             // event, so the reducer still performs zero IO.
             is P503UiEvent.OpenMerchantAccumulation ->
                 P503AppState.MerchantAccumulation(overview = state, month = event.month)
+            // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the HOME's 「标签」「商家」 keys open the
+            // read-only browse page for that catalog namespace. The exact overview is preserved as the
+            // back target; the host requests the ONE selection-options read as a background read right
+            // after this event, so the reducer still performs zero IO.
+            is P503UiEvent.OpenBrowse ->
+                P503AppState.Browse(overview = state, kind = event.kind)
             // P8-01a i3a (spec section 2.2 entry B): the import candidate row's
             // 「用于核对既有分录」 action opens the SAME candidate surface in evidence-focused mode,
             // carrying this overview as its back target. The evidence may have no projection yet
@@ -3587,6 +3616,77 @@ class P503ReducerImpl(
                                 event.unwired -> null
                                 else -> event.failure ?: com.unifiedledger.application.TagMerchantFilterFailureCode.FILTER_UNAVAILABLE
                             },
+                        unwired = event.unwired,
+                    )
+                }
+            // 详情态同语义: a monthly cycle landing updates the carried overview in place.
+            is P503UiEvent.MonthlyActivityResult ->
+                when (val result = event.result) {
+                    is com.unifiedledger.application.MonthlyActivityResult.Success ->
+                        state.copy(
+                            overview =
+                                state.overview.copy(
+                                    monthlyActivity = result.activity,
+                                    selectableMonths = event.selectableMonths,
+                                    monthlyReloadRequired = false,
+                                ),
+                        )
+                    com.unifiedledger.application.MonthlyActivityResult.InvalidState,
+                    com.unifiedledger.application.MonthlyActivityResult.Unavailable,
+                    -> P503AppState.InfrastructureFailure(InfrastructureFailureContext.READ, monthlyOverview = state.overview)
+                }
+            // The refresh family keeps the surface and its preserved overview as it was.
+            is P503UiEvent.InitialLoadResult,
+            P503UiEvent.InitialLoadFailed,
+            is P503UiEvent.RefreshResult,
+            P503UiEvent.RefreshFailed,
+            -> state
+            else -> unhandled(state, event)
+        }
+
+    /**
+     * S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the read-only 标签 / 商家 browse page. Back returns
+     * the exact preserved overview (the pushed read-only page shape; the inline 返回 dispatches the same
+     * event).
+     *
+     * `RetryBrowse` starts the single-flight marker + the host's newer token (a not-newer token is
+     * absorbed, so a duplicate request never re-reads), and a landing applies only while its token is
+     * still the ACTIVE request AND that read is still in flight — a superseded or duplicated payload is
+     * dropped whole. A `null` payload lands `failure` (or `unwired`) and NEVER an empty list: a failed
+     * read is never presented as 「还没有标签」 / 「还没有商家」.
+     *
+     * A monthly cycle landing is APPLIED to the carried overview (the lending/merchant precedent: the
+     * landing hop is state-ungated, so a month read issued before the page opened can complete while it
+     * is open — without this branch that would be a reachable ISE), and the refresh family keeps the
+     * surface and its preserved overview exactly as it opened. Every other pre-existing event stays
+     * unlisted (ISE, G-B). The page has zero write entries.
+     */
+    private fun reduceBrowse(
+        state: P503AppState.Browse,
+        event: P503UiEvent,
+    ): P503AppState =
+        when (event) {
+            // System back = the inline 返回: the exact preserved overview (tab/month/payload kept).
+            P503UiEvent.Back -> state.overview
+            is P503UiEvent.RetryBrowse ->
+                if (event.requestToken <= state.requestToken) {
+                    state
+                } else {
+                    state.copy(requestToken = event.requestToken, loading = true, failure = false, unwired = false)
+                }
+            is P503UiEvent.LandBrowse ->
+                if (event.requestToken != state.requestToken || !state.loading) {
+                    // A payload from an earlier request (a previous open included) or a duplicate
+                    // landing of the same request: dropped whole and no re-read is started.
+                    state
+                } else {
+                    state.copy(
+                        loading = false,
+                        loaded = event.options,
+                        // Fail-closed: a `null` payload is a FAILED read unless the graph bound no read
+                        // at all — never a successful empty list, even when the host supplied no
+                        // failure flag (a not-Ready runtime).
+                        failure = event.options == null && !event.unwired,
                         unwired = event.unwired,
                     )
                 }

@@ -1,9 +1,11 @@
 package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -256,6 +258,11 @@ internal fun HigHomeScreen(
     interactionsEnabled: Boolean = true,
     onOpenSearch: (() -> Unit)? = null,
     onOpenCalendar: (() -> Unit)? = null,
+    // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-3): the two small gray keys under the search field. Each
+    // one opens the read-only browse page of its own catalog namespace; null renders no key, so an
+    // unwired graph offers neither a dead key nor a page it could never read.
+    onOpenTags: (() -> Unit)? = null,
+    onOpenMerchants: (() -> Unit)? = null,
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
     onSampleScroll: (() -> ListScrollPosition?)? = null,
@@ -339,6 +346,42 @@ internal fun HigHomeScreen(
                         onClick = open,
                         modifier = Modifier.padding(start = tokens.spacing.s16, end = tokens.spacing.s16, top = tokens.spacing.s12),
                     )
+                }
+            }
+        }
+        // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-3): the two small gray browse keys sit AFTER the
+        // search field and BEFORE the day groups. `HigButton` paints a Gray/Small capsule and expands
+        // its hit area to the platform minimum (48dp), and the row is offered only when a key can
+        // actually open its page (the no-dead-affordance gate the search capsule follows).
+        if (higBrowseKeysVisible(onOpenTags, onOpenMerchants, interactionsEnabled)) {
+            item(key = "browse-entries") {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = tokens.spacing.s16, end = tokens.spacing.s16, top = tokens.spacing.s12),
+                    horizontalArrangement = Arrangement.spacedBy(tokens.spacing.s8),
+                ) {
+                    onOpenTags
+                        ?.takeIf { interactionsEnabled }
+                        ?.let { open ->
+                            HigButton(
+                                text = HIG_BROWSE_TAGS_TITLE,
+                                onClick = open,
+                                variant = HigButtonVariant.Gray,
+                                size = HigButtonSize.Small,
+                            )
+                        }
+                    onOpenMerchants
+                        ?.takeIf { interactionsEnabled }
+                        ?.let { open ->
+                            HigButton(
+                                text = HIG_BROWSE_MERCHANTS_TITLE,
+                                onClick = open,
+                                variant = HigButtonVariant.Gray,
+                                size = HigButtonSize.Small,
+                            )
+                        }
                 }
             }
         }

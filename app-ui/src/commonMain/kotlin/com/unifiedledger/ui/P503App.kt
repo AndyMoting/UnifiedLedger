@@ -165,9 +165,12 @@ import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.ui.components.hig.HigDrawer
 import com.unifiedledger.ui.components.hig.LocalHigBackProgress
 import com.unifiedledger.ui.hig.about.HigAboutScreen
+import com.unifiedledger.ui.hig.screens.HigBrowseScreen
 import com.unifiedledger.ui.hig.screens.HigDetailPush
 import com.unifiedledger.ui.hig.screens.HigLendingPositionsScreen
 import com.unifiedledger.ui.hig.screens.HigMerchantAccumulationScreen
+import com.unifiedledger.ui.hig.screens.higBrowseBackEnabled
+import com.unifiedledger.ui.hig.screens.higBrowseSelectionEvents
 import com.unifiedledger.ui.hig.screens.higDetailBackLabel
 import com.unifiedledger.ui.hig.screens.higLendingPositionsBackEnabled
 import com.unifiedledger.ui.hig.screens.higMerchantAccumulationBackEnabled
@@ -516,6 +519,10 @@ private fun P503AppContent(
     // LedgerSurfaces field, no main-thread facade read). An unwired root leaves it false, so the
     // ANALYSIS page renders no dead 「商家」 row.
     var merchantAccumulationWired by remember(ledger) { mutableStateOf(false) }
+    // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the browse-page wiring probe, learned once off-thread
+    // in the SAME leased read as the probes above (the S4-5b precedent — no new LedgerSurfaces field, no
+    // main-thread facade read). An unwired root leaves it false, so the HOME renders neither browse key.
+    var browseWired by remember(ledger) { mutableStateOf(false) }
     // P7-08 08.B-2 (spec section 4.4): whether the annotation-edit entry can be offered. The
     // command, its id source and its read port live on the facade behind the lease, so the host
     // cannot test them on the main thread; the flag is learned once off-thread (the runtime is
@@ -584,6 +591,16 @@ private fun P503AppContent(
                     ledger.leased { facade, _ ->
                         facade.queryMerchantAccumulation != null && facade.tagMerchantCatalogReader != null
                     }
+                // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the browse-page wiring probe, learned once
+                // off-thread in the SAME catalog-snapshot load as the probes above — a FOURTH
+                // `ledger.leased` null check beside them (the S4-5b precedent: no new LedgerSurfaces
+                // field, no main-thread facade read). `tagMerchantCatalogReader` is the EXACT precondition
+                // of a non-null `tagMerchantSelectionOptions()` result, so an unwired root keeps the flag
+                // false and the home renders neither key (no dead key, no unreadable page).
+                val browseWiredOutcome =
+                    ledger.leased { facade, _ ->
+                        facade.tagMerchantCatalogReader != null
+                    }
                 scope.launch {
                     when (outcome) {
                         is LeaseOutcome.Completed ->
@@ -636,6 +653,9 @@ private fun P503AppContent(
                     (merchantAccumulationWiredOutcome as? LeaseOutcome.Completed)
                         ?.takeIf { ledger.isCurrentGeneration(it.generation) }
                         ?.let { merchantAccumulationWired = it.value }
+                    (browseWiredOutcome as? LeaseOutcome.Completed)
+                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                        ?.let { browseWired = it.value }
                 }
             }
         }
@@ -2648,6 +2668,108 @@ private fun P503AppContent(
         val month = higMerchantAccumulationShiftedMonth(current, offset) ?: return
         dispatch(P503UiEvent.SelectMerchantAccumulationMonth(month))
         startMerchantAccumulationRead()
+    }
+
+    // ------------------------------------------------ S4-5c tag/merchant browse host surface
+
+    /**
+     * The monotonic browse request-token sequence (the lending-positions sequence's shape). It outlives
+     * the surface state, so close + reopen — even on the same ledger — hands out tokens newer than any
+     * read the previous open still carries.
+     */
+    val browseRequestSequence = remember(ledger) { BrowseRequestSequence() }
+
+    /**
+     * Starts the page's ONE selection-options read for its current request (the read on open and the
+     * explicit retry). The token is minted here and stored synchronously by the reducer; the read runs
+     * OFF the UI thread under a lease (`ledger.probe`, the same lease order the lending-positions read
+     * uses) and lands on the main dispatcher.
+     *
+     * D-S4-5c-1: the payload is `P503LedgerFacade.tagMerchantSelectionOptions()` — the one place the
+     * selectable rule (`active && !tombstoned`) lives — sliced to the page's own catalog namespace.
+     * Nothing else is read: no ledger page, no version comparison (the page states names only).
+     *
+     * FAIL-CLOSED (D-S4-5c-1; G2/G4): a not-Ready runtime (`probe` answers null), a throwing facade and
+     * a refused read all land `options = null` (the failure arm) — never an empty list, so the page can
+     * never present a failed read as 「还没有标签」. A null result from the facade itself is its documented
+     * unwired arm and lands the dedicated `unwired` face.
+     */
+    fun startBrowseRead() {
+        val current = latestState.value as? P503AppState.Browse ?: return
+        val requestToken = browseRequestSequence.next()
+        dispatch(P503UiEvent.RetryBrowse(requestToken))
+        val requesting = latestState.value as? P503AppState.Browse ?: return
+        if (!requesting.loading || requesting.requestToken != requestToken) return
+        val kind = requesting.kind
+        scope.launch(Dispatchers.Default) {
+            var unwired = false
+            var failed = false
+            val options: List<com.unifiedledger.domain.CatalogItem>? =
+                ledger.probe { facade ->
+                    val attempted = runCatching { facade.tagMerchantSelectionOptions() }
+                    val selection = attempted.getOrNull()
+                    when {
+                        selection != null -> if (kind == com.unifiedledger.domain.CatalogItemKind.TAG) selection.tags else selection.merchants
+                        attempted.isFailure -> {
+                            failed = true
+                            null
+                        }
+                        else -> {
+                            // The facade's documented unwired arm: its reader supplier is absent.
+                            unwired = true
+                            null
+                        }
+                    }
+                }
+            scope.launch {
+                dispatch(
+                    P503UiEvent.LandBrowse(
+                        requestToken = requestToken,
+                        options = options,
+                        // A not-Ready runtime never ran the lambda, so neither flag was set: that is
+                        // still a FAILED read, never an empty list.
+                        failure = failed || (options == null && !unwired),
+                        unwired = unwired,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Opens the read-only 标签 / 商家 browse page from the HOME's two small gray keys, then reads the
+     * page's ONE selection-options payload (D-S4-5c-1). The page itself performs no IO, so opening is
+     * the only read trigger and a retry is the failure face's explicit action.
+     */
+    fun openBrowse(kind: com.unifiedledger.domain.CatalogItemKind) {
+        if (latestState.value !is P503AppState.OverviewEmpty) return
+        dispatch(P503UiEvent.OpenBrowse(kind))
+        startBrowseRead()
+    }
+
+    /**
+     * D-S4-5c-2: 「点一项回搜索并筛选」 through the EXISTING search events only. The sequence is
+     * [higBrowseSelectionEvents] — the page's own close (the search family's central guard absorbs
+     * `OpenSearch` anywhere but the overview, so the page must close first), the frozen `OpenSearch`,
+     * then the frozen `ToggleSearchTag` / `SelectSearchMerchant` — followed by the existing
+     * `submitSearch()`, which dispatches `SubmitSearch` and starts the first page read. No new search
+     * event, no `Search` field, no second write path.
+     *
+     * The open is gated on the SAME search wiring the HOME capsule uses, so tapping an entry on a graph
+     * that cannot read search changes nothing (the page stays, and the caller never dispatches a
+     * half-sequence).
+     */
+    fun openBrowseSelection(
+        kind: com.unifiedledger.domain.CatalogItemKind,
+        itemId: String,
+    ) {
+        if (!ledger.surfaces.search) return
+        if (latestState.value !is P503AppState.Browse) return
+        // The page is read-only (its one read is absorbable), so the close is always dispatch-safe; the
+        // guard is named here anyway so this path can never bypass the one back-dispatch decision.
+        if (!isBackDispatchSafe(latestState.value)) return
+        higBrowseSelectionEvents(kind, itemId, homeFlowScrollSampler()).forEach(::dispatch)
+        submitSearch()
     }
 
     /**
@@ -8102,6 +8224,13 @@ private fun P503AppContent(
                                             // `interactionsEnabled` gate keeps the capsule off the retained
                                             // read-failure face (whose caller passes no callback at all).
                                             onOpenSearch = if (ledger.surfaces.search) ({ openSearch() }) else null,
+                                            // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-3): the HOME's two small
+                                            // gray browse keys under the search field. Each is offered only when the
+                                            // graph bound the tag/merchant catalog reader the page reads through AND
+                                            // the search surface its rows filter — a page whose every row would be a
+                                            // dead tap is never opened. Null = no key (the no-dead-affordance rule).
+                                            onOpenTags = if (browseWired && ledger.surfaces.search) ({ openBrowse(com.unifiedledger.domain.CatalogItemKind.TAG) }) else null,
+                                            onOpenMerchants = if (browseWired && ledger.surfaces.search) ({ openBrowse(com.unifiedledger.domain.CatalogItemKind.MERCHANT) }) else null,
                                             // P8-00 b4b (2026-11-06 hierarchy ruling): the ledger-wide
                                             // 回收站 and 导出备份 entries LEFT the home body — the side
                                             // drawer's 数据 group carries both (b1/b2), so no affordance
@@ -8529,6 +8658,19 @@ private fun P503AppContent(
                             onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
                             onShiftMonth = ::shiftMerchantAccumulationMonth,
                             onRetry = ::startMerchantAccumulationRead,
+                        )
+                    // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1..6): the read-only 标签 / 商家 browse page
+                    // — ONE selection-options read taken at the entry, zero writes; 返回 closes back to the
+                    // preserved overview with no re-read; a tap runs the frozen search sequence (D-S4-5c-2).
+                    is P503AppState.Browse ->
+                        HigBrowseScreen(
+                            state = current,
+                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            onRetry = ::startBrowseRead,
+                            onSelect = { itemId ->
+                                val browse = latestState.value as? P503AppState.Browse
+                                if (browse != null) openBrowseSelection(browse.kind, itemId)
+                            },
                         )
                     // P8-01a i3a (spec sections 2.2/2.3): the account reconciliation queue.
                     is P503AppState.ReconciliationQueue ->
@@ -9283,6 +9425,22 @@ private class MerchantAccumulationRequestSequence {
     }
 }
 
+/**
+ * S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the host-owned monotonic request-token sequence of the
+ * browse-page read (the lending-positions/merchant-accumulation sequences' shape). It lives with the
+ * composition, so a close + reopen hands out NEWER tokens — a read still in flight from the previous
+ * open can never match the reopened surface. Called from the main thread only.
+ */
+private class BrowseRequestSequence {
+    private var last = 0L
+
+    /** The next monotonic token (never reused, never decreasing). */
+    fun next(): Long {
+        last += 1
+        return last
+    }
+}
+
 /** P5-04.2: the editor flow intercepts system back only with an overview to close back to. */
 private fun isBackEnabled(state: P503AppState): Boolean =
     when (state) {
@@ -9312,6 +9470,10 @@ private fun isBackEnabled(state: P503AppState): Boolean =
         // overview (its N reads are absorbable, so there is no submitting marker to intercept). The
         // branch MUST be here: this `when` has an `else -> false` that the compiler never flags.
         is P503AppState.MerchantAccumulation -> higMerchantAccumulationBackEnabled()
+        // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the browse page closes back to the preserved
+        // overview (its one read is absorbable, so there is no submitting marker to intercept). The
+        // branch MUST be here: this `when` has an `else -> false` that the compiler never flags.
+        is P503AppState.Browse -> higBrowseBackEnabled()
         // P8-01a i3a (spec section 2.2): the queue returns to the carried account flow, and the
         // candidate/confirm/audit surface returns to its carried queue (or the overview for entry B).
         is P503AppState.ReconciliationQueue -> true
