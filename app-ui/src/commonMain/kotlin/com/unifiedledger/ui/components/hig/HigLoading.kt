@@ -93,7 +93,30 @@ internal fun higLoadingBarDelays(
     staggerMs: Int = HIG_LOADING_BAR_STAGGER_MS,
 ): List<Int> = List(count) { index -> index * staggerMs }
 
-/** The §9.19 bar scale at [progress] (`0..1`): one full up-down cycle between .55 and 1. */
+/**
+ * The §9.19 bar PHASE of one bar inside the SHARED [periodMs] cycle: `delayMs / periodMs`, wrapped
+ * into `0..1`. The three bars therefore run on ONE 1s period with fixed offsets — the spec's
+ * 「周期 1s、逐条延迟 160ms」 — instead of three independent specs whose periods drift by the
+ * stagger. Pure, so the phase ladder is asserted without a composition.
+ */
+internal fun higLoadingBarPhase(
+    delayMs: Int,
+    periodMs: Int = HIG_LOADING_BAR_PERIOD_MS,
+): Float {
+    if (periodMs <= 0) return 0f
+    val remainder = delayMs.toFloat() % periodMs.toFloat()
+    return (if (remainder < 0f) remainder + periodMs else remainder) / periodMs
+}
+
+/** Wraps a cycle position into `0..1` (the shared 1s progress and its per-bar shift). */
+internal fun higLoadingCyclePosition(value: Float): Float {
+    val remainder = value % 1f
+    return if (remainder < 0f) remainder + 1f else remainder
+}
+
+/**
+ * The §9.19 bar scale at [progress] (`0..1`): one full up-down cycle between .55 and 1.
+ */
 internal fun higLoadingBarScale(progress: Float): Float {
     val clamped = progress.coerceIn(0f, 1f)
     val upDown = if (clamped <= 0.5f) clamped * 2f else (1f - clamped) * 2f
@@ -103,15 +126,17 @@ internal fun higLoadingBarScale(progress: Float): Float {
 /**
  * The §9.19 loading family: a bar row, a spinning ring or a skeleton stack, each with an OPTIONAL
  * label. The label is the caller's existing copy — the component invents none — and it is announced
- * through the state's polite live region, so a waiting screen never asks for the user's attention
- * and a silent spinner still reads as loading. Every colour, size and duration comes from
- * [LocalUiTokens] or this file's §9.19 constants (D-S4-1-1).
+ * through the label's live region ([labelLiveRegion], polite by default so a waiting screen never asks
+ * for the user's attention; a caller whose P8 body announced the same sentence assertively passes
+ * Assertive and keeps that urgency). Every colour, size and duration comes from [LocalUiTokens] or this
+ * file's §9.19 constants (D-S4-1-1).
  */
 @Composable
 fun HigLoading(
     modifier: Modifier = Modifier,
     style: HigLoadingStyle = HigLoadingStyle.Bars,
     label: String? = null,
+    labelLiveRegion: LiveRegionMode = LiveRegionMode.Polite,
     skeletonLines: Int = 3,
     skeletonWithDot: Boolean = false,
 ) {
@@ -121,7 +146,7 @@ fun HigLoading(
             modifier
                 .then(if (label == null) Modifier else Modifier.padding(vertical = tokens.spacing.s8))
                 .semantics(mergeDescendants = true) {
-                    if (label != null) liveRegion = LiveRegionMode.Polite
+                    if (label != null) liveRegion = labelLiveRegion
                 },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -139,24 +164,28 @@ fun HigLoading(
     }
 }
 
-/** §9.19 条：三根 3×12 竖条，逐条延迟 160ms 上下缩放. */
+/** §9.19 条：三根 3×12 竖条，逐条 160ms 的固定相位偏移，共用同一个 1s 周期. */
 @Composable
 private fun HigLoadingBars() {
     val tokens = LocalUiTokens.current
     val transition = rememberInfiniteTransition(label = "hig-loading-bars")
-    val delays = higLoadingBarDelays()
+    // ONE shared 1s linear cycle; each bar's phase is a fixed offset inside that same cycle, so the
+    // three periods stay 1s (r1 P2-4: a per-bar `tween(delayMillis)` inside `infiniteRepeatable`
+    // replays the whole spec every round and stretches the periods to 1000/1160/1320ms).
+    val period by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec =
+            infiniteRepeatable(
+                animation = tween(durationMillis = HIG_LOADING_BAR_PERIOD_MS, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+        label = "hig-loading-bar-period",
+    )
+    val phases = higLoadingBarDelays().map { delayMs -> higLoadingBarPhase(delayMs) }
     Row(horizontalArrangement = Arrangement.spacedBy(HIG_LOADING_BAR_GAP), verticalAlignment = Alignment.CenterVertically) {
-        delays.forEach { delayMs ->
-            val progress by transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec =
-                    infiniteRepeatable(
-                        animation = tween(durationMillis = HIG_LOADING_BAR_PERIOD_MS, delayMillis = delayMs, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                label = "hig-loading-bar",
-            )
+        phases.forEach { phase ->
+            val progress = higLoadingCyclePosition(period - phase)
             Box(
                 modifier =
                     Modifier

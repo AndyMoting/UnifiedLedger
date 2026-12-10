@@ -2,12 +2,8 @@ package com.unifiedledger.ui
 
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
-import com.unifiedledger.ui.components.hig.HIG_CHOICE_ROW_SELECTED_FILL_ALPHA
-import com.unifiedledger.ui.components.hig.HIG_CHOICE_ROW_SELECTED_STROKE_ALPHA
 import com.unifiedledger.ui.components.hig.HIG_DISCLOSURE_ARROW_MS
 import com.unifiedledger.ui.components.hig.HIG_DISCLOSURE_BODY_MS
-import com.unifiedledger.ui.components.hig.HIG_DISCLOSURE_COLLAPSED
-import com.unifiedledger.ui.components.hig.HIG_DISCLOSURE_EXPANDED
 import com.unifiedledger.ui.components.hig.HIG_LOADING_BAR_COUNT
 import com.unifiedledger.ui.components.hig.HIG_LOADING_BAR_MIN_SCALE
 import com.unifiedledger.ui.components.hig.HIG_LOADING_BAR_PERIOD_MS
@@ -26,22 +22,21 @@ import com.unifiedledger.ui.components.hig.higBannerContentDescription
 import com.unifiedledger.ui.components.hig.higBannerFill
 import com.unifiedledger.ui.components.hig.higBannerIcon
 import com.unifiedledger.ui.components.hig.higBannerInk
-import com.unifiedledger.ui.components.hig.higChoiceRowMinHeight
 import com.unifiedledger.ui.components.hig.higDisclosureArrowRotation
-import com.unifiedledger.ui.components.hig.higDisclosureDescription
 import com.unifiedledger.ui.components.hig.higEmptyStateDescription
 import com.unifiedledger.ui.components.hig.higEmptyStateHasAction
 import com.unifiedledger.ui.components.hig.higKvRowDescription
 import com.unifiedledger.ui.components.hig.higKvRowMinHeight
 import com.unifiedledger.ui.components.hig.higKvRowValueStyle
 import com.unifiedledger.ui.components.hig.higLoadingBarDelays
+import com.unifiedledger.ui.components.hig.higLoadingBarPhase
 import com.unifiedledger.ui.components.hig.higLoadingBarScale
+import com.unifiedledger.ui.components.hig.higLoadingCyclePosition
 import com.unifiedledger.ui.components.hig.icons.HigIcons
 import com.unifiedledger.ui.theme.UiSizes
 import com.unifiedledger.ui.theme.higTokens
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -58,21 +53,10 @@ class HigCoreComponentsTest {
     private val tokens = higTokens(dark = false)
     private val tolerance = 1e-6f
 
-    // ---- §9.17 HigChoiceRow ----
-
-    @Test
-    fun theChoiceRowHitHeightNeverFallsBelowTheSpecMinimum() {
-        // §9.17's painted minimum is 44; the platform touch floor is 44 by default and 48 on Android.
-        assertEquals(44.dp, higChoiceRowMinHeight(UiSizes()))
-        assertEquals(48.dp, higChoiceRowMinHeight(UiSizes(touchLowerBound = 48.dp)))
-        assertEquals(52.dp, higChoiceRowMinHeight(UiSizes(touchLowerBound = 52.dp)))
-    }
-
-    @Test
-    fun theChoiceRowSelectedMixIsTheSpecTwelveAndFortyFive() {
-        assertEquals(0.12f, HIG_CHOICE_ROW_SELECTED_FILL_ALPHA)
-        assertEquals(0.45f, HIG_CHOICE_ROW_SELECTED_STROKE_ALPHA)
-    }
+    // ---- §9.17 单选行 ----
+    // The §9.17 single-choice row is the S3-3 `HigCheckRow` (`ui/components/hig/HigCheckRow.kt`); it
+    // landed and is already consumed by the reconciliation screen, so S4 reuses it instead of shipping
+    // a second §9.17 implementation (r1 P2-3). Its geometry lives with that component.
 
     // ---- §9.19 HigLoading ----
 
@@ -89,6 +73,27 @@ class HigCoreComponentsTest {
         assertEquals(listOf(0, 160, 320), higLoadingBarDelays())
         // The ladder is pure in its inputs, so a caller can shorten the stagger without a second copy.
         assertEquals(listOf(0, 100, 200), higLoadingBarDelays(count = 3, staggerMs = 100))
+    }
+
+    @Test
+    fun theThreeBarsShareOnePeriodWithFixedPhaseOffsets() {
+        // r1 P2-4 (spec §9.19): the three bars ride ONE 1s cycle whose only difference is a fixed phase
+        // offset — not three independent specs whose periods stretch by the stagger.
+        assertEquals(0f, higLoadingBarPhase(0), tolerance)
+        assertEquals(0.16f, higLoadingBarPhase(160), tolerance)
+        assertEquals(0.32f, higLoadingBarPhase(320), tolerance)
+        // One full period later the same bar is back at the same phase: every bar's period is 1000ms.
+        assertEquals(higLoadingBarPhase(160), higLoadingBarPhase(160 + HIG_LOADING_BAR_PERIOD_MS), tolerance)
+        assertEquals(higLoadingBarPhase(160), higLoadingBarPhase(160 - HIG_LOADING_BAR_PERIOD_MS), tolerance)
+        // A phase shift is a position inside the same cycle, never outside it.
+        assertEquals(0.84f, higLoadingCyclePosition(-0.16f), tolerance)
+        assertEquals(0.16f, higLoadingCyclePosition(1.16f), tolerance)
+        // Bar 1 and bar 2 are 160ms apart at EVERY cycle position (the drift the r1 review caught is gone).
+        listOf(0f, 0.1f, 0.37f, 0.8f).forEach { period ->
+            val first = higLoadingCyclePosition(period - higLoadingBarPhase(0))
+            val second = higLoadingCyclePosition(period - higLoadingBarPhase(160))
+            assertEquals(160f / HIG_LOADING_BAR_PERIOD_MS, higLoadingCyclePosition(first - second), tolerance)
+        }
     }
 
     @Test
@@ -182,19 +187,16 @@ class HigCoreComponentsTest {
         assertEquals(320, HIG_DISCLOSURE_BODY_MS)
     }
 
-    @Test
-    fun theDisclosureAnnouncementStatesTheOpenFact() {
-        assertEquals("技术信息，$HIG_DISCLOSURE_COLLAPSED", higDisclosureDescription("技术信息", expanded = false))
-        assertEquals("技术信息，$HIG_DISCLOSURE_EXPANDED", higDisclosureDescription("技术信息", expanded = true))
-        // The disclosure is collapsed by default: the §9.21 default is the component's own default.
-        assertFalse(HIG_DISCLOSURE_COLLAPSED == HIG_DISCLOSURE_EXPANDED)
-    }
-
     // ---- §9.6 HigKvRow ----
 
     @Test
-    fun theKvRowKeepsTheSpecThirtySixMinimum() {
-        assertEquals(36.dp, higKvRowMinHeight())
+    fun theKvRowKeepsTheSpecThirtySixLineAndRaisesAClickTargetToTheTouchFloor() {
+        // §9.21 gives the static line 36; a row that became a touch target must reach §13's floor.
+        assertEquals(36.dp, higKvRowMinHeight(clickable = false, sizes = UiSizes()))
+        assertEquals(44.dp, higKvRowMinHeight(clickable = true, sizes = UiSizes()))
+        assertEquals(48.dp, higKvRowMinHeight(clickable = true, sizes = UiSizes(touchLowerBound = 48.dp)))
+        // A denser floor can never shrink the static line either.
+        assertEquals(36.dp, higKvRowMinHeight(clickable = false, sizes = UiSizes(touchLowerBound = 48.dp)))
     }
 
     @Test

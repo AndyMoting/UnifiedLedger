@@ -172,6 +172,51 @@ class HigResultChainTest {
         assertSame(editing, reducer.reduce(editing, P503UiEvent.RefreshResult(current)))
     }
 
+    /**
+     * r1 P1: the initial-load pair must stay the plain absorption it always was. It has no
+     * `retainedIntent`/`pinnedTargets` members of its own, so folding it into the `RefreshResult` arm is
+     * both a compile error and a widening of the change surface; this pins the split.
+     */
+    @Test
+    fun theInitialLoadPairStaysAbsorbedOnAResultBornDraft() {
+        val draft =
+            assertIs<P503AppState.Editing>(
+                reducer.reduce(P503AppState.Created, P503UiEvent.SaveAndRecordAgain(intent = intent())),
+            )
+        assertNull(draft.overview)
+        assertSame(draft, reducer.reduce(draft, P503UiEvent.InitialLoadResult(current)))
+        assertSame(draft, reducer.reduce(draft, P503UiEvent.InitialLoadFailed))
+    }
+
+    /**
+     * r1 P2-1: a failed completion refresh keeps pointing at the same `Editing` instance (the reducer
+     * absorbs `RefreshFailed`), so an instance-keyed served guard would turn the sheet's only close key
+     * into a permanent no-op. The completion leg therefore always serves a draft; the host's refresh
+     * single-flights, so an extra serve costs one coalesced re-read, never a write.
+     */
+    @Test
+    fun aFailedCompletionRefreshStillServesTheDraftCloseAgain() {
+        var refreshes = 0
+        val coordinator = coordinator(UiDesignFamily.HIG) { refreshes += 1 }
+        val draft =
+            assertIs<P503AppState.Editing>(
+                reducer.reduce(P503AppState.Created, P503UiEvent.SaveAndRecordAgain(intent = intent())),
+            )
+        // First close: served, and the authoritative read is issued.
+        assertEquals(HostAction.RefreshAfterResult, coordinator.finishResult(draft))
+        assertEquals(1, refreshes)
+        // The read fails; the reducer absorbs the failure and the instance does not change.
+        assertSame(draft, reducer.reduce(draft, P503UiEvent.RefreshFailed))
+        // Second close: still served. Without this the only visible close key would be dead forever.
+        assertEquals(HostAction.RefreshAfterResult, coordinator.finishResult(draft))
+        assertEquals(2, refreshes)
+        // The RESULT objects keep their once-per-instance guard (a double-tap cannot double-read).
+        assertEquals(HostAction.RefreshAfterResult, coordinator.finishResult(P503AppState.Created))
+        assertEquals(3, refreshes)
+        assertNull(coordinator.finishResult(P503AppState.Created))
+        assertEquals(3, refreshes)
+    }
+
     // ---- G3: the decide() family split (D-S4-1-4) ----
 
     @Test

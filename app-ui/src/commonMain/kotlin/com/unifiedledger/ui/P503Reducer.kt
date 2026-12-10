@@ -6388,12 +6388,14 @@ class P503ReducerImpl(
             // flow closes back to the overview.
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
+            -> state
             // D-S4-1-3 (spec §12.1): an editor the HIG result face's 「再记一笔」 started carries NO
             // overview (a transient result object holds none), so the completion leg's authoritative
             // refresh is what returns that draft's surface to the overview. Every pre-existing
-            // editor carries one and absorbs the refresh exactly as before.
-            is P503UiEvent.RefreshResult,
-            ->
+            // editor carries one and absorbs the refresh exactly as before. This is its OWN arm:
+            // the initial-load pair above stays the plain absorption it was (P1 r1 — a merged arm
+            // has no union type, so `event.currentState` would not resolve there).
+            is P503UiEvent.RefreshResult ->
                 if (state.overview == null) {
                     P503AppState.OverviewEmpty(
                         state = event.currentState,

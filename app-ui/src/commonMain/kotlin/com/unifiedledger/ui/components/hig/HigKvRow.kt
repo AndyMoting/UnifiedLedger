@@ -22,9 +22,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.components.hig.icons.HigIcons
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiSizes
 import com.unifiedledger.ui.theme.UiTokens
 
-/** §9.21 折叠内每行最小高 36；`kv--mono` 值等宽 13/18. */
+/** §9.21 折叠内每行最小高 36；`kv--mono` 值等宽 13/18. 可点击行的命中区抬到 §13 的触高下限. */
 internal val HIG_KV_ROW_MIN_HEIGHT = 36.dp
 private val HIG_KV_ROW_VERTICAL_PADDING = 8.dp
 private val HIG_KV_ROW_CHEVRON = 14.dp
@@ -42,6 +43,10 @@ private const val HIG_KV_ROW_MONO_FEATURES = "tnum"
  * The row is the SHARED §9.6 component. The detail screen keeps its own private key-value line this
  * batch (D-S4-1-1: an already-accepted screen is not rewritten for this batch), and this component
  * is what the rest of S4 consumes.
+ *
+ * **Hit area (r1 N-6).** A row with [onClick] is a touch target, so its minimum height is raised to
+ * the platform touch floor ([UiSizes.touchLowerBound], 44) while the static row keeps the §9.21 36dp
+ * line height; [higKvRowMinHeight] is the pure projection of both cases.
  */
 @Composable
 fun HigKvRow(
@@ -58,7 +63,7 @@ fun HigKvRow(
         modifier =
             modifier
                 .fillMaxWidth()
-                .heightIn(min = HIG_KV_ROW_MIN_HEIGHT)
+                .heightIn(min = higKvRowMinHeight(clickable = onClick != null, sizes = tokens.sizes))
                 .then(if (onClick == null) Modifier else Modifier.clickable(onClickLabel = label) { onClick.invoke() })
                 .padding(vertical = HIG_KV_ROW_VERTICAL_PADDING)
                 .semantics(mergeDescendants = true) { contentDescription = higKvRowDescription(label, value) },
@@ -100,8 +105,14 @@ internal fun higKvRowValueStyle(
         tokens.type.body
     }
 
-/** The row's minimum height (§9.21 展开后每行最小高 36). Pure, so the geometry is asserted directly. */
-internal fun higKvRowMinHeight(): Dp = HIG_KV_ROW_MIN_HEIGHT
+/**
+ * The row's minimum height: the §9.21 36dp line for a static row, raised to the platform touch floor
+ * ([UiSizes.touchLowerBound]) once [clickable] (r1 N-6 / §13). Pure, so both cases are asserted.
+ */
+internal fun higKvRowMinHeight(
+    clickable: Boolean,
+    sizes: UiSizes,
+): Dp = if (clickable) maxOf(HIG_KV_ROW_MIN_HEIGHT, sizes.touchLowerBound) else HIG_KV_ROW_MIN_HEIGHT
 
 /**
  * The row's one announcement: 「label：value」, the same two strings the row paints (§13 朗读). Pure.

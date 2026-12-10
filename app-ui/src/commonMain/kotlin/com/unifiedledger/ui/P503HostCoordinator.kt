@@ -387,7 +387,13 @@ internal class P503HostCoordinator(
      */
     internal fun finishResult(state: P503AppState): HostAction? {
         if (!higFamily()) return null
-        if (refreshAfterResultServed == state) return null
+        // D-S4-1-3 r1: the served-instance guard applies to the three RESULT objects only. A draft the
+        // result face started (`Editing`) is always served: its refresh can fail, and a failed refresh
+        // leaves the state instance untouched (`RefreshFailed` is absorbed), so a guard keyed on that
+        // instance would silently turn the sheet's only close key into a no-op for the rest of the
+        // surface's life. A repeated call is safe — the host's `refresh()` single-flights and
+        // coalesces concurrent loads, so a second serve costs at most one re-read, never a write.
+        if (state !is P503AppState.Editing && refreshAfterResultServed == state) return null
         return serveResultRefresh(state)
     }
 

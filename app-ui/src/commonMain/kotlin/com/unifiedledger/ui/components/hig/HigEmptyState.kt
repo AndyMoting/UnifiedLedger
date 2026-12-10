@@ -61,28 +61,38 @@ fun HigEmptyState(
                 .padding(
                     horizontal = HIG_EMPTY_STATE_HORIZONTAL_PADDING,
                     vertical = HIG_EMPTY_STATE_VERTICAL_PADDING,
-                ).semantics(mergeDescendants = true) { contentDescription = higEmptyStateDescription(title, body) },
+                ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
+        // r1 N-9: the announcement covers the copy only. The action key keeps its own clickable node,
+        // so TalkBack never swallows the button into one big merged description.
+        Column(
             modifier =
                 Modifier
-                    .size(HIG_EMPTY_STATE_ICON)
-                    .clip(CircleShape)
-                    .background(tokens.fill3),
-            contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) { contentDescription = higEmptyStateDescription(title, body) },
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tokens.label2,
-                modifier = Modifier.size(HIG_EMPTY_STATE_ICON_GLYPH),
-            )
+            Box(
+                modifier =
+                    Modifier
+                        .size(HIG_EMPTY_STATE_ICON)
+                        .clip(CircleShape)
+                        .background(tokens.fill3),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tokens.label2,
+                    modifier = Modifier.size(HIG_EMPTY_STATE_ICON_GLYPH),
+                )
+            }
+            Spacer(Modifier.height(tokens.spacing.s16))
+            Text(text = title, style = tokens.type.headline, color = tokens.label, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(HIG_EMPTY_STATE_TITLE_GAP))
+            Text(text = body, style = tokens.type.subhead, color = tokens.label2, textAlign = TextAlign.Center)
         }
-        Spacer(Modifier.height(tokens.spacing.s16))
-        Text(text = title, style = tokens.type.headline, color = tokens.label, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(HIG_EMPTY_STATE_TITLE_GAP))
-        Text(text = body, style = tokens.type.subhead, color = tokens.label2, textAlign = TextAlign.Center)
         if (onAction != null && resolvedActionLabel != null) {
             Spacer(Modifier.height(HIG_EMPTY_STATE_ACTION_GAP))
             HigButton(

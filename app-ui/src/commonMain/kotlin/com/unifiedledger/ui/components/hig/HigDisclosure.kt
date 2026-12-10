@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -41,10 +42,10 @@ internal const val HIG_DISCLOSURE_BODY_MS: Int = 320
  * over 320ms. [toggleKey] keys the remembered expansion, so a caller that re-renders the same record
  * keeps its state and a caller that hands a NEW record starts collapsed again.
  *
- * The header is one announcement ([higDisclosureDescription]): its title plus whether the record is
- * open, so TalkBack hears the same words the row paints and the arrow stays decorative. Rows inside
- * the body are [HigKvRow]s (min height 36, §9.21), and every colour and size comes from
- * [LocalUiTokens] (D-S4-1-1).
+ * The header is a `toggleable(Role.Button)` node whose announcement is the title plus Compose's own
+ * toggle state — no hand-written "expanded/collapsed" copy is invented (invariant 4) and the arrow stays
+ * decorative. Rows inside the body are [HigKvRow]s (min height 36, §9.21), and every colour and size
+ * comes from [LocalUiTokens] (D-S4-1-1).
  */
 @Composable
 fun HigDisclosure(
@@ -67,8 +68,11 @@ fun HigDisclosure(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = HIG_DISCLOSURE_HEADER_MIN_HEIGHT)
-                    .clickable(onClickLabel = title) { expanded = !expanded }
-                    .semantics(mergeDescendants = true) { contentDescription = higDisclosureDescription(title, expanded) },
+                    .toggleable(
+                        value = expanded,
+                        role = Role.Button,
+                        onValueChange = { expanded = it },
+                    ).semantics(mergeDescendants = true) { contentDescription = title },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text = title, style = tokens.type.body, color = tokens.label, modifier = Modifier.weight(1f))
@@ -94,16 +98,3 @@ fun HigDisclosure(
 
 /** §9.21 箭头的旋转角：收起 0°、展开 180°（`animateFloatAsState` 的纯目标值）. */
 internal fun higDisclosureArrowRotation(expanded: Boolean): Float = if (expanded) 180f else 0f
-
-/**
- * The disclosure header's one announcement: the title plus the open/closed fact. Pure, so the
- * same-source rule (§13 朗读) is asserted without a composition.
- */
-internal fun higDisclosureDescription(
-    title: String,
-    expanded: Boolean,
-): String = "$title，${if (expanded) HIG_DISCLOSURE_EXPANDED else HIG_DISCLOSURE_COLLAPSED}"
-
-/** The two announcement suffixes of [higDisclosureDescription]. */
-internal const val HIG_DISCLOSURE_EXPANDED: String = "已展开"
-internal const val HIG_DISCLOSURE_COLLAPSED: String = "已收起"

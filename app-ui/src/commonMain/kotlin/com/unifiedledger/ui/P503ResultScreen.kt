@@ -224,12 +224,10 @@ internal fun P503SubmittingScreen() {
  * The HIG face of the three determinate results (G6; spec §12.1): the same sentence as the P8 body in
  * the token layer's `title2` role and `label` ink, with the two §12.1 keys the host supplies.
  *
- * D-S3-7 says 「再记一笔」 is the existing `onSaveAndRecordAgain` path and 「完成」 the existing
- * completion path. Today neither is reachable FROM this state — `Created`/`NoChange` are field-less
- * transient objects, the reducer ABSORBS `SaveAndRecordAgain` on them, and no `Back` leg exists — so
- * this face renders exactly the keys the host can actually honour: none in this batch, and both as soon
- * as the host carries a retained intent and a completion leg. That gap is registered as an open issue
- * rather than papered over with a dead button (the no-dead-affordance convention).
+ * D-S4-1-3 wires both: the host hands 「再记一笔」 the retained intent (the event carries it to the
+ * reducer, which starts the same type/account draft and replaces this face) and 「完成」 the completion
+ * leg (the existing authoritative refresh, whose landing returns to the overview). The face still paints
+ * only the keys the host actually wired ([higResultActions]), so an unwired host shows no dead button.
  */
 @Composable
 private fun HigResultFace(
@@ -341,7 +339,14 @@ private fun HigUnknownCommitFace(
     ) {
         val resolved = higUnknownCommitMessage(state.lastCheckOutcome)
         when (state.lastCheckOutcome) {
-            UnknownCommitCheckOutcome.NONE -> HigLoading(style = HigLoadingStyle.Circle, label = resolved)
+            // r1 N-7: the P8 body announces this sentence through an ASSERTIVE live region; the HIG
+            // face keeps the same urgency instead of inheriting the loading family's polite default.
+            UnknownCommitCheckOutcome.NONE ->
+                HigLoading(
+                    style = HigLoadingStyle.Circle,
+                    label = resolved,
+                    labelLiveRegion = LiveRegionMode.Assertive,
+                )
             UnknownCommitCheckOutcome.ABSENT,
             UnknownCommitCheckOutcome.UNAVAILABLE,
             -> {
