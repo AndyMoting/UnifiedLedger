@@ -16,6 +16,7 @@ import com.unifiedledger.ui.components.hig.higEntryRowDescription
 import com.unifiedledger.ui.components.hig.higEntryRowShowsChips
 import com.unifiedledger.ui.components.hig.higEntryRowVariant
 import com.unifiedledger.ui.components.hig.higLedgerPickerDescription
+import com.unifiedledger.ui.components.hig.higLedgerSubtitleEntryEnabled
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.higSummaryPresentation
 import com.unifiedledger.ui.hig.screens.HIG_EMPTY_LEDGER_BODY
@@ -24,6 +25,7 @@ import com.unifiedledger.ui.hig.screens.HIG_FLOW_LOADING_TEXT
 import com.unifiedledger.ui.hig.screens.HIG_FLOW_RETRY_TEXT
 import com.unifiedledger.ui.hig.screens.HIG_HOME_TITLE
 import com.unifiedledger.ui.hig.screens.HigFlowFooter
+import com.unifiedledger.ui.hig.screens.higDayShowsTotal
 import com.unifiedledger.ui.hig.screens.higFlowFooter
 import com.unifiedledger.ui.hig.screens.higMaskedAmountNullable
 import kotlinx.datetime.YearMonth
@@ -187,6 +189,25 @@ class HigHomePresentationTest {
             HigFlowFooter.FETCH_MORE,
             higFlowFooter(FlowRowsView(nextCursor = LedgerCurrentStateReadPort.LedgerFlowCursor(1L, "tx"))),
         )
+    }
+
+    @Test
+    fun onlyAPartiallyLoadedOldestDayWithholdsItsTotal() {
+        // r1 P2-6: pages arrive newest-first, so while a next page exists the OLDEST loaded day group may
+        // still be extended; its sum would change under the reader and read as final. Every other group is
+        // complete, and the last page states every total.
+        assertTrue(higDayShowsTotal(hasMorePages = false, isOldestGroup = true), "the last page states every total")
+        assertTrue(higDayShowsTotal(hasMorePages = false, isOldestGroup = false))
+        assertTrue(higDayShowsTotal(hasMorePages = true, isOldestGroup = false), "a complete day group keeps its total")
+        assertTrue(!higDayShowsTotal(hasMorePages = true, isOldestGroup = true), "the possibly-extended oldest group withholds it")
+    }
+
+    @Test
+    fun theLedgerEntryIsLiveOnlyWhenTheHostWiredIt() {
+        // r1 P2-13 (D-S3-2-9): the subtitle is a clickable, roled, 48dp region ONLY with a callback; a null
+        // callback leaves a plain two-line block with no target and no dead arrow.
+        assertTrue(higLedgerSubtitleEntryEnabled(onSubtitleClick = {}))
+        assertTrue(!higLedgerSubtitleEntryEnabled(onSubtitleClick = null))
     }
 
     // ---- fixtures -------------------------------------------------------------------------

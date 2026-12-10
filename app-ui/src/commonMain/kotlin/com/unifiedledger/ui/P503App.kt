@@ -164,6 +164,7 @@ import com.unifiedledger.ui.components.hig.HigDrawer
 import com.unifiedledger.ui.components.hig.LocalHigBackProgress
 import com.unifiedledger.ui.hig.about.HigAboutScreen
 import com.unifiedledger.ui.hig.screens.HigDetailPush
+import com.unifiedledger.ui.hig.screens.higDetailBackLabel
 import com.unifiedledger.ui.hig.settings.HigSettingsScreen
 import com.unifiedledger.ui.theme.HigShape
 import com.unifiedledger.ui.theme.HigType
@@ -7845,6 +7846,10 @@ private fun P503AppContent(
                                                 drawerClose()
                                                 dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
                                             },
+                                            // D-S3-2-3 / r1 P2-12: the ledger's configured currency is the
+                                            // preferred currency of the HIG day totals (no second read — the
+                                            // facade value is already a composition input).
+                                            targetCurrency = ledger.currency,
                                             onSelectMonth = ::selectMonth,
                                             // P8-06 batch 4 (D-362 1): 收支日历 renders the entry only
                                             // when the graph wires its read AND the initial month
@@ -8066,6 +8071,9 @@ private fun P503AppContent(
                                         null
                                     },
                                 routeReplacementEntryLabel = current.routeReplacementPreview?.let(::routeReplacementOfferTitle),
+                                // D-S3-2-5 / r1 P2-7: the HIG toolbar's back label names the surface this
+                                // detail was opened from (首页 / 账户 / 分析), never a fixed 首页.
+                                backLabel = higDetailBackLabel(current.returnTo),
                             )
                         }
                         // D-S3-2-5 (spec §8.2/§11.2): a HOME-entered detail (`returnTo == null`) is a PUSHED
@@ -8112,6 +8120,7 @@ private fun P503AppContent(
                                     drawerClose()
                                     dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
                                 },
+                                targetCurrency = ledger.currency,
                             )
                         } else {
                             detailSurface()

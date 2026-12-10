@@ -18,8 +18,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.application.P408ReconciliationStatus
 import com.unifiedledger.application.PresentationTimeRole
 import com.unifiedledger.application.PresentationValue
+import com.unifiedledger.application.TransactionAnnotationHistoryEntry
 import com.unifiedledger.application.TransactionDetail
 import com.unifiedledger.application.TransactionDetailResult
 import com.unifiedledger.application.TransactionVersionHistory
@@ -29,10 +31,13 @@ import com.unifiedledger.application.presentationValueText
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalUiPresentationProfile
+import com.unifiedledger.ui.P503Tab
 import com.unifiedledger.ui.TechnicalInfoSection
+import com.unifiedledger.ui.TransactionDetailReturnTo
 import com.unifiedledger.ui.UiPresentationProfile
 import com.unifiedledger.ui.cBusinessKindText
 import com.unifiedledger.ui.cBusinessTimeText
+import com.unifiedledger.ui.cTransactionAnnotationUserLine
 import com.unifiedledger.ui.cTransactionDetailTechnicalRows
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
@@ -43,6 +48,7 @@ import com.unifiedledger.ui.components.hig.HigEntryChipRow
 import com.unifiedledger.ui.components.hig.HigTopBar
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.detailCorrectionAffordancesVisible
+import com.unifiedledger.ui.higShellBackLabel
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.transactionDetailFailureText
 import com.unifiedledger.ui.transactionDetailHeadlineAmount
@@ -53,6 +59,21 @@ import com.unifiedledger.ui.transactionVersionHistoryFailureText
 internal const val HIG_DETAIL_TITLE: String = "详情"
 internal const val HIG_DETAIL_FACTS_HEADER: String = "账务事实"
 internal const val HIG_DETAIL_AUDIT_HEADER: String = "来源与审计"
+
+/**
+ * The two data blocks the §10.3 enumeration does not name but §10's preamble requires the screen to keep
+ * ("数据与文案完全沿用既有投影"; r1 P2-11). Their titles are the existing P8 block titles word for word.
+ */
+internal const val HIG_DETAIL_RECONCILIATION_HEADER: String = "资金腿对账"
+internal const val HIG_DETAIL_ANNOTATION_HEADER: String = "标签与商家历史"
+internal const val HIG_DETAIL_ANNOTATION_EMPTY_TEXT: String = "该交易没有注释历史。"
+internal const val HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL: String = "对账汇总"
+
+/**
+ * The ineligible leg's status word — the frozen copy `reconciliationLegContentDescription` already uses
+ * (`P503LedgerViewPresentation`), reused verbatim so the two surfaces cannot phrase it differently.
+ */
+internal const val HIG_DETAIL_RECONCILIATION_INELIGIBLE_TEXT: String = "—（无对账资格）"
 
 /** The existing detail-entry words of the P8 page (`P503LedgerView`'s two buttons). */
 internal const val HIG_DETAIL_CORRECTION_TEXT: String = "修正"
@@ -169,19 +190,86 @@ internal fun higDetailCategoryChips(detail: TransactionDetail): List<HigEntryChi
 }
 
 /**
+ * The inline toolbar's back label of one detail entry (r1 P2-7).
+ *
+ * A HOME-entered detail goes back to the home tab; an account-flow, search or report-drilldown detail goes
+ * back to the surface it was opened from. The four labels are the frozen tab words themselves — the same
+ * helper the shell uses for a pushed shell page — so no screen writes a second copy of them, and a
+ * secondary detail never claims to return 首页.
+ */
+internal fun higDetailBackLabel(returnTo: TransactionDetailReturnTo?): String =
+    when (returnTo) {
+        null,
+        is TransactionDetailReturnTo.Search,
+        -> higShellBackLabel(P503Tab.HOME)
+        is TransactionDetailReturnTo.AccountsFlow -> higShellBackLabel(P503Tab.ACCOUNTS)
+        is TransactionDetailReturnTo.ReportDrilldown -> higShellBackLabel(P503Tab.ANALYSIS)
+    }
+
+/**
+ * The 「资金腿对账」 rows (r1 P2-11): one line per leg stating that account's eligibility/status, plus the
+ * rollup row. The status words are the existing frozen ones (`P408ReconciliationStatus.label` and the
+ * ineligible 「—（无对账资格）」 of `reconciliationLegContentDescription`); the rollup's `null` state is the
+ * same frozen 无对账资格 word through [presentationValueText]. Nothing here computes a status.
+ */
+internal fun higReconciliationRows(detail: TransactionDetail): List<HigDetailRow> {
+    val rows = ArrayList<HigDetailRow>(detail.reconciliation.legs.size + 1)
+    detail.reconciliation.legs.forEach { leg ->
+        val status =
+            if (leg.eligible) {
+                leg.status?.label ?: P408ReconciliationStatus.PENDING.label
+            } else {
+                HIG_DETAIL_RECONCILIATION_INELIGIBLE_TEXT
+            }
+        rows.add(HigDetailRow(label = leg.leg.accountName, value = status))
+    }
+    rows.add(
+        HigDetailRow(
+            label = HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL,
+            value = detail.reconciliation.rollup?.label ?: presentationValueText(PresentationValue.NotEligible),
+        ),
+    )
+    return rows
+}
+
+/**
+ * The 「标签与商家历史」 lines (r1 P2-11): the same user lines the P8 detail renders, one per revision.
+ *
+ * `null` (an unwired or unreadable history read) means NO block at all — the surface never fabricates an
+ * empty history; an EMPTY list is the honest 「从未标注」 and states [HIG_DETAIL_ANNOTATION_EMPTY_TEXT];
+ * otherwise every revision keeps its existing line (`cTransactionAnnotationUserLine`), which already folds
+ * the technical ids into the collapsed area on the Android profile.
+ */
+internal fun higAnnotationHistoryLines(
+    annotationHistory: List<TransactionAnnotationHistoryEntry>?,
+    tagNameOf: ((String) -> String)?,
+    profile: UiPresentationProfile,
+): List<String> =
+    when {
+        annotationHistory == null -> emptyList()
+        annotationHistory.isEmpty() -> listOf(HIG_DETAIL_ANNOTATION_EMPTY_TEXT)
+        else -> annotationHistory.map { entry -> cTransactionAnnotationUserLine(entry, tagNameOf, profile) }
+    }
+
+/**
  * The HIG transaction detail (spec §10.3; D-S3-2-4): the inline toolbar, the hero, the two key-value
  * groups, the collapsed technical area and the action column.
  *
  * Every value comes from the existing frozen projections — `transactionDetailHeadlineAmount`,
  * `transactionDetailHeadlineSubLine`, `cBusinessKindText`, `cBusinessTimeText`,
- * `cTransactionDetailTechnicalRows` — so the HIG page and the P8 page state the same facts. Both
- * callbacks are the host's existing ones and the buttons appear exactly when
- * [detailCorrectionAffordancesVisible] admits them (G2); the annotation-edit and route-replacement
- * entries are NOT part of §10.3's layout and are registered as an open issue, not invented here.
+ * `cTransactionDetailTechnicalRows`, `reconciliationLegContentDescription`'s status words and
+ * `cTransactionAnnotationUserLine` — so the HIG page and the P8 page state the same facts. The two data
+ * blocks §10.3 does not enumerate (资金腿对账 and 标签与商家历史) still render between the two named groups,
+ * because §10's preamble requires the screen to keep the existing projections (r1 P2-11). Both callbacks
+ * are the host's existing ones and the buttons appear exactly when
+ * [detailCorrectionAffordancesVisible] admits them (G2); the annotation-edit and route-replacement ENTRIES
+ * are not part of §10.3's layout and stay registered for S4.
  *
- * D-S3-2-7: every amount on this page (the hero, each leg, the reconciliation lines inside the technical
- * rows' source values) goes through [higMaskedAmount] at the render site, and the same masked text is what
- * the widget paints — no unmasked amount is left in the semantics tree.
+ * D-S3-2-7: every AMOUNT on this page goes through [higMaskedAmount] at the render site — the hero and each
+ * leg. The reconciliation block states statuses only (the leg amounts are the ones the 逐腿 rows above
+ * already state), and the technical area holds identifiers only (no amount), so nothing there needs
+ * masking; the same masked text the widgets paint is what their `contentDescription` states, so the
+ * semantics tree never carries an unmasked amount.
  */
 @Composable
 internal fun HigTransactionDetailScreen(
@@ -190,12 +278,15 @@ internal fun HigTransactionDetailScreen(
     onEditTransaction: ((TransactionDetail) -> Unit)? = null,
     onVoidTransaction: ((TransactionDetail) -> Unit)? = null,
     versionHistory: TransactionVersionHistoryResult? = null,
+    annotationHistory: List<TransactionAnnotationHistoryEntry>? = null,
+    tagNameOf: ((String) -> String)? = null,
+    backLabel: String = HIG_HOME_TITLE,
 ) {
     val tokens = LocalUiTokens.current
     val profile = LocalUiPresentationProfile.current
     val masked = LocalAmountMask.current
     Column(Modifier.fillMaxSize()) {
-        HigTopBar(title = HIG_DETAIL_TITLE, inline = true, onBack = onClose, backLabel = HIG_HOME_TITLE)
+        HigTopBar(title = HIG_DETAIL_TITLE, inline = true, onBack = onClose, backLabel = backLabel)
         Column(
             modifier =
                 Modifier
@@ -219,6 +310,20 @@ internal fun HigTransactionDetailScreen(
                             label = leg.accountName,
                             value = higMaskedAmount(presentationAmountText(leg.amount.minorUnits, leg.amount.currency), masked),
                         )
+                    }
+                    // r1 P2-11 (§10 preamble: the existing projections are kept, §10.3 only re-groups them).
+                    Spacer(Modifier.height(HIG_DETAIL_GROUP_GAP))
+                    HigDayHeader(leftText = HIG_DETAIL_RECONCILIATION_HEADER)
+                    higReconciliationRows(data).forEach { row ->
+                        DetailKeyValueRow(label = row.label, value = row.value)
+                    }
+                    val annotationLines = higAnnotationHistoryLines(annotationHistory, tagNameOf, profile)
+                    if (annotationLines.isNotEmpty()) {
+                        Spacer(Modifier.height(HIG_DETAIL_GROUP_GAP))
+                        HigDayHeader(leftText = HIG_DETAIL_ANNOTATION_HEADER)
+                        annotationLines.forEach { line ->
+                            DetailLineRow(text = line)
+                        }
                     }
                     Spacer(Modifier.height(HIG_DETAIL_GROUP_GAP))
                     HigDayHeader(leftText = HIG_DETAIL_AUDIT_HEADER)
@@ -337,6 +442,18 @@ private fun DetailKeyValueRow(
             modifier = Modifier.weight(1f),
         )
     }
+}
+
+/** One full-width fact line of a group (the annotation-history revisions and the 「从未标注」 statement). */
+@Composable
+private fun DetailLineRow(text: String) {
+    val tokens = LocalUiTokens.current
+    Text(
+        text = text,
+        style = tokens.type.body,
+        color = tokens.label,
+        modifier = Modifier.fillMaxWidth().padding(vertical = tokens.spacing.s4),
+    )
 }
 
 /** The 分类 cell: its label plus the chip row, right-aligned (the chips are display only). */

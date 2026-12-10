@@ -16,8 +16,11 @@ import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.isoDayNumber
 
-/** 折叠头最小高 48（§6.3 折叠头）/ 流水日组头沿用既有 40 的最小高与 6dp 纵内距. */
-private val HIG_DAY_HEADER_MIN_HEIGHT = 40.dp
+/**
+ * §6.3 折叠头最小高 48 / §13 触高（48 达标，44 为下限）。r1 P2-4: the header is the day-collapse target, so
+ * it keeps at least the 44dp platform lower bound even when it states no trailing value.
+ */
+private val HIG_DAY_HEADER_MIN_HEIGHT = 44.dp
 private val HIG_DAY_HEADER_VERTICAL_PADDING = 6.dp
 
 /** The seven §10.1 「周X」 labels, indexed by ISO day number 1..7 (Monday..Sunday). */

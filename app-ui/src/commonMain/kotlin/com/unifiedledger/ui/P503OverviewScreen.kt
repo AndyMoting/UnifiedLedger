@@ -35,6 +35,7 @@ import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.hig.screens.HigHomeScreen
@@ -114,6 +115,10 @@ fun P503OverviewScreen(
     // entry. The host passes the SAME lambda the P8 ledger chip dispatches, and a null value renders no
     // live region on the HIG subtitle (the P8 body never reads this parameter, so its output is unchanged).
     onOpenLedgerPicker: (() -> Unit)? = null,
+    // D-S3-2-3 / r1 P2-12: the ledger's configured currency, used by the HIG day totals as the preferred
+    // currency (the "优先账本配置币种" half of the multi-currency rule). Null keeps the frozen fallback —
+    // one currency as-is, several joined by ` · `. The P8 body never reads this parameter.
+    targetCurrency: CurrencyUnit? = null,
 ) {
     // D-S3-2-1 (spec §3.2): the design family dispatches INSIDE this screen, and the P8 body below is the
     // untouched original — the guard only wraps it (the `P503TabShell` guard's shape), so every P8 size,
@@ -143,6 +148,7 @@ fun P503OverviewScreen(
             catalogSnapshot = catalogSnapshot,
             ledgerCatalog = ledgerCatalog,
             onOpenLedgerPicker = onOpenLedgerPicker,
+            targetCurrency = targetCurrency,
         )
         return
     }

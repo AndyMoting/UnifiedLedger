@@ -35,6 +35,7 @@ import com.unifiedledger.application.CurrentVersionRow
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.MonthlyActivity
+import com.unifiedledger.application.OrdinaryFlowClassification
 import com.unifiedledger.application.presentationAmountText
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
@@ -43,6 +44,8 @@ import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.FlowFooterState
 import com.unifiedledger.ui.FlowRowsView
+import com.unifiedledger.ui.HIG_SHELL_TOP_INSET
+import com.unifiedledger.ui.LedgerEntryFlowRow
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalUiPresentationProfile
@@ -75,12 +78,6 @@ import kotlinx.datetime.YearMonth
 
 /** The frozen first-tab word (D-374 item 7): the large title, the toolbar title and the push back label. */
 internal const val HIG_HOME_TITLE: String = "首页"
-
-/**
- * §6.3's navigation segment of the 125 total: the home list pads its first item by this much so the
- * content starts under the toolbar and scrolls THROUGH it (D-S3-2-6).
- */
-private val HIG_HOME_TOOLBAR_INSET = 54.dp
 
 /** §6.1 页面边距 16 on both sides; the day-collapse words are the existing P8 day-header labels. */
 private val HIG_DAY_COLLAPSE_LABEL = "折叠当天的流水"
@@ -139,6 +136,14 @@ internal data class HigDayNetExpense(
  * leg amounts and NOTHING else: `ASSET`/`LIABILITY` legs (a transfer's two legs) and `INCOME` legs never
  * enter, and currencies never combine (D-120).
  *
+ * The INPUT SET is the other half of that equivalence (r1 P1-3): the calendar's SQL only binds the
+ * ordinary flow kinds (`SqlDelightP806SnapshotReader` `p806OrdinaryPostingTotals`), and
+ * `MonthlyBuckets.aggregate` skips a non-ordinary row before touching its legs
+ * (`if (!OrdinaryFlowClassification.isOrdinary(row.kind)) continue`). A stored-value spend or a prepaid
+ * recognition may carry an `EXPENSE` leg, but it never reaches those ordinary totals, so it must not
+ * reach this one either — otherwise the day header and the calendar page state different numbers for the
+ * same day.
+ *
  * Fail-closed in three ways, all stated rather than guessed: a null [catalog] states nothing (the kind is
  * unknowable), a leg whose account is missing from [catalog] states nothing for the whole day (an
  * incomplete sum is not a sum), and an overflow states nothing. [currency], when given, keeps only that
@@ -154,6 +159,9 @@ internal fun higDayNetExpenses(
     val accounts = catalog.accounts.associateBy { account -> account.id }
     val totals = LinkedHashMap<CurrencyUnit, Long>()
     for (row in rows) {
+        // The ordinary-flow gate of MonthlyBuckets.aggregate: an adjustment / stored-value / prepaid row
+        // contributes nothing even when one of its legs sits on an EXPENSE account.
+        if (!OrdinaryFlowClassification.isOrdinary(row.kind)) continue
         for (posting in row.postings) {
             val account = accounts[posting.accountId] ?: return emptyList()
             if (account.kind != AccountKind.EXPENSE) continue
@@ -167,6 +175,19 @@ internal fun higDayNetExpenses(
         .map { (legCurrency, sum) -> HigDayNetExpense(legCurrency.code, legCurrency.precision, sum) }
         .sortedWith(compareBy({ total -> total.currencyCode }, { total -> total.precision }))
 }
+
+/**
+ * Whether the day header at [groupIndex] may state its net expense, given the loaded page set (r1 P2-6).
+ *
+ * The flow pages arrive newest-first, so while [hasMorePages] holds the OLDEST loaded day group may still
+ * be extended by the next page: its sum is a partial sum that would change under the reader and would
+ * read as a final figure. That one group states only its `N 笔` count until the list is complete; every
+ * other group is final because all its rows were loaded together with the page that starts it.
+ */
+internal fun higDayShowsTotal(
+    hasMorePages: Boolean,
+    isOldestGroup: Boolean,
+): Boolean = !(hasMorePages && isOldestGroup)
 
 /**
  * The day header's right text: each currency's exact net expense, §12.5's `{金额} {币种}` with spend
@@ -242,6 +263,12 @@ internal fun HigHomeScreen(
     catalogSnapshot: CatalogSnapshotView? = null,
     ledgerCatalog: LedgerCatalog? = null,
     onOpenLedgerPicker: (() -> Unit)? = null,
+    /**
+     * D-S3-2-3's 「优先账本配置币种」 (r1 P2-12): the ledger's configured currency, taken from the host's
+     * `P503LedgerFacade.currency`. Non-null restricts every day total to that currency; null (an unwired
+     * composition) falls back to the frozen rule — one currency as-is, several joined by ` · `.
+     */
+    targetCurrency: CurrencyUnit? = null,
 ) {
     val tokens = LocalUiTokens.current
     val masked = LocalAmountMask.current
@@ -260,15 +287,19 @@ internal fun HigHomeScreen(
     val collapsedDays = remember(state.ledgerId) { mutableStateMapOf<LocalDate, Boolean>() }
     val emptyLedger = p8ShowsEmptyLedger(state.transactionTotal)
     val monthLabel = (selectedMonth ?: resolvedCurrentMonth)?.toString() ?: "本月"
+    // r1 P2-5: the reload affordance and its copy are decided from ONE fact — a resolvable month cursor —
+    // so the card never instructs a re-selection the screen does not offer.
+    val reloadMonth = selectedMonth ?: resolvedCurrentMonth
     val navigationBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
+        // §6.1 page edge 16 is owned ONCE, by each element (r1 P2-2): the list reserves only the vertical
+        // chrome (54 under the toolbar, the Tab-bar/FAB clearance at the bottom), and every row/card/header
+        // applies its own §9/§10 side margin, so a page edge stays 16 instead of stacking to 32/40.
         contentPadding =
             PaddingValues(
-                start = tokens.spacing.s16,
-                end = tokens.spacing.s16,
-                top = HIG_HOME_TOOLBAR_INSET,
+                top = HIG_SHELL_TOP_INSET,
                 bottom = tokens.sizes.contentBottomInset + navigationBarBottom,
             ),
     ) {
@@ -291,32 +322,43 @@ internal fun HigHomeScreen(
         if (showMonthlyRegion && !emptyLedger) {
             item(key = "summary") {
                 HigSummaryCard(
-                    presentation = higSummaryPresentation(monthlyActivity, monthlyReloadRequired),
-                    onReloadMonth =
-                        if (monthlyReloadRequired) {
-                            (selectedMonth ?: resolvedCurrentMonth)?.let { month -> { onSelectMonth(month) } }
-                        } else {
-                            null
-                        },
+                    presentation =
+                        higSummaryPresentation(
+                            activity = monthlyActivity,
+                            reloadRequired = monthlyReloadRequired,
+                            reloadPossible = reloadMonth != null,
+                        ),
+                    onReloadMonth = if (monthlyReloadRequired) reloadMonth?.let { month -> { onSelectMonth(month) } } else null,
                 )
             }
         }
         if (p8SearchCapsuleVisible(onOpenSearch != null, interactionsEnabled)) {
             item(key = "search") {
                 onOpenSearch?.let { open ->
-                    HigSearchField(onClick = open, modifier = Modifier.padding(top = tokens.spacing.s12))
+                    HigSearchField(
+                        onClick = open,
+                        modifier = Modifier.padding(start = tokens.spacing.s16, end = tokens.spacing.s16, top = tokens.spacing.s12),
+                    )
                 }
             }
         }
         if (emptyLedger) {
             item(key = "empty") { HigEmptyLedger() }
         } else if (flow != null) {
-            dayGroups.forEach { group ->
+            val hasMorePages = flow.nextCursor != null
+            dayGroups.forEachIndexed { index, group ->
                 item(key = "day-${group.date}") {
                     val expanded = collapsedDays[group.date] != true
+                    val showTotal = higDayShowsTotal(hasMorePages = hasMorePages, isOldestGroup = index == dayGroups.lastIndex)
                     HigDayHeader(
                         leftText = higDayHeaderText(group.date, group.count),
-                        trailingText = higMaskedAmountNullable(higDayNetExpenseText(group.rows, ledgerCatalog), masked),
+                        trailingText =
+                            if (showTotal) {
+                                higMaskedAmountNullable(higDayNetExpenseText(group.rows, ledgerCatalog, targetCurrency), masked)
+                            } else {
+                                null
+                            },
+                        modifier = Modifier.padding(horizontal = tokens.spacing.s16),
                         onToggle =
                             if (interactionsEnabled) {
                                 {
@@ -340,17 +382,38 @@ internal fun HigHomeScreen(
                                 onSampleScroll = onSampleScroll,
                             )
                         } else {
-                            HigCurrentVersionRow(row = row, accountNames = state.accountNames, masked = masked)
+                            // The HIG family is paired with the ANDROID display profile; a composition that
+                            // pairs it with LEGACY (no production root does) has no Android row projection,
+                            // so it falls back to the existing legacy row for the SAME LedgerEntryRow. The
+                            // bounded current-state row below is a different data type and is never fed one
+                            // of these rows (r1 P1-1).
+                            LedgerEntryFlowRow(
+                                row = row,
+                                accountNames = state.accountNames,
+                                onSelectTransaction = onSelectTransaction,
+                                interactionsEnabled = interactionsEnabled,
+                                onSampleScroll = onSampleScroll,
+                            )
                         }
                     }
                 }
             }
             item(key = "flow-footer") {
-                HigFlowFooterRow(flow = flow, onLoadMore = onLoadMore, onRetryLoadMore = onRetryLoadMore)
+                HigFlowFooterRow(
+                    flow = flow,
+                    onLoadMore = onLoadMore,
+                    onRetryLoadMore = onRetryLoadMore,
+                    modifier = Modifier.padding(horizontal = tokens.spacing.s16),
+                )
             }
         } else {
             items(state.transactions, key = { row -> row.transactionId.value }) { row ->
-                HigCurrentVersionRow(row = row, accountNames = state.accountNames, masked = masked)
+                HigCurrentVersionRow(
+                    row = row,
+                    accountNames = state.accountNames,
+                    masked = masked,
+                    modifier = Modifier.padding(horizontal = tokens.spacing.s16),
+                )
             }
         }
     }
@@ -404,9 +467,10 @@ private fun HigFlowFooterRow(
     flow: FlowRowsView,
     onLoadMore: () -> Unit,
     onRetryLoadMore: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val tokens = LocalUiTokens.current
-    Column(Modifier.fillMaxWidth().padding(top = tokens.spacing.s12)) {
+    Column(modifier.fillMaxWidth().padding(top = tokens.spacing.s12)) {
         when (higFlowFooter(flow)) {
             HigFlowFooter.NONE -> Unit
             HigFlowFooter.LOADING -> Text(text = HIG_FLOW_LOADING_TEXT, style = tokens.type.footnote, color = tokens.label2)
@@ -435,6 +499,7 @@ private fun HigCurrentVersionRow(
     row: CurrentVersionRow,
     accountNames: Map<AccountId, String>,
     masked: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val tokens = LocalUiTokens.current
     val header = currentRowAndroidHeader(row.kind, row.occurredAt)
@@ -449,7 +514,7 @@ private fun HigCurrentVersionRow(
     val maskedLines = amountLines.map { line -> higMaskedAmount(line, masked) }
     Column(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .padding(vertical = tokens.spacing.s8)
                 .semantics { contentDescription = currentRowAndroidContentDescription(header, maskedLines) },

@@ -26,8 +26,9 @@ import com.unifiedledger.ui.monthRegionHeadline
 import com.unifiedledger.ui.monthlyRegionState
 import com.unifiedledger.ui.theme.LocalUiTokens
 
-/** §9.9 汇总卡：外边距 `8 16 0`、padding 16、圆角 16. The side margin lives in the screen's list padding. */
+/** §9.9 汇总卡：外边距 `8 16 0`、padding 16、圆角 16. The card owns its own page edge (r1 P2-2). */
 private val HIG_SUMMARY_TOP_MARGIN = 8.dp
+private val HIG_SUMMARY_SIDE_MARGIN = 16.dp
 private val HIG_SUMMARY_PADDING = 16.dp
 private val HIG_SUMMARY_RADIUS = 16.dp
 
@@ -142,7 +143,10 @@ fun HigSummaryCard(
     Surface(
         color = tokens.grouped2,
         shape = RoundedCornerShape(HIG_SUMMARY_RADIUS),
-        modifier = modifier.fillMaxWidth().padding(top = HIG_SUMMARY_TOP_MARGIN),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(start = HIG_SUMMARY_SIDE_MARGIN, end = HIG_SUMMARY_SIDE_MARGIN, top = HIG_SUMMARY_TOP_MARGIN),
     ) {
         Column(Modifier.fillMaxWidth().padding(HIG_SUMMARY_PADDING)) {
             if (presentation.rows.isEmpty()) {

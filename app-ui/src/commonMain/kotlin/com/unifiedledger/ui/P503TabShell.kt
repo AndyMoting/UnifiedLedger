@@ -255,8 +255,14 @@ fun P503TabShell(
     }
 }
 
-/** §6.3 大标题工具栏总高 125 的导航段：内容区顶部避让的 54. */
-private val HIG_SHELL_TOP_INSET = 54.dp
+/**
+ * §6.3 大标题工具栏总高 125 的导航段：内容区顶部避让的 54.
+ *
+ * `internal` since r1 P2-14: the HOME screen's own list `contentPadding` (D-S3-2-6, the content that
+ * scrolls THROUGH the toolbar) reads this SAME value instead of holding a second `54.dp` literal, so the
+ * shell's avoidance and the screen's inset can never drift.
+ */
+internal val HIG_SHELL_TOP_INSET = 54.dp
 
 /**
  * D-S3-2-8 (§9.2 「淡出 + scale(.8)」): the spec gives the end value, not the duration, so the FAB and the
@@ -397,13 +403,23 @@ internal fun HigShell(
                 // would leave the composition in the same frame and no exit could play. Only these two
                 // affordances are animated — the CONTENT slot is composed once (D-S2-11), so a tab switch
                 // can never rebuild it and lose its scroll.
+                //
+                // r1 P2-6: §9.2 also says a hidden affordance is NOT clickable. The exit transition keeps the
+                // subtree composed for 180ms, so the click callback is short-circuited by the same `visible`
+                // fact — a tap during the fade dispatches nothing.
+                val fabVisible = tabForm != HigTabBarForm.HIDDEN && higShowsComposeFab(selectedTab)
                 AnimatedVisibility(
-                    visible = tabForm != HigTabBarForm.HIDDEN && higShowsComposeFab(selectedTab),
+                    visible = fabVisible,
                     modifier = Modifier.align(Alignment.BottomEnd),
                     enter = higChromeEnter(),
                     exit = higChromeExit(),
                 ) {
-                    HigComposeFab(onClick = onStartNewExpense)
+                    HigComposeFab(
+                        onClick = {
+                            // A tap during the exit fade dispatches nothing (the affordance is no longer live).
+                            if (fabVisible) onStartNewExpense()
+                        },
+                    )
                 }
                 AnimatedVisibility(
                     visible =

@@ -54,13 +54,14 @@ private val HIG_ENTRY_LEG_GAP = 2.dp
 /** §9.7 图标底 `slot 16%` 与 §9.8 `slot 16%` 的同一个混色比例. */
 internal const val HIG_ENTRY_SLOT_FILL_ALPHA: Float = 0.16f
 
-/** §9.8 chip 高 20、圆角 10、padding `0 8`、点 6、gap 5、行内 gap 6. */
+/** §9.8 chip 高 20、圆角 10、padding `0 8`、点 6、gap 5、行内 gap 6、上间距 6. */
 internal val HIG_ENTRY_CHIP_HEIGHT = 20.dp
 internal val HIG_ENTRY_CHIP_RADIUS = 10.dp
 internal val HIG_ENTRY_CHIP_HORIZONTAL_PADDING = 8.dp
 internal val HIG_ENTRY_CHIP_DOT = 6.dp
 internal val HIG_ENTRY_CHIP_DOT_GAP = 5.dp
 internal val HIG_ENTRY_CHIP_GAP = 6.dp
+internal val HIG_ENTRY_CHIP_TOP_GAP = 6.dp
 
 /** §9.8 chip 字号 `12/16/500`：`caption1` 的 12/16 加 500 字重. */
 internal val HIG_ENTRY_CHIP_WEIGHT: FontWeight = FontWeight.Medium
@@ -295,7 +296,7 @@ internal fun HigEntryRow(
                     maxLines = 1,
                 )
                 if (chips.isNotEmpty()) {
-                    Spacer(Modifier.height(tokens.spacing.s4))
+                    Spacer(Modifier.height(HIG_ENTRY_CHIP_TOP_GAP))
                     HigEntryChipRow(chips = chips)
                 }
             }

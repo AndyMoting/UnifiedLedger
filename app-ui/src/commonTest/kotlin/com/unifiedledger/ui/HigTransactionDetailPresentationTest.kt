@@ -1,8 +1,11 @@
 package com.unifiedledger.ui
 
 import com.unifiedledger.application.CreationEntry
+import com.unifiedledger.application.P408ReconciliationStatus
+import com.unifiedledger.application.TransactionAnnotationHistoryEntry
 import com.unifiedledger.application.TransactionDetail
 import com.unifiedledger.application.TransactionDetailLeg
+import com.unifiedledger.application.TransactionReconciliationLeg
 import com.unifiedledger.application.TransactionReconciliationProjection
 import com.unifiedledger.application.TransactionVersionHistory
 import com.unifiedledger.application.TransactionVersionHistoryResult
@@ -10,21 +13,28 @@ import com.unifiedledger.application.presentationAmountText
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.PostingId
+import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionTimes
 import com.unifiedledger.domain.TransactionVersion
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.ui.components.hig.higMaskedAmount
+import com.unifiedledger.ui.hig.screens.HIG_DETAIL_ANNOTATION_EMPTY_TEXT
 import com.unifiedledger.ui.hig.screens.HIG_DETAIL_AUDIT_HEADER
 import com.unifiedledger.ui.hig.screens.HIG_DETAIL_FACTS_HEADER
+import com.unifiedledger.ui.hig.screens.HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL
 import com.unifiedledger.ui.hig.screens.HIG_DETAIL_TITLE
 import com.unifiedledger.ui.hig.screens.HigDetailAmountInk
+import com.unifiedledger.ui.hig.screens.higAnnotationHistoryLines
 import com.unifiedledger.ui.hig.screens.higDetailAmountInk
 import com.unifiedledger.ui.hig.screens.higDetailAuditRows
+import com.unifiedledger.ui.hig.screens.higDetailBackLabel
 import com.unifiedledger.ui.hig.screens.higDetailCategoryChips
+import com.unifiedledger.ui.hig.screens.higReconciliationRows
 import com.unifiedledger.ui.hig.screens.higVersionEdgeText
 import com.unifiedledger.ui.hig.screens.higVersionSummaryText
 import kotlin.test.Test
@@ -176,6 +186,69 @@ class HigTransactionDetailPresentationTest {
         assertEquals("-30.00 CNY", amount)
         assertEquals("-•••• CNY", higMaskedAmount(amount, masked = true))
         assertEquals(amount, higMaskedAmount(amount, masked = false))
+    }
+
+    // ---- the two data blocks §10's preamble keeps (r1 P2-11) ----
+
+    @Test
+    fun theReconciliationRowsStateTheStatusWordsAndTheRollup() {
+        val eligible = TransactionDetailLeg(PostingId("p-food"), AccountId("acct-food"), "餐饮", Money.ofMinor(-3_000L, cny), "餐饮")
+        val ineligible = TransactionDetailLeg(PostingId("p-cash"), AccountId("acct-cash"), "现金", Money.ofMinor(3_000L, cny), null)
+        val detail =
+            expenseDetail().copy(
+                reconciliation =
+                    TransactionReconciliationProjection(
+                        legs =
+                            listOf(
+                                TransactionReconciliationLeg(leg = eligible, eligible = true, status = P408ReconciliationStatus.PENDING),
+                                TransactionReconciliationLeg(leg = ineligible, eligible = false, status = null),
+                            ),
+                        rollup = P408ReconciliationStatus.PARTIAL,
+                    ),
+            )
+        val rows = higReconciliationRows(detail)
+        assertEquals(listOf("餐饮", "现金", "对账汇总"), rows.map { row -> row.label })
+        assertEquals(listOf("待对账", "—（无对账资格）", "部分匹配"), rows.map { row -> row.value })
+        // No eligible leg means the frozen 无对账资格 word, never an invented state.
+        val none = higReconciliationRows(detail.copy(reconciliation = TransactionReconciliationProjection(legs = emptyList(), rollup = null)))
+        assertEquals(listOf(HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL), none.map { row -> row.label })
+        assertEquals(listOf("无对账资格"), none.map { row -> row.value })
+    }
+
+    @Test
+    fun theAnnotationHistoryBlockDistinguishesUnreadableFromEmpty() {
+        // null = the read is unavailable: no block at all (no fabricated history).
+        assertTrue(higAnnotationHistoryLines(annotationHistory = null, tagNameOf = null, profile = UiPresentationProfile.ANDROID).isEmpty())
+        // An empty list is the honest 从未标注 statement.
+        assertEquals(
+            listOf(HIG_DETAIL_ANNOTATION_EMPTY_TEXT),
+            higAnnotationHistoryLines(annotationHistory = emptyList(), tagNameOf = null, profile = UiPresentationProfile.ANDROID),
+        )
+        val entry =
+            TransactionAnnotationHistoryEntry(
+                annotationRevision = 2,
+                observedTransactionVersionId = TransactionVersionId("version-1"),
+                requestId = "request-2",
+                createdAt = "2026-12-09T02:00:00Z",
+                tagIds = listOf(TagId("tag-food")),
+                merchantId = MerchantId("merchant-1"),
+            )
+        val line = higAnnotationHistoryLines(annotationHistory = listOf(entry), tagNameOf = { id -> "餐饮标签-$id" }, profile = UiPresentationProfile.ANDROID).single()
+        // The existing Android user line: revision + Shanghai audit clock + tags/merchant, ids folded away.
+        assertTrue(line.startsWith("修订 2（"))
+        assertTrue(line.contains("餐饮标签-tag-food"))
+        assertTrue(line.contains("merchant-1"))
+        assertTrue(!line.contains("request-2"), "the request id stays in the technical area, not the user line")
+    }
+
+    // ---- the inline toolbar's back label (r1 P2-7) ----
+
+    @Test
+    fun theBackLabelNamesTheSurfaceTheDetailWasOpenedFrom() {
+        assertEquals("首页", higDetailBackLabel(null))
+        assertEquals("首页", higDetailBackLabel(TransactionDetailReturnTo.Search))
+        assertEquals("账户", higDetailBackLabel(TransactionDetailReturnTo.AccountsFlow))
+        assertEquals("分析", higDetailBackLabel(TransactionDetailReturnTo.ReportDrilldown))
     }
 
     // ---- fixtures -------------------------------------------------------------------------

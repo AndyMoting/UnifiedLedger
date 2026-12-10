@@ -1,6 +1,7 @@
 package com.unifiedledger.ui
 
 import com.unifiedledger.application.LedgerEntryRow
+import com.unifiedledger.application.OrdinaryFlowClassification
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
@@ -94,6 +95,43 @@ class HigDayNetExpenseTest {
         assertEquals(10_000L, higDayNetExpenses(listOf(rowOf(TransactionKind.EXPENSE, known)), catalog).single().netExpenseMinorUnits)
     }
 
+    @Test
+    fun aNonOrdinaryRowNeverReachesTheDayTotal() {
+        // r1 P1-3: the calendar's SQL only binds the ordinary flow kinds, and MonthlyBuckets.aggregate skips
+        // a non-ordinary row before touching its legs. A stored-value spend / prepaid recognition may carry
+        // an EXPENSE leg, but it must not change the day header's number.
+        val catalog = catalog(expenseAccount("acct-food"))
+        val ordinary = rowOf(TransactionKind.EXPENSE, Posting(PostingId("p-ordinary"), AccountId("acct-food"), Money.ofMinor(10_000L, cny)))
+        val storedValue =
+            rowOf(
+                TransactionKind.STORED_VALUE_SPEND,
+                Posting(PostingId("p-stored"), AccountId("acct-food"), Money.ofMinor(4_000L, cny)),
+            )
+        val prepaid =
+            rowOf(
+                TransactionKind.PREPAID_RECOGNITION,
+                Posting(PostingId("p-prepaid"), AccountId("acct-food"), Money.ofMinor(6_000L, cny)),
+            )
+        assertEquals(listOf(HigDayNetExpense("CNY", 2, 10_000L)), higDayNetExpenses(listOf(ordinary, storedValue, prepaid), catalog))
+        // A day of only non-ordinary rows states no amount at all, exactly like a transfer-only day.
+        assertTrue(higDayNetExpenses(listOf(storedValue, prepaid), catalog).isEmpty())
+        assertNull(higDayNetExpenseText(listOf(storedValue, prepaid), catalog))
+        // The ordinary-flow set is the application's own list, not a copy restated here.
+        assertEquals(
+            setOf(
+                TransactionKind.EXPENSE,
+                TransactionKind.INCOME,
+                TransactionKind.ACCOUNT_TRANSFER,
+                TransactionKind.LEND,
+                TransactionKind.COLLECT,
+                TransactionKind.REFUND_RECEIPT,
+            ),
+            OrdinaryFlowClassification.ORDINARY_KINDS,
+        )
+        assertTrue(OrdinaryFlowClassification.isOrdinary(TransactionKind.EXPENSE))
+        assertTrue(!OrdinaryFlowClassification.isOrdinary(TransactionKind.STORED_VALUE_SPEND))
+    }
+
     // ---- currencies -----------------------------------------------------------------------
 
     @Test
@@ -127,6 +165,24 @@ class HigDayNetExpenseTest {
         assertNull(higDayNetExpenseText(listOf(row), catalog, CurrencyUnit("JPY", 0)))
     }
 
+    @Test
+    fun theConfiguredCurrencyWinsAndASingleCurrencyNeverJoins() {
+        // r1 P2-12: 「优先账本配置币种」 — the host's ledger currency narrows the day to its own legs; with no
+        // configured currency and a single currency present the text is the plain amount, never a join.
+        val usd = CurrencyUnit("USD", 2)
+        val catalog = catalog(expenseAccount("acct-food", cny), expenseAccount("acct-food-usd", usd))
+        val mixed =
+            rowOf(
+                TransactionKind.EXPENSE,
+                Posting(PostingId("p-cny"), AccountId("acct-food"), Money.ofMinor(10_000L, cny)),
+                Posting(PostingId("p-usd"), AccountId("acct-food-usd"), Money.ofMinor(2_500L, usd)),
+            )
+        assertEquals("-100.00 CNY", higDayNetExpenseText(listOf(mixed), catalog, cny))
+        assertEquals("-25.00 USD", higDayNetExpenseText(listOf(mixed), catalog, usd))
+        val single = rowOf(TransactionKind.EXPENSE, Posting(PostingId("p-cny"), AccountId("acct-food"), Money.ofMinor(10_000L, cny)))
+        assertEquals("-100.00 CNY", higDayNetExpenseText(listOf(single), catalog))
+    }
+
     // ---- display sign ---------------------------------------------------------------------
 
     @Test
@@ -155,8 +211,8 @@ class HigDayNetExpenseTest {
     // ---- fixtures -------------------------------------------------------------------------
 
     private fun rowOf(
-        vararg postings: Posting,
         kind: TransactionKind = TransactionKind.EXPENSE,
+        vararg postings: Posting,
     ): LedgerEntryRow =
         LedgerEntryRow(
             transactionId = TransactionId("tx-day"),

@@ -5,15 +5,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.MonthlyActivity
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.FlowRowsView
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.components.hig.HigTopBar
 import com.unifiedledger.ui.components.hig.HigTransitionHost
+import com.unifiedledger.ui.theme.glass.HigGlassBackdropProvider
+import com.unifiedledger.ui.theme.glass.HigGlassLayer
+import com.unifiedledger.ui.theme.glass.rememberHigGlassBackdrop
 import kotlinx.datetime.YearMonth
 
 /**
@@ -27,6 +32,16 @@ import kotlinx.datetime.YearMonth
  * carries the static resting `HigTopBar(首页)`, which is the chrome already above the home content; the
  * shell's Tab bar and FAB are absent because the detail state owns the whole surface — unchanged from
  * today's full-screen detail.
+ *
+ * **Glass (r1 P2-8).** The parent gets the same two-piece mount the shell uses: a handle created here,
+ * published with [HigGlassBackdropProvider], and the parent's content registered as the sampling layer with
+ * [HigGlassLayer]. Without it the parent's resting `HigTopBar` fell back to the flat token face while the
+ * resting home toolbar was real glass — the same surface would have changed material purely because a
+ * detail was pushed over it. No new §7.4 mount point is introduced: the toolbar it serves already is one.
+ *
+ * **Accessibility (r1 P2-9).** The dim layer is a pointer barrier, not a semantics one, so the parent's own
+ * nodes are cleared ([clearAndSetSemantics]) while the page is up: TalkBack reads the pushed page only.
+ * The parent is always in the "under" state here (`pushed = true`), so the clearing is unconditional.
  *
  * [HigTransitionHost] performs the 460ms entrance, the parent's `-28%` shift and its `.12` dim. The
  * predictive-back progress needs no argument here: the host reads
@@ -61,37 +76,44 @@ internal fun HigDetailPush(
     catalogSnapshot: CatalogSnapshotView? = null,
     ledgerCatalog: LedgerCatalog? = null,
     onOpenLedgerPicker: (() -> Unit)? = null,
+    targetCurrency: CurrencyUnit? = null,
 ) {
-    HigTransitionHost(
-        pushed = true,
-        parent = {
-            Box(Modifier.fillMaxSize()) {
-                HigHomeScreen(
-                    state = state,
-                    showMonthlyRegion = showMonthlyRegion,
-                    selectedMonth = selectedMonth,
-                    resolvedCurrentMonth = resolvedCurrentMonth,
-                    selectableMonths = selectableMonths,
-                    monthlyActivity = monthlyActivity,
-                    monthlyReloadRequired = monthlyReloadRequired,
-                    flowRows = flowRows,
-                    onLoadMore = onLoadMore,
-                    onRetryLoadMore = onRetryLoadMore,
-                    onSelectTransaction = onSelectTransaction,
-                    onSelectMonth = onSelectMonth,
-                    interactionsEnabled = interactionsEnabled,
-                    onOpenSearch = onOpenSearch,
-                    onOpenCalendar = onOpenCalendar,
-                    restoreScrollTo = restoreScrollTo,
-                    onScrollRestored = onScrollRestored,
-                    onSampleScroll = onSampleScroll,
-                    catalogSnapshot = catalogSnapshot,
-                    ledgerCatalog = ledgerCatalog,
-                    onOpenLedgerPicker = onOpenLedgerPicker,
-                )
-                HigTopBar(title = HIG_HOME_TITLE, modifier = Modifier.align(Alignment.TopCenter))
-            }
-        },
-        page = page,
-    )
+    val backdrop = rememberHigGlassBackdrop()
+    HigGlassBackdropProvider(backdrop = backdrop) {
+        HigTransitionHost(
+            pushed = true,
+            parent = {
+                HigGlassLayer(backdrop = backdrop, modifier = Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                        HigHomeScreen(
+                            state = state,
+                            showMonthlyRegion = showMonthlyRegion,
+                            selectedMonth = selectedMonth,
+                            resolvedCurrentMonth = resolvedCurrentMonth,
+                            selectableMonths = selectableMonths,
+                            monthlyActivity = monthlyActivity,
+                            monthlyReloadRequired = monthlyReloadRequired,
+                            flowRows = flowRows,
+                            onLoadMore = onLoadMore,
+                            onRetryLoadMore = onRetryLoadMore,
+                            onSelectTransaction = onSelectTransaction,
+                            onSelectMonth = onSelectMonth,
+                            interactionsEnabled = interactionsEnabled,
+                            onOpenSearch = onOpenSearch,
+                            onOpenCalendar = onOpenCalendar,
+                            restoreScrollTo = restoreScrollTo,
+                            onScrollRestored = onScrollRestored,
+                            onSampleScroll = onSampleScroll,
+                            catalogSnapshot = catalogSnapshot,
+                            ledgerCatalog = ledgerCatalog,
+                            onOpenLedgerPicker = onOpenLedgerPicker,
+                            targetCurrency = targetCurrency,
+                        )
+                        HigTopBar(title = HIG_HOME_TITLE, modifier = Modifier.align(Alignment.TopCenter))
+                    }
+                }
+            },
+            page = page,
+        )
+    }
 }

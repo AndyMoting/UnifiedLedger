@@ -28,6 +28,13 @@ private val HIG_LARGE_TITLE_MIN_TOUCH = 48.dp
 internal fun higLedgerPickerDescription(subtitle: String): String = "当前账本 $subtitle，点按切换"
 
 /**
+ * D-S3-2-9's one gate: the subtitle is a live region ONLY when the host wired a destination. Pure, so the
+ * "no callback → no clickable region, no dead arrow" half of the decision is asserted without a
+ * composition (r1 P2-13). The null case must never produce a 48dp target or a role.
+ */
+internal fun higLedgerSubtitleEntryEnabled(onSubtitleClick: (() -> Unit)?): Boolean = onSubtitleClick != null
+
+/**
  * The §10.1 leading block of a HIG tab screen: the page's large title over its subtitle
  * (`{账本名} · {期间}` on the home tab).
  *
@@ -47,6 +54,7 @@ fun HigLargeTitle(
 ) {
     val tokens = LocalUiTokens.current
     val description = subtitle?.let(::higLedgerPickerDescription)
+    val entryEnabled = higLedgerSubtitleEntryEnabled(onSubtitleClick) && description != null
     Column(
         modifier
             .padding(start = HIG_LARGE_TITLE_SIDE_PADDING, end = HIG_LARGE_TITLE_SIDE_PADDING, top = HIG_LARGE_TITLE_TOP_PADDING),
@@ -58,7 +66,7 @@ fun HigLargeTitle(
                 style = tokens.type.footnote,
                 color = tokens.label2,
                 modifier =
-                    if (onSubtitleClick != null && description != null) {
+                    if (entryEnabled && onSubtitleClick != null && description != null) {
                         Modifier
                             .heightIn(min = HIG_LARGE_TITLE_MIN_TOUCH)
                             .clickable(onClickLabel = description, role = Role.Button, onClick = onSubtitleClick)
