@@ -35,6 +35,7 @@ import com.unifiedledger.ui.hig.screens.higDetailAuditRows
 import com.unifiedledger.ui.hig.screens.higDetailBackLabel
 import com.unifiedledger.ui.hig.screens.higDetailBackLabelFor
 import com.unifiedledger.ui.hig.screens.higDetailCategoryChips
+import com.unifiedledger.ui.hig.screens.higDetailFactRows
 import com.unifiedledger.ui.hig.screens.higReconciliationRows
 import com.unifiedledger.ui.hig.screens.higVersionEdgeText
 import com.unifiedledger.ui.hig.screens.higVersionSummaryText
