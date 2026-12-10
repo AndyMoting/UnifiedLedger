@@ -117,6 +117,8 @@ class P503ReducerImpl(
         if (reportDrilldownEventAbsorbed(effective, event)) return effective
         // P8-06 batch 4 (D-362 1): the monthly calendar family's central guard.
         if (calendarEventAbsorbed(effective, event)) return effective
+        // S4-5a (spec §12.2): the lending-positions family's central guard (the calendar shape).
+        if (lendingPositionsEventAbsorbed(effective, event)) return effective
         if (reconciliationEventAbsorbed(effective, event)) return effective
         if (refundEntryEventAbsorbed(effective, event)) return effective
         // D-372 batch 4: the route-replacement family's central guard (the refund family's shape).
@@ -163,6 +165,7 @@ class P503ReducerImpl(
                 is P503AppState.AccountFlow -> reduceAccountFlow(effective, event)
                 is P503AppState.ReportDrilldown -> reduceReportDrilldown(effective, event)
                 is P503AppState.Calendar -> reduceCalendar(effective, event)
+                is P503AppState.LendingPositions -> reduceLendingPositions(effective, event)
                 is P503AppState.ReconciliationQueue -> reduceReconciliationQueue(effective, event)
                 is P503AppState.ReconciliationDetail -> reduceReconciliationDetail(effective, event)
                 is P503AppState.ImportCandidateDetail -> reduceImportCandidateDetail(effective, event)
@@ -609,6 +612,25 @@ class P503ReducerImpl(
             is P503UiEvent.RequestCalendarMonth,
             is P503UiEvent.CalendarMonthLanded,
             -> state !is P503AppState.Calendar
+            else -> false
+        }
+
+    /**
+     * S4-5a (spec §12.2; D-S4-5a-1): the lending-positions event family is state-preserving outside its
+     * designed states (the calendar family's central-guard shape). `OpenLendingPositions` has its one
+     * effect on [P503AppState.OverviewEmpty]; the read request and its landing act only on
+     * [P503AppState.LendingPositions]. Everywhere else every family event is absorbed, so a late or
+     * stale dispatch can never reach `unhandled` and turn into an ISE.
+     */
+    private fun lendingPositionsEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            P503UiEvent.OpenLendingPositions -> state !is P503AppState.OverviewEmpty
+            is P503UiEvent.RequestLendingPositions,
+            is P503UiEvent.LendingPositionsLanded,
+            -> state !is P503AppState.LendingPositions
             else -> false
         }
 
@@ -2148,6 +2170,12 @@ class P503ReducerImpl(
             // requests the month as a background read right after this event (zero IO here).
             is P503UiEvent.OpenCalendar ->
                 P503AppState.Calendar(overview = state, month = event.month)
+            // S4-5a (spec §12.2; D-S4-5a-1): the ACCOUNTS tab's 借贷 group row opens the read-only
+            // lending-positions page. The exact overview is preserved as the back target; the host
+            // requests the ONE whole-ledger listing as a background read right after this event, so
+            // the reducer still performs zero IO.
+            P503UiEvent.OpenLendingPositions ->
+                P503AppState.LendingPositions(overview = state)
             // P8-01a i3a (spec section 2.2 entry B): the import candidate row's
             // 「用于核对既有分录」 action opens the SAME candidate surface in evidence-focused mode,
             // carrying this overview as its back target. The evidence may have no projection yet
@@ -3398,6 +3426,74 @@ class P503ReducerImpl(
         }
         return if (shifted in state.selectableMonths) shifted else null
     }
+
+    /**
+     * S4-5a (spec §12.2; D-S4-5a-1..4): the read-only lending-positions page. Back returns the exact
+     * preserved overview (the pushed read-only page shape; the inline 返回 dispatches the same event).
+     *
+     * `RequestLendingPositions` starts the single-flight marker + the host's newer token (a not-newer
+     * token is absorbed, so a duplicate request never re-reads). The landing applies only while its
+     * token is still the ACTIVE request AND that read is still in flight, so a superseded or duplicated
+     * payload is dropped whole. A `null` listing lands `failure` (or `unwired`) and NEVER an empty
+     * listing — a failed read is not 「no position」 (fail-closed, G4).
+     *
+     * A monthly cycle landing is APPLIED to the carried overview (the search/budget-config/detail
+     * precedent: the landing hop is state-ungated, so a month read issued before the page opened can
+     * complete while it is open — the pre-fix shape would have been a reachable ISE), and the refresh
+     * family keeps the surface and its preserved overview exactly as it opened (the calendar shape).
+     * Every other event is absorbed by the central guards; every pre-existing event stays unlisted
+     * (ISE, G-B). The page has zero write entries.
+     */
+    private fun reduceLendingPositions(
+        state: P503AppState.LendingPositions,
+        event: P503UiEvent,
+    ): P503AppState =
+        when (event) {
+            // System back = the inline 返回: the exact preserved overview (tab/month/payload kept).
+            P503UiEvent.Back -> state.overview
+            is P503UiEvent.RequestLendingPositions ->
+                if (event.requestToken <= state.requestToken) {
+                    state
+                } else {
+                    state.copy(requestToken = event.requestToken, loading = true, failure = false, unwired = false)
+                }
+            is P503UiEvent.LendingPositionsLanded ->
+                if (event.requestToken != state.requestToken || !state.loading) {
+                    // A payload from an earlier open of the page, or a duplicate landing of the same
+                    // request: dropped whole and no re-read is started.
+                    state
+                } else {
+                    state.copy(
+                        loading = false,
+                        loaded = event.positions,
+                        failure = event.positions == null && !event.unwired,
+                        unwired = event.unwired,
+                    )
+                }
+            // 详情态同语义: a monthly cycle landing updates the carried overview in place.
+            is P503UiEvent.MonthlyActivityResult ->
+                when (val result = event.result) {
+                    is com.unifiedledger.application.MonthlyActivityResult.Success ->
+                        state.copy(
+                            overview =
+                                state.overview.copy(
+                                    monthlyActivity = result.activity,
+                                    selectableMonths = event.selectableMonths,
+                                    monthlyReloadRequired = false,
+                                ),
+                        )
+                    com.unifiedledger.application.MonthlyActivityResult.InvalidState,
+                    com.unifiedledger.application.MonthlyActivityResult.Unavailable,
+                    -> P503AppState.InfrastructureFailure(InfrastructureFailureContext.READ, monthlyOverview = state.overview)
+                }
+            // The refresh family keeps the surface and its preserved overview as it was.
+            is P503UiEvent.InitialLoadResult,
+            P503UiEvent.InitialLoadFailed,
+            is P503UiEvent.RefreshResult,
+            P503UiEvent.RefreshFailed,
+            -> state
+            else -> unhandled(state, event)
+        }
 
     /**
      * P7-04.C: applies one pick pipeline result on the overview (table 6.2a). The session summary

@@ -11,6 +11,7 @@ import com.unifiedledger.application.ImportRouteReplacementPreview
 import com.unifiedledger.application.ImportRouteReplacementReceipt
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.LedgerEntryRow
+import com.unifiedledger.application.LendingPositionView
 import com.unifiedledger.application.ManualRefundCandidate
 import com.unifiedledger.application.P806CalendarView
 import com.unifiedledger.application.P806SnapshotFailure
@@ -1365,6 +1366,44 @@ sealed interface P503AppState {
          * [P503UiEvent.ListScrollRestored] after it applied the restore.
          */
         val listScroll: ListScrollPosition? = null,
+    ) : P503AppState
+
+    /**
+     * S4-5a (spec §12.2/§9.6/§9.22; D-S4-5a-1..4): the read-only lending-positions page reached from
+     * the ACCOUNTS tab's 借贷 group row.
+     *
+     * [overview] is carried whole so every exit restores the exact tab/month/payload (the preserved-
+     * overview discipline every pushed read-only page follows). The surface owns ONE whole-ledger read
+     * (`LendingPositionReadPort.listPositions`, dispatched by the host at the entry — D-S4-5a-2, zero IO
+     * in the reducer); [loaded] is the last ACCEPTED listing and `null` means "no successful payload
+     * was ever applied".
+     *
+     * FAIL-CLOSED (the V-7/D-089 discipline): [failure] and [unwired] are separate facts and neither
+     * of them is ever presented as a successful empty list — an unreadable graph shows its own face,
+     * never a fabricated zero. [unwired] marks a graph that bound no lending-position port at all.
+     * [loading] is the single-flight marker; [requestToken] is the HOST's monotonic identity of the
+     * read, so a late payload from an earlier open (even of the same ledger) is dropped whole.
+     *
+     * No `listScroll` slot exists on purpose: the page has exactly one level (D-S4-5a-3 expands a
+     * counterparty's history IN PLACE through a disclosure), so no inner navigation ever needs a
+     * restore slot.
+     *
+     * 借入 has NO product source: the product lending chain carries LEND/COLLECT behaviors only
+     * (`ConfirmedManualLending`), and the domain catalog's pay/repay codes are not a read projection.
+     * The page therefore states 总借入 as the honest dash and never invents a payable position.
+     */
+    data class LendingPositions(
+        val overview: OverviewEmpty,
+        /** The last accepted whole-ledger listing; `null` = no successful payload yet. */
+        val loaded: List<LendingPositionView>? = null,
+        /** True while one read is in flight (a duplicate request is absorbed). */
+        val loading: Boolean = false,
+        /** The last read failed; the surface states the failure instead of an empty list. */
+        val failure: Boolean = false,
+        /** This graph bound no lending-position read: its own face, never an empty position list. */
+        val unwired: Boolean = false,
+        /** The host's monotonic request identity of the read. */
+        val requestToken: Long = 0L,
     ) : P503AppState
 
     /**
