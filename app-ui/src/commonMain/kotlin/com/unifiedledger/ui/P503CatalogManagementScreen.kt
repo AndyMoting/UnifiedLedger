@@ -43,6 +43,22 @@ import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
+ * D-S3-3-1 + the r1 P1-1 fix: whether the HIG accounts surface owns this composition.
+ *
+ * The accounts tab has TWO faces under HIG: the §10.2 first screen (this HIG surface) and the
+ * existing 账户与分类管理 route (not reskinned this batch). The route flag is reducer-carried
+ * ([P503AppState.OverviewEmpty.catalogManagementSurface]) and the 「管理」 group row dispatches
+ * `OpenCatalogManagement`, so the guard must read it: HIG renders the accounts surface only while the
+ * route is CLOSED, and a set flag falls through to the P8 body — which is exactly the management
+ * surface the row promised. The condition is pure, so the route hand-off is asserted without a
+ * composition.
+ */
+internal fun higAccountsSurfaceActive(
+    designFamily: UiDesignFamily,
+    catalogManagementSurface: Boolean,
+): Boolean = designFamily == UiDesignFamily.HIG && !catalogManagementSurface
+
+/**
  * P7-01.D shared management surface (spec section 7.1-7.2): the ACCOUNTS tab's manageable
  * accounts plus the shared two-level category tree for expenses and income. The screen is pure
  * presentation over the ACCOUNTS-tab [P503AppState.OverviewEmpty] management fields; every
@@ -92,7 +108,11 @@ fun P503CatalogManagementScreen(
     // §10.2 management row (`OpenCatalogManagement`) and for the toolbar ＋'s dialog
     // (`OpenAccountCreateDialog`, D-S3-3-3). The shared catalog dialog host stays mounted on BOTH
     // branches, which is what makes the ＋ actually open 新增账户.
-    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+    //
+    // r1 P1-1: the guard also reads the reducer's management-route flag, so the 「管理」 group row's
+    // `OpenCatalogManagement` really lands on the existing 账户与分类管理 surface (this batch does not
+    // reskin it): HIG owns the first screen, a SET flag falls through to the P8 body below.
+    if (higAccountsSurfaceActive(LocalUiDesignFamily.current, state.catalogManagementSurface)) {
         Box(Modifier.fillMaxSize()) {
             HigAccountsScreen(
                 state = state,

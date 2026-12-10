@@ -8,6 +8,8 @@ import com.unifiedledger.application.CategoryShareInput
 import com.unifiedledger.application.CategoryShareProjection
 import com.unifiedledger.application.CategoryShareRow
 import com.unifiedledger.application.MonthlyActivity
+import com.unifiedledger.application.MonthlyCategoryCurrencyTotal
+import com.unifiedledger.application.MonthlyCategoryTotal
 import com.unifiedledger.application.MonthlyCurrencyActivity
 import com.unifiedledger.application.MonthlyTrend
 import com.unifiedledger.application.projectCategoryShares
@@ -24,11 +26,18 @@ import com.unifiedledger.ui.components.hig.higShareBarRows
 import com.unifiedledger.ui.components.hig.higShareFraction
 import com.unifiedledger.ui.components.hig.higTrendBarSeries
 import com.unifiedledger.ui.components.hig.higTrendMagnitude
+import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE
+import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_CALENDAR_ROW_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_MORE_HEADER
+import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_REPORT_ROW_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_SHARE_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_TREND_TITLE
+import com.unifiedledger.ui.hig.screens.higAnalysisBudgetStateText
 import com.unifiedledger.ui.hig.screens.higAnalysisBudgetTitle
+import com.unifiedledger.ui.hig.screens.higAnalysisMoreEntries
+import com.unifiedledger.ui.hig.screens.higAnalysisShareDetailRows
 import com.unifiedledger.ui.hig.screens.higAnalysisShowsMoreAnalysis
+import com.unifiedledger.ui.hig.screens.higAnalysisUncategorizedText
 import com.unifiedledger.ui.hig.screens.higTrendMonthLineText
 import kotlinx.datetime.YearMonth
 import kotlin.test.Test
@@ -179,13 +188,76 @@ class HigAnalysisPresentationTest {
         assertEquals(0.5f, progress.fraction)
     }
 
-    // ---- §10.5 item 8: the 更多分析 gate ----
+    // ---- §10.5 item 8: the 更多分析 rows (r1 P1-3: the three existing routes, no dead row) ----
 
     @Test
-    fun moreAnalysisExistsOnlyWithAnEntry() {
-        assertFalse(higAnalysisShowsMoreAnalysis(null, hasReportRegion = false))
-        assertTrue(higAnalysisShowsMoreAnalysis(trend(listOf(1L)), hasReportRegion = false))
-        assertTrue(higAnalysisShowsMoreAnalysis(null, hasReportRegion = true))
+    fun moreAnalysisListsOnlyTheWiredExistingEntries() {
+        assertFalse(higAnalysisShowsMoreAnalysis(higAnalysisMoreEntries(null, null, null)))
+        val all = higAnalysisMoreEntries({}, {}, {})
+        assertTrue(all.reportDrilldown)
+        assertTrue(all.calendar)
+        assertTrue(all.budgetConfig)
+        assertTrue(higAnalysisShowsMoreAnalysis(all))
+        // A partially wired graph keeps only the rows whose destination exists.
+        val calendarOnly = higAnalysisMoreEntries(null, {}, null)
+        assertFalse(calendarOnly.reportDrilldown)
+        assertTrue(calendarOnly.calendar)
+        assertFalse(calendarOnly.budgetConfig)
+        assertTrue(higAnalysisShowsMoreAnalysis(calendarOnly))
+    }
+
+    @Test
+    fun theMoreAnalysisRowLabelsAreTheExistingEntries() {
+        assertEquals("本期全部明细", HIG_ANALYSIS_REPORT_ROW_TITLE)
+        assertEquals("收支日历", HIG_ANALYSIS_CALENDAR_ROW_TITLE)
+        assertEquals("预算配置", HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE)
+    }
+
+    // ---- r1 P2-3: the exact detail and the explicit 无分类 line ----
+
+    @Test
+    fun theExactDetailKeepsEveryCategoryIncludingAZeroOne() {
+        val categories =
+            listOf(
+                MonthlyCategoryTotal(CategoryId("category-1"), "餐饮", listOf(MonthlyCategoryCurrencyTotal(cny, 10_000L, 0L)), emptyList()),
+                MonthlyCategoryTotal(CategoryId("category-2"), "交通", listOf(MonthlyCategoryCurrencyTotal(cny, 0L, 0L)), emptyList()),
+            )
+        val sections = androidCategoryShareSections(categories)
+        val rows = higAnalysisShareDetailRows(sections, masked = false)
+        assertEquals(listOf("餐饮", "交通"), rows.map { row -> row.name })
+        assertEquals(listOf("100.00 CNY", "0.00 CNY"), rows.map { row -> row.amountText })
+        val maskedRows = higAnalysisShareDetailRows(sections, masked = true)
+        assertEquals(listOf("•••• CNY", "•••• CNY"), maskedRows.map { row -> row.amountText })
+    }
+
+    @Test
+    fun theUncategorizedLineIsMaskedAndAbsentWhenTheMonthHasNone() {
+        assertNull(higAnalysisUncategorizedText(emptyList(), masked = false))
+        val totals = listOf(MonthlyCategoryCurrencyTotal(cny, 10_000L, 0L))
+        val unmasked = higAnalysisUncategorizedText(totals, masked = false)
+        requireNotNull(unmasked)
+        assertTrue(unmasked.contains("CNY"))
+        assertTrue(unmasked.contains("100.00"))
+        val maskedText = higAnalysisUncategorizedText(totals, masked = true)
+        requireNotNull(maskedText)
+        assertFalse(maskedText.contains("100.00"))
+        assertTrue(maskedText.contains("••••"))
+    }
+
+    // ---- r1 P2-4: the budget card states the existing copy when no monitored total exists ----
+
+    @Test
+    fun theBudgetCardStatesTheExistingCopyWithoutAMonitoredTotal() {
+        // A present TOTAL with no limit is a configured-but-closed budget: the existing 未监控 sentence.
+        assertEquals(
+            "总预算：未监控（已配置但已关闭监控）",
+            higAnalysisBudgetStateText(budgetView(limit = null, used = 0L)),
+        )
+        // A loaded month with no configured scope at all: the existing unconfigured sentence.
+        assertEquals(BUDGET_UNCONFIGURED_SHORT_TEXT, higAnalysisBudgetStateText(budgetViewUnconfigured()))
+        // The two failure families keep the existing region headline.
+        assertEquals("预算数据未加载。", higAnalysisBudgetStateText(null))
+        assertEquals("预算数据不可用（本地数据库读取失败）。", higAnalysisBudgetStateText(BudgetMonthViewResult.Unavailable))
     }
 
     @Test
@@ -260,6 +332,18 @@ class HigAnalysisPresentationTest {
                             overspentMinorUnits = limit?.let { value -> if (used > value) used - value else 0L },
                         ),
                     ),
+                categories = emptyList(),
+            ),
+        )
+
+    /** A loaded month with NO configured scope: the existing 「还没有设置预算。」 state. */
+    private fun budgetViewUnconfigured(): BudgetMonthViewResult =
+        BudgetMonthViewResult.Success(
+            BudgetMonthView(
+                ledgerId = ledgerId,
+                month = YearMonth(2026, 12),
+                catalogVersion = 1L,
+                total = null,
                 categories = emptyList(),
             ),
         )

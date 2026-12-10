@@ -8011,6 +8011,23 @@ private fun P503AppContent(
                                             // P8 argument moved and no P8 output changes.
                                             budgetView = current.budgetView,
                                             targetCurrency = ledger.currency,
+                                            // r1 P1-3 (spec §10.5 item 8): the HIG page's 更多分析 rows.
+                                            // Each one is the SAME host route the P8 surfaces above open,
+                                            // gated by the same capability probes the P8 entries use, so a
+                                            // row exists only where its destination does (no dead row).
+                                            onOpenReportDrilldown =
+                                                if (drilldownWired && p806DrilldownPeriodTarget(reportSlot) != null) {
+                                                    ({ openPeriodReportDrilldown() })
+                                                } else {
+                                                    null
+                                                },
+                                            onOpenCalendar =
+                                                if (p806CalendarEntryAvailable(calendarWired, current.selectedMonth, resolvedCurrentMonth)) {
+                                                    { openCalendar() }
+                                                } else {
+                                                    null
+                                                },
+                                            onOpenBudgetConfig = if (budgetWired) ({ openBudgetConfig(BudgetScope.Total) }) else null,
                                         )
                                     }
                                 }

@@ -138,7 +138,12 @@ internal data class HigAccountsPresentation(
     val showsEmptyAccounts: Boolean,
 )
 
-/** `Long.MIN_VALUE` keeps its own magnitude instead of overflowing into an unchanged value. */
+/**
+ * The display negation of one group/summary amount. `Long.MIN_VALUE` cannot be negated exactly in a
+ * `Long` (its magnitude is one past `Long.MAX_VALUE`), so that one end degrades to `Long.MAX_VALUE`:
+ * the value stays NEGATIVE in sign and is off by one minor unit, which is a display-only approximation
+ * (amounts are never written back) and is pinned by test. Every reachable amount negates exactly.
+ */
 internal fun higNegatedMinorUnits(
     minorUnits: Long,
 ): Long = if (minorUnits == Long.MIN_VALUE) Long.MAX_VALUE else -minorUnits
@@ -149,14 +154,21 @@ internal fun higAccountsAmountText(
     minorUnits: Long,
 ): String = "${currency.code} ${formatMinorUnits(minorUnits, currency.precision)}"
 
-/** One group total string: one entry per currency, never a merged single number (D-120). */
+/**
+ * One group total string: one entry per currency, never a merged single number (D-120). The amounts go
+ * through [higMaskedAmount] HERE, at the one place they become text (r1 P1-2), so a masked ledger never
+ * shows a plaintext group total beside its already-masked summary card and rows.
+ */
 internal fun higAccountsGroupTotalText(
     entries: List<Pair<CurrencyUnit, Long>>,
+    masked: Boolean,
 ): String? =
     if (entries.isEmpty()) {
         null
     } else {
-        entries.joinToString(" · ") { (currency, minorUnits) -> higAccountsAmountText(currency, minorUnits) }
+        entries.joinToString(" · ") { (currency, minorUnits) ->
+            higMaskedAmount(higAccountsAmountText(currency, minorUnits), masked)
+        }
     }
 
 /**
@@ -232,7 +244,11 @@ internal fun higAccountsPresentation(
                 assetRows = assetRows,
                 liabilityRows = liabilityRows,
                 assetTotals = blocks.map { block -> block.currency to block.assetMinor },
-                liabilityTotals = blocks.map { block -> block.currency to higNegatedMinorUnits(block.liabilityMinor) },
+                // r1 P2-1: the group header total follows the ROW口径 (the account row's signed display
+                // amount, positive for a liability here), so a group never states −40.00 above a +40.00
+                // row. Only the §10.2 summary card negates the liability total (task book D-S3-3-2).
+                liabilityTotals = blocks.map { block -> block.currency to block.liabilityMinor },
+                masked = masked,
             ),
         showsLoading = false,
         showsEmptyAccounts = accounts.isEmpty(),
@@ -249,19 +265,20 @@ internal fun higAccountsGroups(
     liabilityRows: List<HigAccountsRow> = emptyList(),
     assetTotals: List<Pair<CurrencyUnit, Long>> = emptyList(),
     liabilityTotals: List<Pair<CurrencyUnit, Long>> = emptyList(),
+    masked: Boolean = false,
 ): List<HigAccountsGroupView> {
     val groups =
         listOf(
             HigAccountsGroupView(
                 group = HigAccountsGroup.ASSETS,
                 header = higAccountsGroupHeader(HIG_ACCOUNTS_ASSETS_HEADER, assetRows.size),
-                totalText = higAccountsGroupTotalText(assetTotals),
+                totalText = higAccountsGroupTotalText(assetTotals, masked),
                 rows = assetRows,
             ),
             HigAccountsGroupView(
                 group = HigAccountsGroup.LIABILITIES,
                 header = higAccountsGroupHeader(HIG_ACCOUNTS_LIABILITIES_HEADER, liabilityRows.size),
-                totalText = higAccountsGroupTotalText(liabilityTotals),
+                totalText = higAccountsGroupTotalText(liabilityTotals, masked),
                 rows = liabilityRows,
             ),
             HigAccountsGroupView(
@@ -400,6 +417,16 @@ internal fun HigAccountsScreen(
                 onEvent = onEvent,
                 onOpenAccountFlow = onOpenAccountFlow,
                 sampleListScroll = sampleListScroll,
+            )
+        }
+        // r1 P2-5: the P8 header row that carried 刷新目录 is skipped with the rest of the P8 chrome, so
+        // the recovery path stays reachable here — the SAME existing `onRefresh`, in the HIG material.
+        Column(Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8)) {
+            HigButton(
+                text = HIG_ACCOUNTS_REFRESH_TEXT,
+                onClick = onRefresh,
+                variant = HigButtonVariant.Gray,
+                size = HigButtonSize.Medium,
             )
         }
         Spacer(Modifier.height(tokens.spacing.s24))

@@ -58,7 +58,9 @@ internal fun higPercentHalfUp(
     if (usedMinorUnits < 0L || limitMinorUnits <= 0L) return null
     val quotient = usedMinorUnits / limitMinorUnits
     val remainder = usedMinorUnits % limitMinorUnits
-    if (quotient > (Long.MAX_VALUE - 50L) / 100L) return null
+    // The scaled remainder adds at most 100 to `quotient * 100`, so the quotient bound keeps two whole
+    // percent units of headroom (r1 N-1): a value that close to the ceiling states no percentage.
+    if (quotient > Long.MAX_VALUE / 100L - 2L) return null
     val half = limitMinorUnits / 2L
     if (remainder > (Long.MAX_VALUE - half) / 100L) return null
     val scaled = remainder * 100L + half

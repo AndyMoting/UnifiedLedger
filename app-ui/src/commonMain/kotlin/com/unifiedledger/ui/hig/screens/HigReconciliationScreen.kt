@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
 import com.unifiedledger.application.P408EvidenceResponsibility
 import com.unifiedledger.application.P408MatchCandidate
@@ -102,6 +104,7 @@ import com.unifiedledger.ui.reconciliationResponsibilityText
 import com.unifiedledger.ui.reconciliationSelectedPair
 import com.unifiedledger.ui.reconciliationStatusText
 import com.unifiedledger.ui.reconciliationSummaryFailureText
+import com.unifiedledger.ui.reconciliationTargetAccountTechnicalRows
 import com.unifiedledger.ui.reconciliationTargetAccountText
 import com.unifiedledger.ui.reconciliationUncheckedPartitionText
 import com.unifiedledger.ui.reconciliationUnresolvedCauseText
@@ -269,8 +272,9 @@ internal fun higReconciliationConfirmLines(
     val responsibility = P408EvidenceResponsibility.forDirectionOrNull(candidate.posting.direction)
     val evidenceLine =
         when (profile) {
-            UiPresentationProfile.LEGACY ->
-                higMaskedAmount("$RECONCILIATION_ELEMENT_EXTERNAL_EVIDENCE：${proposal.evidence.evidenceId}", masked)
+            // The LEGACY line is an IDENTIFIER, not an amount: masking it would hide stored identity
+            // digits, so it stays verbatim (r1 N-3; the pair is ANDROID in production anyway).
+            UiPresentationProfile.LEGACY -> "$RECONCILIATION_ELEMENT_EXTERNAL_EVIDENCE：${proposal.evidence.evidenceId}"
             UiPresentationProfile.ANDROID ->
                 "$RECONCILIATION_ELEMENT_EXTERNAL_EVIDENCE：" + higReconciliationEvidenceLine(proposal.evidence, masked)
         }
@@ -378,10 +382,13 @@ internal fun HigReconciliationQueueScreen(
                 modifier = Modifier.padding(vertical = tokens.spacing.s8),
             )
             if (state.summaryLoadFailed) {
+                // r1 P2-6: the failure lands off the UI thread, so it is announced when it arrives — the
+                // same ASSERTIVE live region the P8 queue states on this line.
                 Text(
                     text = reconciliationSummaryFailureText(),
                     style = tokens.type.footnote,
                     color = tokens.negativeInk,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                 )
             } else {
                 higReconciliationSummaryLines(state.totals, masked).forEach { line ->
@@ -391,10 +398,17 @@ internal fun HigReconciliationQueueScreen(
             Spacer(Modifier.height(tokens.spacing.s16))
             when (reconciliationQueueFace(state)) {
                 ReconciliationQueueFace.UNAVAILABLE -> {
-                    Text(text = reconciliationQueueFailureText(), style = tokens.type.body, color = tokens.negativeInk)
+                    Text(
+                        text = reconciliationQueueFailureText(),
+                        style = tokens.type.body,
+                        color = tokens.negativeInk,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                    )
                     Spacer(Modifier.height(tokens.spacing.s8))
+                    // r1 P2-6: the existing retry word of this surface (P8「重试」), not the flow footer's
+                    // longer sentence.
                     HigButton(
-                        text = HIG_FLOW_RETRY_TEXT,
+                        text = HIG_RECONCILIATION_RETRY_TEXT,
                         onClick = onRetryLoadMore,
                         variant = HigButtonVariant.Gray,
                         size = HigButtonSize.Medium,
@@ -455,21 +469,48 @@ private fun HigQueueFooter(
 ) {
     val tokens = LocalUiTokens.current
     when (footer) {
-        FlowFooterState.END -> Unit
-        FlowFooterState.LOADING -> Text(text = HIG_FLOW_LOADING_TEXT, style = tokens.type.footnote, color = tokens.label2)
-        FlowFooterState.FETCH_MORE -> {
-            LaunchedEffect(Unit) { onLoadMore() }
-            Text(text = HIG_FLOW_LOADING_TEXT, style = tokens.type.footnote, color = tokens.label2)
-        }
+        // r1 P2-6: the frozen P8 footer words, verbatim — 已到末页 is stated instead of painting nothing,
+        // and the next page is a BUTTON (加载更多) like the P8 flow footer, never an automatic read that
+        // would walk the whole account without the user asking.
+        FlowFooterState.END,
+        FlowFooterState.LOADING,
+        -> higQueueFooterText(footer)?.let { text -> Text(text = text, style = tokens.type.footnote, color = tokens.label2) }
+        FlowFooterState.FETCH_MORE ->
+            HigButton(
+                text = HIG_QUEUE_LOAD_MORE_TEXT,
+                onClick = onLoadMore,
+                variant = HigButtonVariant.Gray,
+                size = HigButtonSize.Medium,
+            )
         FlowFooterState.RETRY ->
             HigButton(
-                text = HIG_FLOW_RETRY_TEXT,
+                text = HIG_RECONCILIATION_RETRY_TEXT,
                 onClick = onRetryLoadMore,
                 variant = HigButtonVariant.Gray,
                 size = HigButtonSize.Medium,
             )
     }
 }
+
+/** The existing last-page word of the flow footer (`P8FlowFooter` 的「已到末页」). */
+internal const val HIG_QUEUE_END_TEXT: String = "已到末页"
+
+/** The existing next-page word of the flow footer (`P8FlowFooter` 的「加载更多」). */
+internal const val HIG_QUEUE_LOAD_MORE_TEXT: String = "加载更多"
+
+/** The existing retry word of this surface (`P8` 队列失败态的「重试」). */
+internal const val HIG_RECONCILIATION_RETRY_TEXT: String = "重试"
+
+/**
+ * The queue footer's TEXT states (the P8 footer's own words). `FETCH_MORE` and `RETRY` render as
+ * buttons, so they have no text form here; pure, so the copy pair is asserted without a composition.
+ */
+internal fun higQueueFooterText(footer: FlowFooterState): String? =
+    when (footer) {
+        FlowFooterState.END -> HIG_QUEUE_END_TEXT
+        FlowFooterState.LOADING -> HIG_FLOW_LOADING_TEXT
+        FlowFooterState.FETCH_MORE, FlowFooterState.RETRY -> null
+    }
 
 /**
  * §10.6's reconciliation detail in the HIG material, with the EXISTING single-choice semantics: the
@@ -512,11 +553,16 @@ internal fun HigReconciliationDetailScreen(
                     .padding(horizontal = tokens.spacing.s16),
         ) {
             state.notice?.let { notice ->
+                // The notice is the write's typed outcome: the same ASSERTIVE live region the P8 detail
+                // states on this line (r1 P2-6 parity).
                 Text(
                     text = reconciliationNoticeText(notice),
                     style = tokens.type.footnote,
                     color = tokens.negativeInk,
-                    modifier = Modifier.padding(vertical = tokens.spacing.s8),
+                    modifier =
+                        Modifier
+                            .padding(vertical = tokens.spacing.s8)
+                            .semantics { liveRegion = LiveRegionMode.Assertive },
                 )
             }
             state.audit?.let { audit -> HigReconciliationAuditSection(audit = audit, profile = profile) }
@@ -750,6 +796,15 @@ private fun HigReconciliationBindSection(
                 style = tokens.type.footnote,
                 color = tokens.label,
             )
+            // r1 P2-2 (D-369 C 「身份不丢」): the target account's raw id stays viewable behind 技术信息 on
+            // ANDROID, exactly as the P8 bind step keeps it — a display name that cannot be resolved must
+            // never be the only identity left on the surface.
+            if (profile == UiPresentationProfile.ANDROID) {
+                state.accountId?.let { accountId ->
+                    val targetTechnicalRows = reconciliationTargetAccountTechnicalRows(accountId.value)
+                    HigTechnicalInfo(rows = targetTechnicalRows, toggleKey = accountId)
+                }
+            }
             when (val bindable = state.bindableEvidence) {
                 null ->
                     Text(
@@ -808,8 +863,10 @@ internal const val HIG_RECONCILIATION_BIND_TARGET_LABEL: String = "目标账户�
 
 /**
  * The collapsed technical area of one record (§9.21 折叠): the existing 技术信息 header, the existing
- * toggle words and the stored values verbatim, in the HIG `footnote` role. Collapsed by default; the
- * header announces the same sentence the screen paints (`TechnicalInfoDisclosure.spokenText`).
+ * toggle words and the stored values verbatim, in the HIG `footnote` role. Collapsed by default. The
+ * header row is a [HigRow], so TalkBack announces the row's own `higRowContentDescription(title, …)`
+ * sentence (the header word plus the current glyph) — NOT `TechnicalInfoDisclosure.spokenText`; the
+ * expanded lines carry their label and value as visible text (r1 N-6 corrects the earlier claim).
  */
 @Composable
 private fun HigTechnicalInfo(

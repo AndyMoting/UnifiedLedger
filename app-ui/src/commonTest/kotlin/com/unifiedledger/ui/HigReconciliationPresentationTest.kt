@@ -22,9 +22,12 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.ui.hig.screens.HIG_QUEUE_LOAD_MORE_TEXT
 import com.unifiedledger.ui.hig.screens.HIG_RECONCILIATION_CANCEL_LABEL
 import com.unifiedledger.ui.hig.screens.HIG_RECONCILIATION_CONFIRM_LABEL
 import com.unifiedledger.ui.hig.screens.HIG_RECONCILIATION_LATER_LABEL
+import com.unifiedledger.ui.hig.screens.HIG_RECONCILIATION_RETRY_TEXT
+import com.unifiedledger.ui.hig.screens.higQueueFooterText
 import com.unifiedledger.ui.hig.screens.higReconciliationCandidateLine
 import com.unifiedledger.ui.hig.screens.higReconciliationCandidateRows
 import com.unifiedledger.ui.hig.screens.higReconciliationConfirmLines
@@ -32,6 +35,8 @@ import com.unifiedledger.ui.hig.screens.higReconciliationDetailTitle
 import com.unifiedledger.ui.hig.screens.higReconciliationEvidenceLine
 import com.unifiedledger.ui.hig.screens.higReconciliationPendingCount
 import com.unifiedledger.ui.hig.screens.higReconciliationPendingTitle
+import com.unifiedledger.ui.hig.screens.higReconciliationQueueRowAmount
+import com.unifiedledger.ui.hig.screens.higReconciliationQueueRowTitle
 import com.unifiedledger.ui.hig.screens.higReconciliationSummaryLine
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -221,6 +226,30 @@ class HigReconciliationPresentationTest {
     @Test
     fun theSelectedPairIsAbsentWithoutAChoice() {
         assertNull(reconciliationSelectedPair(detailState(selected = null)))
+    }
+
+    // ---- r1 P2-6: the queue's footer words and its row projection ----
+
+    @Test
+    fun theQueueFooterKeepsTheFrozenWords() {
+        assertEquals("已到末页", higQueueFooterText(FlowFooterState.END))
+        assertEquals("正在加载更多…", higQueueFooterText(FlowFooterState.LOADING))
+        assertNull(higQueueFooterText(FlowFooterState.FETCH_MORE))
+        assertNull(higQueueFooterText(FlowFooterState.RETRY))
+        assertEquals("加载更多", HIG_QUEUE_LOAD_MORE_TEXT)
+        assertEquals("重试", HIG_RECONCILIATION_RETRY_TEXT)
+    }
+
+    @Test
+    fun theQueueRowStatesTheDayAndTheMaskedAmount() {
+        val row = queueRow()
+        assertEquals("2026-03-15 · 转账", higReconciliationQueueRowTitle(row, UiPresentationProfile.ANDROID))
+        val unmasked = higReconciliationQueueRowAmount(row, UiPresentationProfile.ANDROID, masked = false)
+        assertTrue(unmasked.contains("CNY"))
+        assertTrue(unmasked.contains("100.00"))
+        val masked = higReconciliationQueueRowAmount(row, UiPresentationProfile.ANDROID, masked = true)
+        assertTrue(masked.contains("••••"))
+        assertFalse(masked.contains("100.00"))
     }
 
     // ---- fixtures ----

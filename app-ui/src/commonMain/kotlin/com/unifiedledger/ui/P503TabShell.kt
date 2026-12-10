@@ -851,6 +851,13 @@ fun P503AnalysisScreen(
     // progress card and no bars (fail-closed) instead of guessing a limit or a currency.
     budgetView: com.unifiedledger.application.BudgetMonthViewResult? = null,
     targetCurrency: com.unifiedledger.domain.CurrencyUnit? = null,
+    // r1 P1-3 (spec §10.5 item 8): the HIG page's 更多分析 rows open the SAME existing host routes the P8
+    // surfaces use — the period report drilldown, the monthly calendar and the budget configuration. The
+    // HIG branch never composes the P8 budget region / trend region / report slot (they read no mask
+    // switch), so these three callbacks are how their affordances survive. Null renders no row.
+    onOpenReportDrilldown: (() -> Unit)? = null,
+    onOpenCalendar: (() -> Unit)? = null,
+    onOpenBudgetConfig: (() -> Unit)? = null,
     // P8-06 batch b (D-343 sections 3.1.3/3.7): the INDEPENDENT report region slot, rendered below
     // the whole monthly region with its own period cursor and its own payload — never derived from
     // [monthlyActivity]. The host passes it only when the graph wires the P806 report read; null
@@ -881,9 +888,11 @@ fun P503AnalysisScreen(
             onAnalysisMonthShift = onAnalysisMonthShift,
             interactionsEnabled = interactionsEnabled,
             budgetRegion = budgetRegion,
-            reportRegion = reportRegion,
             budgetView = budgetView,
             targetCurrency = targetCurrency,
+            onOpenReportDrilldown = onOpenReportDrilldown,
+            onOpenCalendar = onOpenCalendar,
+            onOpenBudgetConfig = onOpenBudgetConfig,
             scrollState = scrollState,
         )
         return

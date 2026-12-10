@@ -13,7 +13,9 @@ import com.unifiedledger.ui.hig.screens.HigAccountsGroup
 import com.unifiedledger.ui.hig.screens.HigAccountsPresentation
 import com.unifiedledger.ui.hig.screens.HigAccountsRowAction
 import com.unifiedledger.ui.hig.screens.higAccountsPresentation
+import com.unifiedledger.ui.hig.screens.higAccountsRowClick
 import com.unifiedledger.ui.hig.screens.higNegatedMinorUnits
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -72,7 +74,9 @@ class HigAccountsPresentationTest {
         assertEquals("资产 · 1 个账户", groups[0].header)
         assertEquals("CNY 100.00", groups[0].totalText)
         assertEquals("负债 · 1 个账户", groups[1].header)
-        assertEquals("CNY -40.00", groups[1].totalText)
+        // r1 P2-1: the group header follows the ROW口径 (the liability row states +40.00), so the total is
+        // positive here — only the §10.2 summary card states 负债 as a negative.
+        assertEquals("CNY 40.00", groups[1].totalText)
     }
 
     @Test
@@ -139,8 +143,80 @@ class HigAccountsPresentationTest {
         assertEquals("CNY ••••", block.assetText)
         assertEquals("CNY -••••", block.liabilityText)
         assertEquals("CNY ••••", presentation.groups[0].totalText)
+        assertEquals("CNY ••••", presentation.groups[1].totalText)
         val assetRow = presentation.groups[0].rows.single()
         assertEquals("CNY ••••", assetRow.value)
+    }
+
+    // ---- r1 P1-1: the HIG first screen owns the tab only while the management route is closed ----
+
+    @Test
+    fun theHigAccountsSurfaceYieldsToTheManagementRoute() {
+        assertTrue(higAccountsSurfaceActive(UiDesignFamily.HIG, catalogManagementSurface = false))
+        // The 「管理」 row's OpenCatalogManagement sets the flag; the P8 body (the management surface)
+        // must then own the composition, otherwise the row is a no-op.
+        assertFalse(higAccountsSurfaceActive(UiDesignFamily.HIG, catalogManagementSurface = true))
+        assertFalse(higAccountsSurfaceActive(UiDesignFamily.P8, catalogManagementSurface = false))
+        assertFalse(higAccountsSurfaceActive(UiDesignFamily.P8, catalogManagementSurface = true))
+    }
+
+    // ---- the row action resolver (management event / account flow / inert) ----
+
+    @Test
+    fun theManagementRowResolvesToTheExistingManagementEvent() {
+        val row = loaded().groups[3].rows.single()
+        var management = 0
+        val click =
+            higAccountsRowClick(
+                row = row,
+                onOpenManagement = { management++ },
+                onOpenAccountFlow = null,
+                sampleListScroll = null,
+            )
+        requireNotNull(click)
+        click()
+        assertEquals(1, management)
+    }
+
+    @Test
+    fun anAccountRowSamplesTheScrollThenOpensTheFlow() {
+        val row = loaded().groups[0].rows.single()
+        val events = ArrayList<String>()
+        val click =
+            higAccountsRowClick(
+                row = row,
+                onOpenManagement = {},
+                onOpenAccountFlow = { accountId -> events.add("open:${accountId.value}") },
+                sampleListScroll = {
+                    events.add("sample")
+                    null
+                },
+            )
+        requireNotNull(click)
+        click()
+        assertEquals(listOf("sample", "open:asset-bank"), events)
+    }
+
+    @Test
+    fun anInertRowAndAnUnwiredFlowBothResolveToNoClick() {
+        val lendingRow = loaded().groups[2].rows.first()
+        assertNull(
+            higAccountsRowClick(
+                row = lendingRow,
+                onOpenManagement = {},
+                onOpenAccountFlow = { _ -> },
+                sampleListScroll = null,
+            ),
+        )
+        val accountRow = loaded().groups[0].rows.single()
+        assertNull(
+            higAccountsRowClick(
+                row = accountRow,
+                onOpenManagement = {},
+                onOpenAccountFlow = null,
+                sampleListScroll = null,
+            ),
+        )
     }
 
     // ---- the two empty states ----
