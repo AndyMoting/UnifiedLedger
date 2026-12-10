@@ -57,6 +57,7 @@ import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.HigLoading
 import com.unifiedledger.ui.components.hig.HigLoadingStyle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
+import com.unifiedledger.ui.p806MinorUnitsText
 import com.unifiedledger.ui.theme.LocalUiTokens
 
 /** §10.7: the page's own heading, verbatim from the P8 body's title row (D-S4-3-2: 文案不新造). */
@@ -73,6 +74,23 @@ internal const val HIG_FLOW_RETRY: String = "重试"
 
 /** The shared flow row's click label (the P8 `LedgerEntryFlowRow`'s own `onClickLabel`). */
 internal const val HIG_FLOW_VIEW_DETAIL: String = "查看交易详情"
+
+/**
+ * Replaces ONE already-formatted amount segment inside a composite sentence with its masked form, and
+ * leaves every other character alone (r1 P1-1).
+ *
+ * The P8 account-flow builders take no formatter, so the mask is applied to the SEGMENT they embed
+ * instead of to the whole sentence: the business kind, the 资金发生日期, the note and the account name
+ * keep whatever digits they carry — the same digits the row's visible headline shows — while the amount
+ * run becomes [maskAmountText]'s token. With `masked = false` the substitution is the identity, so the
+ * mask-off output stays byte-identical to the P8 sentence. Pure, so the same-source rule is asserted
+ * without a composition.
+ */
+internal fun higMaskAmountSegment(
+    text: String,
+    amountSegment: String,
+    masked: Boolean,
+): String = if (amountSegment.isEmpty()) text else text.replace(amountSegment, higMaskedAmount(amountSegment, masked))
 
 /**
  * The single visible string of one manual-pagination face. Pure, so the four §10.7 footer states are
@@ -138,8 +156,9 @@ internal fun HigManualFlowFooter(
  * [accountFlowOldContextText], [accountFlowRowHeadlineText], [accountFlowRowAmountText],
  * [accountFlowRowContentDescription], [accountFlowFooterState]) — this face only swaps the containers
  * and the row material (D-S4-3-2). The one deliberate display addition is the task book's: every
- * amount passes [higMaskedAmount] at the one place it becomes text (D-S4-3-5), and the announced
- * sentence is built from the same masked strings, so TalkBack and the screen never disagree.
+ * amount is masked at the one place it becomes text (D-S4-3-5) — the balance headline as a whole amount
+ * string, a row's sentence through [higMaskAmountSegment] so only the amount run is hidden — and the
+ * announced sentence is built from the same masked amount, so TalkBack and the screen never disagree.
  *
  * Zero write entries: the exits are 返回, the existing 账户对账 entry, the read-only page reads
  * (first page / 加载更多 / retry) and the read-only detail row entry.
@@ -321,8 +340,10 @@ private fun HigAccountFlowRetryFace(
 
 /**
  * One posting row (the §9.6 list material over the P8 canvas-06 row): the existing headline (「资金发生
- * 日期」 + the Shanghai local day + note/kind) and the existing account-and-amount line, both masked, in
- * one merged announcable node whose sentence is the P8 `accountFlowRowContentDescription` (also masked).
+ * 日期」 + the Shanghai local day + note/kind) and the existing account-and-amount line, both in one
+ * merged announcable node whose sentence is the P8 `accountFlowRowContentDescription`. The mask hides the
+ * amount run of BOTH strings and only that run (r1 P1-1), so the date and the account name TalkBack reads
+ * are the same ones the row shows.
  *
  * The row stays inert when the host wired no detail entry (the P8 F1 shape): a null callback renders no
  * dead click.
@@ -337,8 +358,12 @@ private fun HigAccountFlowRow(
 ) {
     val tokens = LocalUiTokens.current
     val headline = accountFlowRowHeadlineText(row, profile)
-    val amountLine = higMaskedAmount(accountFlowRowAmountText(row, accountName), masked)
-    val description = higMaskedAmount(accountFlowRowContentDescription(row, accountName, profile), masked)
+    // D-S4-3-5 / r1 P1-1: the mask reaches the AMOUNT RUN only. The date, the note and the account name
+    // keep their digits — exactly as the headline above shows them — so the visible line and the
+    // announced sentence stay the same sentence with the same masked number (§13 同源).
+    val plainAmountText = p806MinorUnitsText(row.amount.minorUnits, row.amount.currency.precision)
+    val amountLine = higMaskAmountSegment(accountFlowRowAmountText(row, accountName), plainAmountText, masked)
+    val description = higMaskAmountSegment(accountFlowRowContentDescription(row, accountName, profile), plainAmountText, masked)
     Column(
         modifier =
             Modifier

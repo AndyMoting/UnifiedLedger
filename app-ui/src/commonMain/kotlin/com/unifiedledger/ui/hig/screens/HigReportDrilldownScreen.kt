@@ -80,6 +80,19 @@ internal fun higFlowDayHeaderText(
 ): String = "${if (expanded) "▾" else "▸"} $date · $count 笔"
 
 /**
+ * The amount formatter of one [HigFlowRow] under the display mask (D-S4-3-5 / r1 P1-1): the mask is
+ * pushed INTO the formatter the P8 builders already accept, so they hide the amount run of every line and
+ * nothing else — the business kind, the statistics time, the note and the account name keep their digits,
+ * exactly as the visible header shows them. With [masked] false the wrapper is the identity, so the
+ * mask-off output stays byte-identical to the P8 sentence. Pure, so the same-source rule is asserted
+ * without a composition.
+ */
+internal fun higFlowRowMaskingAmountText(
+    amountText: (Long, Int) -> String,
+    masked: Boolean,
+): (Long, Int) -> String = { minorUnits, precision -> higMaskedAmount(amountText(minorUnits, precision), masked) }
+
+/**
  * The one flow row of the HIG secondary lists (the search results and the report drilldown): the SAME
  * header, posting lines and TalkBack sentence the shared P8 `LedgerEntryFlowRow` renders for the active
  * display profile ([flowRowHeaderText], [flowRowPostingLineText], [flowRowContentDescriptionFor]) in the
@@ -106,20 +119,21 @@ internal fun HigFlowRow(
     val tokens = LocalUiTokens.current
     val profile = LocalUiPresentationProfile.current
     val accountNameOf = { accountId: AccountId -> accountNames[accountId] ?: accountId.value }
+    // D-S4-3-5 / r1 P1-1: the mask is pushed DOWN into the amount formatter, so the two P8 builders hide
+    // the amount run of every line and nothing else — the business kind, the statistics time, the note and
+    // the account name stay byte-identical to what the visible header shows (§13 同源).
+    val maskingAmountText = higFlowRowMaskingAmountText(amountText, masked)
     val amountLines =
         row.postings.map { posting ->
-            higMaskedAmount(
-                flowRowPostingLineText(
-                    accountNameOf(posting.accountId),
-                    posting.amount.minorUnits,
-                    posting.amount.currency.precision,
-                    posting.amount.currency.code,
-                    amountText,
-                ),
-                masked,
+            flowRowPostingLineText(
+                accountNameOf(posting.accountId),
+                posting.amount.minorUnits,
+                posting.amount.currency.precision,
+                posting.amount.currency.code,
+                maskingAmountText,
             )
         }
-    val description = higMaskedAmount(flowRowContentDescriptionFor(profile, row, accountNames, amountText), masked)
+    val description = flowRowContentDescriptionFor(profile, row, accountNames, maskingAmountText)
     Column(
         modifier =
             modifier
@@ -224,9 +238,16 @@ internal fun HigReportDrilldownScreen(
                 }
                 P806DrilldownFace.FAILED -> {
                     HigDrilldownFailure(p806DrilldownFailureText(state.failure ?: P806SnapshotFailure.Unavailable))
-                    if (state.loadedRows.isNotEmpty()) {
-                        HigDrilldownRows(rows = state.loadedRows, accountNames = accountNames, rowsEnabled = rowsEnabled, masked = masked, rowSelect = rowSelect)
-                    }
+                    // r1 P1-2: a failed continuation keeps the last success visible, so it must be LABELLED
+                    // as old context and carry its own count — the P8 FAILED face renders P806DrilldownOldRows
+                    // for exactly that reason (D-343 §3.7 / V-7: 保留的上次成功绝不伪装成新数据).
+                    HigDrilldownOldRows(
+                        state = state,
+                        accountNames = accountNames,
+                        rowsEnabled = rowsEnabled,
+                        masked = masked,
+                        rowSelect = rowSelect,
+                    )
                     Spacer(Modifier.height(tokens.spacing.s8))
                     HigButton(
                         text = HIG_FLOW_RETRY,

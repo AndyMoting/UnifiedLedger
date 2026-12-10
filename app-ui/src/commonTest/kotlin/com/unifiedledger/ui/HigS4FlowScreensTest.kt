@@ -15,6 +15,8 @@ import com.unifiedledger.ui.components.hig.HIG_ACTION_MENU_TRIGGER
 import com.unifiedledger.ui.components.hig.HigActionMenuItem
 import com.unifiedledger.ui.components.hig.higActionMenuItemInk
 import com.unifiedledger.ui.components.hig.higActionMenuRenderable
+import com.unifiedledger.ui.components.hig.higActionMenuStateDescription
+import com.unifiedledger.ui.components.hig.higActionMenuTriggerDescription
 import com.unifiedledger.ui.components.hig.higCalendarCellFill
 import com.unifiedledger.ui.components.hig.higCalendarWeeks
 import com.unifiedledger.ui.components.hig.higEmptyStateDescription
@@ -27,6 +29,8 @@ import com.unifiedledger.ui.hig.screens.HIG_CATALOG_EXPENSE_SECTION
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_INCOME_SECTION
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_MERCHANTS_SECTION
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_TAGS_SECTION
+import com.unifiedledger.ui.hig.screens.HIG_CATALOG_TAG_MERCHANT_LOADING_TEXT
+import com.unifiedledger.ui.hig.screens.HIG_CATALOG_TAG_MERCHANT_SECTION
 import com.unifiedledger.ui.hig.screens.HIG_DRILLDOWN_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_FLOW_END
 import com.unifiedledger.ui.hig.screens.HIG_FLOW_LOADING_MORE
@@ -42,10 +46,13 @@ import com.unifiedledger.ui.hig.screens.higCatalogAccountActions
 import com.unifiedledger.ui.hig.screens.higCatalogAccountLines
 import com.unifiedledger.ui.hig.screens.higCatalogGroupActions
 import com.unifiedledger.ui.hig.screens.higCatalogItemActions
+import com.unifiedledger.ui.hig.screens.higCatalogItemTitle
 import com.unifiedledger.ui.hig.screens.higCatalogLeafActions
 import com.unifiedledger.ui.hig.screens.higDrilldownDayHeaderText
 import com.unifiedledger.ui.hig.screens.higFlowDayHeaderText
 import com.unifiedledger.ui.hig.screens.higFlowFooterText
+import com.unifiedledger.ui.hig.screens.higFlowRowMaskingAmountText
+import com.unifiedledger.ui.hig.screens.higMaskAmountSegment
 import com.unifiedledger.ui.hig.screens.higRecycleBinActionsFor
 import com.unifiedledger.ui.theme.UiDesignFamily
 import com.unifiedledger.ui.theme.higTokens
@@ -245,6 +252,47 @@ class HigS4FlowScreensTest {
         assertTrue(higActionMenuRenderable(listOf(HigActionMenuItem("恢复", onClick = {}))))
         assertEquals(tokens.negativeInk, higActionMenuItemInk(tokens, HigActionMenuItem("删除", onClick = {}, destructive = true)))
         assertEquals(tokens.label, higActionMenuItemInk(tokens, HigActionMenuItem("改名", onClick = {})))
+    }
+
+    @Test
+    fun theMaskHidesTheAmountRunAndNothingElse() {
+        // r1 P1-1: the account-flow compound sentences mask the AMOUNT RUN only, so the 资金发生日期 and the
+        // account name TalkBack reads are the digits the row shows (§13 同源). `maskAmountText` itself would
+        // blank a date, which is exactly why the segment — not the sentence — is masked.
+        val plain = formatMinorUnits(-1_234L, 2)
+        val sentence = "支出，资金发生日期 2026-12-09，备注 午餐；招行6888 $plain CNY"
+        val maskedSentence = higMaskAmountSegment(sentence, plain, masked = true)
+        assertEquals("支出，资金发生日期 2026-12-09，备注 午餐；招行6888 ${maskAmountText(plain)} CNY", maskedSentence)
+        assertTrue(maskedSentence.contains("2026-12-09"))
+        assertTrue(maskedSentence.contains("招行6888"))
+        assertFalse(maskedSentence.contains(plain))
+        // Masking off is the identity, so the P8 sentence stays byte-identical.
+        assertEquals(sentence, higMaskAmountSegment(sentence, plain, masked = false))
+        // The shared flow row pushes the mask INTO the amount formatter the P8 builders already accept.
+        val maskedLine =
+            flowRowPostingLineText("招行6888", -1_234L, 2, "CNY", higFlowRowMaskingAmountText(::formatMinorUnits, masked = true))
+        assertEquals("招行6888 ${maskAmountText(plain)} CNY", maskedLine)
+        assertTrue(maskedLine.contains("招行6888"))
+        assertFalse(maskedLine.contains(plain))
+        assertEquals(
+            "招行6888 $plain CNY",
+            flowRowPostingLineText("招行6888", -1_234L, 2, "CNY", higFlowRowMaskingAmountText(::formatMinorUnits, masked = false)),
+        )
+    }
+
+    @Test
+    fun theManagementSuffixesAndTheMenuStateKeepTheirVerbatimWords() {
+        // r1 P2-1: a tag/merchant row uses the management face's 「 已停用」, never the search face's
+        // parenthesised form.
+        assertEquals("咖啡 已停用", higCatalogItemTitle(name = "咖啡", active = false))
+        assertEquals("咖啡", higCatalogItemTitle(name = "咖啡", active = true))
+        // r1 P2-2: an unlanded tag/merchant authority still states the P8 card title above its sentence.
+        assertEquals("标签与商家", HIG_CATALOG_TAG_MERCHANT_SECTION)
+        assertEquals("标签与商家目录载入中…", HIG_CATALOG_TAG_MERCHANT_LOADING_TEXT)
+        // r1 P2-3 / N17: the trigger's announced name and its open/closed state.
+        assertEquals("更多操作", higActionMenuTriggerDescription("更多操作"))
+        assertEquals("已展开", higActionMenuStateDescription(expanded = true))
+        assertEquals("已收起", higActionMenuStateDescription(expanded = false))
     }
 
     private fun calendarDay(

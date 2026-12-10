@@ -76,8 +76,8 @@ internal const val HIG_CATALOG_DISMISS: String = "知道了"
 /** The frozen 「已停用」 suffix every management row states (the P8 body's own word). */
 internal const val HIG_CATALOG_DISABLED_SUFFIX: String = " 已停用"
 
-/** The frozen 「（已停用）」 parenthesised suffix of the tag/merchant create/rename rows. */
-internal const val HIG_CATALOG_DISABLED_PAREN_SUFFIX: String = "（已停用）"
+/** The tag/merchant card's own P8 title, painted above the sections AND above the not-yet-loaded sentence. */
+internal const val HIG_CATALOG_TAG_MERCHANT_SECTION: String = "标签与商家"
 
 /** The P8 body's own row-action words (moved into the row menu, never renamed). */
 internal const val HIG_CATALOG_ACTION_RENAME: String = "改名"
@@ -165,6 +165,16 @@ internal fun higCatalogLeafActions(
 
 /** The actions one tag/merchant row offers: 改名 / 停用|启用 / 删除 (a tombstoned item offers none). */
 internal fun higCatalogItemActions(active: Boolean): List<HigCatalogAction> = listOf(rename(), toggleActive(active), delete())
+
+/**
+ * The visible title of one tag/merchant row: the P8 body's `item.name` plus its own 「 已停用」 suffix
+ * (r1 P2-1 — the parenthesised 「（已停用）」 belongs to the SEARCH surface, not to this management face).
+ * Pure, so the verbatim suffix is asserted without a composition.
+ */
+internal fun higCatalogItemTitle(
+    name: String,
+    active: Boolean,
+): String = name + if (active) "" else HIG_CATALOG_DISABLED_SUFFIX
 
 /** The visible title of one account row and the exact (masked) balance beside it. */
 internal data class HigCatalogAccountLines(
@@ -493,12 +503,22 @@ private fun HigCatalogTagMerchantSections(
 ) {
     if (authority == null) {
         val tokens = LocalUiTokens.current
-        Text(
-            text = HIG_CATALOG_TAG_MERCHANT_LOADING_TEXT,
-            style = tokens.type.footnote,
-            color = tokens.label2,
-            modifier = Modifier.padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s16),
-        )
+        // r1 P2-2: the P8 body paints the 「标签与商家」 card title BEFORE its not-yet-loaded sentence, so an
+        // unlanded authority still says which section is missing instead of dropping the section name.
+        Column(Modifier.fillMaxWidth().padding(top = tokens.spacing.s16)) {
+            Text(
+                text = HIG_CATALOG_TAG_MERCHANT_SECTION,
+                style = tokens.type.headline,
+                color = tokens.label,
+                modifier = Modifier.padding(horizontal = tokens.spacing.s16),
+            )
+            Text(
+                text = HIG_CATALOG_TAG_MERCHANT_LOADING_TEXT,
+                style = tokens.type.footnote,
+                color = tokens.label2,
+                modifier = Modifier.padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
+            )
+        }
         return
     }
     HigCatalogItemsSection(
@@ -545,7 +565,7 @@ private fun HigCatalogItemsSection(
             HigGroupedList(flush = true) {
                 live.forEach { item ->
                     HigRow(
-                        title = item.name + if (item.active) "" else HIG_CATALOG_DISABLED_PAREN_SUFFIX,
+                        title = higCatalogItemTitle(item.name, item.active),
                         showDivider = false,
                     )
                     HigCatalogRowActions(

@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.components.hig.icons.HigIcons
@@ -52,6 +53,13 @@ internal const val HIG_ACTION_MENU_TRIGGER: String = "更多操作"
 
 /** §9.21's cancel slot word: the menu closes without choosing anything. */
 internal const val HIG_ACTION_MENU_CANCEL: String = "关闭菜单"
+
+/**
+ * The trigger's two expanded-state words (r1 P2-3). They are NEW words — no P8 row carried a menu — and
+ * they exist only as the announcement of [HigActionMenu]'s open/closed state, never as visible copy.
+ */
+internal const val HIG_ACTION_MENU_EXPANDED: String = "已展开"
+internal const val HIG_ACTION_MENU_COLLAPSED: String = "已收起"
 
 /**
  * One row of a §9.21 action menu: the label the row already carried in the P8 body, whether it is the
@@ -175,8 +183,11 @@ private fun HigActionMenuTrigger(
                 .heightIn(min = tokens.sizes.touchLowerBound)
                 .clickable(onClickLabel = label, onClick = onToggle)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = label
+                    contentDescription = higActionMenuTriggerDescription(label)
                     role = Role.Button
+                    // r1 P2-3: the open/closed state is announced, so the toggle is not a visual-only change
+                    // (§13 朗读). No behaviour is added — the state never gates the click.
+                    stateDescription = higActionMenuStateDescription(expanded)
                 }.padding(vertical = tokens.spacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -250,6 +261,12 @@ internal fun higActionMenuItemInk(
 
 /**
  * The one trigger sentence: the visible label doubles as the announced name, so what TalkBack reads
- * and what the row paints are the same string (§13 朗读).
+ * and what the row paints are the same string (§13 朗读). Used by the trigger's `contentDescription`.
  */
 internal fun higActionMenuTriggerDescription(label: String): String = label
+
+/**
+ * The trigger's announced open/closed state (r1 P2-3): a pure projection over the one boolean the
+ * component already holds, so the two words are asserted without a composition.
+ */
+internal fun higActionMenuStateDescription(expanded: Boolean): String = if (expanded) HIG_ACTION_MENU_EXPANDED else HIG_ACTION_MENU_COLLAPSED
