@@ -62,10 +62,12 @@ internal const val HIG_STARTUP_ADOPT: String = "采纳通过验证的代目录"
 internal const val HIG_STARTUP_DISCARD: String = "废弃无法验证的代目录并重跑旧库升级"
 
 /**
- * The one visible sentence of a startup state (`null` only for [P503StartupState.Ready]'s absence of
- * a failure sentence). Pure, so D-S4-2-4's verbatim copy is asserted without a composition.
+ * The one visible sentence of a startup state (total over the sealed state: the ready state has its
+ * own sentence, the three wait states their frozen ones). The HIG face paints exactly this projection
+ * in all four branches — loading label, ready line and both fail-closed banners — so the assertion on
+ * it covers what the screen renders (r1 N-3).
  */
-internal fun higStartupMessage(state: P503StartupState): String? =
+internal fun higStartupMessage(state: P503StartupState): String =
     when (state) {
         P503StartupState.Starting -> HIG_STARTUP_STARTING
         P503StartupState.Ready -> HIG_STARTUP_READY
@@ -109,13 +111,15 @@ internal fun HigStartupScreen(
             P503StartupState.Starting ->
                 HigLoading(
                     style = HigLoadingStyle.Circle,
-                    label = HIG_STARTUP_STARTING,
-                    labelLiveRegion = LiveRegionMode.Polite,
+                    label = higStartupMessage(state),
+                    // The projection returns null for Ready (nothing to announce); the loading label is
+                    // the polite form it would inherit anyway.
+                    labelLiveRegion = higStartupLiveRegion(state) ?: LiveRegionMode.Polite,
                 )
             P503StartupState.Ready ->
-                Text(HIG_STARTUP_READY, style = tokens.type.headline, color = tokens.label)
+                Text(higStartupMessage(state), style = tokens.type.headline, color = tokens.label)
             P503StartupState.StartupError -> {
-                HigBanner(kind = HigBannerKind.Error, text = HIG_STARTUP_ERROR)
+                HigBanner(kind = HigBannerKind.Error, text = higStartupMessage(state))
                 Spacer(Modifier.height(tokens.spacing.s16))
                 HigButton(
                     text = HIG_STARTUP_RETRY,
@@ -132,11 +136,12 @@ internal fun HigStartupScreen(
                 )
             }
             is P503StartupState.PointerRecovery -> {
-                HigBanner(kind = HigBannerKind.Error, text = HIG_STARTUP_POINTER_MISSING)
+                HigBanner(kind = HigBannerKind.Error, text = higStartupMessage(state))
                 Spacer(Modifier.height(tokens.spacing.s8))
                 val candidateLines = restoreRecoveryCandidateLines(state.state)
                 if (candidateLines.isNotEmpty()) {
-                    HigGroupedList {
+                    // r1 P2-1: `flush` — the page already carries the §9.6 inset (see the file header).
+                    HigGroupedList(flush = true) {
                         candidateLines.forEachIndexed { index, line ->
                             HigRow(title = line, showDivider = index < candidateLines.lastIndex)
                         }

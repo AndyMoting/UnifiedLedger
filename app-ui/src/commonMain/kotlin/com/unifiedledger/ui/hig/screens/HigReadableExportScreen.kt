@@ -69,6 +69,25 @@ internal fun higReadableExportOutcomeKind(outcome: ReadableLedgerExportResult?):
 internal fun higReadableExportPrimaryVariant(): HigButtonVariant = HigButtonVariant.Filled
 
 /**
+ * G6 (r1 P2-5): the start key's availability — the host wired the call site AND the P8 body's own
+ * 提交中不重入 gate ([readableExportStartEnabled]). The screen reads this projection.
+ */
+internal fun higReadableExportStartEnabled(
+    wired: Boolean,
+    running: Boolean,
+): Boolean = wired && readableExportStartEnabled(running)
+
+/** G6 (r1 P2-5): the cooperative cancel's availability — wired AND the P8 body's own gate. */
+internal fun higReadableExportCancelEnabled(
+    wired: Boolean,
+    running: Boolean,
+    cancelRequested: Boolean,
+): Boolean = wired && readableExportCancelEnabled(running, cancelRequested)
+
+/** G6 (r1 P2-5): the page exit's availability — the P8 body's 提交中不重入 gate on 返回. */
+internal fun higReadableExportBackEnabled(running: Boolean): Boolean = !running
+
+/**
  * D-S4-2-1: the HIG face of the readable-export surface, entered from the host's per-screen guard.
  * The order of facts is the P8 body's: title / U4 note / D-E11 note / outcome / actions / D-E9 row.
  */
@@ -86,7 +105,7 @@ internal fun HigReadableExportScreen(
         HigSmallPageHeader(
             title = HIG_READABLE_EXPORT_TITLE,
             onBack = onCancel,
-            backEnabled = !state.running,
+            backEnabled = higReadableExportBackEnabled(state.running),
         )
         Column(
             modifier =
@@ -117,7 +136,7 @@ internal fun HigReadableExportScreen(
                     onClick = { onStart?.invoke() },
                     variant = higReadableExportPrimaryVariant(),
                     size = HigButtonSize.Large,
-                    enabled = onStart != null && readableExportStartEnabled(state.running),
+                    enabled = higReadableExportStartEnabled(wired = onStart != null, running = state.running),
                 )
                 // The cooperative cancel: reachable only while a run is in flight and unrequested; an
                 // unwired composition renders the inert key instead of a dead one (the P8 convention).
@@ -126,7 +145,7 @@ internal fun HigReadableExportScreen(
                     onClick = { onRequestCancel?.invoke() },
                     variant = HigButtonVariant.Tinted,
                     size = HigButtonSize.Large,
-                    enabled = onRequestCancel != null && readableExportCancelEnabled(state.running, state.cancelRequested),
+                    enabled = higReadableExportCancelEnabled(wired = onRequestCancel != null, running = state.running, cancelRequested = state.cancelRequested),
                 )
             }
             if (state.running) {

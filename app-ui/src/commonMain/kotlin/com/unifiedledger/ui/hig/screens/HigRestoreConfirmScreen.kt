@@ -22,6 +22,7 @@ import com.unifiedledger.domain.VOID_REASON_NOTE_MAX_LENGTH
 import com.unifiedledger.domain.VoidReasonCode
 import com.unifiedledger.ui.RESTORE_IMPACT_STATEMENT
 import com.unifiedledger.ui.RestoreConfirm
+import com.unifiedledger.ui.VoidReasonDraft
 import com.unifiedledger.ui.VoidReasonFieldUpdate
 import com.unifiedledger.ui.components.hig.HigBanner
 import com.unifiedledger.ui.components.hig.HigBannerKind
@@ -29,7 +30,6 @@ import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.components.hig.HigCheckRow
-import com.unifiedledger.ui.components.hig.HigKvRow
 import com.unifiedledger.ui.p705NoticeText
 import com.unifiedledger.ui.recycleBinRestoreAdmissible
 import com.unifiedledger.ui.recycleBinRestoreStatusText
@@ -72,6 +72,24 @@ internal const val HIG_RESTORE_REVALIDATION_LABEL: String = "目录重校验"
 internal fun higRestoreConfirmVariant(): HigButtonVariant = HigButtonVariant.Filled
 
 /**
+ * G6 (r1 P2-5): the confirm key's availability — the host wired the call site, the bin row is
+ * admissible, no commit is in flight and the P8 body's mandatory-reason gate admits the draft. The
+ * screen reads this projection.
+ */
+internal fun higRestoreConfirmEnabled(
+    wired: Boolean,
+    admissible: Boolean,
+    submitting: Boolean,
+    reason: VoidReasonDraft,
+): Boolean = wired && admissible && !submitting && voidReasonDraftRejection(reason) == null
+
+/** G6 (r1 P2-5): the cancel key's availability — wired AND no commit in flight (提交中不重入). */
+internal fun higRestoreConfirmCancelEnabled(
+    wired: Boolean,
+    submitting: Boolean,
+): Boolean = wired && !submitting
+
+/**
  * D-S4-2-1: the HIG face of the nested restore confirmation, entered from the host's per-screen guard.
  * The order of facts is the P8 body's: title / notice / revalidation / reason picker / optional
  * bounded note / impact statement / actions / in-flight row. The 返回 gate is the P8 body's (always
@@ -109,9 +127,14 @@ internal fun HigRestoreConfirmScreen(
                 // The P8 body's stale-row line: error ink, no live region (unchanged urgency).
                 Text(HIG_RESTORE_ROW_MISSING, style = tokens.type.footnote, color = tokens.negativeInk)
             } else {
-                // 「目录重校验：<verdict>」 in one §9.6 key-value row; the row's announcement is the
-                // same joined sentence the P8 body paints.
-                HigKvRow(label = HIG_RESTORE_REVALIDATION_LABEL, value = recycleBinRestoreStatusText(row))
+                // r1 P2-4: the P8 body's ONE sentence, full-width colon included — the visible string
+                // and the announcement are the same text again (a §9.6 key-value row dropped the
+                // visible 「：」 while keeping it in its content description).
+                Text(
+                    text = "$HIG_RESTORE_REVALIDATION_LABEL：${recycleBinRestoreStatusText(row)}",
+                    style = tokens.type.footnote,
+                    color = tokens.label2,
+                )
             }
             Spacer(Modifier.height(tokens.spacing.s12))
             Text(HIG_RESTORE_REASON_SECTION, style = tokens.type.footnote, color = tokens.label2)
@@ -146,7 +169,13 @@ internal fun HigRestoreConfirmScreen(
                     onClick = { onConfirm?.invoke() },
                     variant = higRestoreConfirmVariant(),
                     size = HigButtonSize.Large,
-                    enabled = onConfirm != null && admissible && !restore.submitting && voidReasonDraftRejection(restore.reason) == null,
+                    enabled =
+                        higRestoreConfirmEnabled(
+                            wired = onConfirm != null,
+                            admissible = admissible,
+                            submitting = restore.submitting,
+                            reason = restore.reason,
+                        ),
                 )
                 if (onClose != null) {
                     HigButton(
@@ -154,7 +183,7 @@ internal fun HigRestoreConfirmScreen(
                         onClick = onClose,
                         variant = HigButtonVariant.Plain,
                         size = HigButtonSize.Large,
-                        enabled = !restore.submitting,
+                        enabled = higRestoreConfirmCancelEnabled(wired = true, submitting = restore.submitting),
                     )
                 }
             }

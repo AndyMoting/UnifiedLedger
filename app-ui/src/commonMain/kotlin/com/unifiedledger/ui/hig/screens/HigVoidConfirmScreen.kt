@@ -29,6 +29,7 @@ import com.unifiedledger.ui.HIG_UNKNOWN_COMMIT_RETRY
 import com.unifiedledger.ui.P503AppState
 import com.unifiedledger.ui.P705CommitCheckOutcome
 import com.unifiedledger.ui.VOID_IMPACT_STATEMENT
+import com.unifiedledger.ui.VoidReasonDraft
 import com.unifiedledger.ui.VoidReasonFieldUpdate
 import com.unifiedledger.ui.components.hig.HigBanner
 import com.unifiedledger.ui.components.hig.HigBannerKind
@@ -50,7 +51,8 @@ import com.unifiedledger.ui.voidReasonDraftRejection
 // the confirm gate and the frozen [VOID_IMPACT_STATEMENT]. The reason text still reaches only visible
 // text and `Modifier.semantics` labels — never a log line.
 //
-// D-S4-2-3: 作废 is the irreversible action of this face, so 「确认作废」 takes the §9.13 destructive
+// D-S4-2-3: 作废 removes the transaction from the month and the flow (it stays recoverable from the
+// recycle bin, as the P8 body's impact statement says), so 「确认作废」 takes the §9.13 destructive
 // variant instead of the main colour; every gate, sentence and confirmation step is the P8 body's.
 //
 // D-S4-2-5: this face renders no amount (the impact statement is the only number-free sentence).
@@ -72,6 +74,23 @@ internal const val HIG_VOID_CANCEL: String = "取消"
  * without a composition.
  */
 internal fun higVoidConfirmVariant(): HigButtonVariant = HigButtonVariant.Destructive
+
+/**
+ * G6 (r1 P2-5): the confirm key's availability — the host wired the call site, no commit is in flight
+ * and the P8 body's mandatory-reason gate ([voidReasonDraftRejection]) admits the draft. The screen
+ * reads this projection, so the assertion covers the rendered decision instead of a second copy of it.
+ */
+internal fun higVoidConfirmEnabled(
+    wired: Boolean,
+    submitting: Boolean,
+    reason: VoidReasonDraft,
+): Boolean = wired && !submitting && voidReasonDraftRejection(reason) == null
+
+/** G6 (r1 P2-5): the cancel key's availability — wired AND no commit in flight (提交中不重入). */
+internal fun higVoidCancelEnabled(
+    wired: Boolean,
+    submitting: Boolean,
+): Boolean = wired && !submitting
 
 /**
  * D-S4-2-1: the HIG face of the void confirmation page, entered from the host's per-screen guard.
@@ -137,7 +156,7 @@ internal fun HigVoidConfirmScreen(
                     onClick = { onConfirm?.invoke() },
                     variant = higVoidConfirmVariant(),
                     size = HigButtonSize.Large,
-                    enabled = onConfirm != null && !state.submitting && voidReasonDraftRejection(state.reason) == null,
+                    enabled = higVoidConfirmEnabled(wired = onConfirm != null, submitting = state.submitting, reason = state.reason),
                 )
                 if (onCancel != null) {
                     HigButton(
@@ -145,7 +164,7 @@ internal fun HigVoidConfirmScreen(
                         onClick = onCancel,
                         variant = HigButtonVariant.Plain,
                         size = HigButtonSize.Large,
-                        enabled = !state.submitting,
+                        enabled = higVoidCancelEnabled(wired = true, submitting = state.submitting),
                     )
                 }
             }

@@ -5,10 +5,9 @@ import androidx.compose.ui.semantics.Role
 import com.unifiedledger.application.backup.BackupPreflightRejection
 import com.unifiedledger.application.export.readable.ReadableLedgerExportFailure
 import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
-import com.unifiedledger.ui.components.hig.HigBannerAnnouncement
+import com.unifiedledger.domain.VoidReasonCode
 import com.unifiedledger.ui.components.hig.HigBannerKind
 import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.higBannerAnnouncement
 import com.unifiedledger.ui.hig.screens.HIG_ANNOTATION_CANCEL
 import com.unifiedledger.ui.hig.screens.HIG_ANNOTATION_CONFIRM
 import com.unifiedledger.ui.hig.screens.HIG_ANNOTATION_EDIT_TITLE
@@ -50,47 +49,56 @@ import com.unifiedledger.ui.hig.screens.HIG_VOID_CANCEL
 import com.unifiedledger.ui.hig.screens.HIG_VOID_CONFIRM_ACTION
 import com.unifiedledger.ui.hig.screens.HIG_VOID_CONFIRM_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_VOID_REASON_SECTION
-import com.unifiedledger.ui.hig.screens.higAnnotationOutcomeKind
+import com.unifiedledger.ui.hig.screens.HigAnnotationOutcomeTone
+import com.unifiedledger.ui.hig.screens.higAnnotationCancelEnabled
+import com.unifiedledger.ui.hig.screens.higAnnotationConfirmEnabled
+import com.unifiedledger.ui.hig.screens.higAnnotationOutcomeLiveRegion
+import com.unifiedledger.ui.hig.screens.higAnnotationOutcomeTone
 import com.unifiedledger.ui.hig.screens.higAnnotationTagSelectionRole
+import com.unifiedledger.ui.hig.screens.higBackupExportConfirmEnabled
 import com.unifiedledger.ui.hig.screens.higBackupExportOutcomeKind
 import com.unifiedledger.ui.hig.screens.higBackupExportPrimaryVariant
 import com.unifiedledger.ui.hig.screens.higReadableExportOutcomeKind
 import com.unifiedledger.ui.hig.screens.higReadableExportPrimaryVariant
+import com.unifiedledger.ui.hig.screens.higReadableExportStartEnabled
+import com.unifiedledger.ui.hig.screens.higRestoreConfirmEnabled
 import com.unifiedledger.ui.hig.screens.higRestoreConfirmVariant
+import com.unifiedledger.ui.hig.screens.higRestorePreflightEnabled
 import com.unifiedledger.ui.hig.screens.higRestorePreflightOutcomeKind
 import com.unifiedledger.ui.hig.screens.higRestoreSwitchOutcomeKind
 import com.unifiedledger.ui.hig.screens.higRestoreSwitchVariant
 import com.unifiedledger.ui.hig.screens.higStartupLiveRegion
 import com.unifiedledger.ui.hig.screens.higStartupMessage
+import com.unifiedledger.ui.hig.screens.higVoidConfirmEnabled
 import com.unifiedledger.ui.hig.screens.higVoidConfirmVariant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
- * S4-2's presentation projections (G2/G3/G5/G6 of `local/artifacts/hig-s4-2/task-book.md`). The
+ * S4-2's presentation projections (G2/G3/G4/G5/G6 of `local/artifacts/hig-s4-2/task-book.md`). The
  * eight faces of this batch are thin renderers over the P8 bodies' own pure decisions, so the
- * reachable claims without a Compose harness are: the verbatim copy (D-S4-2-2/D-S4-2-4), the
- * §9.21 banner role a typed outcome takes, the §9.13 variant a dangerous action takes (D-S4-2-3) and
- * the on/off role of a tag row (D-S4-2-6). Nothing here touches an existing assertion.
+ * reachable claims without a Compose harness are: the verbatim copy (D-S4-2-2/D-S4-2-4), the §9.21
+ * role a typed outcome takes, the §9.13 variant a dangerous action takes (D-S4-2-3), the on/off role
+ * of a tag row (D-S4-2-6) and — r1 P2-5 — the availability of every primary key. Nothing here touches
+ * an existing assertion.
  */
 class HigS4SmallScreensTest {
     @Test
-    fun theStartupFaceKeepsEveryWaitSentenceAndItsUrgency() {
+    fun theStartupFaceKeepsEveryWaitSentenceItsUrgencyAndItsKeys() {
         // D-S4-2-4: the device readiness contract keeps every sentence a wait-for-text traversal can
         // read, and the §9.19/§9.21 skins keep the P8 body's live-region urgency.
         assertEquals("正在打开本地账本…", HIG_STARTUP_STARTING)
         assertEquals(HIG_STARTUP_STARTING, higStartupMessage(P503StartupState.Starting))
         assertEquals(LiveRegionMode.Polite, higStartupLiveRegion(P503StartupState.Starting))
-
         assertEquals("本地账本已就绪", HIG_STARTUP_READY)
         assertEquals(HIG_STARTUP_READY, higStartupMessage(P503StartupState.Ready))
         assertNull(higStartupLiveRegion(P503StartupState.Ready))
-
         assertEquals("无法打开本地账本（本地数据库不可用）", HIG_STARTUP_ERROR)
         assertEquals(HIG_STARTUP_ERROR, higStartupMessage(P503StartupState.StartupError))
         assertEquals(LiveRegionMode.Assertive, higStartupLiveRegion(P503StartupState.StartupError))
-
         val pointerless =
             P503StartupState.PointerRecovery(
                 PointerMissingRecoveryState(
@@ -102,10 +110,7 @@ class HigS4SmallScreensTest {
         assertEquals("无法打开本地账本：缺少活动代指针，但磁盘上存在候选代目录。", HIG_STARTUP_POINTER_MISSING)
         assertEquals(HIG_STARTUP_POINTER_MISSING, higStartupMessage(pointerless))
         assertEquals(LiveRegionMode.Assertive, higStartupLiveRegion(pointerless))
-    }
-
-    @Test
-    fun theStartupKeysAreTheExistingProductWords() {
+        // The four keys of the two fail-closed faces are the P8 body's own words.
         assertEquals("重试", HIG_STARTUP_RETRY)
         assertEquals("退出", HIG_STARTUP_EXIT)
         assertEquals("采纳通过验证的代目录", HIG_STARTUP_ADOPT)
@@ -113,7 +118,8 @@ class HigS4SmallScreensTest {
     }
 
     @Test
-    fun everySmallPageKeepsItsExistingProductTitleAndExit() {
+    fun everySmallPageKeepsItsExistingWords() {
+        // D-S4-2-2: no new copy — each title, caption and key is the P8 body's own literal.
         assertEquals("导出备份", HIG_BACKUP_EXPORT_TITLE)
         assertEquals("导出账目", HIG_READABLE_EXPORT_TITLE)
         assertEquals("恢复备份", HIG_RESTORE_TITLE)
@@ -122,11 +128,6 @@ class HigS4SmallScreensTest {
         assertEquals("标签与商家", HIG_ANNOTATION_EDIT_TITLE)
         assertEquals("返回", HIG_SMALL_PAGE_BACK)
         assertEquals("退出", HIG_RESTORE_TERMINAL_EXIT)
-    }
-
-    @Test
-    fun everySmallPageKeepsTheExistingSentenceOfItsActions() {
-        // D-S4-2-2: no new copy — each key/caption is the P8 body's own literal.
         assertEquals("开始导出", HIG_BACKUP_EXPORT_CONFIRM)
         assertEquals("正在导出…", HIG_BACKUP_EXPORT_RUNNING)
         assertEquals("开始导出", HIG_READABLE_EXPORT_START)
@@ -164,39 +165,34 @@ class HigS4SmallScreensTest {
             HigBannerKind.Error,
             higBackupExportOutcomeKind(BackupExportResult.Failed(BackupExportFailure.RUNTIME_NOT_READY)),
         )
-
         assertNull(higReadableExportOutcomeKind(null))
         assertEquals(HigBannerKind.Info, higReadableExportOutcomeKind(ReadableLedgerExportResult.Cancelled))
         assertEquals(
             HigBannerKind.Error,
             higReadableExportOutcomeKind(ReadableLedgerExportResult.Failed(ReadableLedgerExportFailure.READ_FAILED)),
         )
-
         assertNull(higRestorePreflightOutcomeKind(null))
         assertEquals(HigBannerKind.Info, higRestorePreflightOutcomeKind(RestorePreflightResult.Cancelled))
         assertEquals(
             HigBannerKind.Error,
             higRestorePreflightOutcomeKind(RestorePreflightResult.Rejected(BackupPreflightRejection.P706_CONTAINER_FORMAT_UNSUPPORTED)),
         )
-
         assertNull(higRestoreSwitchOutcomeKind(null))
         assertEquals(
             HigBannerKind.Error,
             higRestoreSwitchOutcomeKind(BackupRestoreSwitchResult.Stale(BackupRestoreStaleReason.StagingArtifactMissing, BackupRestoreRuntimeOutcome.RestoredReady)),
         )
-
-        assertEquals(HigBannerKind.Success, higAnnotationOutcomeKind(TransactionAnnotationEditOutcome.Accepted(3L)))
-        assertEquals(HigBannerKind.Success, higAnnotationOutcomeKind(TransactionAnnotationEditOutcome.NoChange(3L)))
-        assertEquals(HigBannerKind.Error, higAnnotationOutcomeKind(TransactionAnnotationEditOutcome.Rejected("P708_CONFLICT")))
-        assertEquals(HigBannerKind.Error, higAnnotationOutcomeKind(TransactionAnnotationEditOutcome.Conflict("P708_CONFLICT")))
     }
 
     @Test
-    fun theBannerUrgencyFollowsTheSpecRoleTable() {
-        // §9.21: error/warn are the alert role (assertive), info/success the status role (polite).
-        assertEquals(HigBannerAnnouncement.Alert, higBannerAnnouncement(HigBannerKind.Error))
-        assertEquals(HigBannerAnnouncement.Status, higBannerAnnouncement(HigBannerKind.Info))
-        assertEquals(HigBannerAnnouncement.Status, higBannerAnnouncement(HigBannerKind.Success))
+    fun theAnnotationOutcomeKeepsTheP8PoliteUrgencyAndItsInkSplit() {
+        // r1 P2-2a: the annotation line is NOT a §9.21 banner (that would upgrade the two error states
+        // to assertive); it keeps the P8 body's POLITE live region and its positive/negative ink split.
+        assertEquals(LiveRegionMode.Polite, higAnnotationOutcomeLiveRegion())
+        assertEquals(HigAnnotationOutcomeTone.Positive, higAnnotationOutcomeTone(TransactionAnnotationEditOutcome.Accepted(3L)))
+        assertEquals(HigAnnotationOutcomeTone.Positive, higAnnotationOutcomeTone(TransactionAnnotationEditOutcome.NoChange(3L)))
+        assertEquals(HigAnnotationOutcomeTone.Negative, higAnnotationOutcomeTone(TransactionAnnotationEditOutcome.Rejected("P708_CONFLICT")))
+        assertEquals(HigAnnotationOutcomeTone.Negative, higAnnotationOutcomeTone(TransactionAnnotationEditOutcome.Conflict("P708_CONFLICT")))
     }
 
     @Test
@@ -208,12 +204,36 @@ class HigS4SmallScreensTest {
         assertEquals(HigButtonVariant.Filled, higRestoreConfirmVariant())
         assertEquals(HigButtonVariant.Filled, higBackupExportPrimaryVariant())
         assertEquals(HigButtonVariant.Filled, higReadableExportPrimaryVariant())
-    }
-
-    @Test
-    fun theTagRowsStayAnOnOffChoice() {
         // D-S4-2-6: a tag is an independent on/off choice (the P8 body's Checkbox role), never a
         // radio option of a single-choice group.
         assertEquals(Role.Checkbox, higAnnotationTagSelectionRole())
+    }
+
+    @Test
+    fun everyPrimaryKeyKeepsTheP8AvailabilityGate() {
+        // r1 P2-5: the screens read these projections, so each rendered `enabled` is covered here.
+        assertTrue(higBackupExportConfirmEnabled("12345678", running = false, wired = true))
+        assertFalse(higBackupExportConfirmEnabled("short", running = false, wired = true))
+        assertFalse(higBackupExportConfirmEnabled("12345678", running = true, wired = true))
+        assertFalse(higBackupExportConfirmEnabled("12345678", running = false, wired = false))
+        assertTrue(higReadableExportStartEnabled(wired = true, running = false))
+        assertFalse(higReadableExportStartEnabled(wired = true, running = true))
+        assertFalse(higReadableExportStartEnabled(wired = false, running = false))
+        assertTrue(higRestorePreflightEnabled("12345678", runningPreflight = false, runningConfirm = false, wired = true))
+        assertFalse(higRestorePreflightEnabled("short", runningPreflight = false, runningConfirm = false, wired = true))
+        assertFalse(higRestorePreflightEnabled("12345678", runningPreflight = false, runningConfirm = true, wired = true))
+        val legalReason = VoidReasonDraft(VoidReasonCode.OTHER)
+        assertTrue(higVoidConfirmEnabled(wired = true, submitting = false, reason = legalReason))
+        assertFalse(higVoidConfirmEnabled(wired = true, submitting = false, reason = VoidReasonDraft()))
+        assertFalse(higVoidConfirmEnabled(wired = true, submitting = true, reason = legalReason))
+        assertFalse(higVoidConfirmEnabled(wired = false, submitting = false, reason = legalReason))
+        assertFalse(higVoidConfirmEnabled(wired = true, submitting = false, reason = VoidReasonDraft(VoidReasonCode.OTHER, "x".repeat(201))))
+        assertTrue(higRestoreConfirmEnabled(wired = true, admissible = true, submitting = false, reason = legalReason))
+        assertFalse(higRestoreConfirmEnabled(wired = true, admissible = false, submitting = false, reason = legalReason))
+        assertFalse(higRestoreConfirmEnabled(wired = true, admissible = true, submitting = true, reason = legalReason))
+        assertFalse(higRestoreConfirmEnabled(wired = true, admissible = true, submitting = false, reason = VoidReasonDraft()))
+        assertTrue(higAnnotationConfirmEnabled(wired = true, submitting = false))
+        assertFalse(higAnnotationConfirmEnabled(wired = true, submitting = true))
+        assertFalse(higAnnotationCancelEnabled(wired = false, submitting = false))
     }
 }

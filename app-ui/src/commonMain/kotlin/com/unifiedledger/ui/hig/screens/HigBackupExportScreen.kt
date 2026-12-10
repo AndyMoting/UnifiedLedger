@@ -82,6 +82,26 @@ internal fun higBackupExportOutcomeKind(outcome: BackupExportResult?): HigBanner
 internal fun higBackupExportPrimaryVariant(): HigButtonVariant = HigButtonVariant.Filled
 
 /**
+ * G6 (r1 P2-5): the export key's availability — the host wired the call site AND the P8 body's own
+ * password/running gate ([backupExportConfirmEnabled]) admits it. The screen reads this projection, so
+ * the assertion covers the rendered decision instead of a second copy of it.
+ */
+internal fun higBackupExportConfirmEnabled(
+    password: String,
+    running: Boolean,
+    wired: Boolean,
+): Boolean = wired && backupExportConfirmEnabled(password, running)
+
+/** G6 (r1 P2-5): the carrier's restore leg availability — the P8 body's pure decision, unwired stays inert. */
+internal fun higBackupExportRestoreEnabled(
+    restoreWired: Boolean,
+    running: Boolean,
+): Boolean = backupExportRestoreEntryEnabled(restoreWired = restoreWired, running = running)
+
+/** G6 (r1 P2-5): the page exit's availability — the P8 body's 提交中不重入 gate on 返回. */
+internal fun higBackupExportBackEnabled(running: Boolean): Boolean = !running
+
+/**
  * D-S4-2-1: the HIG face of the backup-export surface, entered from the host's per-screen guard.
  * Every parameter is the host's existing wiring; the face renders the same order of facts as the P8
  * body (title / outcome / masked password / frozen warning / actions / in-flight line).
@@ -101,7 +121,7 @@ internal fun HigBackupExportScreen(
         HigSmallPageHeader(
             title = HIG_BACKUP_EXPORT_TITLE,
             onBack = onCancel,
-            backEnabled = !state.running,
+            backEnabled = higBackupExportBackEnabled(state.running),
         )
         Column(
             modifier =
@@ -140,7 +160,7 @@ internal fun HigBackupExportScreen(
                     onClick = { onConfirm?.invoke() },
                     variant = higBackupExportPrimaryVariant(),
                     size = HigButtonSize.Large,
-                    enabled = onConfirm != null && backupExportConfirmEnabled(state.password, state.running),
+                    enabled = higBackupExportConfirmEnabled(password = state.password, running = state.running, wired = onConfirm != null),
                 )
                 // P8-00 b2: the carrier's restore leg, shaped by the SAME two pure decisions the P8
                 // body reads (wired = clickable, unwired = the honest disabled 暂未开放 suffix, a
@@ -150,7 +170,7 @@ internal fun HigBackupExportScreen(
                     onClick = { onOpenRestore?.invoke() },
                     variant = HigButtonVariant.Tinted,
                     size = HigButtonSize.Large,
-                    enabled = backupExportRestoreEntryEnabled(restoreWired = onOpenRestore != null, running = state.running),
+                    enabled = higBackupExportRestoreEnabled(restoreWired = onOpenRestore != null, running = state.running),
                 )
             }
             if (state.running) {

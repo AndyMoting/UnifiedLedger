@@ -94,6 +94,30 @@ internal fun higRestoreSwitchOutcomeKind(outcome: BackupRestoreSwitchResult?): H
 internal fun higRestoreSwitchVariant(): HigButtonVariant = HigButtonVariant.Destructive
 
 /**
+ * G6 (r1 P2-5): the phase-1 key's availability as ONE pure projection: the host wired the call site
+ * AND the P8 body's own gate admits the draft. The screen reads this function, so the assertion
+ * covers the rendered decision instead of a second copy of it.
+ */
+internal fun higRestorePreflightEnabled(
+    password: String,
+    runningPreflight: Boolean,
+    runningConfirm: Boolean,
+    wired: Boolean,
+): Boolean = wired && restorePreflightConfirmEnabled(password, runningPreflight, runningConfirm)
+
+/** G6 (r1 P2-5): the phase-2 key's availability — wired AND the P8 body's [restoreSwitchConfirmEnabled]. */
+internal fun higRestoreSwitchEnabled(
+    confirmable: Boolean,
+    wired: Boolean,
+): Boolean = wired && confirmable
+
+/** G6 (r1 P2-5): the page exit's availability — the P8 body's 提交中不重入 gate on 返回. */
+internal fun higRestoreBackEnabled(
+    runningPreflight: Boolean,
+    runningConfirm: Boolean,
+): Boolean = !runningPreflight && !runningConfirm
+
+/**
  * D-S4-2-1: the HIG face of the restore surface, entered from the host's per-screen guard. The order
  * of facts is the P8 body's: title / preflight banner / switch banner / masked password / phase-1 key
  * / replace warning + seven preview rows + phase-2 key / in-flight lines.
@@ -114,7 +138,7 @@ internal fun HigRestoreScreen(
         HigSmallPageHeader(
             title = HIG_RESTORE_TITLE,
             onBack = onCancel,
-            backEnabled = !state.runningPreflight && !state.runningConfirm,
+            backEnabled = higRestoreBackEnabled(state.runningPreflight, state.runningConfirm),
         )
         Column(
             modifier =
@@ -153,7 +177,13 @@ internal fun HigRestoreScreen(
                 onClick = { onPreflight?.invoke() },
                 variant = HigButtonVariant.Filled,
                 size = HigButtonSize.Large,
-                enabled = onPreflight != null && restorePreflightConfirmEnabled(state.password, state.runningPreflight, state.runningConfirm),
+                enabled =
+                    higRestorePreflightEnabled(
+                        password = state.password,
+                        runningPreflight = state.runningPreflight,
+                        runningConfirm = state.runningConfirm,
+                        wired = onPreflight != null,
+                    ),
             )
             val preview = state.preview
             if (preview != null) {
@@ -164,7 +194,9 @@ internal fun HigRestoreScreen(
                 // The seven ruled preview fields, one §9.6 row each — same lines, same order, same
                 // profile-dependent timestamp; nothing omitted or shortened.
                 val lines = restorePreviewLines(preview, presentationProfile)
-                HigGroupedList {
+                // r1 P2-1: `flush` — the parent scrolling column already carries the §9.6 page inset,
+                // so the grouped card must not add a second 16 (double inset → 32).
+                HigGroupedList(flush = true) {
                     lines.forEachIndexed { index, line ->
                         HigRow(
                             title = line,
@@ -178,7 +210,7 @@ internal fun HigRestoreScreen(
                     onClick = { onConfirmSwitch?.invoke() },
                     variant = higRestoreSwitchVariant(),
                     size = HigButtonSize.Large,
-                    enabled = onConfirmSwitch != null && restoreSwitchConfirmEnabled(state),
+                    enabled = higRestoreSwitchEnabled(confirmable = restoreSwitchConfirmEnabled(state), wired = onConfirmSwitch != null),
                 )
             }
             if (state.runningPreflight) {

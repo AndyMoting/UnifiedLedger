@@ -16,7 +16,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
@@ -25,8 +29,6 @@ import com.unifiedledger.ui.TransactionAnnotationEditOutcome
 import com.unifiedledger.ui.annotationEditInactiveLabel
 import com.unifiedledger.ui.annotationEditOutcomeText
 import com.unifiedledger.ui.annotationEditRetainedInactiveTagLabels
-import com.unifiedledger.ui.components.hig.HigBanner
-import com.unifiedledger.ui.components.hig.HigBannerKind
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
@@ -84,26 +86,61 @@ internal const val HIG_ANNOTATION_CONFIRM: String = "确认修改"
 /** The P8 body's in-flight key text, verbatim (the confirm key renames itself while submitting). */
 internal const val HIG_ANNOTATION_SUBMITTING: String = "提交中…"
 
+/** The two inks the P8 body's four-state outcome line uses (primary → `tintInk`, error → `negativeInk`). */
+internal enum class HigAnnotationOutcomeTone {
+    Positive,
+    Negative,
+}
+
 /**
- * The §9.21 banner kind of one surfaced outcome: the accepted / no-change states keep the P8 body's
- * positive ink and the rejected / conflict states its error ink. Pure, so the four-state mapping is
- * asserted without a composition.
+ * The ink of one surfaced outcome: the accepted / no-change states keep the P8 body's positive ink and
+ * the rejected / conflict states its error ink. Pure, so the four-state mapping is asserted without a
+ * composition.
+ *
+ * r1 P2-2a: this face deliberately does NOT paint the outcome as a §9.21 banner. The P8 body announces
+ * all four states through a POLITE live region, and `HigBanner`'s role table would turn the two error
+ * kinds ASSERTIVE. The urgency the P8 body states wins over the banner skin, so the line keeps its own
+ * polite live region ([higAnnotationOutcomeLiveRegion]) and only the ink is delegated here.
  */
-internal fun higAnnotationOutcomeKind(outcome: TransactionAnnotationEditOutcome): HigBannerKind =
+internal fun higAnnotationOutcomeTone(outcome: TransactionAnnotationEditOutcome): HigAnnotationOutcomeTone =
     when (outcome) {
         is TransactionAnnotationEditOutcome.Accepted,
         is TransactionAnnotationEditOutcome.NoChange,
-        -> HigBannerKind.Success
+        -> HigAnnotationOutcomeTone.Positive
         is TransactionAnnotationEditOutcome.Rejected,
         is TransactionAnnotationEditOutcome.Conflict,
-        -> HigBannerKind.Error
+        -> HigAnnotationOutcomeTone.Negative
     }
+
+/**
+ * r1 P2-2a: the outcome line's announcement urgency, verbatim from the P8 body — POLITE for every one
+ * of the four states (the rejected/conflict states are NOT upgraded to assertive).
+ */
+internal fun higAnnotationOutcomeLiveRegion(): LiveRegionMode = LiveRegionMode.Polite
 
 /**
  * D-S4-2-6: the tag rows' selection role. A tag is an independent on/off choice, so the §9.6 row is a
  * `Role.Checkbox` — the role the P8 body's `Checkbox` published — and never a radio option.
  */
 internal fun higAnnotationTagSelectionRole(): Role = Role.Checkbox
+
+/**
+ * G6 (r1 P2-5): the confirm key's availability — the host wired the command AND no commit is in
+ * flight (the P8 body's 提交中不重入). The screen reads this projection.
+ */
+internal fun higAnnotationConfirmEnabled(
+    wired: Boolean,
+    submitting: Boolean,
+): Boolean = wired && !submitting
+
+/** G6 (r1 P2-5): the cancel key's availability — wired AND no commit in flight. */
+internal fun higAnnotationCancelEnabled(
+    wired: Boolean,
+    submitting: Boolean,
+): Boolean = wired && !submitting
+
+/** G6 (r1 P2-5): the page exit's availability — the P8 body's 提交中不重入 gate on 返回. */
+internal fun higAnnotationBackEnabled(submitting: Boolean): Boolean = !submitting
 
 /**
  * D-S4-2-1: the HIG face of the annotation-edit form, entered from the host's per-screen guard. The
@@ -128,7 +165,7 @@ internal fun HigAnnotationEditScreen(
         HigSmallPageHeader(
             title = HIG_ANNOTATION_EDIT_TITLE,
             onBack = onCancel,
-            backEnabled = !state.submitting,
+            backEnabled = higAnnotationBackEnabled(state.submitting),
         )
         Column(
             modifier =
@@ -141,7 +178,24 @@ internal fun HigAnnotationEditScreen(
             Text(HIG_ANNOTATION_REPLACEMENT_STATEMENT, style = tokens.type.footnote, color = tokens.label2)
             Spacer(Modifier.height(tokens.spacing.s12))
             state.outcome?.let { outcome ->
-                HigBanner(kind = higAnnotationOutcomeKind(outcome), text = annotationEditOutcomeText(outcome))
+                // r1 P2-2a: the four-state line keeps the P8 body's POLITE live region and its ink split;
+                // the §9.21 banner skin is not used because its error kinds would turn it ASSERTIVE.
+                val message = annotationEditOutcomeText(outcome)
+                Text(
+                    text = message,
+                    style = tokens.type.footnote,
+                    color =
+                        if (higAnnotationOutcomeTone(outcome) == HigAnnotationOutcomeTone.Positive) {
+                            tokens.tintInk
+                        } else {
+                            tokens.negativeInk
+                        },
+                    modifier =
+                        Modifier.semantics {
+                            contentDescription = message
+                            liveRegion = higAnnotationOutcomeLiveRegion()
+                        },
+                )
                 Spacer(Modifier.height(tokens.spacing.s12))
             }
             Text(HIG_ANNOTATION_TAG_SECTION, style = tokens.type.footnote, color = tokens.label2)
@@ -154,7 +208,8 @@ internal fun HigAnnotationEditScreen(
                 else -> {
                     val retainedTags = annotationEditRetainedInactiveTagLabels(intent, tagOptions)
                     val rowCount = tagOptions.size + retainedTags.size
-                    HigGroupedList {
+                    // r1 P2-1: `flush` — the scrolling column already carries the §9.6 page inset.
+                    HigGroupedList(flush = true) {
                         tagOptions.forEachIndexed { index, tag ->
                             val id = TagId(tag.id)
                             HigRow(
@@ -168,11 +223,14 @@ internal fun HigAnnotationEditScreen(
                         }
                         // 停用保留: a retained inactive reference renders checked and inert with the
                         // （已停用） marker — kept by the replacement, never offered as a new pick.
+                        // r1 P2-2b: it still carries the selection role, so the inert row publishes
+                        // 「已选中，不可用」 instead of dropping to a bare label.
                         retainedTags.forEachIndexed { index, (_, label) ->
                             HigRow(
                                 title = label,
                                 checked = true,
                                 enabled = false,
+                                selectionRole = higAnnotationTagSelectionRole(),
                                 showDivider = tagOptions.size + index < rowCount - 1,
                             )
                         }
@@ -223,7 +281,7 @@ internal fun HigAnnotationEditScreen(
                     onClick = onCancel ?: {},
                     variant = HigButtonVariant.Plain,
                     size = HigButtonSize.Large,
-                    enabled = onCancel != null && !state.submitting,
+                    enabled = higAnnotationCancelEnabled(wired = onCancel != null, submitting = state.submitting),
                 )
                 Spacer(Modifier.weight(1f))
                 HigButton(
@@ -231,7 +289,7 @@ internal fun HigAnnotationEditScreen(
                     onClick = { onConfirm?.invoke() },
                     variant = HigButtonVariant.Filled,
                     size = HigButtonSize.Large,
-                    enabled = onConfirm != null && !state.submitting,
+                    enabled = higAnnotationConfirmEnabled(wired = onConfirm != null, submitting = state.submitting),
                 )
             }
         }
