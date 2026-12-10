@@ -37,13 +37,16 @@ import com.unifiedledger.ui.theme.UiSizes
 import com.unifiedledger.ui.theme.higTokens
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * G1's six shared HIG components (spec §9.6/§9.17/§9.19/§9.21/§9.22): every decision each component
- * makes before it composes anything — the hit-height projection, the §9.19 timing ladder, the four
- * banner ink/fill/role projections, the empty state's action availability, the disclosure's rotation
- * and announcement, the key-value row's style and announcement.
+ * G1's components that this batch OWNS (spec §9.6/§9.19/§9.21/§9.22): `HigLoading`, `HigBanner`,
+ * `HigEmptyState`, `HigDisclosure` and `HigKvRow`. §9.17 is NOT re-implemented here — the S3-3
+ * `HigCheckRow` already is the single-choice row, so S4 reuses it (r1 P2-3) and its geometry stays with
+ * that component. Every projection below is a decision the component makes before it composes anything:
+ * the §9.19 cycle/phase ladder, the four banner ink/fill/role projections, the empty state's action
+ * availability, the disclosure's rotation and the key-value row's style and announcement.
  *
  * These are pure so they run in `commonTest` with no composition, no device and no clock; the token
  * instance every projection is asserted against is the HIG adapter itself, so the numbers below are
