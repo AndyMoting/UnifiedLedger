@@ -130,14 +130,16 @@ fun HigBanner(
                 Spacer(Modifier.width(HIG_BANNER_ICON_GAP))
             }
             Text(
+                // CI red #1: ONE branch type. `Text(text = …)` is overload-sensitive (`String` vs
+                // `AnnotatedString` have no common supported parent), so the sentence is built as an
+                // `AnnotatedString` in BOTH cases: no prefix appends the plain text unchanged.
                 text =
-                    if (boldPrefix == null) {
-                        text
-                    } else {
-                        buildAnnotatedString {
-                            withStyle(SpanStyle(fontWeight = HIG_BANNER_PREFIX_WEIGHT)) { append(boldPrefix) }
-                            append(text)
+                    buildAnnotatedString {
+                        val prefix = boldPrefix
+                        if (prefix != null) {
+                            withStyle(SpanStyle(fontWeight = HIG_BANNER_PREFIX_WEIGHT)) { append(prefix) }
                         }
+                        append(text)
                     },
                 style = tokens.type.footnote,
                 color = tokens.label,
