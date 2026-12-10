@@ -2,6 +2,7 @@ package com.unifiedledger.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,7 +37,10 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.CategoryKind
+import com.unifiedledger.ui.hig.screens.HigAccountsScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
  * P7-01.D shared management surface (spec section 7.1-7.2): the ACCOUNTS tab's manageable
@@ -78,6 +82,32 @@ fun P503CatalogManagementScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
+    // D-S3-3-1 (spec §3.2; D-S3-3-2): the design family dispatches INSIDE the accounts tab's host screen,
+    // and the P8 body below is the untouched original — the guard only wraps it (the
+    // `P503OverviewScreen`/`P503LedgerView` shape), so every P8 row, order and assertion stays
+    // byte-identical while the HIG family renders the §10.2 layout from the same snapshot × balances.
+    //
+    // This file is the accounts tab's ONLY host (its `P503AssetSummaryRegion` slot is the sole entry and
+    // the region carries no event sink), so the guard lives here: the HIG branch needs `onEvent` for the
+    // §10.2 management row (`OpenCatalogManagement`) and for the toolbar ＋'s dialog
+    // (`OpenAccountCreateDialog`, D-S3-3-3). The shared catalog dialog host stays mounted on BOTH
+    // branches, which is what makes the ＋ actually open 新增账户.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        Box(Modifier.fillMaxSize()) {
+            HigAccountsScreen(
+                state = state,
+                onEvent = onEvent,
+                onRefresh = onRefresh,
+                onOpenAccountFlow = onOpenAccountFlow,
+                registerListScroll = registerListScroll,
+                sampleListScroll = sampleListScroll,
+                restoreScrollTo = restoreScrollTo,
+                onScrollRestored = onScrollRestored,
+            )
+            CatalogDialogHost(dialog = state.catalogDialog, onEvent = onEvent, onSubmit = onSubmit)
+        }
+        return
+    }
     val snapshot = state.catalogSnapshot
     // D-369 B (spec section 7.1): under the Android profile the ACCOUNTS tab's first screen keeps
     // the per-currency net worth, the lending placeholders, the real asset/liability accounts and

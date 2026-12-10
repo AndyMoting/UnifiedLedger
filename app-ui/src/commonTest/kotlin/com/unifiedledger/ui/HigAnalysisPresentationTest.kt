@@ -1,0 +1,272 @@
+package com.unifiedledger.ui
+
+import com.unifiedledger.application.BudgetMonth
+import com.unifiedledger.application.BudgetMonthResult
+import com.unifiedledger.application.BudgetMonthView
+import com.unifiedledger.application.BudgetMonthViewResult
+import com.unifiedledger.application.CategoryShareInput
+import com.unifiedledger.application.CategoryShareProjection
+import com.unifiedledger.application.CategoryShareRow
+import com.unifiedledger.application.MonthlyActivity
+import com.unifiedledger.application.MonthlyCurrencyActivity
+import com.unifiedledger.application.MonthlyTrend
+import com.unifiedledger.application.projectCategoryShares
+import com.unifiedledger.domain.BudgetScope
+import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.ui.components.hig.HigShareBarRow
+import com.unifiedledger.ui.components.hig.higBudgetProgress
+import com.unifiedledger.ui.components.hig.higPercentHalfUp
+import com.unifiedledger.ui.components.hig.higProgressFraction
+import com.unifiedledger.ui.components.hig.higShareBarRows
+import com.unifiedledger.ui.components.hig.higShareFraction
+import com.unifiedledger.ui.components.hig.higTrendBarSeries
+import com.unifiedledger.ui.components.hig.higTrendMagnitude
+import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_MORE_HEADER
+import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_SHARE_TITLE
+import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_TREND_TITLE
+import com.unifiedledger.ui.hig.screens.higAnalysisBudgetTitle
+import com.unifiedledger.ui.hig.screens.higAnalysisShowsMoreAnalysis
+import com.unifiedledger.ui.hig.screens.higTrendMonthLineText
+import kotlinx.datetime.YearMonth
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * G2/G7's analysis presentation projection (spec §10.5, §9.22; D-S3-3-5): the frozen half-up shares, the
+ * single-currency trend axis with its fail-closed cases, the half-up budget percent, the mask adoption
+ * and the 更多分析 gate. Everything is pure — no composition, no device.
+ */
+class HigAnalysisPresentationTest {
+    // ---- §10.5 item 5: the frozen share projection ----
+
+    @Test
+    fun theShareRowsKeepTheFrozenHalfUpPercentages() {
+        val rows = shareRows(10_000L, 20_000L)
+        assertEquals(listOf("66.7%", "33.3%"), rows.map { row -> row.percentText })
+    }
+
+    @Test
+    fun aSingleCategoryIsExactlyOneHundredPercent() {
+        val rows = shareRows(10_000L)
+        assertEquals("100.0%", rows.single().percentText)
+        assertEquals(1f, rows.single().fraction)
+    }
+
+    @Test
+    fun theBarLengthIsTheTenthsRatioAndMaySumPastOne() {
+        assertEquals(0.333f, higShareFraction(333L))
+        assertEquals(1f, higShareFraction(1_500L))
+        assertEquals(0f, higShareFraction(-1L))
+    }
+
+    @Test
+    fun theShareAmountKeepsTheExactFormattingAndTheMaskTouchesOnlyThatRun() {
+        val unmasked = shareRows(10_000L).single().amountText
+        assertEquals("100.00 CNY", unmasked)
+        val masked = higShareBarRows(cny, shareProjects(10_000L), masked = true).single().amountText
+        assertEquals("•••• CNY", masked)
+    }
+
+    // ---- §10.5 item 6: the single-currency trend axis ----
+
+    @Test
+    fun theTrendAxisIsTheLedgerConfiguredCurrency() {
+        val bars = higTrendBarSeries(trend(listOf(1_000L, 3_000L, 0L)), cny, masked = false)
+        assertEquals(3, bars.size)
+        assertEquals(listOf("1", "2", "3"), bars.map { bar -> bar.label })
+        assertEquals(listOf(false, false, true), bars.map { bar -> bar.current })
+        assertEquals(0f, bars[2].fraction)
+    }
+
+    @Test
+    fun theTrendDrawsNothingWithoutAConfiguredCurrency() {
+        assertTrue(higTrendBarSeries(trend(listOf(1_000L)), null, masked = false).isEmpty())
+    }
+
+    @Test
+    fun theTrendDrawsNothingWhenAMonthMissesTheCurrency() {
+        val months =
+            listOf(
+                month(1, cnyActivity(1_000L)),
+                month(
+                    2,
+                    MonthlyCurrencyActivity(usd, 0L, 5_000L, -5_000L, 5_000L, 0L, 1, emptyMap()),
+                ),
+            )
+        assertTrue(higTrendBarSeries(MonthlyTrend(ledgerId, months.map { activity -> activity.month }, months), cny, masked = false).isEmpty())
+    }
+
+    @Test
+    fun theTrendDrawsNothingWhenTheWindowSpentNothing() {
+        assertTrue(higTrendBarSeries(trend(listOf(0L, 0L)), cny, masked = false).isEmpty())
+    }
+
+    @Test
+    fun theTrendBarDescriptionCarriesTheMaskedAmount() {
+        val bar = higTrendBarSeries(trend(listOf(1_000L)), cny, masked = true).single()
+        assertTrue(bar.description.contains("••••"))
+        assertFalse(bar.description.contains("10.00"))
+    }
+
+    @Test
+    fun theMagnitudeKeepsTheMinimumValueExact() {
+        assertEquals(5L, higTrendMagnitude(-5L))
+        assertEquals(Long.MAX_VALUE, higTrendMagnitude(Long.MIN_VALUE))
+    }
+
+    // ---- §10.5 item 6's fallback: the frozen text line ----
+
+    @Test
+    fun theUnmaskedTrendLineIsTheFrozenProjection() {
+        val month = month(1, cnyActivity(1_000L))
+        assertEquals(trendMonthLineText(month), higTrendMonthLineText(month, masked = false))
+    }
+
+    @Test
+    fun theMaskedTrendLineMasksOnlyTheAmounts() {
+        val line = higTrendMonthLineText(month(1, cnyActivity(1_000L)), masked = true)
+        assertTrue(line.contains("2026-01："))
+        assertTrue(line.contains("••••"))
+        assertFalse(line.contains("10.00"))
+    }
+
+    // ---- §10.5 item 7: the half-up budget percent ----
+
+    @Test
+    fun theBudgetPercentIsHalfUp() {
+        assertEquals(33L, higPercentHalfUp(1L, 3L))
+        assertEquals(67L, higPercentHalfUp(2L, 3L))
+        assertEquals(50L, higPercentHalfUp(1L, 2L))
+        assertEquals(100L, higPercentHalfUp(100L, 100L))
+        assertEquals(150L, higPercentHalfUp(150L, 100L))
+        assertEquals(0L, higPercentHalfUp(0L, 100L))
+    }
+
+    @Test
+    fun theBudgetPercentIsFailClosedWithoutADomainValue() {
+        assertNull(higPercentHalfUp(1L, 0L))
+        assertNull(higPercentHalfUp(1L, -1L))
+        assertNull(higPercentHalfUp(-1L, 100L))
+    }
+
+    @Test
+    fun theBudgetBarClampsToTheFullBarWhenOverspent() {
+        assertEquals(0.5f, higProgressFraction(100L, 200L))
+        assertEquals(1f, higProgressFraction(300L, 200L))
+        assertEquals(0f, higProgressFraction(-100L, 200L))
+    }
+
+    @Test
+    fun theBudgetProgressNeedsAMonitoredTotal() {
+        assertNull(higBudgetProgress(null, masked = false))
+        assertNull(higBudgetProgress(BudgetMonthViewResult.Unavailable, masked = false))
+        assertNull(higBudgetProgress(budgetView(limit = null, used = 1_000L), masked = false))
+    }
+
+    @Test
+    fun theBudgetProgressStatesTheUsedTotalAndPercentMasked() {
+        val progress = higBudgetProgress(budgetView(limit = 20_000L, used = 10_000L), masked = true)
+        requireNotNull(progress)
+        assertEquals("•••• CNY", progress.usedText)
+        assertEquals("•••• CNY", progress.limitText)
+        assertEquals("50%", progress.percentText)
+        assertEquals(0.5f, progress.fraction)
+    }
+
+    // ---- §10.5 item 8: the 更多分析 gate ----
+
+    @Test
+    fun moreAnalysisExistsOnlyWithAnEntry() {
+        assertFalse(higAnalysisShowsMoreAnalysis(null, hasReportRegion = false))
+        assertTrue(higAnalysisShowsMoreAnalysis(trend(listOf(1L)), hasReportRegion = false))
+        assertTrue(higAnalysisShowsMoreAnalysis(null, hasReportRegion = true))
+    }
+
+    @Test
+    fun theCardHeadingsAreTheSpecCopy() {
+        assertEquals("分类占比 · 支出", HIG_ANALYSIS_SHARE_TITLE)
+        assertEquals("月度净支出", HIG_ANALYSIS_TREND_TITLE)
+        assertEquals("更多分析", HIG_ANALYSIS_MORE_HEADER)
+        assertEquals("预算 · 2026-12", higAnalysisBudgetTitle("2026-12"))
+    }
+
+    // ---- fixtures ----
+
+    private fun shareProjects(vararg amounts: Long): List<CategoryShareRow> {
+        val inputs =
+            amounts.mapIndexed { index, amount ->
+                CategoryShareInput(CategoryId("category-${index + 1}"), "分类${index + 1}", amount)
+            }
+        val chart = projectCategoryShares(inputs) as CategoryShareProjection.Chart
+        return chart.rows
+    }
+
+    private fun shareRows(vararg amounts: Long): List<HigShareBarRow> = higShareBarRows(cny, shareProjects(*amounts), masked = false)
+
+    private fun trend(values: List<Long>): MonthlyTrend {
+        val months = values.mapIndexed { index, value -> month(index + 1, cnyActivity(value)) }
+        return MonthlyTrend(ledgerId, months.map { activity -> activity.month }, months)
+    }
+
+    private fun month(
+        monthNumber: Int,
+        row: MonthlyCurrencyActivity,
+    ): MonthlyActivity =
+        MonthlyActivity(
+            ledgerId = ledgerId,
+            month = YearMonth(2026, monthNumber),
+            currencies = listOf(row),
+            expenseCategories = emptyList(),
+            incomeCategories = emptyList(),
+        )
+
+    private fun cnyActivity(netExpense: Long): MonthlyCurrencyActivity =
+        MonthlyCurrencyActivity(
+            currency = cny,
+            ordinaryIncomeMinorUnits = 0L,
+            netExpenseMinorUnits = netExpense,
+            balanceMinorUnits = -netExpense,
+            positiveExpenseMinorUnits = netExpense,
+            refundMinorUnits = 0L,
+            transactionCount = if (netExpense == 0L) 0 else 1,
+            countByKind = if (netExpense == 0L) emptyMap() else mapOf(TransactionKind.EXPENSE to 1),
+        )
+
+    private fun budgetView(
+        limit: Long?,
+        used: Long,
+    ): BudgetMonthViewResult =
+        BudgetMonthViewResult.Success(
+            BudgetMonthView(
+                ledgerId = ledgerId,
+                month = YearMonth(2026, 12),
+                catalogVersion = 1L,
+                total =
+                    BudgetMonthResult.Success(
+                        BudgetMonth(
+                            ledgerId = ledgerId,
+                            month = YearMonth(2026, 12),
+                            currency = cny,
+                            scope = BudgetScope.Total,
+                            limitMinorUnits = limit,
+                            netExpenseMinorUnits = used,
+                            remainingMinorUnits = limit?.let { value -> value - used },
+                            overspentMinorUnits = limit?.let { value -> if (used > value) used - value else 0L },
+                        ),
+                    ),
+                categories = emptyList(),
+            ),
+        )
+
+    private companion object {
+        val cny: CurrencyUnit = CurrencyUnit("CNY", 2)
+        val usd: CurrencyUnit = CurrencyUnit("USD", 2)
+        val ledgerId: LedgerId = LedgerId("ledger-1")
+    }
+}

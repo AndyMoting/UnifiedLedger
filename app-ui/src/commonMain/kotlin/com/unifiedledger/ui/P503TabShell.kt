@@ -67,6 +67,7 @@ import com.unifiedledger.ui.components.hig.HigTabBarForm
 import com.unifiedledger.ui.components.hig.HigTopBar
 import com.unifiedledger.ui.components.hig.HigTransitionHost
 import com.unifiedledger.ui.components.hig.higTabBarForm
+import com.unifiedledger.ui.hig.screens.HigAnalysisScreen
 import com.unifiedledger.ui.theme.HigMotion
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
@@ -120,6 +121,11 @@ fun P503TabShell(
     // D-S2-9: the count the bottom accessory states. `null` and `0` both render no accessory; the real
     // count comes from the reconciliation queue's read surface (S3), so this slice passes nothing.
     pendingReconciliationCount: Int? = null,
+    // D-S3-3-3 (spec §10.2 item 1): the ACCOUNTS toolbar's trailing ＋, wired by the host to the existing
+    // `OpenAccountCreateDialog` event. Additive with a `null` default, so every P8 composition and every
+    // existing call site keeps compiling and renders no ＋; the HIG branch hands it to `HigTopBar` on the
+    // accounts tab only (higShellAddAccountAction).
+    onAddAccount: (() -> Unit)? = null,
     // D-S3-2-6 (spec §10.1 item 1 / §9.2): whether the CONTENT slot keeps the shell's own chrome
     // avoidance. `true` (the default, and every P8 composition) reserves 54 at the top and
     // `contentBottomInset` + the navigation-bar inset at the bottom exactly as before. The HOME tab
@@ -147,6 +153,7 @@ fun P503TabShell(
                 onStartNewExpense = onStartNewExpense,
                 shellPage = shellPage,
                 pendingReconciliationCount = pendingReconciliationCount,
+                onAddAccount = onAddAccount,
                 contentChromeInset = contentChromeInset,
                 drawerState = drawerState,
                 drawerContent = drawerContent,
@@ -320,6 +327,9 @@ internal fun HigShell(
     onStartNewExpense: () -> Unit,
     shellPage: (@Composable () -> Unit)?,
     pendingReconciliationCount: Int?,
+    // D-S3-3-3 (§10.2 item 1): the host's ＋ intent; the shell paints it on the accounts tab only
+    // (higShellAddAccountAction), so no other tab and no unwired composition renders a dead control.
+    onAddAccount: (() -> Unit)? = null,
     contentChromeInset: Boolean = true,
     drawerState: DrawerState?,
     drawerContent: (@Composable () -> Unit)?,
@@ -377,6 +387,9 @@ internal fun HigShell(
             HigTopBar(
                 title = higShellTitle(selectedTab),
                 inline = scroll.toolbarInline,
+                // D-S3-3-3 (§10.2 item 1): the accounts tab's trailing ＋. The gate keeps every other tab
+                // (and every unwired host) at `null`, i.e. no trailing control at all.
+                onAdd = higShellAddAccountAction(selectedTab, onAddAccount),
                 onOpenDrawer =
                     if (drawerState != null) {
                         { drawerScope.launch { drawerState.open() } }
@@ -468,6 +481,18 @@ internal fun higShellTitle(selectedTab: P503Tab?): String =
         P503Tab.ANALYSIS -> "分析"
         null -> "导入账单"
     }
+
+/**
+ * D-S3-3-3 (§10.2 item 1): the HIG toolbar's trailing ＋, and the only place that decides whether it
+ * exists. It exists on the ACCOUNTS tab and only when the host wired the existing
+ * `OpenAccountCreateDialog` event — a null host callback paints no control, and every other tab (the
+ * home and analysis tabs, the import surface's null cursor) paints the plain trailing placeholder.
+ * Pure, so both halves of "no dead ＋" are asserted without a composition.
+ */
+internal fun higShellAddAccountAction(
+    selectedTab: P503Tab?,
+    onAddAccount: (() -> Unit)?,
+): (() -> Unit)? = if (selectedTab == P503Tab.ACCOUNTS) onAddAccount else null
 
 /**
  * §9.1's back label of a pushed shell page: the page returns to the tab it was pushed from, so the
@@ -819,6 +844,13 @@ fun P503AnalysisScreen(
     // loading/failure copy, so a monthly not-loaded state does not mask it. Null keeps every
     // pre-P7-07 call site compiling.
     budgetRegion: (@Composable () -> Unit)? = null,
+    // D-S3-3-5 (spec §10.5 items 6/7): the HIG analysis page's two read-only inputs — the landed budget
+    // month view (for the progress card's used/total/percent) and the ledger's configured currency (the
+    // trend's ONE currency axis). Additive with `null` defaults, so every pre-existing call site keeps
+    // compiling; the P8 body below reads neither, so no P8 pixel or assertion moves. `null` renders no
+    // progress card and no bars (fail-closed) instead of guessing a limit or a currency.
+    budgetView: com.unifiedledger.application.BudgetMonthViewResult? = null,
+    targetCurrency: com.unifiedledger.domain.CurrencyUnit? = null,
     // P8-06 batch b (D-343 sections 3.1.3/3.7): the INDEPENDENT report region slot, rendered below
     // the whole monthly region with its own period cursor and its own payload — never derived from
     // [monthlyActivity]. The host passes it only when the graph wires the P806 report read; null
@@ -830,6 +862,32 @@ fun P503AnalysisScreen(
     // keep their own internal `rememberScrollState`.
     scrollState: ScrollState,
 ) {
+    // D-S3-3-1 (spec §3.2): the design family dispatches INSIDE this screen, and the P8 body below is
+    // the untouched original — the guard only wraps it (the `P503TabShell`/`P503OverviewScreen` shape),
+    // so every P8 size, order and assertion stays byte-identical while the HIG family renders the §10.5
+    // layout from the SAME projections (D-S3-3-5).
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigAnalysisScreen(
+            state = state,
+            summarizeActivity = summarizeActivity,
+            showMonthlyRegion = showMonthlyRegion,
+            selectedMonth = selectedMonth,
+            resolvedCurrentMonth = resolvedCurrentMonth,
+            selectableMonths = selectableMonths,
+            monthlyActivity = monthlyActivity,
+            monthlyReloadRequired = monthlyReloadRequired,
+            trend = trend,
+            onSelectMonth = onSelectMonth,
+            onAnalysisMonthShift = onAnalysisMonthShift,
+            interactionsEnabled = interactionsEnabled,
+            budgetRegion = budgetRegion,
+            reportRegion = reportRegion,
+            budgetView = budgetView,
+            targetCurrency = targetCurrency,
+            scrollState = scrollState,
+        )
+        return
+    }
     // DEF-B (D-268): the Analysis tab summarizes the exact SQL aggregates carried by [state];
     // the bounded `state.transactions` projection is never summarized as if it were the ledger.
     val summary = remember(state, summarizeActivity) { summarizeActivity.summarizeAggregate(state) }

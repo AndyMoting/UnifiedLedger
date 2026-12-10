@@ -35,7 +35,11 @@ import com.unifiedledger.application.P801CandidateProposalResult
 import com.unifiedledger.application.P801ReconciledLegAudit
 import com.unifiedledger.application.P801ReconciledLegAuditResult
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.ui.hig.screens.HigReconciliationDetailScreen
+import com.unifiedledger.ui.hig.screens.HigReconciliationQueueScreen
+import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
 
 /**
  * P8-01a i3a (D-308 items 2/6/8; spec sections 2.2/2.3): the account reconciliation queue, the
@@ -69,6 +73,25 @@ internal fun P503ReconciliationQueueScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
+    // D-S3-3-1 (spec §3.2; D-S3-3-4): the design family dispatches INSIDE the screen and the P8 body below
+    // is the untouched original — the guard only wraps it, so every P8 row, copy and assertion stays
+    // byte-identical while the HIG family renders §10.6's STRUCTURE over the existing single-choice
+    // semantics (the multi-select form of §10.6 is not implemented: the domain confirms one link at a
+    // time, see `HigReconciliationDetailScreen`'s KDoc).
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigReconciliationQueueScreen(
+            state = state,
+            onClose = onClose,
+            onLoadMore = onLoadMore,
+            onRetryLoadMore = onRetryLoadMore,
+            onToggleCheckedPartition = onToggleCheckedPartition,
+            onOpenLeg = onOpenLeg,
+            registerListScroll = registerListScroll,
+            restoreScrollTo = restoreScrollTo,
+            onScrollRestored = onScrollRestored,
+        )
+        return
+    }
     val palette = LocalUiTokens.current
     // 返回保滚动位: the surface's scroll state is hoisted so the sampled position, the host sampler
     // and the restore all address the same object (the b3 accounts-list mechanism, reused as-is).
@@ -224,6 +247,21 @@ internal fun P503ReconciliationDetailScreen(
     onBind: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    // D-S3-3-1 (spec §3.2; D-S3-3-4): the same guard shape as the queue above. The HIG branch keeps the
+    // existing single-choice candidate selection, the four confirm elements and the existing enabled
+    // conditions (`reconciliationConfirmEnabled` / `reconciliationBindEnabled`) verbatim.
+    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+        HigReconciliationDetailScreen(
+            state = state,
+            onClose = onClose,
+            onSelectCandidate = onSelectCandidate,
+            onSelectBindTarget = onSelectBindTarget,
+            onSelectBindEvidence = onSelectBindEvidence,
+            onBind = onBind,
+            onConfirm = onConfirm,
+        )
+        return
+    }
     val palette = LocalUiTokens.current
     val title = if (state.anchorEvidenceId != null && state.anchorPostingId == null) RECONCILIATION_EVIDENCE_ENTRY_TITLE else RECONCILIATION_TITLE
     Column(
