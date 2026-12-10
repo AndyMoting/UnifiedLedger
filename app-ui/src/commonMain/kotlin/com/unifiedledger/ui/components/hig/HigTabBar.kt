@@ -1,5 +1,7 @@
 package com.unifiedledger.ui.components.hig
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.P503Tab
 import com.unifiedledger.ui.components.hig.icons.HigIcons
+import com.unifiedledger.ui.theme.HigMotion
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import com.unifiedledger.ui.theme.glass.HigGlassMaterial
@@ -61,6 +64,12 @@ private const val HIG_TAB_SELECTED_FILL_ALPHA = 0.12f
 
 /** §7.3 挂载点参数：Tab 栏 bezel 16. */
 private val HIG_TAB_BEZEL = 16.dp
+
+/**
+ * D-S3-2-8 (§9.2): the EXPANDED↔MINIMIZED cross-fade. The spec names the transition and its direction but
+ * no duration; 180ms matches the toolbar title's own fade and uses the unified `HigMotion.standard` curve.
+ */
+private const val HIG_TAB_FORM_TRANSITION_MS = 180
 
 /**
  * The three §9.2 Tab forms. [EXPANDED] is the 62dp glass capsule; [MINIMIZED] is the 48dp capsule of
@@ -119,8 +128,10 @@ internal val HIG_TAB_SPECS: List<HigTabSpec> =
  * item's own third of the bar so the shape does not jump sideways, with the `diamond` glyph at 20dp
  * and no label. [HigTabBarForm.HIDDEN] paints nothing.
  *
- * The bar carries no fade of its own (D-S2-11): the content slot is composed once by the host, so a
- * cross-fade would recreate it and lose its scroll position.
+ * The bar carries no fade of its OWN content slot (D-S2-11): the content slot is composed once by the host,
+ * so a cross-fade over it would recreate it and lose its scroll position. D-S3-2-8 adds the one transition
+ * the spec asks for — EXPANDED↔MINIMIZED cross-fades the two FORMS of the bar (never the page content)
+ * through [HIG_TAB_FORM_TRANSITION_MS] on [HigMotion.standard]; HIDDEN still paints nothing at all.
  */
 @Composable
 fun HigTabBar(
@@ -132,8 +143,24 @@ fun HigTabBar(
 ) {
     when (form) {
         HigTabBarForm.HIDDEN -> Unit
-        HigTabBarForm.EXPANDED -> ExpandedTabBar(selectedTab, onSelectTab, modifier, level)
-        HigTabBarForm.MINIMIZED -> MinimizedTabBar(selectedTab, onSelectTab, modifier, level)
+        // One branch for the two visible forms keeps ONE `Crossfade` call site, so a form change animates
+        // instead of replacing one bar with the other in the same frame.
+        HigTabBarForm.EXPANDED,
+        HigTabBarForm.MINIMIZED,
+        -> {
+            Crossfade(
+                targetState = form,
+                modifier = modifier,
+                animationSpec = tween(durationMillis = HIG_TAB_FORM_TRANSITION_MS, easing = HigMotion.standard),
+                label = "higTabBarForm",
+            ) { target ->
+                when (target) {
+                    HigTabBarForm.EXPANDED -> ExpandedTabBar(selectedTab, onSelectTab, Modifier, level)
+                    HigTabBarForm.MINIMIZED -> MinimizedTabBar(selectedTab, onSelectTab, Modifier, level)
+                    HigTabBarForm.HIDDEN -> Unit
+                }
+            }
+        }
     }
 }
 

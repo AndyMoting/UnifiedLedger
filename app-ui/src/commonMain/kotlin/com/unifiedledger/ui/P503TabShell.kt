@@ -1,5 +1,13 @@
 package com.unifiedledger.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -59,6 +67,7 @@ import com.unifiedledger.ui.components.hig.HigTabBarForm
 import com.unifiedledger.ui.components.hig.HigTopBar
 import com.unifiedledger.ui.components.hig.HigTransitionHost
 import com.unifiedledger.ui.components.hig.higTabBarForm
+import com.unifiedledger.ui.theme.HigMotion
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.UiDesignFamily
@@ -111,6 +120,12 @@ fun P503TabShell(
     // D-S2-9: the count the bottom accessory states. `null` and `0` both render no accessory; the real
     // count comes from the reconciliation queue's read surface (S3), so this slice passes nothing.
     pendingReconciliationCount: Int? = null,
+    // D-S3-2-6 (spec §10.1 item 1 / §9.2): whether the CONTENT slot keeps the shell's own chrome
+    // avoidance. `true` (the default, and every P8 composition) reserves 54 at the top and
+    // `contentBottomInset` + the navigation-bar inset at the bottom exactly as before. The HOME tab
+    // passes `false` so its list scrolls THROUGH the toolbar and the Tab bar and can be sampled by the
+    // glass layer; the screen then carries those two paddings itself.
+    contentChromeInset: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     // D-S2-1 (spec §3.2): the shell dispatches on the design family INSIDE itself and keeps its
@@ -132,6 +147,7 @@ fun P503TabShell(
                 onStartNewExpense = onStartNewExpense,
                 shellPage = shellPage,
                 pendingReconciliationCount = pendingReconciliationCount,
+                contentChromeInset = contentChromeInset,
                 drawerState = drawerState,
                 drawerContent = drawerContent,
                 backdrop = higBackdrop,
@@ -243,6 +259,30 @@ fun P503TabShell(
 private val HIG_SHELL_TOP_INSET = 54.dp
 
 /**
+ * D-S3-2-8 (§9.2 「淡出 + scale(.8)」): the spec gives the end value, not the duration, so the FAB and the
+ * accessory use the same 180ms as the Tab bar's own form change. Opacity follows §8.1's linear curve, the
+ * scale the unified `HigMotion.standard` curve.
+ */
+private const val HIG_CHROME_TRANSITION_MS = 180
+private const val HIG_CHROME_SCALE = 0.8f
+
+/** The FAB/accessory arrival: fade plus a `scale(.8) → 1` growth. */
+internal fun higChromeEnter(): EnterTransition =
+    fadeIn(animationSpec = tween(durationMillis = HIG_CHROME_TRANSITION_MS, easing = HigMotion.linear)) +
+        scaleIn(
+            initialScale = HIG_CHROME_SCALE,
+            animationSpec = tween(durationMillis = HIG_CHROME_TRANSITION_MS, easing = HigMotion.standard),
+        )
+
+/** The FAB/accessory departure: the same pair reversed (`1 → scale(.8)` plus the fade out). */
+internal fun higChromeExit(): ExitTransition =
+    fadeOut(animationSpec = tween(durationMillis = HIG_CHROME_TRANSITION_MS, easing = HigMotion.linear)) +
+        scaleOut(
+            targetScale = HIG_CHROME_SCALE,
+            animationSpec = tween(durationMillis = HIG_CHROME_TRANSITION_MS, easing = HigMotion.standard),
+        )
+
+/**
  * The HIG shell (spec §9.1/§9.2/§9.3/§9.4; D-S2-1, D-S2-6, D-S2-7, D-S2-9, D-S2-11): the material
  * `P503TabShell` renders when [LocalUiDesignFamily] is [UiDesignFamily.HIG].
  *
@@ -274,6 +314,7 @@ internal fun HigShell(
     onStartNewExpense: () -> Unit,
     shellPage: (@Composable () -> Unit)?,
     pendingReconciliationCount: Int?,
+    contentChromeInset: Boolean = true,
     drawerState: DrawerState?,
     drawerContent: (@Composable () -> Unit)?,
     // F1: the handle is owned (and published) by [P503TabShell] one level above this body, because the
@@ -302,6 +343,11 @@ internal fun HigShell(
     // it to the content's bottom padding keeps the reserved strip exactly as tall as the raised chrome.
     // The glass backdrop source stays `fillMaxSize()`, so its sampling range is unchanged.
     val navigationBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // D-S3-2-6: `contentChromeInset = false` (the HOME tab) hands the two paddings to the screen, so the
+    // content slot itself reserves nothing, scrolls under the toolbar and the Tab bar, and is what the
+    // glass layer samples while it does. Every other tab keeps the full avoidance.
+    val contentTopInset = if (contentChromeInset) HIG_SHELL_TOP_INSET else 0.dp
+    val contentBottomInset = if (contentChromeInset) tokens.sizes.contentBottomInset + navigationBarBottom else 0.dp
     val tabForm = higTabBarForm(shellPageOpen = shellPage != null, minimized = scroll.tabMinimized)
     val shellBody: @Composable () -> Unit = {
         Box(modifier = Modifier.fillMaxSize().nestedScroll(scrollConnection)) {
@@ -315,8 +361,8 @@ internal fun HigShell(
                         Modifier
                             .fillMaxSize()
                             .padding(
-                                top = HIG_SHELL_TOP_INSET,
-                                bottom = tokens.sizes.contentBottomInset + navigationBarBottom,
+                                top = contentTopInset,
+                                bottom = contentBottomInset,
                             ),
                 ) {
                     content()
@@ -346,15 +392,29 @@ internal fun HigShell(
                     onSelectTab = onSelectTab,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
-                if (tabForm != HigTabBarForm.HIDDEN && higShowsComposeFab(selectedTab)) {
-                    HigComposeFab(onClick = onStartNewExpense, modifier = Modifier.align(Alignment.BottomEnd))
-                }
-                if (tabForm != HigTabBarForm.HIDDEN &&
-                    higShowsPendingAccessory(selectedTab, pendingReconciliationCount, minimized = scroll.tabMinimized)
+                // D-S3-2-8 (§9.2): the FAB and the accessory fade and scale `(.8)` instead of appearing and
+                // vanishing. The condition rides `visible` (never a surrounding `if`), otherwise the node
+                // would leave the composition in the same frame and no exit could play. Only these two
+                // affordances are animated — the CONTENT slot is composed once (D-S2-11), so a tab switch
+                // can never rebuild it and lose its scroll.
+                AnimatedVisibility(
+                    visible = tabForm != HigTabBarForm.HIDDEN && higShowsComposeFab(selectedTab),
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                    enter = higChromeEnter(),
+                    exit = higChromeExit(),
                 ) {
-                    pendingReconciliationCount?.let { count ->
-                        HigPendingAccessory(count = count, modifier = Modifier.align(Alignment.BottomStart))
-                    }
+                    HigComposeFab(onClick = onStartNewExpense)
+                }
+                AnimatedVisibility(
+                    visible =
+                        tabForm != HigTabBarForm.HIDDEN &&
+                            higShowsPendingAccessory(selectedTab, pendingReconciliationCount, minimized = scroll.tabMinimized) &&
+                            pendingReconciliationCount != null,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                    enter = higChromeEnter(),
+                    exit = higChromeExit(),
+                ) {
+                    pendingReconciliationCount?.let { count -> HigPendingAccessory(count = count) }
                 }
             }
         }
