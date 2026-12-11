@@ -2,7 +2,6 @@ package com.unifiedledger.ui.components.hig
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -10,6 +9,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -22,6 +22,14 @@ private const val HIG_PUSH_DIM_ALPHA = 0.12f
 
 /** §8.1 压暗层的 scrim 基色（规格值为纯黑，此处只借其不透明度）. */
 private val HIG_PUSH_DIM_INK: Color = Color.Black
+
+/**
+ * The bounded release of a cancelled predictive-back gesture (D-S5f-2; §8.2 中途取消回原位). The
+ * upstream callback emits no decreasing samples after a let-go-without-completing, so the shared host
+ * unwinds the page itself over this duration on the shared curve instead of letting the page snap back
+ * in one frame.
+ */
+private const val HIG_PUSH_RELEASE_MS = 200
 
 /**
  * The predictive-back progress in force (spec §3.4/§8.2; D-S2-5). The composition root owns the one
@@ -83,6 +91,13 @@ internal fun pushDimAlpha(settle: Float): Float = HIG_PUSH_DIM_ALPHA * settle.co
  * The progress comes from [LocalHigBackProgress], i.e. from the very holder the platform writes
  * (§3.4), or from [progress] when a caller composes the host outside that seam.
  *
+ * **Draw-phase state reads (D-S5f-3).** The entrance animation's value, the gesture's progress and the
+ * cancelled gesture's release ramp are all read INSIDE the `graphicsLayer {}` / `drawBehind {}`
+ * blocks below — never in the composition. Every sample of the system gesture and every frame of the
+ * 460 ms entrance therefore invalidates only the affected layer/draw node instead of recomposing the
+ * whole host on each frame; the painted geometry is the same formula as before, so the visible
+ * behaviour (sizes, durations, curve, bounds) is unchanged.
+ *
  * **Pointer pass-through (the second review's N-1).** While pushed, the dim layer doubles as the
  * hit-test barrier: it is a `pointerInput` node that claims the pointer and never consumes, so a tap
  * on a gap in the page (between cards, captions or body text) stops there instead of falling through
@@ -97,7 +112,33 @@ fun HigTransitionHost(
     modifier: Modifier = Modifier,
     progress: Float? = null,
 ) {
-    val gesture = progress ?: LocalHigBackProgress.current.progress
+    // D-S5f-2: a cancel is handed over as "released from `p`" plus a serial. A NEW ramp instance is
+    // created on that serial, starting at 1f (the release point), so the first frame after the cancel
+    // paints exactly where the finger left the page and only the following frames decay to rest. The
+    // holder's own `releaseSerial`/`releasePending` reads here are once-per-cancel triggers, not
+    // per-frame reads.
+    val heldProgress = LocalHigBackProgress.current
+    val explicitProgress = progress
+    val releaseSerial = heldProgress.releaseSerial
+    val releasePending = heldProgress.releasePending
+    val releaseRamp = remember(releaseSerial) { Animatable(1f) }
+    LaunchedEffect(releaseRamp, pushed) {
+        // r1 P2-1: only a PUSHED host owns a release (the shell host sits at pushed = false while a page
+        // is up, and its settle is 0 regardless), and the release is reported SPENT when the ramp ends
+        // for ANY reason — completed or torn down with the page — so a host composed later
+        // (`HigDetailPush` builds one per pushed page) cannot replay it from the stale released-from
+        // value. The stale-consumer guard lives in `releaseConsumed(serial)`.
+        if (pushed && releasePending) {
+            try {
+                releaseRamp.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = HIG_PUSH_RELEASE_MS, easing = HigMotion.standard),
+                )
+            } finally {
+                heldProgress.releaseConsumed(releaseSerial)
+            }
+        }
+    }
     val entrance = remember { Animatable(0f) }
     LaunchedEffect(pushed) {
         if (pushed) {
@@ -111,7 +152,16 @@ fun HigTransitionHost(
             entrance.snapTo(0f)
         }
     }
-    val settle = if (pushed) pushSettle(entrance.value, gesture) else 0f
+
+    // Draw-phase sample of the two progress facts: an explicit caller value wins, otherwise the holder
+    // folds the live gesture and the bounded release into the one gesture the metrics consume.
+    fun currentSettle(): Float =
+        if (!pushed) {
+            0f
+        } else {
+            val gesture = explicitProgress ?: heldProgress.releasedGesture(releaseRamp.value)
+            pushSettle(entrance.value, gesture)
+        }
     Box(modifier.fillMaxSize()) {
         // Stable parent slot: same call site in both states (see the KDoc above).
         Box(
@@ -119,7 +169,7 @@ fun HigTransitionHost(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationX = pushParentOffsetFraction(settle) * size.width
+                        translationX = pushParentOffsetFraction(currentSettle()) * size.width
                     },
         ) {
             parent()
@@ -137,7 +187,7 @@ fun HigTransitionHost(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .background(HIG_PUSH_DIM_INK.copy(alpha = pushDimAlpha(settle)))
+                        .drawBehind { drawRect(HIG_PUSH_DIM_INK.copy(alpha = pushDimAlpha(currentSettle()))) }
                         .pointerInput(pushed) {
                             awaitPointerEventScope {
                                 while (true) {
@@ -152,7 +202,7 @@ fun HigTransitionHost(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            translationX = pushPageOffsetFraction(settle) * size.width
+                            translationX = pushPageOffsetFraction(currentSettle()) * size.width
                         },
             ) {
                 page()

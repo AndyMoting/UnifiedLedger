@@ -56,11 +56,12 @@ internal const val HIG_ABOUT_VERSION_LABEL: String = "应用版本"
  * privacy or about entry to carry over, and the privacy notice is explicitly out of this spec's scope,
  * so the page states licences and nothing else.
  *
- * [versionLabel] is the host's version fact. It defaults to `null`, and a null value renders the
- * version section not at all rather than a placeholder string: this repository has no `versionName`
- * constant and this slice may not add Gradle configuration, so the honest shape is "no row" until a
- * host supplies the fact. The page is reachable only under the HIG design family, like the settings
- * page it sits beside.
+ * [versionLabel] is the host's version fact (D-S5f-1). The host fills it from
+ * [com.unifiedledger.ui.LocalAppVersion], which the Android root publishes from `PackageManager`'s
+ * `versionName` — the only honest source in this repository (no `BuildConfig`, no Gradle field). A
+ * `null` value renders the version section not at all rather than a placeholder string, which is what
+ * the desktop root and every composition that publishes no fact still render. The page is reachable
+ * only under the HIG design family, like the settings page it sits beside.
  */
 @Composable
 fun HigAboutScreen(

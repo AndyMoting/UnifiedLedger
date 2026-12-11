@@ -69,19 +69,23 @@ fun HigComposeFab(
     val tokens = LocalUiTokens.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) HIG_FAB_PRESSED_SCALE else 1f,
-        animationSpec = tween(durationMillis = HIG_FAB_PRESS_MS, easing = HigMotion.standard),
-        label = "higFabPress",
-    )
+    // D-S5f-3: sample the press animation in the LAYOUT/DRAW phase (`graphicsLayer {}` below). Reading
+    // `.value` in the composition recomposed the FAB every frame of the 120ms ramp; the layer lambda
+    // only invalidates its own scale, and the painted scale is the same value.
+    val scale =
+        animateFloatAsState(
+            targetValue = if (pressed) HIG_FAB_PRESSED_SCALE else 1f,
+            animationSpec = tween(durationMillis = HIG_FAB_PRESS_MS, easing = HigMotion.standard),
+            label = "higFabPress",
+        )
     Box(
         modifier =
             modifier
                 .padding(end = HIG_FAB_END_MARGIN, bottom = HIG_FAB_BOTTOM_MARGIN)
                 .size(HIG_FAB_SIZE)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    scaleX = scale.value
+                    scaleY = scale.value
                 }.shadow(
                     elevation = HIG_FAB_SHADOW_ELEVATION,
                     shape = CircleShape,
