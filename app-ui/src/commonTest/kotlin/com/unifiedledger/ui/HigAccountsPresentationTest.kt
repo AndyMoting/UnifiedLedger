@@ -20,7 +20,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -236,18 +235,6 @@ class HigAccountsPresentationTest {
         assertTrue(presentation.showsEmptyAccounts)
         assertEquals(4, presentation.groups.size)
         assertEquals("资产 · 0 个账户", presentation.groups[0].header)
-    }
-
-    // ---- D-S3-3-3: the toolbar ＋'s one gate ----
-
-    @Test
-    fun theAccountAddActionExistsOnTheAccountsTabOnly() {
-        val action: () -> Unit = {}
-        assertSame(action, higShellAddAccountAction(P503Tab.ACCOUNTS, action))
-        assertNull(higShellAddAccountAction(P503Tab.HOME, action))
-        assertNull(higShellAddAccountAction(P503Tab.ANALYSIS, action))
-        assertNull(higShellAddAccountAction(null, action))
-        assertNull(higShellAddAccountAction(P503Tab.ACCOUNTS, null))
     }
 
     @Test

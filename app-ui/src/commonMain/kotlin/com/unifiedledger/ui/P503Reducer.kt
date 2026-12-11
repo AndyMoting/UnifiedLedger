@@ -1070,16 +1070,15 @@ class P503ReducerImpl(
             state !is P503AppState.OverviewEmpty
 
     /**
-     * D-S2-4 (spec §3.6): the three appearance settings are not state-machine transitions. Their
-     * truth is the `AppearancePreferences` port, so every one of them is absorbed in every state and
-     * this predicate is the one place that decides it (see [reduce]'s note). Keeping them out of every
-     * state's own absorb list is what stops the same three events from being listed dozens of times and
-     * drifting apart.
+     * D-S2-4 (spec §3.6): the appearance settings are not state-machine transitions. Their truth is the
+     * `AppearancePreferences` port, so every one of them is absorbed in every state and this predicate is
+     * the one place that decides it (see [reduce]'s note). Keeping them out of every state's own absorb
+     * list is what stops the same events from being listed dozens of times and drifting apart.
+     * 2026-12-11 界面修订（计划 D14）：玻璃档位不再是设置项。
      */
     private fun isAppearanceSettingsEvent(event: P503UiEvent): Boolean =
         event is P503UiEvent.SelectAppearanceMode ||
-            event === P503UiEvent.ToggleAmountMask ||
-            event is P503UiEvent.SelectGlassLevel
+            event === P503UiEvent.ToggleAmountMask
 
     /**
      * D-372 batch 2c: the route-append event family's central guard. A late result may arrive on

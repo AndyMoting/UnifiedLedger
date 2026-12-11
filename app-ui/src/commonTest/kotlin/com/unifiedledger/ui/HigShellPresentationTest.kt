@@ -1,90 +1,60 @@
 package com.unifiedledger.ui
 
-import com.unifiedledger.ui.components.hig.HIG_DRAWER_CLOSE_ENTRY
-import com.unifiedledger.ui.components.hig.HIG_DRAWER_NEW_LEDGER_SUFFIX
-import com.unifiedledger.ui.components.hig.HIG_DRAWER_UNAVAILABLE_SUFFIX
-import com.unifiedledger.ui.components.hig.HigDrawerAction
-import com.unifiedledger.ui.components.hig.HigDrawerEntry
-import com.unifiedledger.ui.components.hig.HigDrawerSection
-import com.unifiedledger.ui.components.hig.HigTabBarForm
-import com.unifiedledger.ui.components.hig.higDrawerRowDescription
-import com.unifiedledger.ui.components.hig.higDrawerSections
 import com.unifiedledger.ui.components.hig.higSegmentedSelectedIndex
-import com.unifiedledger.ui.components.hig.higTabBarForm
 import com.unifiedledger.ui.components.hig.higTopBarBackText
 import com.unifiedledger.ui.hig.settings.HIG_APPEARANCE_MODE_LABELS
-import com.unifiedledger.ui.hig.settings.higGlassLevelChecked
-import com.unifiedledger.ui.theme.glass.HigGlassLevel
+import com.unifiedledger.ui.miuix.MIUIX_DRAWER_CLOSE_ENTRY
+import com.unifiedledger.ui.miuix.MiuixDrawerAction
+import com.unifiedledger.ui.miuix.MiuixDrawerEntry
+import com.unifiedledger.ui.miuix.MiuixDrawerSection
+import com.unifiedledger.ui.miuix.miuixDockIndex
+import com.unifiedledger.ui.miuix.miuixDrawerSections
+import com.unifiedledger.ui.miuix.miuixShowsAddAccount
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * G8's shell presentation projection (spec §9.1/§9.2/§9.3/§9.4/§9.5): every decision the HIG shell makes
- * before it composes anything — which Tab-bar form, whether the FAB and the accessory exist, the toolbar
- * title, and the drawer's four groups with their exact rows, suffixes and disabled rows.
+ * 外壳的纯投影：dock 选中项、账户页「＋」、推入页返回标签、工具栏标题、抽屉四组。
+ * 2026-12-11 界面修订后，Tab 栏形态、记一笔按钮和待核对条的判定并入 [com.unifiedledger.ui.miuix.MiuixShell]，
+ * 不再有独立投影；抽屉只列已接线的入口，没有后缀和占位行。
  *
- * These are pure so they run in `commonTest` with no composition, no device and no clock.
+ * 这些投影是纯函数，在 `commonTest` 里不需要组合、设备和时钟。
  */
 class HigShellPresentationTest {
-    // ---- §9.2 Tab-bar forms ----
+    // ---- dock ----
 
     @Test
-    fun theRestingShellUsesTheExpandedTabBar() {
-        assertEquals(HigTabBarForm.EXPANDED, higTabBarForm(shellPageOpen = false, minimized = false))
+    fun theDockIndexFollowsTheSelectedTab() {
+        assertEquals(0, miuixDockIndex(P503Tab.HOME))
+        assertEquals(1, miuixDockIndex(P503Tab.ACCOUNTS))
+        assertEquals(2, miuixDockIndex(P503Tab.ANALYSIS))
     }
 
     @Test
-    fun pastOneHundredAndTwentyDpTheTabBarMinimizes() {
-        assertEquals(HigTabBarForm.MINIMIZED, higTabBarForm(shellPageOpen = false, minimized = true))
+    fun theImportSurfaceHasNoSelectedDockItem() {
+        assertEquals(-1, miuixDockIndex(null))
     }
+
+    // ---- 账户页「＋」 ----
 
     @Test
-    fun aPushedShellPageHidesTheTabBarEvenWhenMinimized() {
-        assertEquals(HigTabBarForm.HIDDEN, higTabBarForm(shellPageOpen = true, minimized = false))
-        assertEquals(HigTabBarForm.HIDDEN, higTabBarForm(shellPageOpen = true, minimized = true))
+    fun theAddAccountButtonNeedsTheAccountsTabAndAWiredHost() {
+        val action: () -> Unit = {}
+        assertTrue(miuixShowsAddAccount(P503Tab.ACCOUNTS, action))
+        assertFalse(miuixShowsAddAccount(P503Tab.HOME, action))
+        assertFalse(miuixShowsAddAccount(P503Tab.ANALYSIS, action))
+        assertFalse(miuixShowsAddAccount(null, action))
+        assertFalse(miuixShowsAddAccount(P503Tab.ACCOUNTS, null))
     }
 
-    @Test
-    fun theThreeTabBarFormsAreDistinct() {
-        assertEquals(3, HigTabBarForm.entries.size)
-    }
-
-    // ---- §9.3/§9.4 FAB and accessory ----
-
-    @Test
-    fun theComposeFabExistsOnTheHomeTabOnly() {
-        assertTrue(higShowsComposeFab(P503Tab.HOME))
-        assertFalse(higShowsComposeFab(P503Tab.ACCOUNTS))
-        assertFalse(higShowsComposeFab(P503Tab.ANALYSIS))
-        assertFalse(higShowsComposeFab(null))
-    }
-
-    @Test
-    fun theAccessoryNeedsTheHomeTabAndAPositiveCount() {
-        assertTrue(higShowsPendingAccessory(P503Tab.HOME, 3, minimized = false))
-        assertFalse(higShowsPendingAccessory(P503Tab.HOME, 0, minimized = false), "0 renders nothing (the §9.4 opacity-0 equivalent)")
-        assertFalse(higShowsPendingAccessory(P503Tab.HOME, null, minimized = false), "null means no count is known")
-        assertFalse(higShowsPendingAccessory(P503Tab.ACCOUNTS, 3, minimized = false))
-        assertFalse(higShowsPendingAccessory(P503Tab.ANALYSIS, 1, minimized = false))
-        assertFalse(higShowsPendingAccessory(null, 1, minimized = false))
-    }
-
-    @Test
-    fun theAccessoryFadesWithTheMinimizedTabBar() {
-        // §9.4 「Tab 最小化时同步淡出」: the minimized bar carries no accessory even with a real count (P2-6).
-        assertFalse(higShowsPendingAccessory(P503Tab.HOME, 3, minimized = true))
-        assertTrue(higShowsPendingAccessory(P503Tab.HOME, 3, minimized = false))
-    }
-
-    // ---- §9.1 pushed-page back label (P2-5) ----
+    // ---- 推入页返回标签 ----
 
     @Test
     fun thePushedPageBackLabelNamesTheTabItWasPushedFrom() {
-        // The host builds `backLabel` with `higShellBackLabel(current.selectedTab)`, so opening the
-        // settings/about page from 账户 reads `‹ 账户` — it must never hard-code `首页`.
+        // 宿主用 `higShellBackLabel(current.selectedTab)` 生成标签，所以从 账户 打开设置读作 `‹ 账户`，
+        // 不会写死 `首页`。
         assertEquals("首页", higShellBackLabel(P503Tab.HOME))
         assertEquals("账户", higShellBackLabel(P503Tab.ACCOUNTS))
         assertEquals("分析", higShellBackLabel(P503Tab.ANALYSIS))
@@ -93,7 +63,7 @@ class HigShellPresentationTest {
         assertEquals("‹ 分析", higTopBarBackText(higShellBackLabel(P503Tab.ANALYSIS)))
     }
 
-    // ---- §9.16 segmented + §7.1 glass single-choice projections (P2-7) ----
+    // ---- 分段选择 ----
 
     @Test
     fun theSegmentedSelectionProjectionIsTheOnlyItemThatClaimsSelected() {
@@ -104,16 +74,7 @@ class HigShellPresentationTest {
         assertEquals(-1, higSegmentedSelectedIndex(emptyList(), 0))
     }
 
-    @Test
-    fun theGlassChoiceProjectionChecksExactlyOneLevel() {
-        HigGlassLevel.entries.forEach { level ->
-            assertEquals(level == HigGlassLevel.Default, higGlassLevelChecked(level, HigGlassLevel.Default))
-        }
-        assertTrue(higGlassLevelChecked(HigGlassLevel.Solid, HigGlassLevel.Solid))
-        assertEquals(1, HigGlassLevel.entries.count { higGlassLevelChecked(it, HigGlassLevel.Fully) })
-    }
-
-    // ---- §9.1 toolbar title ----
+    // ---- 工具栏标题 ----
 
     @Test
     fun theToolbarTitleUsesTheFrozenTabCopy() {
@@ -123,114 +84,54 @@ class HigShellPresentationTest {
         assertEquals("导入账单", higShellTitle(null))
     }
 
-    // ---- §9.5 drawer projection ----
+    // ---- 抽屉投影 ----
 
     @Test
-    fun theDrawerHasFourGroupsInTheSpecOrder() {
-        val sections = fullyWiredDrawer()
-        assertEquals(listOf("账本", "数据", "设置", "关于"), sections.map(HigDrawerSection::title))
+    fun theDrawerHasFourGroupsInOrder() {
+        assertEquals(listOf("账本", "数据", "设置", "关于"), fullyWiredDrawer().map(MiuixDrawerSection::title))
     }
 
     @Test
-    fun everyGroupCarriesTheSpecRows() {
+    fun everyGroupCarriesItsWiredRows() {
         val sections = fullyWiredDrawer()
-        assertEquals(listOf("账户与分类管理", "新建账本"), sections[0].entries.map(HigDrawerEntry::label))
-        assertEquals(listOf("备份与恢复", "导出账目", "回收站", "导入账单"), sections[1].entries.map(HigDrawerEntry::label))
-        assertEquals(listOf("外观与显示"), sections[2].entries.map(HigDrawerEntry::label))
-        assertEquals(listOf("版本与许可"), sections[3].entries.map(HigDrawerEntry::label))
+        assertEquals(listOf("账户与分类管理"), sections[0].entries.map(MiuixDrawerEntry::label))
+        assertEquals(listOf("备份与恢复", "导出账目", "回收站", "导入账单"), sections[1].entries.map(MiuixDrawerEntry::label))
+        assertEquals(listOf("外观与显示"), sections[2].entries.map(MiuixDrawerEntry::label))
+        assertEquals(listOf("版本与许可"), sections[3].entries.map(MiuixDrawerEntry::label))
     }
 
     @Test
     fun everyRowMapsToOneHostRoute() {
-        val sections = fullyWiredDrawer()
         assertEquals(
             listOf(
-                HigDrawerAction.ACCOUNTS,
-                HigDrawerAction.NEW_LEDGER_PLACEHOLDER,
-                HigDrawerAction.BACKUP_RESTORE,
-                HigDrawerAction.READABLE_EXPORT,
-                HigDrawerAction.RECYCLE_BIN,
-                HigDrawerAction.IMPORT_BILLS,
-                HigDrawerAction.SETTINGS,
-                HigDrawerAction.ABOUT,
+                MiuixDrawerAction.ACCOUNTS,
+                MiuixDrawerAction.BACKUP_RESTORE,
+                MiuixDrawerAction.READABLE_EXPORT,
+                MiuixDrawerAction.RECYCLE_BIN,
+                MiuixDrawerAction.IMPORT_BILLS,
+                MiuixDrawerAction.SETTINGS,
+                MiuixDrawerAction.ABOUT,
             ),
-            sections.flatMap { section -> section.entries.map(HigDrawerEntry::action) },
+            fullyWiredDrawer().flatMap { section -> section.entries.map(MiuixDrawerEntry::action) },
         )
-        assertEquals(HigDrawerAction.CLOSE, HIG_DRAWER_CLOSE_ENTRY.action)
-        assertEquals("关闭菜单", HIG_DRAWER_CLOSE_ENTRY.label)
-        assertTrue(HIG_DRAWER_CLOSE_ENTRY.enabled)
+        assertEquals(MiuixDrawerAction.CLOSE, MIUIX_DRAWER_CLOSE_ENTRY.action)
+        assertEquals("关闭菜单", MIUIX_DRAWER_CLOSE_ENTRY.label)
     }
 
     @Test
-    fun theNewLedgerRowIsTheDisabledStaticExplanation() {
-        val newLedger = fullyWiredDrawer()[0].entries.single { it.action == HigDrawerAction.NEW_LEDGER_PLACEHOLDER }
-        assertFalse(newLedger.enabled, "新建账本 is the frozen placeholder, never a dead button")
-        assertEquals(HIG_DRAWER_NEW_LEDGER_SUFFIX, newLedger.suffix)
-    }
-
-    @Test
-    fun aFullyWiredDrawerHasNoSuffixOnTheDataRowsExceptTheBackupPair() {
-        val data = fullyWiredDrawer()[1].entries
-        assertEquals("导出 · 恢复备份", data[0].suffix)
-        assertNull(data[1].suffix)
-        assertNull(data[2].suffix)
-        assertNull(data[3].suffix)
-    }
-
-    @Test
-    fun aWiredCarrierWithAnUnwiredRestoreDegradesToTheExportSuffix() {
+    fun anUnwiredDataRowIsAbsentInsteadOfDisabled() {
         val data =
-            higDrawerSections(
-                backupRestoreWired = true,
-                restoreWired = false,
-                readableExportWired = true,
-                recycleBinWired = true,
-            )[1].entries
-        assertEquals("导出", data[0].suffix)
-        assertTrue(data[0].enabled)
-    }
-
-    @Test
-    fun anUnwiredDataRowIsTheHonestDisabledShape() {
-        val data =
-            higDrawerSections(
+            miuixDrawerSections(
                 backupRestoreWired = false,
-                restoreWired = false,
                 readableExportWired = false,
                 recycleBinWired = false,
             )[1].entries
-        val wiringGated =
-            listOf(
-                HigDrawerAction.BACKUP_RESTORE,
-                HigDrawerAction.READABLE_EXPORT,
-                HigDrawerAction.RECYCLE_BIN,
-            )
-        data.filter { it.action in wiringGated }.forEach { entry ->
-            assertFalse(entry.enabled, "${entry.label} must be disabled when unwired")
-            assertEquals(HIG_DRAWER_UNAVAILABLE_SUFFIX, entry.suffix)
-        }
-        // 导入账单 is the one data row that is always wired (it is the state-internal import surface).
-        val importBills = data.single { it.action == HigDrawerAction.IMPORT_BILLS }
-        assertTrue(importBills.enabled)
-        assertNull(importBills.suffix)
+        assertEquals(listOf(MiuixDrawerAction.IMPORT_BILLS), data.map(MiuixDrawerEntry::action))
     }
 
-    @Test
-    fun theRowAnnouncementCarriesTheHonestSuffix() {
-        assertEquals(
-            "备份与恢复，暂未开放",
-            higDrawerRowDescription(HigDrawerEntry(HigDrawerAction.BACKUP_RESTORE, "备份与恢复", enabled = false, suffix = HIG_DRAWER_UNAVAILABLE_SUFFIX)),
-        )
-        assertEquals(
-            "导入账单",
-            higDrawerRowDescription(HigDrawerEntry(HigDrawerAction.IMPORT_BILLS, "导入账单", enabled = true)),
-        )
-    }
-
-    private fun fullyWiredDrawer(): List<HigDrawerSection> =
-        higDrawerSections(
+    private fun fullyWiredDrawer(): List<MiuixDrawerSection> =
+        miuixDrawerSections(
             backupRestoreWired = true,
-            restoreWired = true,
             readableExportWired = true,
             recycleBinWired = true,
         )

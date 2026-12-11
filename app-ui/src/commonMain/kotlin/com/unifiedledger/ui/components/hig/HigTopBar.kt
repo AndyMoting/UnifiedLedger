@@ -97,7 +97,7 @@ internal fun higInlineToolbarFill(dark: Boolean): Color =
  * Geometry: 54 high, 16 horizontal padding, three segments (leading control / centred title /
  * trailing control). At rest (the large title lives in the content below) the centred title is
  * `opacity 0` while the 44×44 glass round control carries ☰; once the content has scrolled past
- * [com.unifiedledger.ui.HigShellScroll.TOOLBAR_INLINE_DP] the caller flips [inline]: the title shows
+ * the 36dp scroll threshold the caller flips [inline]: the title shows
  * and the whole bar becomes the §7.2 unified toolbar bottom — a tinted flat fill plus the 1dp
  * `separator` hairline — instead of stacking a second glass layer (§7.4 「不叠第二层玻璃」).
  * The title opacity is animated over 180ms with [HigMotion.linear] (§8.1「透明度过渡用线性」, N-5), and

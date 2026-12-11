@@ -2,22 +2,22 @@ package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -27,8 +27,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -44,32 +44,33 @@ import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.TransactionId
-import com.unifiedledger.ui.FlowFooterState
-import com.unifiedledger.ui.FlowRowsView
-import com.unifiedledger.ui.HIG_SHELL_TOP_INSET
-import com.unifiedledger.ui.LedgerEntryFlowRow
-import com.unifiedledger.ui.ListScrollPosition
-import com.unifiedledger.ui.LocalAmountMask
-import com.unifiedledger.ui.LocalUiPresentationProfile
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.components.hig.HigDayHeader
+import com.unifiedledger.ui.components.hig.higDayHeaderText
 import com.unifiedledger.ui.components.hig.HigEntryRow
 import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.HigPeriodSwitch
 import com.unifiedledger.ui.components.hig.HigSearchField
 import com.unifiedledger.ui.components.hig.HigSummaryCard
-import com.unifiedledger.ui.components.hig.higDayHeaderText
-import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.higSummaryPresentation
 import com.unifiedledger.ui.components.hig.icons.HigIcons
 import com.unifiedledger.ui.currentRowAndroidAmountLine
 import com.unifiedledger.ui.currentRowAndroidContentDescription
 import com.unifiedledger.ui.currentRowAndroidHeader
 import com.unifiedledger.ui.flowFooterState
+import com.unifiedledger.ui.FlowFooterState
 import com.unifiedledger.ui.flowRowsForDisplay
+import com.unifiedledger.ui.FlowRowsView
 import com.unifiedledger.ui.homeRowAndroidPresentationFor
+import com.unifiedledger.ui.LedgerEntryFlowRow
+import com.unifiedledger.ui.ListScrollPosition
+import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.LocalUiPresentationProfile
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.monthStepEdges
 import com.unifiedledger.ui.p8GroupByDay
 import com.unifiedledger.ui.p8SearchCapsuleVisible
@@ -306,8 +307,8 @@ internal fun HigHomeScreen(
         // applies its own §9/§10 side margin, so a page edge stays 16 instead of stacking to 32/40.
         contentPadding =
             PaddingValues(
-                top = HIG_SHELL_TOP_INSET,
-                bottom = tokens.sizes.contentBottomInset + navigationBarBottom,
+                top = MIUIX_SHELL_TOP_INSET,
+                bottom = MIUIX_SHELL_BOTTOM_INSET + navigationBarBottom,
             ),
     ) {
         item(key = "large-title") {

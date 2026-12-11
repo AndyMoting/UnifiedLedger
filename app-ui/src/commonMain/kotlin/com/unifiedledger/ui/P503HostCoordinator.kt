@@ -64,13 +64,14 @@ internal fun dispatchCurrentP503Action(
 }
 
 /**
- * D-S2-4 (spec §3.6; D-374 section 3.6): the ONE place the three appearance settings are written into
- * their port. The reducer deliberately returns the state untouched for these events (its central guard
- * says why), so this function — not the state machine — is what turns the user's intent into the
- * durable fact: the port is snapshot state, so the write recomposes the settings page and the theme
- * that read it, and the Android implementation persists it on its own file.
+ * D-S2-4 (spec §3.6; D-374 section 3.6): the ONE place the appearance settings are written into their
+ * port. The reducer deliberately returns the state untouched for these events (its central guard says
+ * why), so this function — not the state machine — is what turns the user's intent into the durable
+ * fact: the port is snapshot state, so the write recomposes the settings page and the theme that read
+ * it, and the Android implementation persists it on its own file. 2026-12-11 界面修订（计划 D14）：
+ * 玻璃档位不再是设置项。
  *
- * Returns whether [event] was one of the three (and was therefore applied). A port that throws is the
+ * Returns whether [event] was one of the settings (and was therefore applied). A port that throws is the
  * port's problem, not the reducer's: nothing here touches an amount, a write path or the semantics
  * tree, so a failed preference write can never change what the ledger says.
  */
@@ -87,10 +88,6 @@ internal fun applyAppearanceSettingsEvent(
             // The event carries no value on purpose: the port owns the current one, so the toggle can
             // never disagree with what the settings page is showing.
             preferences.setAmountMasked(!preferences.amountMasked())
-            true
-        }
-        is P503UiEvent.SelectGlassLevel -> {
-            preferences.setGlassLevel(event.level)
             true
         }
         else -> false

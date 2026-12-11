@@ -55,6 +55,11 @@ kotlin {
             // gate (spec section 3/E-1). GLASS_ENABLED = true since D-136, so this artifact
             // is live-consumed by the glass layer in P503TabShell.
             implementation("io.github.kyant0:backdrop:2.0.1")
+            // 2026-12-11 界面修订（计划 D2）：Miuix 的组件、主题与玻璃层（Apache-2.0）。
+            // miuix-blur 提供 dock 与悬浮钮用的 drawBackdrop / 高光 / 倾斜传感器；miuix-icons 提供图标。
+            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.4")
+            implementation("top.yukonga.miuix.kmp:miuix-blur:0.9.4")
+            implementation("top.yukonga.miuix.kmp:miuix-icons:0.9.4")
         }
 
         commonTest.dependencies {

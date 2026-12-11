@@ -4,7 +4,6 @@ import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
-import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -18,10 +17,12 @@ import kotlin.test.assertTrue
  * Two families are asserted here:
  * - the shell page ([P503ShellPage]) is the ONE state addition: `OpenShellPage`/`CloseShellPage` move it,
  *   `Back` and a tab tap close it, and both intents are absorbed (state-preserving) on every other state;
- * - the three appearance settings are absorbed in EVERY state, because their truth is the
+ * - the appearance settings are absorbed in EVERY state, because their truth is the
  *   `AppearancePreferences` port — the host writes it through
  *   [com.unifiedledger.ui.applyAppearanceSettingsEvent] (also asserted here, including the toggle that
  *   carries no value because the port owns the current one).
+ *
+ * 2026-12-11 界面修订（计划 D14）：玻璃档位不再是设置项，对应的断言已删除。
  */
 class HigSettingsReducerTest {
     private val cny = CurrencyUnit("CNY", 2)
@@ -88,16 +89,15 @@ class HigSettingsReducerTest {
         assertSame(ready, reducer.reduce(ready, P503UiEvent.CloseShellPage))
     }
 
-    // ---- the three appearance settings (D-S2-4) ----
+    // ---- the appearance settings (D-S2-4) ----
 
     @Test
-    fun theThreeSettingsEventsAreAbsorbedInTheOverviewAndEverywhereElse() {
+    fun theSettingsEventsAreAbsorbedInTheOverviewAndEverywhereElse() {
         val ready = P503AppState.Ready()
         val events =
             listOf(
                 P503UiEvent.SelectAppearanceMode(AppearanceMode.Dark),
                 P503UiEvent.ToggleAmountMask,
-                P503UiEvent.SelectGlassLevel(HigGlassLevel.Fully),
             )
         events.forEach { event ->
             // The reducer returns the SAME instance: the port, not the state machine, is the truth, so
@@ -108,7 +108,7 @@ class HigSettingsReducerTest {
     }
 
     @Test
-    fun thePortIsWhatTheHostWritesForTheThreeSettings() {
+    fun thePortIsWhatTheHostWritesForTheSettings() {
         val port = InMemoryAppearancePreferences()
         assertTrue(applyAppearanceSettingsEvent(port, P503UiEvent.SelectAppearanceMode(AppearanceMode.Light)))
         assertEquals(AppearanceMode.Light, port.appearance())
@@ -116,9 +116,7 @@ class HigSettingsReducerTest {
         assertTrue(port.amountMasked())
         assertTrue(applyAppearanceSettingsEvent(port, P503UiEvent.ToggleAmountMask))
         assertFalse(port.amountMasked())
-        assertTrue(applyAppearanceSettingsEvent(port, P503UiEvent.SelectGlassLevel(HigGlassLevel.Solid)))
-        assertEquals(HigGlassLevel.Solid, port.glassLevel())
-        // The three settings never leak into each other.
+        // The two settings never leak into each other.
         assertEquals(AppearanceMode.Light, port.appearance())
     }
 
@@ -129,20 +127,15 @@ class HigSettingsReducerTest {
         assertFalse(applyAppearanceSettingsEvent(port, P503UiEvent.Back))
         assertEquals(AppearanceMode.FollowSystem, port.appearance())
         assertFalse(port.amountMasked())
-        assertEquals(HigGlassLevel.Default, port.glassLevel())
     }
 
     @Test
-    fun theAppearanceModeAndGlassLevelKeepTheSpecOrder() {
-        // The settings page's segmented control and six-row list read these orders, so the enum order is
-        // what the page shows (spec §7.1 / §10.7).
+    fun theAppearanceModeKeepsTheSpecOrder() {
+        // The settings page's segmented control reads this order, so the enum order is what the page
+        // shows (spec §10.7).
         assertEquals(
             listOf("FollowSystem", "Light", "Dark"),
             AppearanceMode.entries.map { it.name },
-        )
-        assertEquals(
-            listOf("Ultra", "Clear", "Default", "Tinted", "Fully", "Solid"),
-            HigGlassLevel.entries.map { it.name },
         )
     }
 }

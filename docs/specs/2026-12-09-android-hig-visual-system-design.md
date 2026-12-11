@@ -1,6 +1,6 @@
 # Android HIG 视觉与交互系统设计（iOS 27 / Liquid Glass 范式 · Android 呈现层）
 
-状态：approved（2026-12-09，用户「开批 S0」；本规格是 `docs/ANDROID_HIG_IMPLEMENTATION_PLAN.local.md` 的 tracked 转写，批准记录见 `D-374`）
+状态：superseded（2026-12-11）。外壳、材质、图标与取值部分由 `docs/specs/2026-12-11-android-visual-shell-revision-design.md`（`D-375`）取代：顶栏、Tab 栏形态与最小化、抽屉宽度与后缀、§7 材质构成与挂载点、§4–§6 的 HIG 族取值、§9.20 图标集、决定 11 的玻璃档位一项。账务呈现、金额掩码、无障碍义务与其余屏版式继续有效。原批准记录见 `D-374`。
 
 日期：2026-12-09
 取值来源：`local/design/ios-hig-design-system.html`（下称 **H**，Git 忽略的本地预览）。本规格中的 `H:行号` 是溯源指针，不是实现期必读材料；实现了本文件的值即满足规格。H 不在仓库内，构建与测试不得依赖它。

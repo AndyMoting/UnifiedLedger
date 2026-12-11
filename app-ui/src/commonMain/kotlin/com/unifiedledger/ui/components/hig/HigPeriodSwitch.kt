@@ -18,15 +18,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.components.hig.icons.HigIcons
 import com.unifiedledger.ui.theme.LocalUiTokens
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §9.10 周期切换行：高 44、左右缩进 8；左/右 44×44 圆钮. */
 private val HIG_PERIOD_ROW_HEIGHT = 44.dp
-private val HIG_PERIOD_SIDE_INSET = 8.dp
+private val HIG_PERIOD_SIDE_INSET = 12.dp
 private val HIG_PERIOD_BUTTON = 44.dp
-private val HIG_PERIOD_ICON = 22.dp
+private val HIG_PERIOD_ICON = 26.dp
 
 /** §9.10 到头禁用时 `opacity .3`. */
 private const val HIG_PERIOD_DISABLED_ALPHA = 0.3f
@@ -61,33 +63,37 @@ fun HigPeriodSwitch(
     onOpenCalendar: (() -> Unit)? = null,
 ) {
     val tokens = LocalUiTokens.current
-    Row(
+    // 月份文字固定在整行正中（左右两页一致），箭头叠在两端：与卡片同宽的内缩，箭头更大更亮。
+    Box(
         modifier = modifier.fillMaxWidth().height(HIG_PERIOD_ROW_HEIGHT).padding(horizontal = HIG_PERIOD_SIDE_INSET),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        PeriodStepButton(
-            icon = HigIcons.chevL,
-            description = HIG_PERIOD_PREVIOUS_DESCRIPTION,
-            onClick = onPrevious,
-        )
         Text(
             text = label,
             style = tokens.type.headline,
             color = tokens.label,
             maxLines = 1,
-            modifier = Modifier.weight(1f).padding(horizontal = tokens.spacing.s8),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.align(Alignment.Center).fillMaxWidth(),
         )
         PeriodStepButton(
-            icon = HigIcons.chevR,
-            description = HIG_PERIOD_NEXT_DESCRIPTION,
-            onClick = onNext,
+            icon = HigIcons.chevL,
+            description = HIG_PERIOD_PREVIOUS_DESCRIPTION,
+            onClick = onPrevious,
+            modifier = Modifier.align(Alignment.CenterStart),
         )
-        if (onOpenCalendar != null) {
+        Row(modifier = Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
             PeriodStepButton(
-                icon = HigIcons.calendar,
-                description = HIG_PERIOD_CALENDAR_DESCRIPTION,
-                onClick = onOpenCalendar,
+                icon = HigIcons.chevR,
+                description = HIG_PERIOD_NEXT_DESCRIPTION,
+                onClick = onNext,
             )
+            if (onOpenCalendar != null) {
+                PeriodStepButton(
+                    icon = HigIcons.calendar,
+                    description = HIG_PERIOD_CALENDAR_DESCRIPTION,
+                    onClick = onOpenCalendar,
+                )
+            }
         }
     }
 }
@@ -98,11 +104,12 @@ private fun PeriodStepButton(
     icon: ImageVector,
     description: String,
     onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val tokens = LocalUiTokens.current
     Box(
         modifier =
-            Modifier
+            modifier
                 .size(HIG_PERIOD_BUTTON)
                 .alpha(if (onClick == null) HIG_PERIOD_DISABLED_ALPHA else 1f)
                 .clip(CircleShape)
@@ -120,7 +127,7 @@ private fun PeriodStepButton(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = tokens.tintInk,
+            tint = MiuixTheme.colorScheme.primary,
             modifier = Modifier.size(HIG_PERIOD_ICON),
         )
     }

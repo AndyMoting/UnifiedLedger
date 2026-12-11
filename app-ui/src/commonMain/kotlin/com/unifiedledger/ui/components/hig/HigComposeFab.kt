@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.components.hig.icons.HigIcons
 import com.unifiedledger.ui.theme.HigMotion
@@ -58,13 +59,14 @@ private val HIG_FAB_GLYPH_INK: Color = Color.White
  * fill stays the `tint` role so no second colour enters the surface.
  *
  * The FAB is a HOME-tab affordance only (§9.2): the shell decides whether it exists
- * ([com.unifiedledger.ui.higShowsComposeFab]) and this component never hides itself.
+ * (the Miuix shell renders it on the home tab) and this component never hides itself.
  */
 @Composable
 fun HigComposeFab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     contentDescription: String = HIG_FAB_DESCRIPTION,
+    bottomMargin: Dp = HIG_FAB_BOTTOM_MARGIN,
 ) {
     val tokens = LocalUiTokens.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -81,7 +83,7 @@ fun HigComposeFab(
     Box(
         modifier =
             modifier
-                .padding(end = HIG_FAB_END_MARGIN, bottom = HIG_FAB_BOTTOM_MARGIN)
+                .padding(end = HIG_FAB_END_MARGIN, bottom = bottomMargin)
                 .size(HIG_FAB_SIZE)
                 .graphicsLayer {
                     scaleX = scale.value

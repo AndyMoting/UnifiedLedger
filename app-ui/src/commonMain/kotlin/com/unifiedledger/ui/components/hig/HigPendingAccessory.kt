@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.components.hig.icons.HigIcons
 import com.unifiedledger.ui.theme.LocalUiTokens
@@ -42,7 +43,7 @@ internal const val HIG_ACCESSORY_ACTION_LABEL: String = "查看"
  * from the end (it must clear the FAB), 101 from the bottom, `0 14` padding, an `i-info` glyph at 17
  * and the §9.4 `N 笔待核对` copy with the `查看` action in `tintInk` 600.
  *
- * Visibility is the CALLER's decision (D-S2-9): the shell passes [com.unifiedledger.ui.higShowsPendingAccessory]
+ * Visibility is the CALLER's decision (D-S2-9): the shell passes the Miuix shell
  * so `null` and `0` render nothing at all — the "opacity 0" equivalent of §9.4 is not painting the bar.
  * The count's real source is the reconciliation queue's read surface (S3); this slice ships the
  * component and the shell's null-safe slot only, so no fabricated count can ever reach it.
@@ -56,6 +57,7 @@ internal const val HIG_ACCESSORY_ACTION_LABEL: String = "查看"
 fun HigPendingAccessory(
     count: Int,
     modifier: Modifier = Modifier,
+    bottomMargin: Dp = HIG_ACCESSORY_BOTTOM_MARGIN,
 ) {
     val tokens = LocalUiTokens.current
     val shape = RoundedCornerShape(HIG_ACCESSORY_RADIUS)
@@ -67,7 +69,7 @@ fun HigPendingAccessory(
                 .padding(
                     start = HIG_ACCESSORY_START_MARGIN,
                     end = HIG_ACCESSORY_END_MARGIN,
-                    bottom = HIG_ACCESSORY_BOTTOM_MARGIN,
+                    bottom = bottomMargin,
                 ).height(HIG_ACCESSORY_HEIGHT)
                 .background(tokens.grouped2, shape)
                 .border(1.dp, tokens.separatorOpaque, shape)

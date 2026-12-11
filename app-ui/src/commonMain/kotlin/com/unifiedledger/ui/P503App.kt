@@ -162,7 +162,6 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.TransactionVoidFactKind
-import com.unifiedledger.ui.components.hig.HigDrawer
 import com.unifiedledger.ui.components.hig.LocalHigBackProgress
 import com.unifiedledger.ui.hig.about.HigAboutScreen
 import com.unifiedledger.ui.hig.screens.HigBrowseScreen
@@ -176,6 +175,7 @@ import com.unifiedledger.ui.hig.screens.higLendingPositionsBackEnabled
 import com.unifiedledger.ui.hig.screens.higMerchantAccumulationBackEnabled
 import com.unifiedledger.ui.hig.screens.higMerchantAccumulationShiftedMonth
 import com.unifiedledger.ui.hig.settings.HigSettingsScreen
+import com.unifiedledger.ui.miuix.MiuixDrawer
 import com.unifiedledger.ui.theme.HigShape
 import com.unifiedledger.ui.theme.HigType
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
@@ -195,6 +195,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.YearMonth
+import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.ThemeController
 import com.unifiedledger.application.MonthlyActivityResult as ApplicationMonthlyActivityResult
 
 /**
@@ -351,24 +354,36 @@ fun P503Theme(
             }
         }
         UiDesignFamily.HIG -> {
-            val tokens = uiTokensFor(UiDesignFamily.HIG, dark, LocalHigGlassLevel.current)
+            val tokens = uiTokensFor(UiDesignFamily.HIG, dark)
+            // 2026-12-11 界面修订（计划 D2）：HIG 族的内容运行在 Miuix 主题里，外观设置接到它的三种模式。
+            val controller = remember(appearance) { ThemeController(colorSchemeMode = appearance.toMiuixColorSchemeMode()) }
             CompositionLocalProvider(LocalUiTokens provides tokens) {
-                MaterialTheme(
-                    colorScheme = higColorScheme(tokens, dark),
-                    typography = HigType.typography,
-                    shapes = HigShape.shapes,
-                ) {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background,
+                MiuixTheme(controller = controller) {
+                    MaterialTheme(
+                        colorScheme = higColorScheme(tokens, dark),
+                        typography = HigType.typography,
+                        shapes = HigShape.shapes,
                     ) {
-                        content()
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background,
+                        ) {
+                            content()
+                        }
                     }
                 }
             }
         }
     }
 }
+
+/** 外观设置到 Miuix 颜色模式的映射。 */
+private fun AppearanceMode.toMiuixColorSchemeMode(): ColorSchemeMode =
+    when (this) {
+        AppearanceMode.FollowSystem -> ColorSchemeMode.System
+        AppearanceMode.Light -> ColorSchemeMode.Light
+        AppearanceMode.Dark -> ColorSchemeMode.Dark
+    }
 
 /**
  * P5-03 shared demo surface entry (spec sections 4.7/7/8). The composition root builds the
@@ -7947,7 +7962,6 @@ private fun P503AppContent(
                                             backLabel = shellBackLabel,
                                             onSelectAppearanceMode = { mode -> dispatch(P503UiEvent.SelectAppearanceMode(mode)) },
                                             onToggleAmountMask = { dispatch(P503UiEvent.ToggleAmountMask) },
-                                            onSelectGlassLevel = { level -> dispatch(P503UiEvent.SelectGlassLevel(level)) },
                                         )
                                     }
                                 }
@@ -7997,11 +8011,7 @@ private fun P503AppContent(
                             onOpenAbout = openAbout,
                             // D-S2-3: the pushed page slot (null on P8, which cannot open one).
                             shellPage = shellPageSlot,
-                            // D-S3-2-6: only the HOME tab hands its chrome avoidance to the screen so the
-                            // flow can scroll through the toolbar and the Tab bar; the import surface (the
-                            // null tab cursor) and the other tabs keep the full inset.
-                            contentChromeInset = current.importSurface || current.selectedTab != P503Tab.HOME,
-                            // D-S3-3-3 (spec §10.2 item 1): the HIG accounts toolbar's trailing ＋. It
+                            // D-S3-3-3: the accounts tab ＋ button. It
                             // dispatches the EXISTING event (the reducer branch 1855 already opens the
                             // create-account dialog with no route precondition and the shared dialog host
                             // is mounted on both design-family branches), so this is one named argument on
@@ -8013,7 +8023,7 @@ private fun P503AppContent(
                                 // (its bytes, its rows, its three-state wiring), which is what keeps the
                                 // P8 drawer's render and its 1,652 presentation assertions identical.
                                 if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
-                                    HigDrawer(
+                                    MiuixDrawer(
                                         ledgerTitle = current.state.ledgerId.value,
                                         onOpenLedgerManagement = {
                                             drawerClose()
@@ -8024,7 +8034,6 @@ private fun P503AppContent(
                                             dispatch(P503UiEvent.OpenBackupExport)
                                         },
                                         backupRestoreWired = backupExportEntryVisible(ledger.surfaces.backupExport),
-                                        restoreWired = backupRestoreEntryVisible(ledger.surfaces.backupRestore),
                                         onOpenReadableExport = {
                                             drawerClose()
                                             dispatch(P503UiEvent.OpenReadableExport)
