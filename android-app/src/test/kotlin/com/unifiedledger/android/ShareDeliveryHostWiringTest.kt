@@ -93,7 +93,10 @@ class ShareDeliveryHostWiringTest {
             "the notice must be rendered (a stored-but-never-shown value is the silent drop again)",
         )
         val noticeAt = composition.indexOf("hostShareRejection?.let { reason ->")
-        val contentAt = composition.indexOf("Box(Modifier.weight(1f))")
+        // The surface seam is the weight(1f) box that wraps the whole state dispatch. It now carries the
+        // push-slide modifier (`miuixPushModifier`), so the needle stops before the closing paren: the
+        // pinned fact is still "the notice renders ABOVE that box", not the exact modifier argument list.
+        val contentAt = composition.indexOf("Box(Modifier.weight(1f)")
         assertTrue(noticeAt in 0 until contentAt, "the notice must render ABOVE the surface content, not inside one state")
     }
 

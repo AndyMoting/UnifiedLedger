@@ -176,6 +176,8 @@ import com.unifiedledger.ui.hig.screens.higMerchantAccumulationBackEnabled
 import com.unifiedledger.ui.hig.screens.higMerchantAccumulationShiftedMonth
 import com.unifiedledger.ui.hig.settings.HigSettingsScreen
 import com.unifiedledger.ui.miuix.MiuixDrawer
+import com.unifiedledger.ui.miuix.miuixIsPushedSurface
+import com.unifiedledger.ui.miuix.miuixPushModifier
 import com.unifiedledger.ui.theme.HigShape
 import com.unifiedledger.ui.theme.HigType
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
@@ -7908,7 +7910,7 @@ private fun P503AppContent(
                     dismissLabel = "知道了",
                 )
             }
-            Box(Modifier.weight(1f)) {
+            Box(Modifier.weight(1f).then(miuixPushModifier(miuixIsPushedSurface(state)))) {
                 when (val current = state) {
                     is P503AppState.Ready -> P503StartupScreen(P503StartupState.Starting, onRetry = {}, onExit = onExit)
                     is P503AppState.OverviewEmpty -> {
