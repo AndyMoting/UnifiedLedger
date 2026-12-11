@@ -43,10 +43,7 @@ import com.unifiedledger.ui.assetNetWorthBlocks
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigDayHeader
-import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.components.hig.HigLargeTitle
-import com.unifiedledger.ui.components.hig.HigRow
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.summaryValueStyle
 import com.unifiedledger.ui.formatMinorUnits

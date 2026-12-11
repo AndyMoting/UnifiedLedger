@@ -59,11 +59,12 @@ internal fun MiuixFloatingButton(
     val containerColor = if (backdrop != null) surfaceContainer.copy(alpha = 0.4f) else surfaceContainer
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale = animateFloatAsState(
-        targetValue = if (pressed) MIUIX_BUTTON_PRESSED_SCALE else 1f,
-        animationSpec = tween(durationMillis = MIUIX_BUTTON_PRESS_MS),
-        label = "miuixFloatingButtonPress",
-    )
+    val scale =
+        animateFloatAsState(
+            targetValue = if (pressed) MIUIX_BUTTON_PRESSED_SCALE else 1f,
+            animationSpec = tween(durationMillis = MIUIX_BUTTON_PRESS_MS),
+            label = "miuixFloatingButtonPress",
+        )
     Box(
         modifier =
             modifier
@@ -92,13 +93,13 @@ internal fun MiuixFloatingButton(
                         Modifier.background(containerColor, CircleShape)
                     },
                 ).border(width = 0.8.dp, brush = miuixRimBrush(isDark), shape = CircleShape)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        role = Role.Button,
-                        onClickLabel = description,
-                        onClick = onClick,
-                    ).semantics { contentDescription = description },
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = description,
+                    onClick = onClick,
+                ).semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         Icon(

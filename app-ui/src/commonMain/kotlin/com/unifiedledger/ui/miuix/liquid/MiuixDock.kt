@@ -27,8 +27,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -104,7 +104,10 @@ internal fun MiuixDock(
             MiuixTheme.colorScheme.surfaceContainer
         }
     val navigationBarBottom =
-        WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
+        WindowInsets.navigationBars
+            .only(WindowInsetsSides.Bottom)
+            .asPaddingValues()
+            .calculateBottomPadding()
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier.padding(bottom = MIUIX_DOCK_BOTTOM_MARGIN + navigationBarBottom).fillMaxWidth(),
