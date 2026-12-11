@@ -157,6 +157,9 @@ internal fun MiuixShell(
     if (drawerState != null && drawerContent != null) {
         ModalNavigationDrawer(
             drawerState = drawerState,
+            // 关掉横向拖动打开：M3 默认在任何位置横滑都会拉出抽屉，在悬浮 dock 上左右滑就会误开。
+            // 抽屉只从汉堡打开；关掉手势后 M3 的遮罩可点关闭，与「关闭菜单」行一致。
+            gesturesEnabled = false,
             scrimColor = Color.Black.copy(alpha = MIUIX_DRAWER_SCRIM_ALPHA),
             drawerContent = drawerContent,
         ) {
