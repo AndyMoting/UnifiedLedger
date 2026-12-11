@@ -14,7 +14,6 @@ import androidx.compose.runtime.remember
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearanceMode
 import com.unifiedledger.ui.LocalAppearancePreferences
-import com.unifiedledger.ui.LocalHigGlassLevel
 import com.unifiedledger.ui.P503Theme
 import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.coroutines.flow.collect
@@ -58,16 +57,16 @@ class MainActivity : ComponentActivity() {
         AppShortcuts.publishOnce(this)
         setContent {
             // D-374 sections 3.2/3.6: the Activity-scoped appearance port is created once per
-            // composition (its three values are read synchronously at construction) and published
-            // ABOVE the theme wrapper, so the pre-Ready startup screen rendered here and the main
-            // surface rendered inside `app()` read the same port, mode and glass level.
+            // composition (its values are read synchronously at construction) and published ABOVE the
+            // theme wrapper, so the pre-Ready startup screen rendered here and the main surface
+            // rendered inside `app()` read the same port and mode. 2026-12-11 界面修订（计划 D14）：
+            // 玻璃档位不再是设置项。
             val appearance = remember { AndroidAppearancePreferences(applicationContext) }
             CompositionLocalProvider(
                 LocalAppearancePreferences provides appearance,
                 LocalAppearanceMode provides appearance.appearance(),
-                LocalHigGlassLevel provides appearance.glassLevel(),
-                // D-S2-8 (spec §3.6): the display-only amount mask, read from the same port as the other
-                // two settings. A settings write is a snapshot write, so this provider recomposes every
+                // D-S2-8 (spec §3.6): the display-only amount mask, read from the same port as the
+                // appearance mode. A settings write is a snapshot write, so this provider recomposes every
                 // amount renderer that reads `LocalAmountMask`. Nothing here can touch a stored amount.
                 LocalAmountMask provides appearance.amountMasked(),
             ) {

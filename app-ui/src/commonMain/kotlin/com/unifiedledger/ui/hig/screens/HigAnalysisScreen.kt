@@ -53,6 +53,8 @@ import com.unifiedledger.ui.components.hig.higSummaryPresentation
 import com.unifiedledger.ui.components.hig.higTrendBarSeries
 import com.unifiedledger.ui.components.hig.summaryValueStyle
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.monthStepEdges
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.trendRegionPlaceholderText
@@ -310,7 +312,7 @@ internal fun HigAnalysisScreen(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(bottom = tokens.sizes.contentBottomInset),
+                .padding(top = MIUIX_SHELL_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
         HigLargeTitle(title = HIG_ANALYSIS_TITLE, subtitle = "${state.ledgerId.value} · $periodLabel")
         if (summary.totalTransactionCount == 0) {

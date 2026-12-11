@@ -1,13 +1,5 @@
 package com.unifiedledger.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -18,13 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,40 +34,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.SummarizeLedgerActivity
-import com.unifiedledger.ui.components.hig.HigComposeFab
-import com.unifiedledger.ui.components.hig.HigPendingAccessory
-import com.unifiedledger.ui.components.hig.HigTabBar
-import com.unifiedledger.ui.components.hig.HigTabBarForm
-import com.unifiedledger.ui.components.hig.HigTopBar
-import com.unifiedledger.ui.components.hig.HigTransitionHost
-import com.unifiedledger.ui.components.hig.higTabBarForm
 import com.unifiedledger.ui.hig.screens.HigAnalysisScreen
-import com.unifiedledger.ui.theme.HigMotion
+import com.unifiedledger.ui.miuix.MiuixShell
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.UiDesignFamily
 import com.unifiedledger.ui.theme.glass.GlassBackdropSource
-import com.unifiedledger.ui.theme.glass.HigGlassBackdrop
-import com.unifiedledger.ui.theme.glass.HigGlassBackdropProvider
-import com.unifiedledger.ui.theme.glass.HigGlassLayer
 import com.unifiedledger.ui.theme.glass.rememberGlassBackdrop
-import com.unifiedledger.ui.theme.glass.rememberHigGlassBackdrop
-import kotlinx.coroutines.launch
 
 /**
  * P8-00 shell (D-301; spec sections 1.1/2.1/3): the overview scaffold whose bottom bar is the
@@ -115,52 +89,34 @@ fun P503TabShell(
     // chrome; the HIG branch below never reads them itself (the drawer it hosts is the host's content).
     onOpenSettings: (() -> Unit)? = null,
     onOpenAbout: (() -> Unit)? = null,
-    // D-S2-1/D-S2-3: the pushed shell page's slot. Non-null renders it through `HigTransitionHost`
+    // D-S2-1/D-S2-3: the pushed shell page's slot. Non-null renders it through the transition host
     // above the shell, so the page owns the whole surface; `null` is the plain shell.
     shellPage: (@Composable () -> Unit)? = null,
-    // D-S2-9: the count the bottom accessory states. `null` and `0` both render no accessory; the real
-    // count comes from the reconciliation queue's read surface (S3), so this slice passes nothing.
+    // D-S2-9: the count the bottom accessory states. `null` and `0` both render no accessory.
     pendingReconciliationCount: Int? = null,
-    // D-S3-3-3 (spec §10.2 item 1): the ACCOUNTS toolbar's trailing ＋, wired by the host to the existing
-    // `OpenAccountCreateDialog` event. Additive with a `null` default, so every P8 composition and every
-    // existing call site keeps compiling and renders no ＋; the HIG branch hands it to `HigTopBar` on the
-    // accounts tab only (higShellAddAccountAction).
+    // D-S3-3-3: the ACCOUNTS tab's 「＋」, wired by the host to the existing `OpenAccountCreateDialog`
+    // event. The Miuix shell paints it as a floating button on the accounts tab only.
     onAddAccount: (() -> Unit)? = null,
-    // D-S3-2-6 (spec §10.1 item 1 / §9.2): whether the CONTENT slot keeps the shell's own chrome
-    // avoidance. `true` (the default, and every P8 composition) reserves 54 at the top and
-    // `contentBottomInset` + the navigation-bar inset at the bottom exactly as before. The HOME tab
-    // passes `false` so its list scrolls THROUGH the toolbar and the Tab bar and can be sampled by the
-    // glass layer; the screen then carries those two paddings itself.
-    contentChromeInset: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     // D-S2-1 (spec §3.2): the shell dispatches on the design family INSIDE itself and keeps its
     // signature and its call site. The P8 branch below is the untouched body — the guard only wraps it,
     // so every P8 pixel, size, shape and motion is byte-identical (D-S2-2); the HIG branch renders
-    // `HigShell`, which is the new material. A guard (instead of an if/else around the body) is what
-    // keeps the P8 body's bytes, indentation and reviewability intact.
+    // [MiuixShell]. A guard (instead of an if/else around the body) is what keeps the P8 body's bytes,
+    // indentation and reviewability intact.
     if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
-        // F1 (spec §7.3/§7.4; D-S2-7): the backdrop handle is created HERE and published for the WHOLE
-        // shell body. The toolbar and the Tab bar are SIBLINGS of the content they sample, so a handle
-        // published only inside the content (the S1/S2 shape) never reached them: both mounts read the
-        // inert handle and painted the flat token face, i.e. neither of S2's two glass mounts was ever
-        // real glass. The provider is above the body, the sampling layer stays around the content slot.
-        val higBackdrop = rememberHigGlassBackdrop()
-        HigGlassBackdropProvider(backdrop = higBackdrop) {
-            HigShell(
-                selectedTab = selectedTab,
-                onSelectTab = onSelectTab,
-                onStartNewExpense = onStartNewExpense,
-                shellPage = shellPage,
-                pendingReconciliationCount = pendingReconciliationCount,
-                onAddAccount = onAddAccount,
-                contentChromeInset = contentChromeInset,
-                drawerState = drawerState,
-                drawerContent = drawerContent,
-                backdrop = higBackdrop,
-                content = content,
-            )
-        }
+        // 2026-12-11 界面修订：HIG 族的外壳换成 Miuix 风格的 [MiuixShell]（无顶栏、悬浮圆钮、悬浮 dock）。
+        MiuixShell(
+            selectedTab = selectedTab,
+            onSelectTab = onSelectTab,
+            onStartNewExpense = onStartNewExpense,
+            shellPage = shellPage,
+            pendingReconciliationCount = pendingReconciliationCount,
+            onAddAccount = onAddAccount,
+            drawerState = drawerState,
+            drawerContent = drawerContent,
+            content = content,
+        )
         return
     }
     val glassBackdrop = rememberGlassBackdrop()
@@ -263,212 +219,6 @@ fun P503TabShell(
 }
 
 /**
- * §6.3 大标题工具栏总高 125 的导航段：内容区顶部避让的 54.
- *
- * `internal` since r1 P2-14: the HOME screen's own list `contentPadding` (D-S3-2-6, the content that
- * scrolls THROUGH the toolbar) reads this SAME value instead of holding a second `54.dp` literal, so the
- * shell's avoidance and the screen's inset can never drift.
- */
-internal val HIG_SHELL_TOP_INSET = 54.dp
-
-/**
- * D-S3-2-8 (§9.2 「淡出 + scale(.8)」): the spec gives the end value, not the duration, so the FAB and the
- * accessory use the same 180ms as the Tab bar's own form change. Opacity follows §8.1's linear curve, the
- * scale the unified `HigMotion.standard` curve.
- */
-private const val HIG_CHROME_TRANSITION_MS = 180
-private const val HIG_CHROME_SCALE = 0.8f
-
-/** The FAB/accessory arrival: fade plus a `scale(.8) → 1` growth. */
-internal fun higChromeEnter(): EnterTransition =
-    fadeIn(animationSpec = tween(durationMillis = HIG_CHROME_TRANSITION_MS, easing = HigMotion.linear)) +
-        scaleIn(
-            initialScale = HIG_CHROME_SCALE,
-            animationSpec = tween(durationMillis = HIG_CHROME_TRANSITION_MS, easing = HigMotion.standard),
-        )
-
-/** The FAB/accessory departure: the same pair reversed (`1 → scale(.8)` plus the fade out). */
-internal fun higChromeExit(): ExitTransition =
-    fadeOut(animationSpec = tween(durationMillis = HIG_CHROME_TRANSITION_MS, easing = HigMotion.linear)) +
-        scaleOut(
-            targetScale = HIG_CHROME_SCALE,
-            animationSpec = tween(durationMillis = HIG_CHROME_TRANSITION_MS, easing = HigMotion.standard),
-        )
-
-/**
- * The HIG shell (spec §9.1/§9.2/§9.3/§9.4; D-S2-1, D-S2-6, D-S2-7, D-S2-9, D-S2-11): the material
- * `P503TabShell` renders when [LocalUiDesignFamily] is [UiDesignFamily.HIG].
- *
- * Composition: one Box that installs the [HigShellNestedScrollConnection] (D-S2-6 — the shell folds the
- * CONTENT's consumed scrolling into a [HigShellScroll] and never intercepts a gesture itself), the
- * [HigGlassLayer] around the CONTENT slot only (so the two glass mounts sample what is behind
- * them and never their own labels, §7.3/D-306), and then the chrome above it — [HigTopBar] at the top,
- * [HigTabBar] at the bottom, [HigComposeFab] and [HigPendingAccessory] over it. Content is inset 54 at
- * the top (the toolbar) and [com.unifiedledger.ui.theme.UiSizes.contentBottomInset] plus the
- * `navigationBars` bottom inset at the bottom (D-S2-6's Tab-bar/FAB clearance, raised by the same inset
- * that lifts the chrome — N-2).
- *
- * Forms: the toolbar turns inline once the content has scrolled 36dp (§9.1) and the Tab bar minimizes
- * past 120dp (§9.2), both derived from the same pixel accumulator whose thresholds are the spec's dp
- * values converted through [LocalDensity] (P1-2) — never the raw `36`/`120`. A pushed shell page
- * ([shellPage]) hides the Tab bar and is rendered by [HigTransitionHost] above the whole shell, so the
- * page's own back-state [HigTopBar] is the exit and the shell's chrome is what gets shifted and dimmed
- * behind it (§8.2). The host is called even with no page, which keeps the shell body at one composition
- * position (P1-4). The FAB and the accessory exist on the HOME tab only (§9.2/§9.3), the accessory
- * additionally needs a positive count (D-S2-9) and fades with the minimized Tab bar (§9.4, P2-6). The
- * bottom chrome sits in one navigation-bar-inset container (P1-3). No tab switch fade is applied
- * (D-S2-11): the content slot is composed once by the host, so a cross-fade would rebuild it and lose
- * its scroll position.
- */
-@Composable
-internal fun HigShell(
-    selectedTab: P503Tab?,
-    onSelectTab: (P503Tab) -> Unit,
-    onStartNewExpense: () -> Unit,
-    shellPage: (@Composable () -> Unit)?,
-    pendingReconciliationCount: Int?,
-    // D-S3-3-3 (§10.2 item 1): the host's ＋ intent; the shell paints it on the accounts tab only
-    // (higShellAddAccountAction), so no other tab and no unwired composition renders a dead control.
-    onAddAccount: (() -> Unit)? = null,
-    contentChromeInset: Boolean = true,
-    drawerState: DrawerState?,
-    drawerContent: (@Composable () -> Unit)?,
-    // F1: the handle is owned (and published) by [P503TabShell] one level above this body, because the
-    // two glass mounts are its siblings — see the provider at the call site.
-    backdrop: HigGlassBackdrop,
-    content: @Composable () -> Unit,
-) {
-    val tokens = LocalUiTokens.current
-    val drawerScope = rememberCoroutineScope()
-    // P1-2: `HigShellScroll` compares PIXELS, so the spec's dp thresholds are converted with THIS
-    // composition's density before they are handed over. Defaults on the class are density-1.0 stand-ins
-    // for pure tests only; a shell that used them at 420dpi would flip both forms ≈2.6× too early.
-    val density = LocalDensity.current
-    val scroll =
-        remember(density) {
-            HigShellScroll(
-                toolbarInlineThresholdPx = with(density) { HigShellScroll.TOOLBAR_INLINE_DP.toPx() },
-                tabMinimizedThresholdPx = with(density) { HigShellScroll.TAB_MINIMIZED_DP.toPx() },
-            )
-        }
-    val scrollConnection = remember(scroll) { HigShellNestedScrollConnection(scroll) }
-    // N-2: the content must clear the SAME navigation-bar inset the chrome is raised by (P1-3). With a
-    // 3-button bar (~48dp) the Tab bar's top edge sits at 25 + 62 + 48 = 135dp while the old fixed
-    // `contentBottomInset` is 120dp, so the last row was covered by ~15dp. Reading the inset here (the
-    // same `WindowInsets.navigationBars` source the chrome's `navigationBarsPadding()` uses) and adding
-    // it to the content's bottom padding keeps the reserved strip exactly as tall as the raised chrome.
-    // The glass backdrop source stays `fillMaxSize()`, so its sampling range is unchanged.
-    val navigationBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    // D-S3-2-6: `contentChromeInset = false` (the HOME tab) hands the two paddings to the screen, so the
-    // content slot itself reserves nothing, scrolls under the toolbar and the Tab bar, and is what the
-    // glass layer samples while it does. Every other tab keeps the full avoidance.
-    val contentTopInset = if (contentChromeInset) HIG_SHELL_TOP_INSET else 0.dp
-    val contentBottomInset = if (contentChromeInset) tokens.sizes.contentBottomInset + navigationBarBottom else 0.dp
-    val tabForm = higTabBarForm(shellPageOpen = shellPage != null, minimized = scroll.tabMinimized)
-    val shellBody: @Composable () -> Unit = {
-        Box(modifier = Modifier.fillMaxSize().nestedScroll(scrollConnection)) {
-            // Source side of the two glass mounts: the content slot and nothing else. The bars are
-            // composed as siblings BELOW this call, so a bar's own labels can never enter the layer it
-            // samples (the D-306 self-sampling hazard); the handle itself is published one level up by
-            // [P503TabShell] so those sibling bars can actually read it (F1).
-            HigGlassLayer(backdrop = backdrop, modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .padding(
-                                top = contentTopInset,
-                                bottom = contentBottomInset,
-                            ),
-                ) {
-                    content()
-                }
-            }
-            HigTopBar(
-                title = higShellTitle(selectedTab),
-                inline = scroll.toolbarInline,
-                // D-S3-3-3 (§10.2 item 1): the accounts tab's trailing ＋. The gate keeps every other tab
-                // (and every unwired host) at `null`, i.e. no trailing control at all.
-                onAdd = higShellAddAccountAction(selectedTab, onAddAccount),
-                onOpenDrawer =
-                    if (drawerState != null) {
-                        { drawerScope.launch { drawerState.open() } }
-                    } else {
-                        null
-                    },
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-            // P1-3: the ONE bottom container that consumes the navigation-bar inset for the whole HIG
-            // chrome. `HigTabBar`, `HigComposeFab` and `HigPendingAccessory` measure their §6.3 bottom
-            // margins (25/32/100/101) from their own container, so the inset is applied HERE, outside
-            // them and exactly once — never again on a component's own modifier (that would double it).
-            // The bars overlay the content instead of reserving layout, so this paddings the three
-            // bottom affordances above the system bar without touching the content slot.
-            Box(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-                HigTabBar(
-                    selectedTab = selectedTab,
-                    form = tabForm,
-                    onSelectTab = onSelectTab,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-                // D-S3-2-8 (§9.2): the FAB and the accessory fade and scale `(.8)` instead of appearing and
-                // vanishing. The condition rides `visible` (never a surrounding `if`), otherwise the node
-                // would leave the composition in the same frame and no exit could play. Only these two
-                // affordances are animated — the CONTENT slot is composed once (D-S2-11), so a tab switch
-                // can never rebuild it and lose its scroll.
-                //
-                // r1 P2-6: §9.2 also says a hidden affordance is NOT clickable. The exit transition keeps the
-                // subtree composed for 180ms, so the click callback is short-circuited by the same `visible`
-                // fact — a tap during the fade dispatches nothing.
-                val fabVisible = tabForm != HigTabBarForm.HIDDEN && higShowsComposeFab(selectedTab)
-                AnimatedVisibility(
-                    visible = fabVisible,
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                    enter = higChromeEnter(),
-                    exit = higChromeExit(),
-                ) {
-                    HigComposeFab(
-                        onClick = {
-                            // A tap during the exit fade dispatches nothing (the affordance is no longer live).
-                            if (fabVisible) onStartNewExpense()
-                        },
-                    )
-                }
-                AnimatedVisibility(
-                    visible =
-                        tabForm != HigTabBarForm.HIDDEN &&
-                            higShowsPendingAccessory(selectedTab, pendingReconciliationCount, minimized = scroll.tabMinimized) &&
-                            pendingReconciliationCount != null,
-                    modifier = Modifier.align(Alignment.BottomStart),
-                    enter = higChromeEnter(),
-                    exit = higChromeExit(),
-                ) {
-                    pendingReconciliationCount?.let { count -> HigPendingAccessory(count = count) }
-                }
-            }
-        }
-    }
-    // P1-4: the host is ALWAYS called, so `shellBody` keeps ONE composition position (inside the host's
-    // stable parent slot) whether a page is open or not. Toggling `pushed` no longer moves the home
-    // content between "direct child of HigShell" and "child of HigTransitionHost", which is what used to
-    // remount the content and drop its scroll position. `page` renders only while pushed.
-    val shellSurface: @Composable () -> Unit = {
-        HigTransitionHost(
-            pushed = shellPage != null,
-            parent = shellBody,
-            page = shellPage ?: {},
-        )
-    }
-    if (drawerState != null && drawerContent != null) {
-        ModalNavigationDrawer(drawerState = drawerState, drawerContent = drawerContent) {
-            shellSurface()
-        }
-    } else {
-        shellSurface()
-    }
-}
-
-/**
  * The §10.1/§10.2/§10.5 toolbar title of one shell tab. The three strings are the frozen tab copy
  * (§9.2: 首页 / 账户 / 分析) and the import surface — the one state-internal route whose tab cursor is
  * `null` — states its own name instead of going blank. Pure, so the shell's title projection is
@@ -483,42 +233,11 @@ internal fun higShellTitle(selectedTab: P503Tab?): String =
     }
 
 /**
- * D-S3-3-3 (§10.2 item 1): the HIG toolbar's trailing ＋, and the only place that decides whether it
- * exists. It exists on the ACCOUNTS tab and only when the host wired the existing
- * `OpenAccountCreateDialog` event — a null host callback paints no control, and every other tab (the
- * home and analysis tabs, the import surface's null cursor) paints the plain trailing placeholder.
- * Pure, so both halves of "no dead ＋" are asserted without a composition.
- */
-internal fun higShellAddAccountAction(
-    selectedTab: P503Tab?,
-    onAddAccount: (() -> Unit)?,
-): (() -> Unit)? = if (selectedTab == P503Tab.ACCOUNTS) onAddAccount else null
-
-/**
  * §9.1's back label of a pushed shell page: the page returns to the tab it was pushed from, so the
  * label is that tab's §10.1 title ([higShellTitle]) — `‹ 账户` from the accounts tab, never a hard-coded
  * `首页` (the S2 review's P2-5). Pure, so the host's argument and the projection are asserted together.
  */
 internal fun higShellBackLabel(selectedTab: P503Tab?): String = higShellTitle(selectedTab)
-
-/**
- * §9.2/§9.3: the compose FAB exists on the HOME tab only. Pure, so the shell's FAB projection is
- * asserted without a composition.
- */
-internal fun higShowsComposeFab(selectedTab: P503Tab?): Boolean = selectedTab == P503Tab.HOME
-
-/**
- * D-S2-9/§9.4: the bottom accessory renders only on the HOME tab, only for a positive count — `null`
- * and `0` both mean "nothing to reconcile", which §9.4 expresses as `opacity 0` and this slice
- * expresses as not painting the bar at all — and only while the Tab bar is NOT minimized: §9.4's
- * 「Tab 最小化时同步淡出」 retires the accessory together with the expanded bar (P2-6). Pure, for the
- * same reason as the two projections above.
- */
-internal fun higShowsPendingAccessory(
-    selectedTab: P503Tab?,
-    pendingReconciliationCount: Int?,
-    minimized: Boolean,
-): Boolean = selectedTab == P503Tab.HOME && !minimized && (pendingReconciliationCount ?: 0) > 0
 
 /** One dock tab item: the frozen character-glyph icon family with the canvas selection pill. */
 @Composable

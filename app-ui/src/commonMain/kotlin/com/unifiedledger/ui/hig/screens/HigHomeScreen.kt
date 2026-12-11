@@ -46,7 +46,6 @@ import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.FlowFooterState
 import com.unifiedledger.ui.FlowRowsView
-import com.unifiedledger.ui.HIG_SHELL_TOP_INSET
 import com.unifiedledger.ui.LedgerEntryFlowRow
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.LocalAmountMask
@@ -70,6 +69,8 @@ import com.unifiedledger.ui.currentRowAndroidHeader
 import com.unifiedledger.ui.flowFooterState
 import com.unifiedledger.ui.flowRowsForDisplay
 import com.unifiedledger.ui.homeRowAndroidPresentationFor
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.monthStepEdges
 import com.unifiedledger.ui.p8GroupByDay
 import com.unifiedledger.ui.p8SearchCapsuleVisible
@@ -306,8 +307,8 @@ internal fun HigHomeScreen(
         // applies its own §9/§10 side margin, so a page edge stays 16 instead of stacking to 32/40.
         contentPadding =
             PaddingValues(
-                top = HIG_SHELL_TOP_INSET,
-                bottom = tokens.sizes.contentBottomInset + navigationBarBottom,
+                top = MIUIX_SHELL_TOP_INSET,
+                bottom = MIUIX_SHELL_BOTTOM_INSET + navigationBarBottom,
             ),
     ) {
         item(key = "large-title") {

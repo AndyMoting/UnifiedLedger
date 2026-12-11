@@ -30,7 +30,6 @@ import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
-import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import kotlin.time.Instant
 
 /**
@@ -1014,15 +1013,6 @@ sealed interface P503UiEvent {
      * contract: it never touches a stored amount, an export, a log or the semantics tree.
      */
     data object ToggleAmountMask : P503UiEvent
-
-    /**
-     * D-S2-4: the glass transparency level (§7.1, six levels including the independent `solid`
-     * accessibility fallback). Truth in the port, the reducer returns the state untouched; absorbed in
-     * every state.
-     */
-    data class SelectGlassLevel(
-        val level: HigGlassLevel,
-    ) : P503UiEvent
 
     /**
      * P8-04 i1 (D-11; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`): requests

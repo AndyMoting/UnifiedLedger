@@ -3,16 +3,20 @@ package com.unifiedledger.ui.hig.screens
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,14 +43,22 @@ import com.unifiedledger.ui.assetNetWorthBlocks
 import com.unifiedledger.ui.components.hig.HigButton
 import com.unifiedledger.ui.components.hig.HigButtonSize
 import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigDayHeader
-import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.components.hig.HigLargeTitle
-import com.unifiedledger.ui.components.hig.HigRow
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.summaryValueStyle
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_CARD_RADIUS
+import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.theme.LocalUiTokens
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.ChevronForward
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §10.2 item 2: the page's large title. The toolbar title is the same frozen tab word (§9.2). */
 internal const val HIG_ACCOUNTS_TITLE: String = "账户"
@@ -80,8 +92,7 @@ internal const val HIG_ACCOUNTS_MANAGEMENT_SUBTITLE: String = "新增、改名�
 
 /** The existing empty/loading voice of the accounts surface (`P503CatalogManagementScreen`), verbatim. */
 internal const val HIG_ACCOUNTS_EMPTY_TEXT: String = "还没有可管理的账户。"
-internal const val HIG_ACCOUNTS_LOADING_TEXT: String = "正在读取目录，请点击“刷新目录”。"
-internal const val HIG_ACCOUNTS_REFRESH_TEXT: String = "刷新目录"
+internal const val HIG_ACCOUNTS_LOADING_TEXT: String = "正在读取目录…"
 
 /** §9.9's 1dp separator inside the summary card (the §9.9 card's own hairline). */
 private val HIG_ACCOUNTS_DIVIDER = 1.dp
@@ -405,7 +416,7 @@ internal fun HigAccountsScreen(
             modifier
                 .fillMaxSize()
                 .verticalScroll(listScrollState)
-                .padding(bottom = tokens.sizes.contentBottomInset),
+                .padding(top = MIUIX_SHELL_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
         HigLargeTitle(title = HIG_ACCOUNTS_TITLE, subtitle = state.state.ledgerId.value)
         state.catalogNotice?.let { notice ->
@@ -414,16 +425,12 @@ internal fun HigAccountsScreen(
             }
         }
         if (presentation.showsLoading) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8)) {
-                Text(text = HIG_ACCOUNTS_LOADING_TEXT, style = tokens.type.footnote, color = tokens.label2)
-                Spacer(Modifier.height(tokens.spacing.s8))
-                HigButton(
-                    text = HIG_ACCOUNTS_REFRESH_TEXT,
-                    onClick = onRefresh,
-                    variant = HigButtonVariant.Gray,
-                    size = HigButtonSize.Medium,
-                )
-            }
+            Text(
+                text = HIG_ACCOUNTS_LOADING_TEXT,
+                style = tokens.type.footnote,
+                color = tokens.label2,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
+            )
             return@Column
         }
         if (presentation.summaryBlocks.isNotEmpty()) {
@@ -446,24 +453,13 @@ internal fun HigAccountsScreen(
                 sampleListScroll = sampleListScroll,
             )
         }
-        // r1 P2-5: the P8 header row that carried 刷新目录 is skipped with the rest of the P8 chrome, so
-        // the recovery path stays reachable here — the SAME existing `onRefresh`, in the HIG material.
-        Column(Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8)) {
-            HigButton(
-                text = HIG_ACCOUNTS_REFRESH_TEXT,
-                onClick = onRefresh,
-                variant = HigButtonVariant.Gray,
-                size = HigButtonSize.Medium,
-            )
-        }
         Spacer(Modifier.height(tokens.spacing.s24))
     }
 }
 
 /**
- * One §10.2 group: its header (with the optional per-currency total) and its grouped list. A group with
- * no rows paints its header only — an empty account kind stays stated instead of disappearing, and the
- * 借贷 / 管理 groups always carry their rows.
+ * 一个分组：组头在卡片外上方（小字灰色，与卡片间距 12），下面是 Miuix 卡片包住的行。
+ * 空分组只画组头——没有账户的类型仍然说明出来，而不是整组消失；借贷 / 管理两组始终带行。
  */
 @Composable
 private fun HigAccountsGroupSection(
@@ -473,30 +469,76 @@ private fun HigAccountsGroupSection(
     onOpenLendingPositions: (() -> Unit)?,
     sampleListScroll: (() -> ListScrollPosition?)?,
 ) {
-    val tokens = LocalUiTokens.current
-    Column(Modifier.fillMaxWidth().padding(top = tokens.spacing.s16)) {
-        HigDayHeader(
-            leftText = group.header,
-            trailingText = group.totalText,
-            modifier = Modifier.padding(horizontal = tokens.spacing.s16),
-        )
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = MIUIX_SECTION_INSET, end = MIUIX_SECTION_INSET, top = 12.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = group.header,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.weight(1f),
+            )
+            group.totalText?.let { total ->
+                Text(
+                    text = total,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                )
+            }
+        }
         if (group.rows.isEmpty()) return@Column
-        HigGroupedList {
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
+            cornerRadius = MIUIX_CARD_RADIUS,
+            insideMargin = PaddingValues(0.dp),
+        ) {
             group.rows.forEachIndexed { index, row ->
-                HigRow(
+                if (index > 0) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 16.dp),
+                        thickness = 0.5.dp,
+                        color = MiuixTheme.colorScheme.dividerLine,
+                    )
+                }
+                val click =
+                    higAccountsRowClick(
+                        row = row,
+                        onOpenManagement = { onEvent(P503UiEvent.OpenCatalogManagement) },
+                        onOpenAccountFlow = onOpenAccountFlow,
+                        onOpenLendingPositions = onOpenLendingPositions,
+                        sampleListScroll = sampleListScroll,
+                    )
+                BasicComponent(
                     title = row.title,
-                    subtitle = row.subtitle,
-                    value = row.value,
-                    enabled = row.enabled,
-                    showDivider = index < group.rows.lastIndex,
-                    onClick =
-                        higAccountsRowClick(
-                            row = row,
-                            onOpenManagement = { onEvent(P503UiEvent.OpenCatalogManagement) },
-                            onOpenAccountFlow = onOpenAccountFlow,
-                            onOpenLendingPositions = onOpenLendingPositions,
-                            sampleListScroll = sampleListScroll,
-                        ),
+                    summary = row.subtitle,
+                    titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                    summaryColor = BasicComponentDefaults.summaryColor(color = MiuixTheme.colorScheme.onSurfaceVariantSummary),
+                    enabled = row.enabled && click != null,
+                    onClick = click,
+                    endActions =
+                        row.value?.let { value ->
+                            {
+                                Text(
+                                    text = value,
+                                    style = MiuixTheme.textStyles.headline1,
+                                    color = MiuixTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = MiuixIcons.ChevronForward,
+                                    contentDescription = null,
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        },
                 )
             }
         }

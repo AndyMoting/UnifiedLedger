@@ -26,7 +26,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.components.hig.icons.HigIcons
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_CARD_RADIUS
 import com.unifiedledger.ui.theme.LocalUiTokens
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §6.3 列表行：常规 52、padding `11 16`. */
 private val HIG_ROW_MIN_HEIGHT = 52.dp
@@ -57,14 +60,13 @@ fun HigGroupedList(
     flush: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val tokens = LocalUiTokens.current
-    val shape = RoundedCornerShape(tokens.radii.listCard)
+    val shape = RoundedCornerShape(MIUIX_CARD_RADIUS)
     Column(
         modifier =
             modifier
-                .then(if (flush) Modifier else Modifier.padding(horizontal = tokens.spacing.s16))
+                .then(if (flush) Modifier else Modifier.padding(horizontal = MIUIX_CARD_INSET))
                 .clip(shape)
-                .background(tokens.grouped2, shape),
+                .background(MiuixTheme.colorScheme.surfaceContainer, shape),
         content = content,
     )
 }
