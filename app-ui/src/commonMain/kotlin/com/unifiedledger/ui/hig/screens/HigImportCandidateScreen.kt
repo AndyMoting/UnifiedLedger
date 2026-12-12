@@ -2,6 +2,7 @@ package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +24,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
@@ -97,6 +100,7 @@ import com.unifiedledger.ui.selectable
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -273,11 +277,17 @@ internal fun higImportNotSelectableText(suspectedDuplicate: Boolean): String {
  * 卡片 + 行，取色与字号一律 `MiuixTheme`；主动作（记住映射、保存修正路线、进批量确认）是组件库按钮，
  * 重读/重开/展开这类次要动作是文字键。
  *
+ * 2026-12-12 页脚（D-375）：勾选门、决策状态句与「进入批量确认」是页面底部常驻的页脚，浮在滚动容器
+ * 之上——这一页的正文（事实卡、匹配依据、决策表单、重复比较）可以很长，而勾选与入批量本来就是一个
+ * 动作，两者一起留在视野里才读得通；状态句说明决策补齐了没有，是同一动作的前置读数。正文自己留出页脚
+ * 等高的底部内边距，滚到底时最后一行不会压在页脚底下。
+ *
  * Every sentence, count, conditional, disabled condition and callback is the P8 body's own projection
  * (D-S4-4-2/D-S4-4-3): the notice, the mapping notice and the draft-conflict/route-write blocks keep
  * their words and inks; the candidate facts, the match basis, the note, the selection gate, the
  * decision form, the remember-mapping action, the stored route, the refund route, the duplicate review
- * and the batch-confirm entry all keep their existing order and semantics.
+ * and the batch-confirm entry all keep their existing semantics — only the selection gate and the
+ * batch-confirm entry move out of the scrolling body into the pinned footer, together.
  *
  * The amount line passes the display mask (D-S4-4-6); a composite line that embeds an amount is not
  * re-worded, only the amount segment would be masked — this face states the candidate amount alone.
@@ -306,260 +316,87 @@ internal fun HigImportCandidateScreen(
     // D-S4-4-6/r1 P1-2: the SAME display mask the entry rows and the batch titles read — the detail's
     // own amount line is masked here too, so opening a candidate can never bypass the mask.
     val masked = LocalAmountMask.current
+    // 这一页的候选行与它的类别在进入 `when` 之前就定下来：页面底部常驻的页脚（勾选门 + 批量入口）
+    // 与正文读的是同一行、同一类别，两处不会分叉。
+    val row = (state.detail as? ImportCandidateDetailResult.Found)?.detail?.row
+    val rowClass = row?.let(::classifyImportCandidate)
+    val selectedCandidateIds =
+        state.overview.importReview
+            ?.selectedCandidateIds
+            .orEmpty()
+    val selectionNonEmpty = selectedCandidateIds.isNotEmpty()
+    // 决策状态句（决策已补全／决策未补全……）是勾选与入批量的前置条件，所以它和勾选项、入口一起
+    // 常驻页脚：这一页的正文再长，读点也不会被挤出折叠线（设备的可见树只读可见节点）。
+    val decisionFace = row?.let(::importDecisionFormFace)
+    val decisionSummaryShow = row != null && decisionFace != null && importRouteDetailShowsDraftForm(row)
+    val decisionSummary =
+        if (row != null && decisionFace != null && decisionSummaryShow) {
+            val currency =
+                row.currencyCode?.let { code ->
+                    CurrencyUnit(code, row.currencyPrecision ?: 0)
+                } ?: defaultCurrency
+            val errors = validation.errors(state.form, decisionFace, currency)
+            Pair(
+                if (errors.hasErrors) higImportDecisionSummaryText(errors.missingConfirmedAt) else HIG_IMPORT_DECISION_DONE,
+                errors.hasErrors,
+            )
+        } else {
+            null
+        }
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
                 // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
                 .background(MiuixTheme.colorScheme.surface)
-                .verticalScroll(rememberScrollState())
                 .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
-        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 返回」加系统手势。
-        MiuixBackLink(label = HIG_IMPORT_PAGE_BACK, onClick = onClose)
-        HigLargeTitle(title = HIG_IMPORT_CANDIDATE_TITLE)
-        state.notice?.let { notice ->
-            HigImportStandaloneLine(text = importReviewNoticeText(notice), color = MiuixTheme.colorScheme.error)
-        }
-        state.mappingNotice?.let { notice ->
-            HigImportStandaloneLine(
-                text = higImportMappingNoticeText(notice),
-                color = if (higImportMappingNoticePositive(notice)) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
-            )
-        }
-        if (state.importDraftConflict) {
-            HigImportCardBlock {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
-                ) {
-                    Text(HIG_IMPORT_DRAFT_CONFLICT, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
-                    HigImportTextKey(
-                        text = HIG_IMPORT_REOPEN,
-                        onClick = onReopenImportCandidate,
-                        modifier = Modifier.semantics { contentDescription = HIG_IMPORT_REOPEN_DESCRIPTION },
-                    )
+        // D-375：正文照旧整页滚动，页脚浮在它上面（Box 的底边），正文底部留出页脚等高的内边距，
+        // 所以既能滚到哪儿都看见勾选门与批量入口，也不会把最后一段内容压在页脚底下。
+        val density = LocalDensity.current
+        var footerHeight by remember { mutableStateOf(0) }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = with(density) { footerHeight.toDp() }),
+            ) {
+                // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 返回」加系统手势。
+                MiuixBackLink(label = HIG_IMPORT_PAGE_BACK, onClick = onClose)
+                HigLargeTitle(title = HIG_IMPORT_CANDIDATE_TITLE)
+                state.notice?.let { notice ->
+                    HigImportStandaloneLine(text = importReviewNoticeText(notice), color = MiuixTheme.colorScheme.error)
                 }
-            }
-        }
-        // D-372 batch 2c: a stored route whose append outcome is unproven blocks a second append and
-        // offers the targeted re-read; the words and the gate are the P8 body's own.
-        if (state.routeWriteState != ImportRouteWriteState.NONE || state.routeReloadPending) {
-            HigImportCardBlock {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
-                ) {
-                    Text(HIG_IMPORT_ROUTE_UNCONFIRMED, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
-                    if (state.routeReloadPending) {
-                        Text(
-                            HIG_IMPORT_RELOADING,
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    } else {
-                        HigImportTextKey(
-                            text = HIG_IMPORT_RELOAD,
-                            onClick = onReloadImportRouteDetail,
-                            modifier = Modifier.semantics { contentDescription = HIG_IMPORT_RELOAD_DESCRIPTION },
-                        )
-                    }
-                }
-            }
-        }
-        val row = (state.detail as? ImportCandidateDetailResult.Found)?.detail?.row
-        when {
-            state.detail is ImportCandidateDetailResult.Unavailable ->
-                HigImportStandaloneLine(text = HIG_IMPORT_DETAIL_UNAVAILABLE, color = MiuixTheme.colorScheme.error)
-            state.detail is ImportCandidateDetailResult.Absent ->
-                HigImportStandaloneLine(text = HIG_IMPORT_DETAIL_ABSENT, color = MiuixTheme.colorScheme.error)
-            row != null -> {
-                val rowClass = classifyImportCandidate(row)
-                HigImportCardBlock {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
-                    ) {
-                        Text(
-                            text = importCandidateClassLabel(rowClass),
-                            style = MiuixTheme.textStyles.title3,
-                            color = if (rowClass.selectable) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = higMaskedAmount(importCandidateAmountText(row), masked),
-                            style = MiuixTheme.textStyles.headline1,
-                            color = MiuixTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = importCandidateMetaText(row, profile),
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                        importSessionReviewMarkerText(row.sessionReviewMarker)?.let { markerText ->
-                            Text(
-                                text = markerText,
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        }
-                        if (rowClass == ImportCandidateClass.INCOMPLETE_SOURCE_FACTS) {
-                            Text(
-                                text = importIncompleteSourceFactsExplanation(row),
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                }
-                // P8-04 i3b (D-19)/(D-7): the read-only match basis and the note slot are fed ONLY
-                // from the session-memory maps; each renders independently.
-                val overviewView = state.overview.importReview
-                if (overviewView != null && importDetailShowsMatchBasis(overviewView.sessionMatchBases, row.candidateId)) {
-                    MiuixGroupHeader(HIG_IMPORT_MATCH_BASIS)
-                    HigImportCardBlock {
-                        importMatchBasisLines(overviewView.sessionMatchBases.getValue(row.candidateId)).forEach { line ->
-                            HigImportCardNote(text = line)
-                        }
-                    }
-                }
-                if (overviewView != null && importDetailShowsNote(overviewView.sessionNotes, row.candidateId)) {
-                    importDetailNoteLine(overviewView.sessionNotes, row.candidateId)?.let { note ->
-                        HigImportStandaloneLine(text = note)
-                    }
-                }
-                HigImportSelectionGate(rowClass = rowClass, row = row, state = state, onToggleSelection = onToggleSelection)
-                val face = importDecisionFormFace(row)
-                // A stored route is the authoritative decision: the candidate-kind form must not
-                // stay editable beside it (confirm reads the route, not the draft).
-                if (face != null && importRouteDetailShowsDraftForm(row)) {
-                    // A-PERF (S2-2): the loading window's presentation decision is the same pure
-                    // placeholder, never an empty-but-authoritative-looking catalog.
-                    val placeholder = importDecisionCatalogPlaceholder(catalogLoading)
-                    if (placeholder != null) {
-                        HigImportCardBlock { HigImportCardNote(text = placeholder) }
-                    } else {
-                        HigImportDecisionForm(
-                            form = state.form,
-                            face = face,
-                            catalogAccounts = catalogAccounts,
-                            expenseCategories = expenseCategories,
-                            incomeCategories = incomeCategories,
-                            candidateKind = row.candidateKind,
-                            directionToken = row.directionToken,
-                            onUpdate = onUpdateDecisionField,
-                        )
-                    }
-                    val currency =
-                        row.currencyCode?.let { code ->
-                            CurrencyUnit(code, row.currencyPrecision ?: 0)
-                        } ?: defaultCurrency
-                    val errors = validation.errors(state.form, face, currency)
+                state.mappingNotice?.let { notice ->
                     HigImportStandaloneLine(
-                        text = if (errors.hasErrors) higImportDecisionSummaryText(errors.missingConfirmedAt) else HIG_IMPORT_DECISION_DONE,
-                        color = if (errors.hasErrors) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        text = higImportMappingNoticeText(notice),
+                        color = if (higImportMappingNoticePositive(notice)) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
                     )
                 }
-                // D-372 batch 5: the explicit, click-only remember-mapping action, offered ONLY
-                // when a real active asset account or a direction-matched category is selected.
-                if (row.route == null) {
-                    val shape = importDecisionDraftShapeForRow(row)
-                    val editable = shape?.let { importDecisionDraftEditableFields(it) }.orEmpty()
-                    val fundingTarget =
-                        if (ImportDecisionDraftField.FUNDING_ACCOUNT in editable) {
-                            catalogAccounts.firstOrNull {
-                                it.kind == AccountKind.ASSET &&
-                                    it.active &&
-                                    it.accountId == state.form.fundingAccountId
-                            }
-                        } else {
-                            null
-                        }
-                    val categoryTarget =
-                        if (ImportDecisionDraftField.CATEGORY in editable) {
-                            importDecisionCategoryOptions(row.candidateKind, row.directionToken, incomeCategories, expenseCategories)
-                                .firstOrNull { it.categoryId == state.form.categoryId }
-                        } else {
-                            null
-                        }
-                    if (fundingTarget != null || categoryTarget != null) {
-                        MiuixGroupHeader(HIG_IMPORT_REMEMBER_TITLE)
-                        HigImportCardBlock {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
-                            ) {
-                                Text(
-                                    text = HIG_IMPORT_REMEMBER_BODY,
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                HigImportPrimaryButton(
-                                    text = HIG_IMPORT_REMEMBER_TITLE,
-                                    onClick = { onRememberImportMapping(fundingTarget?.accountId, categoryTarget?.categoryId) },
-                                    modifier = Modifier.semantics { contentDescription = HIG_IMPORT_REMEMBER_DESCRIPTION },
-                                )
-                            }
-                        }
-                    }
-                }
-                // D-372 batch 2c/3 C1: the stored route is read-only; the fresh refund relation is
-                // computed from the SAME detail payload.
-                val detailRow = (state.detail as? ImportCandidateDetailResult.Found)?.detail
-                val refundOffer = importRefundRouteOffer(row, detailRow?.refundRouting)
-                row.route?.let { storedRoute ->
-                    val inherited =
-                        storedRoute.inheritedCategoryId?.let { inheritedId ->
-                            importRefundInheritedCategoryLabel(inheritedId, expenseCategories)
-                        } ?: HIG_IMPORT_UNRESOLVED
-                    MiuixGroupHeader(HIG_IMPORT_STORED_ROUTE_PREFIX + storedRoute.sequence)
+                if (state.importDraftConflict) {
                     HigImportCardBlock {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
                         ) {
-                            val legs =
-                                higImportStoredRouteLegs(
-                                    kind = storedRoute.kind,
-                                    fromAccountId = storedRoute.fromAccountId,
-                                    toAccountId = storedRoute.toAccountId,
-                                    originalTransactionId = storedRoute.originalTransactionId,
-                                    inheritedCategoryLabel = inherited,
-                                    categoryId = storedRoute.categoryId,
-                                    fundingAccountId = storedRoute.fundingAccountId,
-                                )
-                            Text(
-                                text = higImportRouteKindText(storedRoute.kind) + "；" + legs,
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                            importRouteReviewFlagText(storedRoute.reviewFlags)?.let { flagText ->
-                                Text(
-                                    text = HIG_IMPORT_ROUTE_FLAG_PREFIX + flagText,
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
-                            }
-                            Text(
-                                text = HIG_IMPORT_ROUTE_CONFIRM_NOTE,
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            Text(HIG_IMPORT_DRAFT_CONFLICT, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
+                            HigImportTextKey(
+                                text = HIG_IMPORT_REOPEN,
+                                onClick = onReopenImportCandidate,
+                                modifier = Modifier.semantics { contentDescription = HIG_IMPORT_REOPEN_DESCRIPTION },
                             )
                         }
                     }
                 }
-                // D-372 batch 3 C1: a stored linked refund the fresh read no longer proves is NEVER
-                // silently downgraded; the detail explains it and offers the targeted re-review.
-                if (importRefundStoredRouteNeedsReview(row, refundOffer)) {
+                // D-372 batch 2c: a stored route whose append outcome is unproven blocks a second append and
+                // offers the targeted re-read; the words and the gate are the P8 body's own.
+                if (state.routeWriteState != ImportRouteWriteState.NONE || state.routeReloadPending) {
                     HigImportCardBlock {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
                         ) {
-                            val mismatch =
-                                importRefundOfferText(refundOffer)?.let { HIG_IMPORT_REFUND_MISMATCH_PREFIX + it }
-                                    ?: HIG_IMPORT_REFUND_MISMATCH
-                            Text(mismatch, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
-                            Text(
-                                HIG_IMPORT_REFUND_NO_DOWNGRADE,
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
+                            Text(HIG_IMPORT_ROUTE_UNCONFIRMED, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
                             if (state.routeReloadPending) {
                                 Text(
                                     HIG_IMPORT_RELOADING,
@@ -568,68 +405,286 @@ internal fun HigImportCandidateScreen(
                                 )
                             } else {
                                 HigImportTextKey(
-                                    text = HIG_IMPORT_REFUND_RECHECK,
+                                    text = HIG_IMPORT_RELOAD,
                                     onClick = onReloadImportRouteDetail,
-                                    modifier = Modifier.semantics { contentDescription = HIG_IMPORT_REFUND_RECHECK_DESCRIPTION },
+                                    modifier = Modifier.semantics { contentDescription = HIG_IMPORT_RELOAD_DESCRIPTION },
                                 )
                             }
                         }
                     }
                 }
-                // D-372 batch 3 C1: an unrouted refund row whose verdict authorizes no route still
-                // shows WHY, while no confirmation action is offered.
-                if (row.route == null &&
-                    (refundOffer is ImportRefundRouteOffer.Blocked || refundOffer is ImportRefundRouteOffer.RoutingUnread)
-                ) {
-                    importRefundOfferText(refundOffer)?.let { text ->
-                        HigImportCardBlock { HigImportCardNote(text = text, color = MiuixTheme.colorScheme.error) }
+                when {
+                    state.detail is ImportCandidateDetailResult.Unavailable ->
+                        HigImportStandaloneLine(text = HIG_IMPORT_DETAIL_UNAVAILABLE, color = MiuixTheme.colorScheme.error)
+                    state.detail is ImportCandidateDetailResult.Absent ->
+                        HigImportStandaloneLine(text = HIG_IMPORT_DETAIL_ABSENT, color = MiuixTheme.colorScheme.error)
+                    row != null && rowClass != null -> {
+                        HigImportCardBlock {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
+                            ) {
+                                Text(
+                                    text = importCandidateClassLabel(rowClass),
+                                    style = MiuixTheme.textStyles.title3,
+                                    color = if (rowClass.selectable) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = higMaskedAmount(importCandidateAmountText(row), masked),
+                                    style = MiuixTheme.textStyles.headline1,
+                                    color = MiuixTheme.colorScheme.onBackground,
+                                )
+                                Text(
+                                    text = importCandidateMetaText(row, profile),
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                                importSessionReviewMarkerText(row.sessionReviewMarker)?.let { markerText ->
+                                    Text(
+                                        text = markerText,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                                if (rowClass == ImportCandidateClass.INCOMPLETE_SOURCE_FACTS) {
+                                    Text(
+                                        text = importIncompleteSourceFactsExplanation(row),
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                        // P8-04 i3b (D-19)/(D-7): the read-only match basis and the note slot are fed ONLY
+                        // from the session-memory maps; each renders independently.
+                        val overviewView = state.overview.importReview
+                        if (overviewView != null && importDetailShowsMatchBasis(overviewView.sessionMatchBases, row.candidateId)) {
+                            MiuixGroupHeader(HIG_IMPORT_MATCH_BASIS)
+                            HigImportCardBlock {
+                                importMatchBasisLines(overviewView.sessionMatchBases.getValue(row.candidateId)).forEach { line ->
+                                    HigImportCardNote(text = line)
+                                }
+                            }
+                        }
+                        if (overviewView != null && importDetailShowsNote(overviewView.sessionNotes, row.candidateId)) {
+                            importDetailNoteLine(overviewView.sessionNotes, row.candidateId)?.let { note ->
+                                HigImportStandaloneLine(text = note)
+                            }
+                        }
+                        // 勾选门与批量入口是页面底部的常驻页脚（[HigImportDetailFooter]），不随正文滚动；
+                        // 不可勾选的类别没有动作可常驻，仍在原位给出 P8 版的那一句。
+                        if (!rowClass.selectable) HigImportNotSelectableGate(rowClass)
+                        // A stored route is the authoritative decision: the candidate-kind form must not
+                        // stay editable beside it (confirm reads the route, not the draft).
+                        if (decisionFace != null && importRouteDetailShowsDraftForm(row)) {
+                            // A-PERF (S2-2): the loading window's presentation decision is the same pure
+                            // placeholder, never an empty-but-authoritative-looking catalog.
+                            val placeholder = importDecisionCatalogPlaceholder(catalogLoading)
+                            if (placeholder != null) {
+                                HigImportCardBlock { HigImportCardNote(text = placeholder) }
+                            } else {
+                                HigImportDecisionForm(
+                                    form = state.form,
+                                    face = decisionFace,
+                                    catalogAccounts = catalogAccounts,
+                                    expenseCategories = expenseCategories,
+                                    incomeCategories = incomeCategories,
+                                    candidateKind = row.candidateKind,
+                                    directionToken = row.directionToken,
+                                    onUpdate = onUpdateDecisionField,
+                                )
+                            }
+                            // 这一页的决策状态句（决策已补全／决策未补全……）随页脚常驻，见页脚。
+                        }
+                        // D-372 batch 5: the explicit, click-only remember-mapping action, offered ONLY
+                        // when a real active asset account or a direction-matched category is selected.
+                        if (row.route == null) {
+                            val shape = importDecisionDraftShapeForRow(row)
+                            val editable = shape?.let { importDecisionDraftEditableFields(it) }.orEmpty()
+                            val fundingTarget =
+                                if (ImportDecisionDraftField.FUNDING_ACCOUNT in editable) {
+                                    catalogAccounts.firstOrNull {
+                                        it.kind == AccountKind.ASSET &&
+                                            it.active &&
+                                            it.accountId == state.form.fundingAccountId
+                                    }
+                                } else {
+                                    null
+                                }
+                            val categoryTarget =
+                                if (ImportDecisionDraftField.CATEGORY in editable) {
+                                    importDecisionCategoryOptions(row.candidateKind, row.directionToken, incomeCategories, expenseCategories)
+                                        .firstOrNull { it.categoryId == state.form.categoryId }
+                                } else {
+                                    null
+                                }
+                            if (fundingTarget != null || categoryTarget != null) {
+                                MiuixGroupHeader(HIG_IMPORT_REMEMBER_TITLE)
+                                HigImportCardBlock {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
+                                    ) {
+                                        Text(
+                                            text = HIG_IMPORT_REMEMBER_BODY,
+                                            style = MiuixTheme.textStyles.body2,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        HigImportPrimaryButton(
+                                            text = HIG_IMPORT_REMEMBER_TITLE,
+                                            onClick = { onRememberImportMapping(fundingTarget?.accountId, categoryTarget?.categoryId) },
+                                            modifier = Modifier.semantics { contentDescription = HIG_IMPORT_REMEMBER_DESCRIPTION },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        // D-372 batch 2c/3 C1: the stored route is read-only; the fresh refund relation is
+                        // computed from the SAME detail payload.
+                        val detailRow = (state.detail as? ImportCandidateDetailResult.Found)?.detail
+                        val refundOffer = importRefundRouteOffer(row, detailRow?.refundRouting)
+                        row.route?.let { storedRoute ->
+                            val inherited =
+                                storedRoute.inheritedCategoryId?.let { inheritedId ->
+                                    importRefundInheritedCategoryLabel(inheritedId, expenseCategories)
+                                } ?: HIG_IMPORT_UNRESOLVED
+                            MiuixGroupHeader(HIG_IMPORT_STORED_ROUTE_PREFIX + storedRoute.sequence)
+                            HigImportCardBlock {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
+                                ) {
+                                    val legs =
+                                        higImportStoredRouteLegs(
+                                            kind = storedRoute.kind,
+                                            fromAccountId = storedRoute.fromAccountId,
+                                            toAccountId = storedRoute.toAccountId,
+                                            originalTransactionId = storedRoute.originalTransactionId,
+                                            inheritedCategoryLabel = inherited,
+                                            categoryId = storedRoute.categoryId,
+                                            fundingAccountId = storedRoute.fundingAccountId,
+                                        )
+                                    Text(
+                                        text = higImportRouteKindText(storedRoute.kind) + "；" + legs,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                    importRouteReviewFlagText(storedRoute.reviewFlags)?.let { flagText ->
+                                        Text(
+                                            text = HIG_IMPORT_ROUTE_FLAG_PREFIX + flagText,
+                                            style = MiuixTheme.textStyles.body2,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        )
+                                    }
+                                    Text(
+                                        text = HIG_IMPORT_ROUTE_CONFIRM_NOTE,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                            }
+                        }
+                        // D-372 batch 3 C1: a stored linked refund the fresh read no longer proves is NEVER
+                        // silently downgraded; the detail explains it and offers the targeted re-review.
+                        if (importRefundStoredRouteNeedsReview(row, refundOffer)) {
+                            HigImportCardBlock {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
+                                ) {
+                                    val mismatch =
+                                        importRefundOfferText(refundOffer)?.let { HIG_IMPORT_REFUND_MISMATCH_PREFIX + it }
+                                            ?: HIG_IMPORT_REFUND_MISMATCH
+                                    Text(mismatch, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
+                                    Text(
+                                        HIG_IMPORT_REFUND_NO_DOWNGRADE,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                    if (state.routeReloadPending) {
+                                        Text(
+                                            HIG_IMPORT_RELOADING,
+                                            style = MiuixTheme.textStyles.body2,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        )
+                                    } else {
+                                        HigImportTextKey(
+                                            text = HIG_IMPORT_REFUND_RECHECK,
+                                            onClick = onReloadImportRouteDetail,
+                                            modifier = Modifier.semantics { contentDescription = HIG_IMPORT_REFUND_RECHECK_DESCRIPTION },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        // D-372 batch 3 C1: an unrouted refund row whose verdict authorizes no route still
+                        // shows WHY, while no confirmation action is offered.
+                        if (row.route == null &&
+                            (refundOffer is ImportRefundRouteOffer.Blocked || refundOffer is ImportRefundRouteOffer.RoutingUnread)
+                        ) {
+                            importRefundOfferText(refundOffer)?.let { text ->
+                                HigImportCardBlock { HigImportCardNote(text = text, color = MiuixTheme.colorScheme.error) }
+                            }
+                        }
+                        // D-372 2c/3 C1: the explicit repair-route action, reusing the SAME catalog
+                        // selectors and writing an append-only revision.
+                        val repairKind = importRouteAuthorizedKind(row, detailRow?.refundRouting)
+                        if (routeRepairWired && repairKind != null && importRouteAppendAllowed(state, row)) {
+                            if (refundOffer is ImportRefundRouteOffer.Linked || refundOffer is ImportRefundRouteOffer.Fallback) {
+                                HigImportRefundRouteSection(
+                                    offer = refundOffer,
+                                    form = state.form,
+                                    catalogAccounts = catalogAccounts,
+                                    expenseCategories = expenseCategories,
+                                    incomeCategories = incomeCategories,
+                                    routeSubmitting = state.routeSubmitting,
+                                    isResave = row.route != null,
+                                    onUpdateDecisionField = onUpdateDecisionField,
+                                    onSubmitImportRoute = onSubmitImportRoute,
+                                )
+                            } else {
+                                HigImportRepairRouteSection(
+                                    repairKind = repairKind,
+                                    row = row,
+                                    form = state.form,
+                                    catalogAccounts = catalogAccounts,
+                                    expenseCategories = expenseCategories,
+                                    incomeCategories = incomeCategories,
+                                    routeSubmitting = state.routeSubmitting,
+                                    onUpdateDecisionField = onUpdateDecisionField,
+                                    onSubmitImportRoute = onSubmitImportRoute,
+                                )
+                            }
+                        }
+                        HigImportDuplicateReviewSection(state = state, onSubmitDuplicateReview = onSubmitDuplicateReview)
                     }
                 }
-                // D-372 2c/3 C1: the explicit repair-route action, reusing the SAME catalog
-                // selectors and writing an append-only revision.
-                val repairKind = importRouteAuthorizedKind(row, detailRow?.refundRouting)
-                if (routeRepairWired && repairKind != null && importRouteAppendAllowed(state, row)) {
-                    if (refundOffer is ImportRefundRouteOffer.Linked || refundOffer is ImportRefundRouteOffer.Fallback) {
-                        HigImportRefundRouteSection(
-                            offer = refundOffer,
-                            form = state.form,
-                            catalogAccounts = catalogAccounts,
-                            expenseCategories = expenseCategories,
-                            incomeCategories = incomeCategories,
-                            routeSubmitting = state.routeSubmitting,
-                            isResave = row.route != null,
-                            onUpdateDecisionField = onUpdateDecisionField,
-                            onSubmitImportRoute = onSubmitImportRoute,
-                        )
-                    } else {
-                        HigImportRepairRouteSection(
-                            repairKind = repairKind,
-                            row = row,
-                            form = state.form,
-                            catalogAccounts = catalogAccounts,
-                            expenseCategories = expenseCategories,
-                            incomeCategories = incomeCategories,
-                            routeSubmitting = state.routeSubmitting,
-                            onUpdateDecisionField = onUpdateDecisionField,
-                            onSubmitImportRoute = onSubmitImportRoute,
-                        )
-                    }
-                }
-                HigImportDuplicateReviewSection(state = state, onSubmitDuplicateReview = onSubmitDuplicateReview)
-                // P7-04.D: the entry is afforded only for a non-empty selection (the reducer effect
-                // itself stays unconditional — the SelectTransaction precedent).
-                if (
-                    state.overview.importReview
-                        ?.selectedCandidateIds
-                        ?.isNotEmpty() == true
+            }
+            // P7-04.D: the batch entry is afforded only for a non-empty selection (the reducer effect
+            // itself stays unconditional — the SelectTransaction precedent); it rides the pinned footer
+            // beside the selection gate, so a long detail can never push it out of the viewport.
+            if (row != null && rowClass != null && (rowClass.selectable || selectionNonEmpty || decisionSummary != null)) {
+                Column(
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .onSizeChanged { footerHeight = it.height }
+                            .background(MiuixTheme.colorScheme.surface),
                 ) {
-                    HigImportPrimaryButton(
-                        text = HIG_IMPORT_BATCH_ENTRY,
-                        onClick = onRequestBatchConfirm,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp),
+                    // 页脚是浮层：上沿一条发丝线把「正文滚进来的那一段」和「常驻的动作」分开，
+                    // 读起来才像底栏而不是被裁掉的一张卡。
+                    HorizontalDivider(
+                        modifier = Modifier.fillMaxWidth(),
+                        thickness = 0.5.dp,
+                        color = MiuixTheme.colorScheme.dividerLine,
+                    )
+                    HigImportDetailFooter(
+                        row = row,
+                        rowClass = rowClass,
+                        selected = row.candidateId in selectedCandidateIds,
+                        selectionNonEmpty = selectionNonEmpty,
+                        decisionSummary = decisionSummary,
+                        onToggleSelection = onToggleSelection,
+                        onRequestBatchConfirm = onRequestBatchConfirm,
                     )
                 }
             }
@@ -638,48 +693,88 @@ internal fun HigImportCandidateScreen(
 }
 
 /**
- * The P8 body's selection gate: the live box for a selectable class (with its own announced label),
- * or the typed not-selectable sentence for the other classes.
+ * 详情页底部常驻的动作页脚：勾选门、决策状态句与「进入批量确认」浮在正文之上，滚到哪儿都看得见、
+ * 点得到。
+ *
+ * 这三样本来就是一个动作链条：勾选门说明怎么进批量，状态句说明决策补齐了没有，入口是推进。把它
+ * 们一起钉在底边，长正文（事实卡、匹配依据、决策表单、重复比较）就不会把读点和动作挤出可见区。
+ *
+ * 它不占滚动视口的高度（正文的视口仍是整页）；正文自己留一段页脚等高的底部内边距
+ * （[HigImportCandidateScreen] 量出页脚高度），滚到底时最后一行也不会压在页脚底下。
+ *
+ * 语义与 P8 版一致，只有位置变了：勾选门只对可勾选的类别渲染（其余类别在原位给出不可勾选的整句），
+ * 状态句只在有决策表单时出现，入口只在勾选非空时出现。
  */
 @Composable
-private fun HigImportSelectionGate(
-    rowClass: ImportCandidateClass,
+private fun HigImportDetailFooter(
     row: ImportReviewRow,
-    state: P503AppState.ImportCandidateDetail,
+    rowClass: ImportCandidateClass,
+    selected: Boolean,
+    selectionNonEmpty: Boolean,
+    decisionSummary: Pair<String, Boolean>?,
     onToggleSelection: (ImportCandidateId) -> Unit,
+    onRequestBatchConfirm: () -> Unit,
 ) {
-    val selected =
-        state.overview.importReview
-            ?.selectedCandidateIds
-            ?.contains(row.candidateId) == true
-    if (rowClass.selectable) {
-        HigImportCardBlock {
-            Row(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (rowClass.selectable) {
+            HigImportCardBlock {
+                HigImportSelectionRow(row = row, selected = selected, onToggleSelection = onToggleSelection)
+            }
+        }
+        decisionSummary?.let { (text, hasErrors) ->
+            HigImportStandaloneLine(
+                text = text,
+                color = if (hasErrors) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+        if (selectionNonEmpty) {
+            HigImportPrimaryButton(
+                text = HIG_IMPORT_BATCH_ENTRY,
+                onClick = onRequestBatchConfirm,
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    state = ToggleableState(selected),
-                    onClick = { onToggleSelection(row.candidateId) },
-                    modifier = Modifier.semantics { contentDescription = HIG_IMPORT_CANDIDATE_SELECT_DESCRIPTION },
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = HIG_IMPORT_SELECT_HINT,
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-        }
-    } else {
-        HigImportCardBlock {
-            HigImportCardNote(
-                text = higImportNotSelectableText(rowClass == ImportCandidateClass.SUSPECTED_DUPLICATE_PENDING_REVIEW),
+                        .padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp),
             )
         }
+    }
+}
+
+/** 勾选门的一行：勾选框（自带「勾选候选」的朗读文案）与详情页专有的那句提示。 */
+@Composable
+private fun HigImportSelectionRow(
+    row: ImportReviewRow,
+    selected: Boolean,
+    onToggleSelection: (ImportCandidateId) -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(
+            state = ToggleableState(selected),
+            onClick = { onToggleSelection(row.candidateId) },
+            modifier = Modifier.semantics { contentDescription = HIG_IMPORT_CANDIDATE_SELECT_DESCRIPTION },
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = HIG_IMPORT_SELECT_HINT,
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+    }
+}
+
+/** 不可勾选的类别：P8 版的那一句仍在门上（它说的是这一页的候选，不是页脚的动作）。 */
+@Composable
+private fun HigImportNotSelectableGate(rowClass: ImportCandidateClass) {
+    HigImportCardBlock {
+        HigImportCardNote(
+            text = higImportNotSelectableText(rowClass == ImportCandidateClass.SUSPECTED_DUPLICATE_PENDING_REVIEW),
+        )
     }
 }
 
