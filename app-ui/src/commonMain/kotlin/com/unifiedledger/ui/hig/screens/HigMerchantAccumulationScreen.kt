@@ -161,10 +161,10 @@ internal fun higMerchantAccumulationEmptyText(rows: List<MerchantAccumulationRow
  */
 internal fun higMerchantAccumulationFailureText(code: TagMerchantFilterFailureCode): String =
     when (code) {
-        TagMerchantFilterFailureCode.FILTER_UNAVAILABLE -> "商家累计读取失败，可点击重试。"
-        TagMerchantFilterFailureCode.FILTER_MISSING_PROJECTION -> "商家累计读取失败：统计时间投影缺失，请刷新后重试。"
-        TagMerchantFilterFailureCode.FILTER_CATALOG_GENERATION_MISMATCH -> "商家目录已更新，请重试。"
-        TagMerchantFilterFailureCode.FILTER_BAD_CATALOG -> "目录读取失败，请刷新目录后重试。"
+        TagMerchantFilterFailureCode.FILTER_UNAVAILABLE -> "商家累计读取失败。"
+        TagMerchantFilterFailureCode.FILTER_MISSING_PROJECTION -> "商家累计读取失败：统计时间投影缺失。"
+        TagMerchantFilterFailureCode.FILTER_CATALOG_GENERATION_MISMATCH -> "商家目录已更新。"
+        TagMerchantFilterFailureCode.FILTER_BAD_CATALOG -> "目录读取失败。"
     }
 
 /**
