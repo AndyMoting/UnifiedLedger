@@ -20,15 +20,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.RefundReceiptDraft
 import com.unifiedledger.application.TypedEntryDraft
-import com.unifiedledger.ui.components.hig.HigActionBar
-import com.unifiedledger.ui.components.hig.HigActionBarAction
-import com.unifiedledger.ui.components.hig.HigButtonVariant
+import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.hig.screens.MiuixCardText
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixPrimaryButton
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
-import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.UiDesignFamily
-import com.unifiedledger.ui.theme.glass.HigGlassBackdropProvider
-import com.unifiedledger.ui.theme.glass.HigGlassLayer
-import com.unifiedledger.ui.theme.glass.rememberHigGlassBackdrop
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * Awaiting-confirmation screen (spec section 7.3.4). Shows the complete attempted snapshot; cancel
@@ -49,8 +53,9 @@ internal fun P503ConfirmationScreen(
     cancelEnabled: Boolean = true,
 ) {
     // D-S3-2 (spec §3.2): the family dispatches inside the screen; the P8 body below is byte-identical
-    // and the HIG branch is the same page with the §9.13 bottom action bar (G5) as its own fourth glass
-    // mount point (D-S3-8). Every string, row and callback is the one the P8 branch renders.
+    // and the HIG branch is the same page on the component-library family (D-375): a large title, one
+    // card of rows and the two keys as the content's last lines. Every string, row and callback is the
+    // one the P8 branch renders.
     if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
         HigConfirmationFace(
             draft = draft,
@@ -93,15 +98,24 @@ internal fun P503ConfirmationScreen(
     }
 }
 
+/** 标题与卡片之间的呼吸、动作组前的 12dp 与页尾留白。 */
+private val HIG_CONFIRMATION_ACTION_GAP = 12.dp
+private val HIG_CONFIRMATION_BOTTOM_GAP = 24.dp
+
 /**
- * The HIG face of the confirmation page (G5; spec §9.13/§10.6): the identical rows and the identical
- * copy as the P8 body, in the token layer's type roles, with the bottom action bar as the page's own
- * controller. The bar is §7.4's fourth glass mount, so [HigGlassBackdropProvider] publishes the handle
- * for the whole page while [HigGlassLayer] registers only the content the bar samples — the bar stays
- * outside that layer (§7.3: a surface never samples its own labels; F1).
+ * The confirmation page on the component-library pushed-page pattern (D-375): the type-aware title is
+ * the page's large title, every field is one row of a single card, and the two keys are the content's
+ * own last lines — no fixed bottom bar any more, so 取消 / 确认提交 scroll with the facts the way the
+ * transaction detail's action column does.
+ *
+ * Every word is the P8 body's: one row states exactly the `label：value` string the P8 body paints (a
+ * single text node, not a label/value pair), so the device-side confirm-step traversal that waits for
+ * 「发生时间：…」 keeps matching the same text. The amount rows go through [higConfirmationRowValue]
+ * (F5, D-S3-9) at the render site; the row value, the draft and the note keep the unmasked text.
  *
  * The two actions keep the frozen words 取消 / 确认提交 — they are the same events the P8 buttons
- * dispatch, and D-S3-1 freezes the copy.
+ * dispatch and D-S3-1 freezes the copy. 确认提交 is the page's one primary key; 取消 is its secondary
+ * text key, and both keep the host's existing gates ([confirmEnabled] / [cancelEnabled]) verbatim.
  */
 @Composable
 private fun HigConfirmationFace(
@@ -114,70 +128,57 @@ private fun HigConfirmationFace(
     confirmEnabled: Boolean,
     cancelEnabled: Boolean,
 ) {
-    val tokens = LocalUiTokens.current
-    val backdrop = rememberHigGlassBackdrop()
-    // F1 (spec §7.3/§7.4): the handle is published for the WHOLE page, while the sampling layer wraps
-    // only the content column — the action bar is the content's SIBLING, so a handle published inside
-    // the content could never reach it (the mount would silently paint the flat token face).
-    HigGlassBackdropProvider(backdrop = backdrop) {
-        Column(Modifier.fillMaxSize().background(tokens.grouped)) {
-            HigGlassLayer(
-                backdrop = backdrop,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                ) {
-                    Text(
-                        confirmationTitle(draft),
-                        style = tokens.type.title2,
-                        color = tokens.label,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    confirmationRows(draft, labels, currencyCode, currencyPrecision).forEach { row ->
-                        Text(
-                            // F5 (D-S3-9): the amount rows' display goes through the mask; the row's
-                            // value, the draft and everything else keep the unmasked text.
-                            "${row.label}：${higConfirmationRowValue(row, currencyCode, LocalAmountMask.current)}",
-                            style = tokens.type.body,
-                            color = tokens.label,
-                        )
-                    }
-                    if (draft !is RefundReceiptDraft) {
-                        Text(
-                            "备注：${draft.note.ifEmpty { "—" }}",
-                            style = tokens.type.body,
-                            color = tokens.label,
-                        )
-                    }
-                    Text(
-                        "发生时间：${draft.occurredAt?.let(::occurredAtDisplayText) ?: "—"}",
-                        style = tokens.type.body,
-                        color = tokens.label,
-                    )
-                }
+    val masked = LocalAmountMask.current
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                // 这一面替换整个外壳，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(rememberScrollState())
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        HigLargeTitle(title = confirmationTitle(draft))
+        MiuixCardGroup {
+            confirmationRows(draft, labels, currencyCode, currencyPrecision).forEachIndexed { index, row ->
+                if (index > 0) MiuixRowDivider()
+                // F5 (D-S3-9): the amount rows' display goes through the mask; the row's value, the
+                // draft and everything else keep the unmasked text.
+                MiuixCardText(
+                    text = "${row.label}：${higConfirmationRowValue(row, currencyCode, masked)}",
+                    color = MiuixTheme.colorScheme.onBackground,
+                )
             }
-            HigActionBar(
-                leading =
-                    HigActionBarAction(
-                        label = "取消",
-                        variant = HigButtonVariant.Plain,
-                        enabled = cancelEnabled,
-                        onClick = onCancel,
-                    ),
-                trailing =
-                    HigActionBarAction(
-                        label = "确认提交",
-                        variant = HigButtonVariant.Filled,
-                        enabled = confirmEnabled,
-                        onClick = onConfirm,
-                    ),
+            // P8-03 i2b (D-312; spec section 2.2): a refund carries no note, so no absent-value 备注
+            // row is rendered for it.
+            if (draft !is RefundReceiptDraft) {
+                MiuixRowDivider()
+                MiuixCardText(
+                    text = "备注：${draft.note.ifEmpty { "—" }}",
+                    color = MiuixTheme.colorScheme.onBackground,
+                )
+            }
+            MiuixRowDivider()
+            MiuixCardText(
+                text = "发生时间：${draft.occurredAt?.let(::occurredAtDisplayText) ?: "—"}",
+                color = MiuixTheme.colorScheme.onBackground,
             )
         }
+        Spacer(Modifier.height(HIG_CONFIRMATION_ACTION_GAP))
+        // D-375：确认提交是这一页唯一的推进动作，取消是它下面的文字键。
+        MiuixPrimaryButton(
+            text = "确认提交",
+            onClick = onConfirm,
+            enabled = confirmEnabled,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
+        )
+        MiuixTextKey(
+            text = "取消",
+            onClick = onCancel,
+            enabled = cancelEnabled,
+            modifier = Modifier.padding(horizontal = MIUIX_SECTION_INSET),
+        )
+        Spacer(Modifier.height(HIG_CONFIRMATION_BOTTOM_GAP))
     }
 }
 
