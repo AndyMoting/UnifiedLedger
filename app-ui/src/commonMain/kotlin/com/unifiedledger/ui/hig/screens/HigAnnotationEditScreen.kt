@@ -21,6 +21,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.dp
 import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
@@ -29,13 +31,23 @@ import com.unifiedledger.ui.TransactionAnnotationEditOutcome
 import com.unifiedledger.ui.annotationEditInactiveLabel
 import com.unifiedledger.ui.annotationEditOutcomeText
 import com.unifiedledger.ui.annotationEditRetainedInactiveTagLabels
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigCheckRow
-import com.unifiedledger.ui.components.hig.HigGroupedList
-import com.unifiedledger.ui.components.hig.HigRow
-import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixBackLink
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixCardNote
+import com.unifiedledger.ui.miuix.MiuixGroupHeader
+import com.unifiedledger.ui.miuix.MiuixPageLine
+import com.unifiedledger.ui.miuix.MiuixPrimaryButton
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixTextKey
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.RadioButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // S4-2 (D-S4-2-1/D-S4-2-2/D-S4-2-6; spec §10.7): the HIG face of the annotation-edit form. Same
 // renderer, same pure decisions — the already-filtered selectable catalogs, the retained-inactive
@@ -44,9 +56,8 @@ import com.unifiedledger.ui.theme.LocalUiTokens
 // the database, adds a required field or changes the tag/merchant data: the rows only report the same
 // touch intents the P8 body reports ([onToggleTag]/[onSelectMerchant]).
 //
-// D-S4-2-6: the multi-select tag rows use the existing §9.6 [HigRow] shape with its check glyph and a
-// `Role.Checkbox` selection state (so TalkBack still hears an on/off choice, as the P8 `Checkbox`
-// did), the single-choice merchant rows use the §9.17 [HigCheckRow]. The 停用保留 rows keep rendering
+// D-S4-2-6: the multi-select tag rows publish an on/off choice (a checkbox mark with the `selectable`
+// role of a tag), the single-choice merchant rows a radio mark. The 停用保留 rows keep rendering
 // checked and inert with the （已停用） marker; the note bound, the empty/loading placeholders and the
 // submitting key text are the P8 body's own strings.
 //
@@ -86,7 +97,12 @@ internal const val HIG_ANNOTATION_CONFIRM: String = "确认修改"
 /** The P8 body's in-flight key text, verbatim (the confirm key renames itself while submitting). */
 internal const val HIG_ANNOTATION_SUBMITTING: String = "提交中…"
 
-/** The two inks the P8 body's four-state outcome line uses (primary → `tintInk`, error → `negativeInk`). */
+/** 结尾动作行的左右边距与两键间距，沿用旧动作栏的 16 / 10；提交中留白前的 12。 */
+private val HIG_ANNOTATION_ACTION_SIDE_PADDING = 16.dp
+private val HIG_ANNOTATION_ACTION_GAP = 10.dp
+private val HIG_ANNOTATION_ACTION_TOP_GAP = 16.dp
+
+/** The two inks the P8 body's four-state outcome line uses (primary → `primary`, error → `error`). */
 internal enum class HigAnnotationOutcomeTone {
     Positive,
     Negative,
@@ -98,7 +114,7 @@ internal enum class HigAnnotationOutcomeTone {
  * composition.
  *
  * r1 P2-2a: this face deliberately does NOT paint the outcome as a §9.21 banner. The P8 body announces
- * all four states through a POLITE live region, and `HigBanner`'s role table would turn the two error
+ * all four states through a POLITE live region, and a banner's role table would turn the two error
  * kinds ASSERTIVE. The urgency the P8 body states wins over the banner skin, so the line keeps its own
  * polite live region ([higAnnotationOutcomeLiveRegion]) and only the ink is delegated here.
  */
@@ -119,7 +135,7 @@ internal fun higAnnotationOutcomeTone(outcome: TransactionAnnotationEditOutcome)
 internal fun higAnnotationOutcomeLiveRegion(): LiveRegionMode = LiveRegionMode.Polite
 
 /**
- * D-S4-2-6: the tag rows' selection role. A tag is an independent on/off choice, so the §9.6 row is a
+ * D-S4-2-6: the tag rows' selection role. A tag is an independent on/off choice, so the row is a
  * `Role.Checkbox` — the role the P8 body's `Checkbox` published — and never a radio option.
  */
 internal fun higAnnotationTagSelectionRole(): Role = Role.Checkbox
@@ -144,8 +160,12 @@ internal fun higAnnotationBackEnabled(submitting: Boolean): Boolean = !submittin
 
 /**
  * D-S4-2-1: the HIG face of the annotation-edit form, entered from the host's per-screen guard. The
- * order of facts is the P8 body's: title / replacement statement / four-state outcome / tag catalog /
+ * order of facts is the P8 body's: replacement statement / four-state outcome / tag catalog /
  * merchant catalog / actions.
+ *
+ * 2026-12-12 外观迁移（D-375）：整页换成组件库的推入页版式——顶部是内容里的「‹ 返回」加大标题，两段
+ * 目录各是一个组头加一张卡片，标签行尾是组件库的勾选框、商家行尾是单选圈，结尾是文字键「取消」与
+ * 组件库主按钮「确认修改」，取色与字号走 `MiuixTheme`。
  */
 @Composable
 internal fun HigAnnotationEditScreen(
@@ -157,107 +177,119 @@ internal fun HigAnnotationEditScreen(
     onConfirm: (() -> Unit)?,
     onCancel: (() -> Unit)?,
 ) {
-    val tokens = LocalUiTokens.current
     val intent = state.intent
     Column(
-        modifier = Modifier.fillMaxSize().background(tokens.grouped),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(rememberScrollState())
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
-        HigSmallPageHeader(
-            title = HIG_ANNOTATION_EDIT_TITLE,
-            onBack = onCancel,
-            backEnabled = higAnnotationBackEnabled(state.submitting),
+        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 返回」加系统手势；提交中这一行不响应。
+        MiuixBackLink(
+            label = HIG_SMALL_PAGE_BACK,
+            onClick = onCancel ?: {},
+            enabled = higAnnotationBackEnabled(state.submitting),
         )
-        Column(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
-        ) {
-            Text(HIG_ANNOTATION_REPLACEMENT_STATEMENT, style = tokens.type.footnote, color = tokens.label2)
-            Spacer(Modifier.height(tokens.spacing.s12))
-            state.outcome?.let { outcome ->
-                // r1 P2-2a: the four-state line keeps the P8 body's POLITE live region and its ink split;
-                // the §9.21 banner skin is not used because its error kinds would turn it ASSERTIVE.
-                val message = annotationEditOutcomeText(outcome)
-                Text(
-                    text = message,
-                    style = tokens.type.footnote,
-                    color =
-                        if (higAnnotationOutcomeTone(outcome) == HigAnnotationOutcomeTone.Positive) {
-                            tokens.tintInk
-                        } else {
-                            tokens.negativeInk
-                        },
-                    modifier =
-                        Modifier.semantics {
+        HigLargeTitle(title = HIG_ANNOTATION_EDIT_TITLE)
+        MiuixPageLine(text = HIG_ANNOTATION_REPLACEMENT_STATEMENT)
+        state.outcome?.let { outcome ->
+            // r1 P2-2a: the four-state line keeps the P8 body's POLITE live region and its ink split;
+            // a banner skin is not used because its error kinds would turn it ASSERTIVE.
+            val message = annotationEditOutcomeText(outcome)
+            Text(
+                text = message,
+                style = MiuixTheme.textStyles.body2,
+                color =
+                    if (higAnnotationOutcomeTone(outcome) == HigAnnotationOutcomeTone.Positive) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.error
+                    },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MIUIX_SECTION_INSET, vertical = 4.dp)
+                        .semantics {
                             contentDescription = message
                             liveRegion = higAnnotationOutcomeLiveRegion()
                         },
-                )
-                Spacer(Modifier.height(tokens.spacing.s12))
-            }
-            Text(HIG_ANNOTATION_TAG_SECTION, style = tokens.type.footnote, color = tokens.label2)
-            Spacer(Modifier.height(tokens.spacing.s8))
-            when {
-                // Null = not yet loaded / unwired: an honest 载入中, never an authoritative empty picker.
-                tagOptions == null -> Text(HIG_ANNOTATION_TAGS_LOADING, style = tokens.type.footnote, color = tokens.label2)
-                tagOptions.isEmpty() && annotationEditRetainedInactiveTagLabels(intent, tagOptions).isEmpty() ->
-                    Text(HIG_ANNOTATION_TAGS_EMPTY, style = tokens.type.footnote, color = tokens.label2)
-                else -> {
-                    val retainedTags = annotationEditRetainedInactiveTagLabels(intent, tagOptions)
-                    val rowCount = tagOptions.size + retainedTags.size
-                    // r1 P2-1: `flush` — the scrolling column already carries the §9.6 page inset.
-                    HigGroupedList(flush = true) {
-                        tagOptions.forEachIndexed { index, tag ->
-                            val id = TagId(tag.id)
-                            HigRow(
-                                title = tag.name,
-                                checked = id in intent.tagIds,
-                                enabled = !state.submitting,
-                                selectionRole = higAnnotationTagSelectionRole(),
-                                showDivider = index < rowCount - 1,
-                                onClick = { onToggleTag(id) },
-                            )
-                        }
-                        // 停用保留: a retained inactive reference renders checked and inert with the
-                        // （已停用） marker — kept by the replacement, never offered as a new pick.
-                        // r1 P2-2b: it still carries the selection role, so the inert row publishes
-                        // 「已选中，不可用」 instead of dropping to a bare label.
-                        retainedTags.forEachIndexed { index, (_, label) ->
-                            HigRow(
-                                title = label,
-                                checked = true,
-                                enabled = false,
-                                selectionRole = higAnnotationTagSelectionRole(),
-                                showDivider = tagOptions.size + index < rowCount - 1,
-                            )
-                        }
+            )
+        }
+        MiuixGroupHeader(HIG_ANNOTATION_TAG_SECTION)
+        when {
+            // Null = not yet loaded / unwired: an honest 载入中, never an authoritative empty picker.
+            tagOptions == null -> MiuixPageLine(text = HIG_ANNOTATION_TAGS_LOADING)
+            tagOptions.isEmpty() && annotationEditRetainedInactiveTagLabels(intent, tagOptions).isEmpty() ->
+                MiuixPageLine(text = HIG_ANNOTATION_TAGS_EMPTY)
+            else -> {
+                val retainedTags = annotationEditRetainedInactiveTagLabels(intent, tagOptions)
+                MiuixCardGroup {
+                    tagOptions.forEachIndexed { index, tag ->
+                        if (index > 0) MiuixRowDivider()
+                        val id = TagId(tag.id)
+                        BasicComponent(
+                            title = tag.name,
+                            titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                            enabled = !state.submitting,
+                            onClick = { onToggleTag(id) },
+                            endActions = {
+                                Checkbox(
+                                    state = ToggleableState(id in intent.tagIds),
+                                    onClick = { onToggleTag(id) },
+                                    enabled = !state.submitting,
+                                )
+                            },
+                        )
+                    }
+                    // 停用保留: a retained inactive reference renders checked and inert with the
+                    // （已停用） marker — kept by the replacement, never offered as a new pick.
+                    // r1 P2-2b: it still carries the selection role, so the inert row publishes
+                    // 「已选中，不可用」 instead of dropping to a bare label.
+                    retainedTags.forEachIndexed { index, (_, label) ->
+                        if (tagOptions.size + index > 0) MiuixRowDivider()
+                        BasicComponent(
+                            title = label,
+                            titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onSurfaceVariantSummary),
+                            enabled = false,
+                            endActions = {
+                                Checkbox(state = ToggleableState(true), onClick = null, enabled = false)
+                            },
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(tokens.spacing.s16))
-            Text(HIG_ANNOTATION_MERCHANT_SECTION, style = tokens.type.footnote, color = tokens.label2)
-            Spacer(Modifier.height(tokens.spacing.s8))
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(tokens.spacing.s8)) {
-                HigCheckRow(
-                    text = HIG_ANNOTATION_NO_MERCHANT,
-                    selected = intent.merchantId == null,
-                    onSelect = { onSelectMerchant(null) },
+        }
+        MiuixGroupHeader(HIG_ANNOTATION_MERCHANT_SECTION)
+        MiuixCardGroup {
+            Column(Modifier.selectableGroup()) {
+                BasicComponent(
+                    title = HIG_ANNOTATION_NO_MERCHANT,
+                    titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
                     enabled = !state.submitting,
+                    onClick = { onSelectMerchant(null) },
+                    endActions = {
+                        RadioButton(selected = intent.merchantId == null, onClick = null, enabled = !state.submitting)
+                    },
                 )
                 if (merchantOptions == null) {
                     // Null = not yet loaded / unwired: honest 载入中, never an authoritative empty picker.
-                    Text(HIG_ANNOTATION_MERCHANTS_LOADING, style = tokens.type.footnote, color = tokens.label2)
+                    MiuixRowDivider()
+                    MiuixCardNote(text = HIG_ANNOTATION_MERCHANTS_LOADING)
                 } else {
                     merchantOptions.forEach { merchant ->
                         val id = MerchantId(merchant.id)
-                        HigCheckRow(
-                            text = merchant.name,
-                            selected = intent.merchantId == id,
-                            onSelect = { onSelectMerchant(id) },
+                        MiuixRowDivider()
+                        BasicComponent(
+                            title = merchant.name,
+                            titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
                             enabled = !state.submitting,
+                            onClick = { onSelectMerchant(id) },
+                            endActions = {
+                                RadioButton(selected = intent.merchantId == id, onClick = null, enabled = !state.submitting)
+                            },
                         )
                     }
                     // The retained inactive merchant is the KEPT association, so re-selecting it is not
@@ -265,33 +297,43 @@ internal fun HigAnnotationEditScreen(
                     val retainedInactiveMerchant =
                         intent.merchantId?.takeIf { current -> merchantOptions.none { it.id == current.value } }
                     if (retainedInactiveMerchant != null) {
-                        HigCheckRow(
-                            text = annotationEditInactiveLabel(intent.inactiveMerchantLabel ?: retainedInactiveMerchant.value),
-                            selected = intent.merchantId == retainedInactiveMerchant,
-                            onSelect = { onSelectMerchant(retainedInactiveMerchant) },
+                        MiuixRowDivider()
+                        BasicComponent(
+                            title = annotationEditInactiveLabel(intent.inactiveMerchantLabel ?: retainedInactiveMerchant.value),
+                            titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onSurfaceVariantSummary),
                             enabled = !state.submitting,
+                            onClick = { onSelectMerchant(retainedInactiveMerchant) },
+                            endActions = {
+                                RadioButton(
+                                    selected = intent.merchantId == retainedInactiveMerchant,
+                                    onClick = null,
+                                    enabled = !state.submitting,
+                                )
+                            },
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(tokens.spacing.s24))
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                HigButton(
-                    text = HIG_ANNOTATION_CANCEL,
-                    onClick = onCancel ?: {},
-                    variant = HigButtonVariant.Plain,
-                    size = HigButtonSize.Large,
-                    enabled = higAnnotationCancelEnabled(wired = onCancel != null, submitting = state.submitting),
-                )
-                Spacer(Modifier.weight(1f))
-                HigButton(
-                    text = if (state.submitting) HIG_ANNOTATION_SUBMITTING else HIG_ANNOTATION_CONFIRM,
-                    onClick = { onConfirm?.invoke() },
-                    variant = HigButtonVariant.Filled,
-                    size = HigButtonSize.Large,
-                    enabled = higAnnotationConfirmEnabled(wired = onConfirm != null, submitting = state.submitting),
-                )
-            }
         }
+        Spacer(Modifier.height(HIG_ANNOTATION_ACTION_TOP_GAP))
+        // 危险动作之外的两个出口：取消是文字键，确认修改是唯一主按钮。
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_ANNOTATION_ACTION_SIDE_PADDING),
+            horizontalArrangement = Arrangement.spacedBy(HIG_ANNOTATION_ACTION_GAP),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MiuixTextKey(
+                text = HIG_ANNOTATION_CANCEL,
+                onClick = onCancel ?: {},
+                enabled = higAnnotationCancelEnabled(wired = onCancel != null, submitting = state.submitting),
+            )
+            MiuixPrimaryButton(
+                text = if (state.submitting) HIG_ANNOTATION_SUBMITTING else HIG_ANNOTATION_CONFIRM,
+                onClick = { onConfirm?.invoke() },
+                enabled = higAnnotationConfirmEnabled(wired = onConfirm != null, submitting = state.submitting),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }
