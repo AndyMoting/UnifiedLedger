@@ -86,7 +86,8 @@ class HigS4SmallScreensTest {
     @Test
     fun theStartupFaceKeepsEveryWaitSentenceItsUrgencyAndItsKeys() {
         // D-S4-2-4: the device readiness contract keeps every sentence a wait-for-text traversal can
-        // read, and the §9.19/§9.21 skins keep the P8 body's live-region urgency.
+        // read, and the live-region urgency stays the P8 body's — D-375 的迁移只把环形与横幅换成一句居中
+        // 状态行/说明行，播报语气一个字没动。
         assertEquals("正在打开本地账本…", HIG_STARTUP_STARTING)
         assertEquals(HIG_STARTUP_STARTING, higStartupMessage(P503StartupState.Starting))
         assertEquals(LiveRegionMode.Polite, higStartupLiveRegion(P503StartupState.Starting))
