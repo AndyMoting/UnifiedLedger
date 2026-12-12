@@ -715,9 +715,10 @@ private fun HigImportCandidateRow(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .clickable(onClickLabel = HIG_IMPORT_CANDIDATE_VIEW_LABEL) {
-                        onSelectCandidate(row.candidateId)
-                    }
+                    .clickable(
+                        onClickLabel = HIG_IMPORT_CANDIDATE_VIEW_LABEL,
+                        onClick = { onSelectCandidate(row.candidateId) },
+                    )
                     .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
             verticalAlignment = Alignment.CenterVertically,
         ) {

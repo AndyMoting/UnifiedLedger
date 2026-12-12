@@ -77,7 +77,8 @@ class HigImportPresentationTest {
     }
 
     @Test
-    fun entryEmptyStatesKeepTheP8Sentences() {        assertEquals("导入清单尚未加载。", HIG_IMPORT_EMPTY_UNLOADED)
+    fun entryEmptyStatesKeepTheP8Sentences() {
+        assertEquals("导入清单尚未加载。", HIG_IMPORT_EMPTY_UNLOADED)
         assertEquals("暂无导入候选。", HIG_IMPORT_EMPTY_NONE)
         assertEquals(HIG_IMPORT_EMPTY_UNLOADED, higImportEmptyStateTitle(ImportReviewRenderItem.UnloadedEmptyState))
         assertEquals(HIG_IMPORT_EMPTY_NONE, higImportEmptyStateTitle(ImportReviewRenderItem.NoCandidatesEmptyState))
