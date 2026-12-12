@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -628,8 +629,7 @@ internal fun HigImportCandidateScreen(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp)
-                                .semantics { contentDescription = HIG_IMPORT_BATCH_ENTRY },
+                                .padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp),
                     )
                 }
             }
@@ -711,6 +711,7 @@ private fun HigImportOptionGroup(
                     BasicComponent(
                         title = higImportOptionText(option.label, option.selected),
                         titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                        insideMargin = PaddingValues(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = 4.dp),
                         onClick = option.onClick,
                         endActions = {
                             RadioButton(selected = option.selected, onClick = null)
