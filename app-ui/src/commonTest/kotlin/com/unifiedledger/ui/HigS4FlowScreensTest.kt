@@ -139,7 +139,9 @@ class HigS4FlowScreensTest {
         assertEquals(HIG_FLOW_LOAD_MORE, higFlowFooterText(FlowFooterState.FETCH_MORE))
         assertEquals(HIG_FLOW_END, higFlowFooterText(FlowFooterState.END))
         assertEquals("正在加载更多…", HIG_FLOW_LOADING_MORE)
-        assertEquals("加载失败，点击重试", HIG_FLOW_RETRY_MORE)
+        // D-375 第 13 条：失败文案只陈述状态，旧的「加载失败，点击重试」去掉操作说明——重试入口是它
+        // 下面那一行独立的「重试」键（HIG_FLOW_RETRY），所以断言的词随之变短。
+        assertEquals("加载失败", HIG_FLOW_RETRY_MORE)
         assertEquals("加载更多", HIG_FLOW_LOAD_MORE)
         assertEquals("已到末页", HIG_FLOW_END)
     }

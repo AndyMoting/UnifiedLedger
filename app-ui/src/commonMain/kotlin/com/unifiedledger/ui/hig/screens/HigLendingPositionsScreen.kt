@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.EntryType
@@ -23,20 +25,22 @@ import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.P503AppState
 import com.unifiedledger.ui.components.hig.HIG_SUMMARY_ABSENCE_TEXT
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigDayHeader
-import com.unifiedledger.ui.components.hig.HigDisclosure
-import com.unifiedledger.ui.components.hig.HigEmptyState
-import com.unifiedledger.ui.components.hig.HigGroupedList
-import com.unifiedledger.ui.components.hig.HigKvRow
-import com.unifiedledger.ui.components.hig.HigLoading
-import com.unifiedledger.ui.components.hig.HigLoadingStyle
+import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.entryTypeLabel
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixBackLink
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixGroupHeader
+import com.unifiedledger.ui.miuix.MiuixPageLine
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.occurredAtLocalDateText
-import com.unifiedledger.ui.theme.LocalUiTokens
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * §12.2 「总借出」「总借入」「往来对象」: the three group words of the lending-positions page. The page's
@@ -63,14 +67,18 @@ internal const val HIG_LENDING_BALANCE_WORD: String = "余额"
  * read-only pages (`P806_CALENDAR_*`), and each one states its own cause instead of borrowing a
  * neighbouring surface's sentence. The empty/failure pair is the fail-closed pair: a failed read is
  * never presented as 「no positions」.
+ *
+ * D-375 第 13 条：失败文案只陈述状态，旧的「可点击重试」操作说明去掉，重试入口由它下面那一行
+ * 「重试」键承担。
  */
 internal const val HIG_LENDING_POSITIONS_LOADING_TEXT: String = "正在读取借贷头寸…"
-internal const val HIG_LENDING_POSITIONS_FAILED_TEXT: String = "借贷头寸读取失败，可点击重试。"
+internal const val HIG_LENDING_POSITIONS_FAILED_TEXT: String = "借贷头寸读取失败。"
 internal const val HIG_LENDING_POSITIONS_UNWIRED_TEXT: String = "借贷头寸不可用（本版本未接线）。"
 internal const val HIG_LENDING_POSITIONS_EMPTY_TEXT: String = "暂无借贷头寸。"
 
-/** §9.6/§9.21's one hairline between two disclosures and its inset inside the list card. */
-private val HIG_LENDING_DIVIDER = 1.dp
+/** §9.21 折叠头右侧的展开/收起记号（与对账页的已核对分区同一对字形）。 */
+private const val HIG_LENDING_EXPAND_GLYPH: String = "▸"
+private const val HIG_LENDING_COLLAPSE_GLYPH: String = "▾"
 
 /**
  * One per-currency 总借出 line: the currency code and the already-masked amount text. A currency is
@@ -209,8 +217,8 @@ internal fun higLendingHistoryRows(
 
 /**
  * The disclosure header of one 往来对象 row: the name and that object's own currency balance. The
- * one string is both the visible header and its announcement (`HigDisclosure` publishes its title
- * verbatim), so a masked ledger never announces a plaintext amount (G4).
+ * one string is both the visible header and its announcement, so a masked ledger never announces a
+ * plaintext amount (G4).
  */
 internal fun higLendingCounterpartyTitle(
     name: String,
@@ -279,6 +287,9 @@ internal fun higLendingPositionsBackEnabled(): Boolean = true
  * the in-place append-only history (D-S4-5a-3). Zero writes and zero new reads: the host read the
  * ledger ONCE at the entry (D-S4-5a-2) and the retry is the explicit failure key.
  *
+ * 2026-12-12 外观迁移（D-375）：整页换成组件库的推入页版式——顶部是内容里的「‹ 返回」加大标题，
+ * 三组各是一个组头加一张卡片，往来对象的历史在行内展开，文字与取值全部走 `MiuixTheme`。
+ *
  * Every amount — the totals, the object balances, the movement and the cumulative balance of a
  * history line — passes the display mask at the one place it becomes text (G4). A failed or unwired
  * read never renders an empty positions list (fail-closed).
@@ -290,89 +301,95 @@ internal fun HigLendingPositionsScreen(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalUiTokens.current
     val masked = LocalAmountMask.current
     val presentation = remember(state.loaded, masked) { higLendingPositionsPresentation(state.loaded.orEmpty(), masked) }
-    Column(modifier = modifier.fillMaxSize().background(tokens.grouped)) {
-        // The ONE shared §9.1-style small-page header of this package (title + the existing 返回 key):
-        // S4-2's `HigSmallPageHeader`, not a fourth hand-written copy of the same row.
-        HigSmallPageHeader(title = HIG_ACCOUNTS_LENDING_POSITION_TITLE, onBack = onClose)
-        Column(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = tokens.spacing.s16)
-                    .padding(vertical = tokens.spacing.s8),
-        ) {
-            when (higLendingPositionsFace(state)) {
-                HigLendingPositionsFace.UNWIRED -> HigLendingStatus(HIG_LENDING_POSITIONS_UNWIRED_TEXT)
-                HigLendingPositionsFace.LOADING -> {
-                    HigLoading(style = HigLoadingStyle.Bars)
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigLendingStatus(HIG_LENDING_POSITIONS_LOADING_TEXT)
-                }
-                HigLendingPositionsFace.FAILED -> {
-                    HigLendingStatus(HIG_LENDING_POSITIONS_FAILED_TEXT, error = true)
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigButton(
-                        text = HIG_FLOW_RETRY,
-                        onClick = onRetry,
-                        variant = HigButtonVariant.Gray,
-                        size = HigButtonSize.Medium,
-                    )
-                }
-                HigLendingPositionsFace.READY -> HigLendingReadyBody(presentation)
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(rememberScrollState())
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 返回」加系统手势。
+        MiuixBackLink(label = HIG_SMALL_PAGE_BACK, onClick = onClose)
+        HigLargeTitle(title = HIG_ACCOUNTS_LENDING_POSITION_TITLE)
+        when (higLendingPositionsFace(state)) {
+            HigLendingPositionsFace.UNWIRED -> MiuixPageLine(text = HIG_LENDING_POSITIONS_UNWIRED_TEXT)
+            HigLendingPositionsFace.LOADING -> MiuixPageLine(text = HIG_LENDING_POSITIONS_LOADING_TEXT)
+            HigLendingPositionsFace.FAILED -> {
+                MiuixPageLine(text = HIG_LENDING_POSITIONS_FAILED_TEXT, color = MiuixTheme.colorScheme.error)
+                MiuixTextKey(text = HIG_FLOW_RETRY, onClick = onRetry, modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET))
             }
+            HigLendingPositionsFace.READY -> HigLendingReadyBody(presentation)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * The READY body: the two summary groups then either the empty sentence (a read that really found no
+ * position) or the 往来对象 list. A counterparty's history opens in place and the list keeps the port's
+ * order.
+ */
+@Composable
+private fun HigLendingReadyBody(presentation: HigLendingPositionsPresentation) {
+    MiuixGroupHeader(HIG_LENDING_TOTAL_LENT)
+    MiuixCardGroup {
+        if (presentation.lentTotals.isEmpty()) {
+            MiuixCardText(text = HIG_LENDING_DASH, color = MiuixTheme.colorScheme.onBackground)
+        } else {
+            presentation.lentTotals.forEachIndexed { index, total ->
+                if (index > 0) MiuixRowDivider()
+                MiuixDetailValueRow(label = total.currencyCode, value = total.amountText, emphasized = true)
+            }
+        }
+    }
+    MiuixGroupHeader(HIG_LENDING_TOTAL_BORROWED)
+    MiuixCardGroup {
+        MiuixCardText(text = presentation.borrowedText, color = MiuixTheme.colorScheme.onBackground)
+    }
+    if (presentation.positions.isEmpty()) {
+        MiuixPageLine(text = HIG_LENDING_POSITIONS_EMPTY_TEXT)
+        return
+    }
+    MiuixGroupHeader(HIG_LENDING_COUNTERPARTIES)
+    MiuixCardGroup {
+        presentation.positions.forEachIndexed { index, position ->
+            if (index > 0) MiuixRowDivider()
+            HigLendingPositionBlock(position = position)
         }
     }
 }
 
 /**
- * The READY body: the two summary groups then either §9.22's empty block (a read that really found no
- * position) or the 往来对象 list. Every row is a [HigDisclosure], so a counterparty's history opens in
- * place and the list keeps the port's order.
+ * One 往来对象 block: a library row that opens the object's append-only history in place (the same
+ * one-string title the P8 `HigDisclosure` published), then one `label / value` line per history entry.
+ * The expansion is the row's own remembered state keyed by the counterparty id, exactly like the
+ * disclosure it replaces: a new record starts collapsed, a re-render keeps the open state.
  */
 @Composable
-private fun HigLendingReadyBody(presentation: HigLendingPositionsPresentation) {
-    val tokens = LocalUiTokens.current
-    HigDayHeader(leftText = HIG_LENDING_TOTAL_LENT, trailingText = higLendingTotalsText(presentation.lentTotals))
-    HigDayHeader(leftText = HIG_LENDING_TOTAL_BORROWED, trailingText = presentation.borrowedText)
-    if (presentation.positions.isEmpty()) {
-        HigEmptyState(title = HIG_LENDING_POSITIONS_EMPTY_TEXT, body = "")
-        return
-    }
-    Spacer(Modifier.height(tokens.spacing.s16))
-    HigDayHeader(leftText = HIG_LENDING_COUNTERPARTIES)
-    HigGroupedList(flush = true) {
-        presentation.positions.forEachIndexed { index, position ->
-            HigDisclosure(
-                title = position.title,
-                toggleKey = position.counterpartyId,
-                modifier = Modifier.padding(horizontal = tokens.spacing.s16),
-            ) {
-                position.history.forEach { entry ->
-                    HigKvRow(label = entry.label, value = entry.value, mono = true)
-                }
-            }
-            if (index < presentation.positions.lastIndex) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = tokens.spacing.s16),
-                    thickness = HIG_LENDING_DIVIDER,
-                    color = tokens.separator,
+private fun HigLendingPositionBlock(position: HigLendingPositionRow) {
+    var expanded by remember(position.counterpartyId) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        BasicComponent(
+            title = position.title,
+            titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+            onClick = { expanded = !expanded },
+            endActions = {
+                Text(
+                    text = if (expanded) HIG_LENDING_COLLAPSE_GLYPH else HIG_LENDING_EXPAND_GLYPH,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
+            },
+        )
+        if (expanded) {
+            position.history.forEach { entry ->
+                MiuixRowDivider()
+                MiuixDetailValueRow(label = entry.label, value = entry.value)
             }
         }
     }
-}
-
-/** One P8-shaped status sentence of the page's own face; the failure one takes §4.2's destructive ink. */
-@Composable
-private fun HigLendingStatus(
-    text: String,
-    error: Boolean = false,
-) {
-    val tokens = LocalUiTokens.current
-    Text(text = text, style = tokens.type.footnote, color = if (error) tokens.negativeInk else tokens.label2)
 }
