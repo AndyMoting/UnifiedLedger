@@ -1,41 +1,29 @@
 package com.unifiedledger.ui.components.hig
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.LocalUiTokens
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.TextFieldDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §6.3 输入框：高 52（Sheet 内 48）、圆角 12、border 1dp、内 padding `19 12 6`. */
 internal val HIG_FIELD_RADIUS = 12.dp
@@ -102,90 +90,28 @@ internal fun HigFloatingField(
     numeric: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val tokens = LocalUiTokens.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
-    val floating = focused || text.isNotEmpty()
-    val shape = RoundedCornerShape(HIG_FIELD_RADIUS)
-    val labelTop by animateDpAsState(
-        targetValue = if (floating) HIG_FIELD_LABEL_TOP_FLOATING else HIG_FIELD_LABEL_TOP_RESTING,
-        animationSpec = tween(durationMillis = HIG_FIELD_LABEL_FADE_MS),
-        label = "higFloatingLabelTop",
-    )
-    val labelSize by animateFloatAsState(
-        targetValue = if (floating) HIG_FIELD_LABEL_FLOATING_SP.toFloat() else tokens.type.callout.fontSize.value,
-        animationSpec = tween(durationMillis = HIG_FIELD_LABEL_FADE_MS),
-        label = "higFloatingLabelSize",
-    )
-    val edge =
-        when {
-            isError -> tokens.negativeInk
-            focused -> tokens.tintInk
-            else -> tokens.separatorOpaque
-        }
     Column(modifier = modifier.fillMaxWidth()) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(if (inSheet) HIG_FIELD_HEIGHT_IN_SHEET else HIG_FIELD_HEIGHT)
-                    .clip(shape)
-                    .background(tokens.grouped2, shape)
-                    .border(1.dp, edge, shape),
-        ) {
-            // F9: the label and the input are ONE merged node (the association `OutlinedTextField`
-            // gives the P8 form); the trailing control stays outside the merge so it remains its own
-            // tappable, announced target.
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .then(if (trailing == null) Modifier else Modifier.padding(end = HIG_FIELD_TRAILING_RESERVE))
-                        .semantics(mergeDescendants = true) {},
-            ) {
-                BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
-                    singleLine = singleLine,
-                    textStyle = tokens.type.callout.copy(color = tokens.label),
-                    cursorBrush = SolidColor(tokens.tintInk),
-                    interactionSource = interactionSource,
-                    keyboardOptions = if (numeric) HIG_FIELD_NUMERIC_KEYBOARD else KeyboardOptions.Default,
-                    modifier =
-                        Modifier.fillMaxWidth().padding(
-                            start = HIG_FIELD_INNER_SIDE,
-                            end = HIG_FIELD_INNER_SIDE,
-                            top = HIG_FIELD_INNER_TOP,
-                            bottom = HIG_FIELD_INNER_BOTTOM,
-                        ),
-                )
-                Text(
-                    text = label,
-                    style =
-                        TextStyle(
-                            fontSize = labelSize.sp,
-                            color = if (floating) tokens.tintInk else tokens.label2,
-                        ),
-                    maxLines = 1,
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopStart)
-                            .padding(start = HIG_FIELD_INNER_SIDE)
-                            .offset { IntOffset(0, labelTop.roundToPx()) },
-                )
-            }
-            if (trailing != null) {
-                Box(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)) {
-                    trailing()
-                }
-            }
-        }
+        TextField(
+            value = text,
+            onValueChange = onTextChange,
+            modifier = Modifier.fillMaxWidth(),
+            colors =
+                TextFieldDefaults.textFieldColors(
+                    borderColor = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
+                ),
+            label = label,
+            useLabelAsPlaceholder = inSheet,
+            textStyle = MiuixTheme.textStyles.main,
+            keyboardOptions = if (numeric) KeyboardOptions(keyboardType = KeyboardType.Decimal) else KeyboardOptions.Default,
+            trailingIcon = trailing,
+            singleLine = singleLine,
+        )
         if (supportingText != null) {
             Text(
                 text = supportingText,
-                style = tokens.type.footnote,
-                color = if (isError) tokens.negativeInk else tokens.label2,
-                modifier = Modifier.padding(start = HIG_FIELD_INNER_SIDE, top = 4.dp),
+                style = MiuixTheme.textStyles.body2,
+                color = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(start = 16.dp, top = 4.dp),
             )
         }
     }

@@ -86,7 +86,7 @@ private val HIG_DAY_EXPAND_LABEL = "展开当天的流水"
 
 /** The existing flow-footer copy (`FlowFooter`'s two lines); the HIG footer states the same two facts. */
 internal const val HIG_FLOW_LOADING_TEXT: String = "正在加载更多…"
-internal const val HIG_FLOW_RETRY_TEXT: String = "加载失败，点击重试"
+internal const val HIG_FLOW_RETRY_TEXT: String = "加载失败"
 
 /** The existing empty-ledger copy of the home surface (P8's two lines, byte for byte). */
 internal const val HIG_EMPTY_LEDGER_TITLE: String = "账本为空，还没有任何交易。"
@@ -548,7 +548,7 @@ private fun HigFlowFooterRow(
             }
             HigFlowFooter.RETRY ->
                 // 2026-12-12 外观迁移（D-375）：手动续页的失败重试从旧族灰键换成组件库文字键，
-                // 「加载失败」这句仍是既有文案（动作说明的去留按第 13 条留给文案清理，本批不动）。
+                // D-375 第 13 条：加载失败文案只陈述状态，重试入口由下面那枚「重试」键承担。
                 MiuixTextKey(
                     text = HIG_FLOW_RETRY_TEXT,
                     onClick = onRetryLoadMore,

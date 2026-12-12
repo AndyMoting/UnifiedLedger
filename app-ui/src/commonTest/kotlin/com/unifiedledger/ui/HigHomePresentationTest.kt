@@ -175,7 +175,7 @@ class HigHomePresentationTest {
         assertEquals("账本为空，还没有任何交易。", HIG_EMPTY_LEDGER_TITLE)
         assertEquals("点右下角 ＋ 记第一笔", HIG_EMPTY_LEDGER_BODY)
         assertEquals("正在加载更多…", HIG_FLOW_LOADING_TEXT)
-        assertEquals("加载失败，点击重试", HIG_FLOW_RETRY_TEXT)
+        assertEquals("加载失败", HIG_FLOW_RETRY_TEXT)
         // D-S3-2-9: the subtitle entry announces the frozen P8 ledger-chip sentence.
         assertEquals("当前账本 ledger · 2026-12，点按切换", higLedgerPickerDescription("ledger · 2026-12"))
     }
