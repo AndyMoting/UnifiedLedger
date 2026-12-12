@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.theme.HigMotion
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NavigationItem
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -75,7 +76,7 @@ private val MIUIX_DOCK_LABEL_SIZE = 11.sp
 /** 按下时整体缩到 .94，指示器滑动 220ms。 */
 private const val MIUIX_DOCK_PRESSED_SCALE = 0.94f
 private const val MIUIX_DOCK_PRESS_MS = 120
-private const val MIUIX_DOCK_INDICATOR_MS = 220
+private const val MIUIX_DOCK_INDICATOR_MS = HigMotion.TAB_FADE_IN_MS
 
 /**
  * 悬浮玻璃 dock：三个 Tab（首页、账户、分析），常驻展开，滚动时不收起、不变形。
@@ -143,7 +144,7 @@ internal fun MiuixDock(
                 val itemWidth = (maxWidth - MIUIX_DOCK_INSET * 2) / items.size
                 val indicatorX by animateDpAsState(
                     targetValue = MIUIX_DOCK_INSET + itemWidth * selectedIndex.coerceIn(0, items.lastIndex),
-                    animationSpec = tween(durationMillis = MIUIX_DOCK_INDICATOR_MS),
+                    animationSpec = tween(durationMillis = MIUIX_DOCK_INDICATOR_MS, easing = HigMotion.standard),
                     label = "miuixDockIndicator",
                 )
                 // 选中指示器：单格宽、56 高、全圆角；浅色黑 10%、深色白 10%。
@@ -168,7 +169,7 @@ internal fun MiuixDock(
                         val pressed by interactionSource.collectIsPressedAsState()
                         val scale by animateFloatAsState(
                             targetValue = if (pressed) MIUIX_DOCK_PRESSED_SCALE else 1f,
-                            animationSpec = tween(durationMillis = MIUIX_DOCK_PRESS_MS),
+                            animationSpec = tween(durationMillis = MIUIX_DOCK_PRESS_MS, easing = HigMotion.standard),
                             label = "miuixDockItemPress",
                         )
                         Column(
