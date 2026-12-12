@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,9 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,6 +34,18 @@ import com.unifiedledger.application.BudgetMonthViewResult
 import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixCardNote
+import com.unifiedledger.ui.miuix.MiuixGroupHeader
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixSheetHeader
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /*
  * P7-07 07.D budget presentations (D-184; spec sections 3.2/3.3/4/5). The region is an
@@ -270,6 +281,11 @@ private fun P503BudgetScopePickerDialog(
  * for an open budget, the typed outcome banner (liveRegion = Assertive) and the guarded exit.
  * 提交中不重入： while [P503AppState.BudgetConfig.submitting] the field and every affordance
  * disable and the exit is swallowed by the reducer.
+ *
+ * D-375 批 2 步骤 3：这一页从 Sheet 里出来，所以标题与「关闭」并成一行（[MiuixSheetHeader]），
+ * 输入框与两个动作换成组件库的 `TextField` / `Button` / `TextButton`，说明句放进卡片的说明行；
+ * 原来的大标题、蓝色「返回」与 Material 输入框不再出现。行为与文案（含错误 / 成功与结果未知）不变，
+ * 只按第 13 条去掉操作说明。
  */
 @Composable
 internal fun P503BudgetConfigScreen(
@@ -282,80 +298,126 @@ internal fun P503BudgetConfigScreen(
     onDismiss: () -> Unit,
 ) {
     val draft = budgetLimitDraft(current.limitText, currency)
+    val scopeLabel = budgetScopeLabel(current.scope, categoryName)
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
     ) {
-        Text("预算配置", style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "范围：" + budgetScopeLabel(current.scope, categoryName) + "，月份：" + current.month.toString(),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Text(BUDGET_INDEPENDENT_OBSERVATION_NOTICE, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            budgetConfigStatusText(current.revision, current.closed, current.limitMinorUnits, currency),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(8.dp))
-        // P2-2 fix round: a CLOSED budget keeps its re-set entry (07.B: an existing budget —
-        // expectedRevision = the closed revision — may be modified; setting a limit resumes
-        // monitoring). The close action itself only exists for an open budget.
-        if (current.closed) {
-            Text("可重新设置额度以恢复监控（历史保留）。", style = MaterialTheme.typography.bodySmall)
+        MiuixSheetHeader(title = "预算配置", onClose = onDismiss, enabled = !current.submitting)
+
+        MiuixGroupHeader("范围")
+        MiuixCardGroup {
+            BasicComponent(
+                title = "范围",
+                titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                endActions = { BudgetValueText(scopeLabel) },
+            )
+            MiuixRowDivider()
+            BasicComponent(
+                title = "月份",
+                titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                endActions = { BudgetValueText(current.month.toString()) },
+            )
         }
-        OutlinedTextField(
+
+        MiuixGroupHeader("状态")
+        MiuixCardGroup {
+            BasicComponent(
+                title = budgetConfigStatusText(current.revision, current.closed, current.limitMinorUnits, currency),
+                titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                enabled = false,
+            )
+            MiuixRowDivider()
+            MiuixCardNote(BUDGET_INDEPENDENT_OBSERVATION_NOTICE)
+            // P2-2 fix round: a CLOSED budget keeps its re-set entry (07.B: an existing budget —
+            // expectedRevision = the closed revision — may be modified; setting a limit resumes
+            // monitoring). The close action itself only exists for an open budget.
+            if (current.closed) {
+                MiuixRowDivider()
+                MiuixCardNote("可重新设置额度以恢复监控（历史保留）。")
+            }
+        }
+
+        MiuixGroupHeader("额度")
+        TextField(
             value = current.limitText,
             onValueChange = onLimitTextChange,
             enabled = !current.submitting,
-            label = { Text("额度（精确金额）") },
-            isError = current.limitText.isNotBlank() && draft is BudgetLimitDraft.Invalid,
-            modifier = Modifier.fillMaxWidth(),
+            label = "额度（精确金额）",
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 6.dp),
         )
-        Spacer(Modifier.height(4.dp))
         Button(
-            enabled = !current.submitting && draft is BudgetLimitDraft.Valid,
             onClick = onConfirmLimit,
+            enabled = !current.submitting && draft is BudgetLimitDraft.Valid,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 8.dp),
         ) {
-            Text("确认保存")
+            Text(text = "确认保存", style = MiuixTheme.textStyles.button)
         }
         if (current.revision > 0L && !current.closed) {
-            TextButton(enabled = !current.submitting, onClick = onCloseMonitoring) {
-                Text("关闭监控（保留配置与历史）")
-            }
+            MiuixTextButton(
+                text = "关闭监控（保留配置与历史）",
+                onClick = onCloseMonitoring,
+                enabled = !current.submitting,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET),
+            )
         }
         if (current.outcomeUnknown) {
-            Text(
-                BUDGET_COMMIT_UNKNOWN_NOTICE,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier =
-                    Modifier
-                        .padding(top = 4.dp)
-                        .semantics { liveRegion = LiveRegionMode.Assertive },
+            BudgetConfigNotice(
+                text = BUDGET_COMMIT_UNKNOWN_NOTICE,
+                error = true,
             )
         }
         current.outcome?.let { outcome ->
             val accepted = outcome is BudgetCommandResult.Accepted || outcome is BudgetCommandResult.NoChange
-            Text(
-                budgetConfigNoticeText(outcome),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (accepted) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
-                modifier =
-                    Modifier
-                        .padding(top = 4.dp)
-                        // The async result lands off the UI thread; announce it when it arrives
-                        // (the P503App liveRegion precedent).
-                        .semantics { liveRegion = LiveRegionMode.Assertive },
+            BudgetConfigNotice(
+                text = budgetConfigNoticeText(outcome),
+                error = !accepted,
             )
-        }
-        Spacer(Modifier.height(12.dp))
-        TextButton(enabled = !current.submitting, onClick = onDismiss) {
-            Text("返回")
         }
         // The month cursor is preserved by the carried overview; nothing here invents amounts.
         if (current.submitting) {
-            Text("提交中…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = "提交中…",
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 4.dp),
+            )
         }
     }
+}
+
+/** One row value: the sheet body's headline ink at the row tail. */
+@Composable
+private fun BudgetValueText(text: String) {
+    Text(
+        text = text,
+        style = MiuixTheme.textStyles.headline1,
+        color = MiuixTheme.colorScheme.onBackground,
+        maxLines = 1,
+    )
+}
+
+/**
+ * The async outcome banner (the P503App liveRegion precedent): the typed result lands off the UI
+ * thread, so it is announced when it arrives and never restyled into a success.
+ */
+@Composable
+private fun BudgetConfigNotice(
+    text: String,
+    error: Boolean,
+) {
+    Text(
+        text = text,
+        style = MiuixTheme.textStyles.body2,
+        color = if (error) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MIUIX_SECTION_INSET, vertical = 4.dp)
+                .semantics { liveRegion = LiveRegionMode.Assertive },
+    )
 }

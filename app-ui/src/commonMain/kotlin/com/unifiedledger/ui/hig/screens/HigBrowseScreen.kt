@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.unifiedledger.domain.CatalogItem
 import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.MerchantId
@@ -20,15 +23,17 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.P503AppState
 import com.unifiedledger.ui.P503UiEvent
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigEmptyState
-import com.unifiedledger.ui.components.hig.HigGroupedList
-import com.unifiedledger.ui.components.hig.HigLoading
-import com.unifiedledger.ui.components.hig.HigLoadingStyle
-import com.unifiedledger.ui.components.hig.HigRow
-import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixCardNote
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixSheetHeader
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.ChevronForward
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * §10.1 item 6 / §12.4: the browse page's two titles. They are the SAME two product words the HOME's
@@ -76,8 +81,11 @@ internal fun higBrowseEmptyText(kind: CatalogItemKind): String =
 /** The loading sentence, mirroring the frozen read-only pages' 「正在读取…」 shape (S4-5a/5b). */
 internal fun higBrowseLoadingText(kind: CatalogItemKind): String = "正在读取${higBrowseTitle(kind)}…"
 
-/** The retryable failure sentence; the read is never presented as an empty list. */
-internal fun higBrowseFailedText(kind: CatalogItemKind): String = "${higBrowseTitle(kind)}读取失败，可点击重试。"
+/**
+ * The retryable failure sentence. D-375 第 13 条：只陈述状态，重试入口由「重试」按钮承担，文案不再
+ * 重复「可点击重试」。
+ */
+internal fun higBrowseFailedText(kind: CatalogItemKind): String = "${higBrowseTitle(kind)}读取失败。"
 
 /** The unwired sentence: this graph bound no tag/merchant catalog read (its own face, never 空). */
 internal fun higBrowseUnwiredText(kind: CatalogItemKind): String = "${higBrowseTitle(kind)}不可用（本版本未接线）。"
@@ -133,7 +141,7 @@ internal fun higBrowseFace(state: P503AppState.Browse): HigBrowseFace =
     }
 
 /**
- * G2's back-channel truth of the page: the system back gesture and the inline 返回 both return the
+ * G2's back-channel truth of the page: the system back gesture and the inline 关闭 both return the
  * carried overview, and the page holds NO submitting marker at any time (its only in-flight work is an
  * absorbable read, never a commit), so the channel is enabled in EVERY face. The host's private
  * `isBackEnabled` branch reads this one projection, so the rule is pinned by a test instead of living
@@ -193,10 +201,13 @@ internal fun higBrowseKeysVisible(
 ): Boolean = higBrowseKeyVisible(onOpenTags, interactionsEnabled) || higBrowseKeyVisible(onOpenMerchants, interactionsEnabled)
 
 /**
- * §10.1 item 6 / §12.4's browse page: the inline 返回 + the namespace title, the entries of the catalog
+ * §10.1 item 6 / §12.4's browse page inside the sheet: the 关闭 title row, the entries of the catalog
  * namespace the page was opened for, and the empty / failed / unwired faces. Zero writes and zero new
  * reads: the host took the ONE selection-options read at the entry (D-S4-5c-1) and the retry is the
  * explicit failure key.
+ *
+ * D-375 批 2 步骤 3：外观改成「组头 + 卡片 + 行」，行用组件库 [BasicComponent]，原来的
+ * `HigGroupedList` / `HigRow` / `HigButton` 与 `LocalUiTokens` 取色在本页清零。
  *
  * A tap does NOT filter here: it runs [higBrowseSelectionEvents] through the host (D-S4-5c-2), which
  * closes this page and drives the existing search surface, so the page itself holds no second state.
@@ -209,36 +220,29 @@ internal fun HigBrowseScreen(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalUiTokens.current
     val entries = remember(state.kind, state.loaded) { higBrowseEntries(state.kind, state.loaded) }
-    Column(modifier = modifier.fillMaxSize().background(tokens.grouped)) {
-        // The ONE shared §9.1-style small-page header of this package (title + the existing 返回 key).
-        HigSmallPageHeader(title = higBrowseTitle(state.kind), onBack = onClose)
+    Column(modifier = modifier.fillMaxSize().background(MiuixTheme.colorScheme.surfaceContainer)) {
+        MiuixSheetHeader(title = higBrowseTitle(state.kind), onClose = onClose)
         Column(
             modifier =
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = tokens.spacing.s16)
-                    .padding(vertical = tokens.spacing.s8),
+                    .padding(bottom = 24.dp),
         ) {
             when (higBrowseFace(state)) {
                 HigBrowseFace.UNWIRED -> HigBrowseStatus(higBrowseUnwiredText(state.kind))
-                HigBrowseFace.LOADING -> {
-                    HigLoading(style = HigLoadingStyle.Bars)
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigBrowseStatus(higBrowseLoadingText(state.kind))
-                }
+                HigBrowseFace.LOADING -> HigBrowseStatus(higBrowseLoadingText(state.kind))
                 HigBrowseFace.FAILED -> {
                     HigBrowseStatus(higBrowseFailedText(state.kind), error = true)
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigButton(
-                        text = HIG_FLOW_RETRY,
+                    Spacer(Modifier.height(8.dp))
+                    Button(
                         onClick = onRetry,
-                        variant = HigButtonVariant.Gray,
-                        size = HigButtonSize.Medium,
-                    )
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET),
+                    ) {
+                        Text(text = HIG_FLOW_RETRY, style = MiuixTheme.textStyles.button)
+                    }
                 }
                 HigBrowseFace.READY -> HigBrowseReadyBody(entries, higBrowseEmptyText(state.kind), onSelect)
             }
@@ -247,10 +251,9 @@ internal fun HigBrowseScreen(
 }
 
 /**
- * The READY body: §9.22's empty block (a read that really found no item of this namespace) or the §9.6
- * list of entries. One row per item — its label is the whole row, so the visible text and the
- * announcement are the same string (§13 朗读, D-S4-5c-5), and the row's 52dp minimum is the §9.6
- * hit area.
+ * The READY body: the §9.22-shaped card note (a read that really found no item of this namespace) or the
+ * card of entries. One row per item — its label is the whole row, so the visible text and the
+ * announcement are the same string (§13 朗读, D-S4-5c-5), and the row's 52dp minimum is the §9.6 hit area.
  */
 @Composable
 private fun HigBrowseReadyBody(
@@ -259,26 +262,39 @@ private fun HigBrowseReadyBody(
     onSelect: (String) -> Unit,
 ) {
     if (entries.isEmpty()) {
-        HigEmptyState(title = emptyText, body = "")
+        MiuixCardGroup { MiuixCardNote(emptyText) }
         return
     }
-    HigGroupedList(flush = true) {
+    MiuixCardGroup {
         entries.forEachIndexed { index, entry ->
-            HigRow(
+            if (index > 0) MiuixRowDivider()
+            BasicComponent(
                 title = entry.label,
-                showDivider = index < entries.lastIndex,
+                titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
                 onClick = { onSelect(entry.id) },
+                endActions = {
+                    Icon(
+                        imageVector = MiuixIcons.ChevronForward,
+                        contentDescription = null,
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
             )
         }
     }
 }
 
-/** One P8-shaped status sentence of the page's own face; the failure one takes §4.2's destructive ink. */
+/** One state sentence of the page's own face; the failure one takes the theme's error ink. */
 @Composable
 private fun HigBrowseStatus(
     text: String,
     error: Boolean = false,
 ) {
-    val tokens = LocalUiTokens.current
-    Text(text = text, style = tokens.type.footnote, color = if (error) tokens.negativeInk else tokens.label2)
+    Text(
+        text = text,
+        style = MiuixTheme.textStyles.body2,
+        color = if (error) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 8.dp),
+    )
 }
