@@ -718,8 +718,7 @@ private fun HigImportCandidateRow(
                     .clickable(
                         onClickLabel = HIG_IMPORT_CANDIDATE_VIEW_LABEL,
                         onClick = { onSelectCandidate(row.candidateId) },
-                    )
-                    .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
+                    ).padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // A routed repair row classifies through the decision matrix, so the same gate also
