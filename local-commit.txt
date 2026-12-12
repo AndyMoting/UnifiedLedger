@@ -1,1 +1,0 @@
-fix: make sheet cards visible and drop two placeholder entries (D-375)
