@@ -52,8 +52,9 @@ kotlin {
             // direct dependency of this batch).
             implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
             // D-134 D2-D3 / D-136: glass effect layer, pinned exactly per the D2 adoption
-            // gate (spec section 3/E-1). GLASS_ENABLED = true since D-136, so this artifact
-            // is live-consumed by the glass layer in P503TabShell.
+            // gate (spec section 3/E-1). D-375 批 3 retired the old HIG glass stack, so the only
+            // consumer left is the P8 two-piece encapsulation in theme/glass/Glass.kt (the dock
+            // surface) — the artifact stays for it.
             implementation("io.github.kyant0:backdrop:2.0.1")
             // 2026-12-11 界面修订（计划 D2）：Miuix 的组件、主题与玻璃层（Apache-2.0）。
             // miuix-blur 提供 dock 与悬浮钮用的 drawBackdrop / 高光 / 倾斜传感器；miuix-icons 提供图标。
