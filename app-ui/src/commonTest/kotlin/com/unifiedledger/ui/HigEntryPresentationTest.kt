@@ -12,6 +12,8 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.components.hig.higAmountDisplayText
 import com.unifiedledger.ui.components.hig.higCategoryChips
@@ -25,10 +27,12 @@ import com.unifiedledger.ui.hig.entry.higEntryAmountIsPositive
 import com.unifiedledger.ui.hig.entry.higEntryAmountLabel
 import com.unifiedledger.ui.hig.entry.higEntryAmountProbeDraft
 import com.unifiedledger.ui.hig.entry.higEntryIsDirty
+import com.unifiedledger.ui.hig.entry.higEntryNeedsDiscardConfirm
 import com.unifiedledger.ui.hig.entry.higEntrySaveEnabled
 import com.unifiedledger.ui.hig.entry.higEntrySheetTitle
 import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentIndex
 import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentLabels
+import com.unifiedledger.ui.theme.UiDesignFamily
 import com.unifiedledger.ui.theme.categorySlot
 import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import com.unifiedledger.ui.theme.glass.higGlassIsActive
@@ -131,6 +135,30 @@ class HigEntryPresentationTest {
         assertTrue(higEntryIsDirty(expense(), 2), "已选分类即脏")
         assertTrue(higEntryIsDirty(blank.copy(note = "午饭"), 2), "备注非空即脏")
         assertTrue(higEntryIsDirty(blank.copy(amountText = "0.01"), 2))
+    }
+
+    @Test
+    fun aTagOrMerchantAlsoMakesTheSheetDirty() {
+        val blank = expense().copy(categoryId = null, amountText = "", note = "")
+        assertFalse(higEntryIsDirty(blank, 2))
+        assertTrue(higEntryIsDirty(blank.copy(tagIds = setOf(TagId("tag-food"))), 2), "已选标签即脏")
+        assertTrue(higEntryIsDirty(blank.copy(merchantId = MerchantId("merchant-cafe")), 2), "已选商家即脏")
+    }
+
+    @Test
+    fun onlyTheHigFamilyAsksBeforeDiscardingADraft() {
+        assertTrue(
+            higEntryNeedsDiscardConfirm(UiDesignFamily.HIG, expense(), 2),
+            "HIG 的记一笔在草稿有内容时先确认",
+        )
+        assertFalse(
+            higEntryNeedsDiscardConfirm(UiDesignFamily.P8, expense(), 2),
+            "P8 的取消保持直接关闭（D-375 第 17 条）",
+        )
+        assertFalse(
+            higEntryNeedsDiscardConfirm(UiDesignFamily.HIG, expense().copy(categoryId = null, amountText = "", note = ""), 2),
+            "空草稿不问",
+        )
     }
 
     // ---- §4.3/§9.22 category chips ----
