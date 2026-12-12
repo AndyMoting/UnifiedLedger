@@ -183,6 +183,11 @@ class P503SearchPresentationTest {
             assertFalse(text.contains(P8_SEARCH_EMPTY_TEXT), "$code must not reuse the empty-result copy: $text")
             assertFalse(text.contains("没有找到"), "$code must never render «没有找到»: $text")
             assertFalse(text.contains("没有命中"), "$code must never render «没有命中»: $text")
+            // D-375 第 13 条（spec §3.7）: 失败文案只陈述状态，重试入口由按钮承担。原来这四句都带
+            // 「请重试 / 请刷新后重试 / 请调整起止后重试」，换成 Sheet 内容后一并去掉，断言改在这里。
+            assertFalse(text.contains("请重试"), "$code must not carry the retry instruction: $text")
+            assertFalse(text.contains("请刷新"), "$code must not carry the refresh instruction: $text")
+            assertFalse(text.contains("可点击重试"), "$code must not carry the tap instruction: $text")
         }
         // Every code has its OWN line: no two failures share one sentence.
         val texts = SearchFailureCode.entries.map(::searchFailureText)

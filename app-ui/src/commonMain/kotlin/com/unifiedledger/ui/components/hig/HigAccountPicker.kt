@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.theme.LocalUiTokens
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §9.15 的居中标题（规格原文）。 */
 internal const val HIG_ACCOUNT_PICKER_TITLE: String = "选择账户"
@@ -109,8 +110,8 @@ internal fun HigAccountPicker(
                     if (spec.notice != null) {
                         Text(
                             text = spec.notice,
-                            style = tokens.type.footnote,
-                            color = tokens.label2,
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceContainerVariant,
                             modifier = Modifier.padding(horizontal = tokens.spacing.s12, vertical = tokens.spacing.s8),
                         )
                     }

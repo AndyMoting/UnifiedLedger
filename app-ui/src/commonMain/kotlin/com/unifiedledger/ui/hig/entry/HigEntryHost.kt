@@ -11,43 +11,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
-import com.unifiedledger.ui.components.hig.HIG_SHEET_PARENT_SCALE
-import com.unifiedledger.ui.components.hig.HIG_SHEET_PARENT_TRANSLATE_Y
 import com.unifiedledger.ui.components.hig.HigSheetScrim
 import com.unifiedledger.ui.theme.HigMotion
-import com.unifiedledger.ui.theme.LocalUiTokens
-import com.unifiedledger.ui.theme.glass.HigGlassBackdropProvider
-import com.unifiedledger.ui.theme.glass.HigGlassLayer
-import com.unifiedledger.ui.theme.glass.rememberHigGlassBackdrop
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * G7 (spec §9.14/§10.4/§8.1): the modal host the HIG 记账 Sheet is presented in.
  *
- * Three layers, in order: the caller's parent view (still visible context — this batch is the existing
- * P8 overview body with the carried snapshot), the `.42` scrim, and the sheet itself in [content]. The
- * parent is drawn at `scale(.93) translateY(8dp)` and takes no pointer input while the sheet is up: the
- * scrim is the hit barrier, so a tap on the gap between the sheet and the screen edge never reaches a
- * control behind it (the same shape `HigTransitionHost` uses for a pushed page).
+ * Three layers, in order: the caller's parent view (the page the sheet opens over), the `.42` scrim,
+ * and the sheet itself in [content]. The parent stays at its own size — the component library's sheet
+ * language dims the page instead of shrinking it — and takes no pointer input while the sheet is up:
+ * the scrim is the hit barrier, so a tap on the gap between the sheet and the screen edge never reaches
+ * a control behind it (the same shape `HigTransitionHost` uses for a pushed page).
  *
  * **Parentless variant (D-S4-1-3 r1; registered §9.14 residual).** A draft started from the HIG result
  * face replaces that face instead of being pushed over an overview, so the host has NO parent page to
- * shrink — §9.14's `.93` parent view has nothing to render. Rather than inventing a fake page, the
- * [parent] slot stays empty (`null` = no invented surface), the §7.2 page base is painted as the
+ * dim — §9.14's parent slot has nothing to render. Rather than inventing a fake page, the [parent] slot
+ * stays empty (`null` = no invented surface), the themed page base (`surface`) is painted as the
  * background the scrim dims, and the sheet keeps its own safe-area handling (`HigSheet` applies the
- * navigation-bar inset and the §9.14 44 bottom padding), so the parentless sheet sits exactly where
- * the parented one does and never crashes on the missing layer.
+ * navigation-bar inset and the §9.14 44 bottom padding), so the parentless sheet sits exactly where the
+ * parented one does and never crashes on the missing layer.
  *
- * **Glass (F1/F6).** The host is where "what is behind the sheet" becomes a real sample: the parent and
- * the scrim register as one layer ([HigGlassLayer]) and the handle is published with
- * [HigGlassBackdropProvider] for everything above it. The sheet body's §7.2 filter (`HigSheetFillSurface`)
- * samples that layer, so the body blurs the page rather than flat-colouring itself. Nothing here is a
- * §7.4 mount point — the mounts are the surfaces that frame their content.
- *
- * **Modal entrance (§8.1).** The sheet slot slides in from `translateY(100%)` over
- * [HigMotion.MODAL_MS] with the standard curve; the sheet's own container plays the matching exit before
- * it runs the caller's close path (`HigSheet`). The parent's displacement during a predictive gesture
- * stays a registered residual: `commonMain` cannot make the platform route Back to the sheet first.
+ * **Entrance (§8.1, component library language).** The sheet slot slides in from `translateY(100%)`
+ * over [HigMotion.MODAL_MS] with the standard curve while the scrim fades from 0 to `.42`: the parent
+ * page darkens under a moving sheet instead of the sheet appearing over a pre-dimmed page. The sheet's
+ * own container plays the matching exit before it runs the caller's close path (`HigSheet`). The
+ * parent's displacement during a predictive gesture stays a registered residual: `commonMain` cannot
+ * make the platform route Back to the sheet first.
  */
 @Composable
 internal fun HigEntryHost(
@@ -55,10 +45,6 @@ internal fun HigEntryHost(
     parent: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    val density = LocalDensity.current
-    val tokens = LocalUiTokens.current
-    val translateYPx = with(density) { HIG_SHEET_PARENT_TRANSLATE_Y.toPx() }
-    val backdrop = rememberHigGlassBackdrop()
     val entrance = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         entrance.animateTo(
@@ -67,43 +53,32 @@ internal fun HigEntryHost(
         )
     }
     Box(modifier.fillMaxSize()) {
-        HigGlassBackdropProvider(backdrop = backdrop) {
-            // The layer: the page behind the sheet INCLUDING its scrim, so the sheet body's blur shows
-            // the dimmed page (a layer without the scrim would make the sheet look brighter than the
-            // page it covers).
-            HigGlassLayer(backdrop = backdrop, modifier = Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize()) {
-                    if (parent != null) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = HIG_SHEET_PARENT_SCALE
-                                        scaleY = HIG_SHEET_PARENT_SCALE
-                                        translationY = translateYPx
-                                    },
-                        ) {
-                            parent()
-                        }
-                    } else {
-                        // Parentless variant: the §7.2 page base stands in for the page the sheet
-                        // replaced. It is a single flat token surface — no invented controls, no
-                        // fabricated overview — and it is exactly what the scrim dims.
-                        Box(Modifier.fillMaxSize().background(tokens.grouped))
-                    }
-                    HigSheetScrim(Modifier.fillMaxSize())
-                }
+        Box(Modifier.fillMaxSize()) {
+            if (parent != null) {
+                parent()
+            } else {
+                // Parentless variant: the component library's page base stands in for the page the
+                // sheet replaced. It is a single flat themed surface — no invented controls, no
+                // fabricated overview — and it is exactly what the scrim dims.
+                Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface))
             }
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .graphicsLayer { translationY = (1f - entrance.value) * size.height },
-                contentAlignment = Alignment.BottomCenter,
+                        .graphicsLayer { alpha = entrance.value },
             ) {
-                content()
+                HigSheetScrim(Modifier.fillMaxSize())
             }
+        }
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = (1f - entrance.value) * size.height },
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            content()
         }
     }
 }
