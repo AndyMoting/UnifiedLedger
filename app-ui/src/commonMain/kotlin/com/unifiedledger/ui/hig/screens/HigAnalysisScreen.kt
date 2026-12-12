@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.BudgetMonthResult
 import com.unifiedledger.application.BudgetMonthViewResult
 import com.unifiedledger.application.LedgerCurrentState
@@ -36,12 +39,9 @@ import com.unifiedledger.ui.budgetScopeLabel
 import com.unifiedledger.ui.categoryRegionPlaceholderText
 import com.unifiedledger.ui.categoryShareNoChartText
 import com.unifiedledger.ui.categoryTotalsText
-import com.unifiedledger.ui.components.hig.HigDayHeader
-import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.HigPeriodSwitch
 import com.unifiedledger.ui.components.hig.HigProgressBar
-import com.unifiedledger.ui.components.hig.HigRow
 import com.unifiedledger.ui.components.hig.HigShareBars
 import com.unifiedledger.ui.components.hig.HigSummaryCard
 import com.unifiedledger.ui.components.hig.HigTrendBars
@@ -55,11 +55,19 @@ import com.unifiedledger.ui.components.hig.summaryValueStyle
 import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixGroupHeader
+import com.unifiedledger.ui.miuix.MiuixRowDivider
 import com.unifiedledger.ui.monthStepEdges
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.trendRegionPlaceholderText
 import com.unifiedledger.ui.trendRegionState
 import kotlinx.datetime.YearMonth
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.ChevronForward
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §10.5 item 2: the page's large title (the toolbar title is the same frozen tab word, §9.2). */
 internal const val HIG_ANALYSIS_TITLE: String = "分析"
@@ -387,40 +395,32 @@ internal fun HigAnalysisScreen(
             }
         }
         if (higAnalysisShowsMoreAnalysis(moreEntries)) {
-            Column(Modifier.fillMaxWidth().padding(top = tokens.spacing.s20)) {
-                HigDayHeader(
-                    leftText = HIG_ANALYSIS_MORE_HEADER,
-                    modifier = Modifier.padding(horizontal = tokens.spacing.s16),
-                )
-                HigGroupedList {
-                    // S4-5b (spec §10.5 item 8): 「商家」 is the FIRST row of the group, and its divider
-                    // depends on whether any of the three existing rows follows it.
-                    if (onOpenMerchantAccumulation != null) {
-                        HigRow(
-                            title = HIG_ANALYSIS_MERCHANT_ROW_TITLE,
-                            showDivider = onOpenReportDrilldown != null || onOpenCalendar != null || onOpenBudgetConfig != null,
-                            onClick = onOpenMerchantAccumulation,
-                        )
-                    }
-                    if (onOpenReportDrilldown != null) {
-                        HigRow(
-                            title = HIG_ANALYSIS_REPORT_ROW_TITLE,
-                            showDivider = onOpenCalendar != null || onOpenBudgetConfig != null,
-                            onClick = onOpenReportDrilldown,
-                        )
-                    }
-                    if (onOpenCalendar != null) {
-                        HigRow(
-                            title = HIG_ANALYSIS_CALENDAR_ROW_TITLE,
-                            showDivider = onOpenBudgetConfig != null,
-                            onClick = onOpenCalendar,
-                        )
-                    }
-                    if (onOpenBudgetConfig != null) {
-                        HigRow(
-                            title = HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE,
-                            showDivider = false,
-                            onClick = onOpenBudgetConfig,
+            // 2026-12-12 外观迁移（D-375）：更多分析从旧族的分组列表换成新族的「组头 + 卡片 + 行」，
+            // 行的顺序、文案与「只有接了线的入口才显示」的门都不变，行尾仍是导航雪佛龙。
+            Column(Modifier.fillMaxWidth()) {
+                MiuixGroupHeader(HIG_ANALYSIS_MORE_HEADER)
+                val entryRows =
+                    listOfNotNull(
+                        onOpenMerchantAccumulation?.let { open -> HIG_ANALYSIS_MERCHANT_ROW_TITLE to open },
+                        onOpenReportDrilldown?.let { open -> HIG_ANALYSIS_REPORT_ROW_TITLE to open },
+                        onOpenCalendar?.let { open -> HIG_ANALYSIS_CALENDAR_ROW_TITLE to open },
+                        onOpenBudgetConfig?.let { open -> HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE to open },
+                    )
+                MiuixCardGroup {
+                    entryRows.forEachIndexed { index, (title, open) ->
+                        if (index > 0) MiuixRowDivider()
+                        BasicComponent(
+                            title = title,
+                            titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                            onClick = open,
+                            endActions = {
+                                Icon(
+                                    imageVector = MiuixIcons.ChevronForward,
+                                    contentDescription = null,
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
                         )
                     }
                 }

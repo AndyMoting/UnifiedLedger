@@ -1,6 +1,5 @@
 package com.unifiedledger.ui.components.hig
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,13 +10,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixPageLine
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixTextKey
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §9.15 的居中标题（规格原文）。 */
@@ -25,9 +29,6 @@ internal const val HIG_ACCOUNT_PICKER_TITLE: String = "选择账户"
 
 /** §9.15 每行最小高 44. */
 internal val HIG_PICKER_ROW_MIN_HEIGHT = 44.dp
-
-/** The picker's own margin around the row list. */
-internal val HIG_PICKER_LIST_PADDING = 12.dp
 
 /** The picker's bottom clearance so the last row clears the screen edge. */
 internal val HIG_PICKER_BOTTOM_PADDING = 44.dp
@@ -66,9 +67,12 @@ internal data class HigPickerSpec(
 )
 
 /**
- * §9.15's account overlay — the second-layer Medium sheet (D-S3-5): a `34 34 58 58` sheet inset 6 from
- * the screen edges over a SECOND scrim, with the centred title [HIG_ACCOUNT_PICKER_TITLE] and one row
- * per candidate at a 44dp minimum, the selected row carrying the `check` mark.
+ * §9.15's account overlay — the second-layer Medium sheet (D-S3-5): the centred title
+ * [HIG_ACCOUNT_PICKER_TITLE] over one row per candidate, the selected row carrying the radio mark.
+ *
+ * 2026-12-12 外观迁移（D-375）：这层 Sheet 的容器早已是组件库的面，这里把内容也换过去——行是一张卡片里
+ * 的组件库行（行尾单选圈），「改名」是行尾的独立文字键（仍不选中行），加载/失败/空态的说明是一句页面
+ * 说明行，重试与「新建往来对象」是卡片外的文字键。文案、顺序、选中圈的门与「选中即关闭」的行为都不变。
  *
  * The same component is the HIG family's only single-choice layer, so the entry sheet reuses it for the
  * counterparty and the refund's original transaction with their own titles (§11.3 consume order is
@@ -84,7 +88,6 @@ internal fun HigAccountPicker(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalUiTokens.current
     Box(modifier.fillMaxSize()) {
         HigSheetScrim()
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
@@ -100,62 +103,49 @@ internal fun HigAccountPicker(
                             .fillMaxWidth()
                             .heightIn(max = 480.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(
-                                start = HIG_PICKER_LIST_PADDING,
-                                end = HIG_PICKER_LIST_PADDING,
-                                bottom = HIG_PICKER_BOTTOM_PADDING,
-                            ),
-                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.s4),
+                            .padding(bottom = HIG_PICKER_BOTTOM_PADDING),
                 ) {
                     if (spec.notice != null) {
-                        Text(
-                            text = spec.notice,
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurfaceContainerVariant,
-                            modifier = Modifier.padding(horizontal = tokens.spacing.s12, vertical = tokens.spacing.s8),
-                        )
+                        MiuixPageLine(text = spec.notice)
                     }
-                    Column(Modifier.selectableGroup()) {
-                        spec.options.forEachIndexed { index, option ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.weight(1f)) {
-                                    HigRow(
+                    if (spec.options.isNotEmpty()) {
+                        MiuixCardGroup(modifier = Modifier.selectableGroup()) {
+                            spec.options.forEachIndexed { index, option ->
+                                if (index > 0) MiuixRowDivider()
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    BasicComponent(
                                         title = option.label,
-                                        checked = option.id == spec.selectedId,
-                                        selectionRole = Role.RadioButton,
-                                        showDivider = index < spec.options.lastIndex,
+                                        titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                                        modifier = Modifier.weight(1f),
                                         onClick = { spec.onSelect(option.id) },
+                                        endActions = {
+                                            RadioButton(selected = option.id == spec.selectedId, onClick = null)
+                                        },
                                     )
-                                }
-                                val trailing = option.trailingLabel
-                                if (trailing != null && spec.onTrailing != null) {
-                                    HigButton(
-                                        text = trailing,
-                                        onClick = { spec.onTrailing.invoke(option.id) },
-                                        variant = HigButtonVariant.Plain,
-                                        size = HigButtonSize.Small,
-                                        modifier = Modifier.padding(end = tokens.spacing.s8),
-                                    )
+                                    val trailing = option.trailingLabel
+                                    if (trailing != null && spec.onTrailing != null) {
+                                        MiuixTextKey(
+                                            text = trailing,
+                                            onClick = { spec.onTrailing.invoke(option.id) },
+                                            modifier = Modifier.padding(end = 4.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                    if (spec.retry != null) {
-                        HigButton(
-                            text = spec.retry.label,
-                            onClick = spec.retry.onClick,
-                            variant = HigButtonVariant.Tinted,
-                            size = HigButtonSize.Medium,
-                            modifier = Modifier.padding(horizontal = tokens.spacing.s12),
+                    spec.retry?.let { retry ->
+                        MiuixTextKey(
+                            text = retry.label,
+                            onClick = retry.onClick,
+                            modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET),
                         )
                     }
-                    if (spec.footer != null) {
-                        HigButton(
-                            text = spec.footer.label,
-                            onClick = spec.footer.onClick,
-                            variant = HigButtonVariant.Gray,
-                            size = HigButtonSize.Medium,
-                            modifier = Modifier.padding(horizontal = tokens.spacing.s12),
+                    spec.footer?.let { footer ->
+                        MiuixTextKey(
+                            text = footer.label,
+                            onClick = footer.onClick,
+                            modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET),
                         )
                     }
                 }
