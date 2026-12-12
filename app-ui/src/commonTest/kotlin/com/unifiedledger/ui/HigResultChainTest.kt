@@ -278,6 +278,21 @@ class HigResultChainTest {
         assertTrue(higResultActions(false, false).isEmpty())
     }
 
+    @Test
+    fun theResultFaceAlwaysPaintsExactlyOnePrimaryKey() {
+        // D-375：结果面只有一个主键。投影里标了 primary 的那个就是主键；宿主只接了「完成」时投影里没有
+        // 主键（两键的 P8 形状不变），渲染侧把唯一的那个键升成主键，页面不会出现「有键却没有主键」。
+        val both = higResultActions(recordAgainAvailable = true, doneAvailable = true)
+        assertEquals(0, higResultPrimaryIndex(both))
+        assertEquals(HIG_RESULT_RECORD_AGAIN, both[higResultPrimaryIndex(both)].label)
+        assertEquals(0, higResultPrimaryIndex(higResultActions(recordAgainAvailable = true, doneAvailable = false)))
+        val doneOnly = higResultActions(recordAgainAvailable = false, doneAvailable = true)
+        assertEquals(0, higResultPrimaryIndex(doneOnly))
+        assertEquals(HIG_RESULT_DONE, doneOnly[higResultPrimaryIndex(doneOnly)].label)
+        // 没有可画的键时，就没有主键。
+        assertEquals(-1, higResultPrimaryIndex(emptyList()))
+    }
+
     // ---- G5: the HIG faces reuse the P8 sentences verbatim (D-S4-1-2) ----
 
     @Test
