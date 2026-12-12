@@ -64,6 +64,7 @@ import com.unifiedledger.ui.flowRowContentDescriptionFor
 import com.unifiedledger.ui.flowRowHeaderText
 import com.unifiedledger.ui.flowRowPostingLineText
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixGroupHeader
@@ -166,7 +167,7 @@ internal fun HigSearchScreen(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = MIUIX_SECTION_INSET, vertical = 6.dp),
+                            .padding(horizontal = MIUIX_CARD_INSET, vertical = 6.dp),
                 )
             }
             // ---- condition: the mandatory time window (three choices, radio rows) ----
@@ -188,7 +189,7 @@ internal fun HigSearchScreen(
             }
             if (state.window == SearchWindowChoice.CUSTOM) {
                 item(key = "custom-window") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET)) {
                         TextField(
                             value = state.customStartText,
                             onValueChange = onUpdateCustomStart,
@@ -223,7 +224,7 @@ internal fun HigSearchScreen(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = MIUIX_SECTION_INSET, vertical = 8.dp)
+                            .padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp)
                             .semantics { contentDescription = HIG_SEARCH_SUBMIT_DESCRIPTION },
                 ) {
                     Text(text = P8_SEARCH_SUBMIT_LABEL, style = MiuixTheme.textStyles.button)
@@ -305,7 +306,7 @@ internal fun HigSearchScreen(
                         Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = MIUIX_SECTION_INSET, vertical = 8.dp),
+                            .padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     P8_SEARCH_DISABLED_CHIPS.forEach { label ->
@@ -338,7 +339,7 @@ internal fun HigSearchScreen(
                         // The typed copy already renders in the banner above; this face owns the retry.
                         Button(
                             onClick = onRetryLoadMore,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
                         ) {
                             Text(text = HIG_FLOW_RETRY, style = MiuixTheme.textStyles.button)
                         }
@@ -359,7 +360,14 @@ internal fun HigSearchScreen(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .clickable(
+                                            onClickLabel =
+                                                if (expanded) {
+                                                    HIG_SEARCH_DAY_COLLAPSE_LABEL
+                                                } else {
+                                                    HIG_SEARCH_DAY_EXPAND_LABEL
+                                                },
+                                        ) {
                                             collapsedDays[group.date] = collapsedDays[group.date] != true
                                         }
                                         .padding(
@@ -469,14 +477,14 @@ private fun HigSearchFooter(
         FlowFooterState.RETRY ->
             Button(
                 onClick = onRetryLoadMore,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
             ) {
                 Text(text = HIG_FLOW_RETRY, style = MiuixTheme.textStyles.button)
             }
         FlowFooterState.FETCH_MORE ->
             Button(
                 onClick = onLoadMore,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
             ) {
                 Text(text = HIG_FLOW_LOAD_MORE, style = MiuixTheme.textStyles.button)
             }

@@ -34,6 +34,7 @@ import com.unifiedledger.application.BudgetMonthViewResult
 import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixCardNote
@@ -348,12 +349,12 @@ internal fun P503BudgetConfigScreen(
             onValueChange = onLimitTextChange,
             enabled = !current.submitting,
             label = "额度（精确金额）",
-            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 6.dp),
         )
         Button(
             onClick = onConfirmLimit,
             enabled = !current.submitting && draft is BudgetLimitDraft.Valid,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
         ) {
             Text(text = "确认保存", style = MiuixTheme.textStyles.button)
         }
@@ -362,7 +363,7 @@ internal fun P503BudgetConfigScreen(
                 text = "关闭监控（保留配置与历史）",
                 onClick = onCloseMonitoring,
                 enabled = !current.submitting,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
             )
         }
         if (current.outcomeUnknown) {

@@ -23,6 +23,7 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.P503AppState
 import com.unifiedledger.ui.P503UiEvent
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixCardNote
@@ -239,7 +240,7 @@ internal fun HigBrowseScreen(
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = onRetry,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
                     ) {
                         Text(text = HIG_FLOW_RETRY, style = MiuixTheme.textStyles.button)
                     }
