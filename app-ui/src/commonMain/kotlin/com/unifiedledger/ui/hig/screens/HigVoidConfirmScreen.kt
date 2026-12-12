@@ -147,7 +147,7 @@ internal fun HigVoidConfirmScreen(
                         titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
                         onClick = { onUpdateReason(VoidReasonFieldUpdate.Code(code)) },
                         endActions = {
-                            // 单选语义 (Role.RadioButton) 与旧族 HigCheckRow 相同：一组里只有一个原因。
+                            // 单选语义 (Role.RadioButton)：一组里只有一个原因，与旧族的单选行一致。
                             RadioButton(selected = state.reason.code == code, onClick = null)
                         },
                     )

@@ -30,7 +30,7 @@ import kotlinx.datetime.YearMonth
  * full-screen detail.
  *
  * **Glass (r1 P2-8, r2 P1-②; 2026-12-12 D-375)：** 这一对采样层在本批已经没有要采样的 surface 了——
- * 新的外壳与页面都不再画 `HigGlassSurface` 的流动高光，采样层只剩空壳，所以推入页不再挂
+ * 新的外壳与页面都不再画玻璃表面的流动高光（旧玻璃栈已退役），采样层只剩空壳，所以推入页不再挂
  * provider / layer，父视图直接是重建出来的首页。布局（整屏父视图、压暗与位移由
  * [HigTransitionHost] 负责）与父视图的语义（下面那条 [clearAndSetSemantics]）都不变。
  *
