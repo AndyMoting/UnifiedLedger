@@ -9474,7 +9474,15 @@ private fun P503AppContent(
                 HigEntryDiscardDialog(
                     onDiscard = {
                         entryDiscardConfirm = false
-                        if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back)
+                        // D-375 第 11 条: 放弃要走这条草稿本来该走的关闭路径。「再记一笔」起的草稿没有
+                        // overview，它的关闭是结果面的完成腿（与 onClose 的第三个分支一致），直接派
+                        // Back 会落到没有 overview 的空态上。
+                        val now = latestState.value
+                        if (now is P503AppState.Editing && now.overview == null && designFamily == UiDesignFamily.HIG) {
+                            completeResult()
+                        } else if (isBackDispatchSafe(now)) {
+                            dispatch(P503UiEvent.Back)
+                        }
                     },
                     onKeep = { entryDiscardConfirm = false },
                 )
