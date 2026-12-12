@@ -88,7 +88,7 @@ internal fun MiuixSurfaceSheet(
                     .fillMaxHeight(MIUIX_SHEET_HEIGHT_FRACTION)
                     .graphicsLayer { translationY = (1f - entrance.value) * size.height + drag.value }
                     .clip(RoundedCornerShape(topStart = MIUIX_SHEET_CORNER, topEnd = MIUIX_SHEET_CORNER))
-                    .background(MiuixTheme.colorScheme.surfaceContainer)
+                    .background(MiuixTheme.colorScheme.surface)
                     .then(
                         if (onDismiss == null) {
                             Modifier

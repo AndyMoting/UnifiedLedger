@@ -5,7 +5,6 @@ import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CurrencyUnit
-import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_LENDING_ACCOUNT_SUBTITLE
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_MANAGEMENT_SUBTITLE
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_MANAGEMENT_TITLE
@@ -103,15 +102,15 @@ class HigAccountsPresentationTest {
     }
 
     @Test
-    fun theLendingGroupCarriesNoTotalAndKeepsTheExistingPlaceholders() {
+    fun theLendingGroupHoldsOnePositionsRowAndNoPlaceholder() {
+        // D-375 第 13 条: 未实现功能的占位入口整行去掉，借贷组只剩真正存在的那一行。
         val lending = loaded().groups[2]
         assertEquals("借贷", lending.header)
         assertNull(lending.totalText)
-        assertEquals(2, lending.rows.size)
-        assertTrue(lending.rows.none { row -> row.enabled })
-        assertEquals(listOf(HigAccountsRowAction.NONE, HigAccountsRowAction.NONE), lending.rows.map { row -> row.action })
-        assertEquals(HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE, lending.rows[0].subtitle)
-        assertEquals(HIG_ACCOUNTS_LENDING_ACCOUNT_SUBTITLE, lending.rows[1].subtitle)
+        val row = lending.rows.single()
+        assertEquals(HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE, row.subtitle)
+        assertFalse(row.enabled)
+        assertEquals(HigAccountsRowAction.NONE, row.action)
     }
 
     @Test
