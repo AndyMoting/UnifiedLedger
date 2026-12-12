@@ -30,12 +30,16 @@ private val MIUIX_BACK_LINK_HEIGHT = 44.dp
 /**
  * 推入页左上角的「‹ 上一页」：一个文字按钮，没有边框也没有底色。Miuix 的页面没有顶栏，
  * 返回就靠这一行和系统手势两处。
+ *
+ * [enabled] 为 false 时（提交中不重入，例如导出或恢复正在跑）只把这行画成不可用色、不接点击，
+ * 与旧族页头那个禁用的「返回」键同一个门。
  */
 @Composable
 internal fun MiuixBackLink(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Column(
         modifier =
@@ -47,12 +51,17 @@ internal fun MiuixBackLink(
         Text(
             text = "‹ $label",
             style = MiuixTheme.textStyles.body1,
-            color = MiuixTheme.colorScheme.primary,
+            color = if (enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.disabledOnSurface,
             modifier =
                 Modifier
                     .heightIn(min = MIUIX_BACK_LINK_HEIGHT)
-                    .clickable(onClickLabel = "返回$label", onClick = onClick)
-                    .padding(vertical = 10.dp),
+                    .then(
+                        if (enabled) {
+                            Modifier.clickable(onClickLabel = "返回$label", onClick = onClick)
+                        } else {
+                            Modifier
+                        },
+                    ).padding(vertical = 10.dp),
         )
     }
 }

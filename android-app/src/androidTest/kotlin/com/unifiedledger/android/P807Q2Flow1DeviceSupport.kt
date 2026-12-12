@@ -270,10 +270,11 @@ internal object P807Q2Flow1Facts {
     const val EXPORT_SUCCESS_PREFIX_3 = "已导出 3 笔"
 
     /**
-     * The P8 surface's back button text. Unrelated to [TRANSACTION_DETAIL_BACK_LABEL]: the readable
-     * export screen is still a P8 screen in this slice, so its `返回` stays.
+     * The readable-export surface's exit. 2026-12-12 外观迁移（D-375）：导出账目已换成推入页，返回是
+     * 内容里的一行「‹ 上一页」，词仍是那个「返回」，节点文本带上推入页的箭头前缀，所以这里跟着渲染
+     * 后的节点文本走（与 [TRANSACTION_DETAIL_BACK_LABEL] 同一种读法）。
      */
-    const val BACK_LABEL = "返回"
+    const val BACK_LABEL = "‹ 返回"
 
     /** The self-entry template's frozen header is the generator's own constant (never a copy). */
     val SELF_ENTRY_HEADERS: List<String> = SelfEntryTemplateGenerator.HEADERS.toList()
