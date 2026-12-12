@@ -21,6 +21,7 @@ import com.unifiedledger.domain.LedgerId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -107,6 +108,28 @@ class P503CatalogManagementReducerTest {
         assertEquals(CatalogDialog.None, state.catalogDialog)
         assertNull(state.catalogNotice)
         assertEquals(snapshot(), state.catalogSnapshot)
+    }
+
+    @Test
+    fun theDrawerRowLandsOnTheManagementRouteInOneSequence() {
+        // D-375 第 9 条：抽屉「账户与分类管理」关抽屉后直接推入管理页。两个既有事件按序走 ——
+        // SelectTab(ACCOUNTS) 选中账户 Tab 并把管理路由清成关闭态，紧随的 OpenCatalogManagement
+        // 再把路由置为打开，所以一次点击的落点是管理页本身，而不是账户列表再点一次。
+        val fromHome = P503AppState.OverviewEmpty(overview, P503Tab.HOME)
+
+        val onAccounts =
+            assertIs<P503AppState.OverviewEmpty>(
+                reduceFrom(fromHome, P503UiEvent.SelectTab(P503Tab.ACCOUNTS, snapshot())),
+            )
+        assertFalse(onAccounts.catalogManagementSurface)
+        assertEquals(P503Tab.ACCOUNTS, onAccounts.selectedTab)
+
+        val managementRoute =
+            assertIs<P503AppState.OverviewEmpty>(
+                reduceFrom(onAccounts, P503UiEvent.OpenCatalogManagement),
+            )
+        assertTrue(managementRoute.catalogManagementSurface)
+        assertEquals(P503Tab.ACCOUNTS, managementRoute.selectedTab)
     }
 
     @Test
