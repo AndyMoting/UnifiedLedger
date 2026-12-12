@@ -1292,14 +1292,14 @@ internal fun p806SnapshotFailureUserText(
                 CPresentationSurface.ACCOUNT_FLOW -> "账户流水读取失败，可点击重试。"
                 CPresentationSurface.REPORT -> "报表读取不可用：请重试。"
                 CPresentationSurface.DRILLDOWN -> "明细读取失败，可点击重试。"
-                CPresentationSurface.CALENDAR -> "日历读取失败，可点击重试。"
+                CPresentationSurface.CALENDAR -> "日历读取失败。"
             }
         P806SnapshotFailure.CatalogVersionMismatch ->
             when (surface) {
                 CPresentationSurface.ACCOUNT_FLOW -> "账目目录已更新，请从第一页重试。"
                 CPresentationSurface.REPORT -> "目录版本已变化：请重试。"
                 CPresentationSurface.DRILLDOWN -> "账目目录已更新，请从第一页重试。"
-                CPresentationSurface.CALENDAR -> "账目目录已更新，可点击重试。"
+                CPresentationSurface.CALENDAR -> "账目目录已更新。"
             }
         is P806SnapshotFailure.CatalogReference ->
             when (surface) {

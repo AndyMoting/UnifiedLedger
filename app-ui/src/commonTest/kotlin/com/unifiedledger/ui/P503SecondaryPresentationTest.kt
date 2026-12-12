@@ -353,10 +353,12 @@ class P503SecondaryPresentationTest {
 
     @Test
     fun calendarFailureCopyIsPinnedThroughTheSharedMapping() {
+        // D-375 第 13 条（spec §3.7）: 日历是 Sheet 内容后，加载与失败文案只陈述状态；原来的
+        // 「可点击重试」由页面上重试按钮承担，所以这两句去掉操作说明，其余失败句不变。
         val expected =
             mapOf(
-                P806SnapshotFailure.Unavailable to "日历读取失败，可点击重试。",
-                P806SnapshotFailure.CatalogVersionMismatch to "账目目录已更新，可点击重试。",
+                P806SnapshotFailure.Unavailable to "日历读取失败。",
+                P806SnapshotFailure.CatalogVersionMismatch to "账目目录已更新。",
                 P806SnapshotFailure.CatalogReference(unresolvedAccount = 1L, crossLedgerAccount = 0L, currencyMismatch = 0L) to
                     "目录引用不一致（缺账户 / 跨账本 / 币种不符），日历不可用。",
                 P806SnapshotFailure.MissingProjection to "账目缺少统计时间投影，日历不可用。",

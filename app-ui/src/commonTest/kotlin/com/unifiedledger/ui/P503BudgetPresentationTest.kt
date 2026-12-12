@@ -131,7 +131,10 @@ class P503BudgetPresentationTest {
     fun theUnknownCommitNoticeClaimsNeitherSuccessNorTypedRejection() {
         // P3 fix round: the escape-hatch banner must be the explicit 结果未知 surface.
         assertTrue(BUDGET_COMMIT_UNKNOWN_NOTICE.contains("结果未知"))
-        assertTrue(BUDGET_COMMIT_UNKNOWN_NOTICE.contains("可重试"))
+        // D-375 第 13 条（spec §3.7）: 只陈述状态。原来这句带「可重试：…；返回后请以…为准」的操作说明，
+        // 预算配置页换成 Sheet 内容后一并去掉，重试入口由「确认保存」按钮承担，断言改在这里。
+        assertFalse(BUDGET_COMMIT_UNKNOWN_NOTICE.contains("可重试"))
+        assertFalse(BUDGET_COMMIT_UNKNOWN_NOTICE.contains("请"))
         // Not the success banner ("已保存（新 revision …）") nor the typed-rejection banner ("未能保存：<code>。").
         assertFalse(BUDGET_COMMIT_UNKNOWN_NOTICE.contains("已保存（新 revision"))
         assertFalse(BUDGET_COMMIT_UNKNOWN_NOTICE.contains("未能保存："))

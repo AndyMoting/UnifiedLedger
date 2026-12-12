@@ -158,8 +158,9 @@ class HigBrowseTest {
         assertNull(failed.loaded)
         assertTrue(failed.failure)
         assertFalse(failed.unwired)
-        // The failure copy is its own sentence, never the empty one.
-        assertEquals("${higBrowseTitle(CatalogItemKind.TAG)}读取失败，可点击重试。", higBrowseFailedText(CatalogItemKind.TAG))
+        // The failure copy is its own sentence, never the empty one. D-375 第 13 条（spec §3.7）:
+        // 只陈述状态，「可点击重试」由页面上的重试按钮承担，所以断言改成去掉操作说明的新句。
+        assertEquals("${higBrowseTitle(CatalogItemKind.TAG)}读取失败。", higBrowseFailedText(CatalogItemKind.TAG))
         assertTrue(higBrowseFailedText(CatalogItemKind.TAG) != higBrowseEmptyText(CatalogItemKind.TAG))
     }
 
