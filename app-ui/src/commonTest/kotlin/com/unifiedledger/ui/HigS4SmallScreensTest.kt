@@ -6,7 +6,6 @@ import com.unifiedledger.application.backup.BackupPreflightRejection
 import com.unifiedledger.application.export.readable.ReadableLedgerExportFailure
 import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
 import com.unifiedledger.domain.VoidReasonCode
-import com.unifiedledger.ui.components.hig.HigBannerKind
 import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.hig.screens.HIG_ANNOTATION_CANCEL
 import com.unifiedledger.ui.hig.screens.HIG_ANNOTATION_CONFIRM
@@ -56,21 +55,20 @@ import com.unifiedledger.ui.hig.screens.higAnnotationOutcomeLiveRegion
 import com.unifiedledger.ui.hig.screens.higAnnotationOutcomeTone
 import com.unifiedledger.ui.hig.screens.higAnnotationTagSelectionRole
 import com.unifiedledger.ui.hig.screens.higBackupExportConfirmEnabled
-import com.unifiedledger.ui.hig.screens.higBackupExportOutcomeKind
-import com.unifiedledger.ui.hig.screens.higBackupExportPrimaryVariant
-import com.unifiedledger.ui.hig.screens.higReadableExportOutcomeKind
-import com.unifiedledger.ui.hig.screens.higReadableExportPrimaryVariant
+import com.unifiedledger.ui.hig.screens.higBackupExportOutcomeTone
+import com.unifiedledger.ui.hig.screens.higReadableExportOutcomeTone
 import com.unifiedledger.ui.hig.screens.higReadableExportStartEnabled
 import com.unifiedledger.ui.hig.screens.higRestoreConfirmEnabled
-import com.unifiedledger.ui.hig.screens.higRestoreConfirmVariant
 import com.unifiedledger.ui.hig.screens.higRestorePreflightEnabled
-import com.unifiedledger.ui.hig.screens.higRestorePreflightOutcomeKind
-import com.unifiedledger.ui.hig.screens.higRestoreSwitchOutcomeKind
-import com.unifiedledger.ui.hig.screens.higRestoreSwitchVariant
+import com.unifiedledger.ui.hig.screens.higRestorePreflightOutcomeTone
+import com.unifiedledger.ui.hig.screens.higRestoreSwitchDanger
+import com.unifiedledger.ui.hig.screens.higRestoreSwitchOutcomeTone
 import com.unifiedledger.ui.hig.screens.higStartupLiveRegion
 import com.unifiedledger.ui.hig.screens.higStartupMessage
 import com.unifiedledger.ui.hig.screens.higVoidConfirmEnabled
 import com.unifiedledger.ui.hig.screens.higVoidConfirmVariant
+import com.unifiedledger.ui.miuix.MiuixNoticeTone
+import com.unifiedledger.ui.miuix.miuixNoticeLiveRegion
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -155,33 +153,41 @@ class HigS4SmallScreensTest {
         assertEquals("提交中…", HIG_ANNOTATION_SUBMITTING)
     }
 
+    /**
+     * 2026-12-12 外观迁移（D-375）后这三面不再画 §9.21 横幅，结果只留一句说明，所以断言从「横幅分类」
+     * 改成「这句话的语气」：读的仍是同一个 P8 `*IsError` 投影，错误仍然是 error 色 + alert 播报，
+     * 普通结果仍然是摘要色 + status 播报——urgent 与不 urgent 的分档一个字都没动。
+     */
     @Test
-    fun theOutcomeBannersSplitOnTheSameErrorFactAsTheP8Bodies() {
+    fun theOutcomeLinesSplitOnTheSameErrorFactAsTheP8Bodies() {
         // G1/G3: each face reuses its P8 body's own `*IsError` projection, so the ink and the
-        // §9.21 kind can never disagree with what P8 renders for the same typed outcome.
-        assertNull(higBackupExportOutcomeKind(null))
-        assertEquals(HigBannerKind.Info, higBackupExportOutcomeKind(BackupExportResult.Succeeded(1_024L)))
+        // urgency can never disagree with what P8 renders for the same typed outcome.
+        assertNull(higBackupExportOutcomeTone(null))
+        assertEquals(MiuixNoticeTone.Info, higBackupExportOutcomeTone(BackupExportResult.Succeeded(1_024L)))
         assertEquals(
-            HigBannerKind.Error,
-            higBackupExportOutcomeKind(BackupExportResult.Failed(BackupExportFailure.RUNTIME_NOT_READY)),
+            MiuixNoticeTone.Error,
+            higBackupExportOutcomeTone(BackupExportResult.Failed(BackupExportFailure.RUNTIME_NOT_READY)),
         )
-        assertNull(higReadableExportOutcomeKind(null))
-        assertEquals(HigBannerKind.Info, higReadableExportOutcomeKind(ReadableLedgerExportResult.Cancelled))
+        assertNull(higReadableExportOutcomeTone(null))
+        assertEquals(MiuixNoticeTone.Info, higReadableExportOutcomeTone(ReadableLedgerExportResult.Cancelled))
         assertEquals(
-            HigBannerKind.Error,
-            higReadableExportOutcomeKind(ReadableLedgerExportResult.Failed(ReadableLedgerExportFailure.READ_FAILED)),
+            MiuixNoticeTone.Error,
+            higReadableExportOutcomeTone(ReadableLedgerExportResult.Failed(ReadableLedgerExportFailure.READ_FAILED)),
         )
-        assertNull(higRestorePreflightOutcomeKind(null))
-        assertEquals(HigBannerKind.Info, higRestorePreflightOutcomeKind(RestorePreflightResult.Cancelled))
+        assertNull(higRestorePreflightOutcomeTone(null))
+        assertEquals(MiuixNoticeTone.Info, higRestorePreflightOutcomeTone(RestorePreflightResult.Cancelled))
         assertEquals(
-            HigBannerKind.Error,
-            higRestorePreflightOutcomeKind(RestorePreflightResult.Rejected(BackupPreflightRejection.P706_CONTAINER_FORMAT_UNSUPPORTED)),
+            MiuixNoticeTone.Error,
+            higRestorePreflightOutcomeTone(RestorePreflightResult.Rejected(BackupPreflightRejection.P706_CONTAINER_FORMAT_UNSUPPORTED)),
         )
-        assertNull(higRestoreSwitchOutcomeKind(null))
+        assertNull(higRestoreSwitchOutcomeTone(null))
         assertEquals(
-            HigBannerKind.Error,
-            higRestoreSwitchOutcomeKind(BackupRestoreSwitchResult.Stale(BackupRestoreStaleReason.StagingArtifactMissing, BackupRestoreRuntimeOutcome.RestoredReady)),
+            MiuixNoticeTone.Error,
+            higRestoreSwitchOutcomeTone(BackupRestoreSwitchResult.Stale(BackupRestoreStaleReason.StagingArtifactMissing, BackupRestoreRuntimeOutcome.RestoredReady)),
         )
+        // 播报区域跟着语气走：错误 alert，普通 status。
+        assertEquals(LiveRegionMode.Assertive, miuixNoticeLiveRegion(MiuixNoticeTone.Error))
+        assertEquals(LiveRegionMode.Polite, miuixNoticeLiveRegion(MiuixNoticeTone.Info))
     }
 
     @Test
@@ -195,15 +201,15 @@ class HigS4SmallScreensTest {
         assertEquals(HigAnnotationOutcomeTone.Negative, higAnnotationOutcomeTone(TransactionAnnotationEditOutcome.Conflict("P708_CONFLICT")))
     }
 
+    /**
+     * 2026-12-12 外观迁移（D-375）：新族没有 destructive 按钮档，危险动作是「error 色文字键、排在最后」。
+     * 本批六面里只有覆盖恢复（确认替换当前账本并恢复）是危险动作；两个导出都不覆盖任何东西，所以不再
+     * 需要「这个主键取哪一档」的投影。作废页与标注页不在此批，仍按旧族断言。
+     */
     @Test
-    fun theDangerousActionsTakeTheDestructiveSkinAndTheRestDoNot() {
-        // D-S4-2-3: 作废 and the whole-ledger replace are destructive; a voided-transaction restore,
-        // an export and a readable export overwrite nothing and keep the primary/filled skin.
+    fun theOnlyDangerousActionOfThisBatchIsTheLedgerReplace() {
+        assertTrue(higRestoreSwitchDanger())
         assertEquals(HigButtonVariant.Destructive, higVoidConfirmVariant())
-        assertEquals(HigButtonVariant.Destructive, higRestoreSwitchVariant())
-        assertEquals(HigButtonVariant.Filled, higRestoreConfirmVariant())
-        assertEquals(HigButtonVariant.Filled, higBackupExportPrimaryVariant())
-        assertEquals(HigButtonVariant.Filled, higReadableExportPrimaryVariant())
         // D-S4-2-6: a tag is an independent on/off choice (the P8 body's Checkbox role), never a
         // radio option of a single-choice group.
         assertEquals(Role.Checkbox, higAnnotationTagSelectionRole())

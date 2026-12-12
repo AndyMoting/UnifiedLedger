@@ -2,8 +2,6 @@ package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +39,6 @@ import com.unifiedledger.ui.P503AppState
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_END_LABEL
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_INVALID_TEXT
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_START_LABEL
-import com.unifiedledger.ui.P8_SEARCH_DISABLED_CHIPS
 import com.unifiedledger.ui.P8_SEARCH_EMPTY_TEXT
 import com.unifiedledger.ui.P8_SEARCH_GUIDE_TEXT
 import com.unifiedledger.ui.P8_SEARCH_KEYWORD_LABEL
@@ -295,23 +291,6 @@ internal fun HigSearchScreen(
                                     RadioButton(selected = state.merchantId == id, onClick = null)
                                 },
                             )
-                        }
-                    }
-                }
-            }
-            // ---- the two canvas dimensions this slice does not implement (V-12: visible, never active) ----
-            item(key = "disabled-chips") {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    P8_SEARCH_DISABLED_CHIPS.forEach { label ->
-                        Button(onClick = {}, enabled = false) {
-                            Text(text = label, style = MiuixTheme.textStyles.button)
                         }
                     }
                 }

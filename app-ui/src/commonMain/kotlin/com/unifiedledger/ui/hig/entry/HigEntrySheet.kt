@@ -106,6 +106,7 @@ import com.unifiedledger.ui.components.hig.higCategoryChips
 import com.unifiedledger.ui.entryTypeChoices
 import com.unifiedledger.ui.entryTypeLabel
 import com.unifiedledger.ui.expressionRejectionText
+import com.unifiedledger.ui.miuix.MIUIX_SHEET_HEIGHT_FRACTION
 import com.unifiedledger.ui.occurredAtFromLocalDateTime
 import com.unifiedledger.ui.occurredAtPickerInitialMillis
 import com.unifiedledger.ui.occurredAtPickerLocalDate
@@ -121,8 +122,8 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
 
-/** §9.14 大号 Sheet 占屏比（规格未给高度，取 92%，留出父视图上下文）. */
-internal const val HIG_ENTRY_SHEET_HEIGHT_FRACTION: Float = 0.92f
+/** 记一笔占屏比：与组件库的轻二级 Sheet 同档（92%，留出上一页的一条边）。 */
+internal const val HIG_ENTRY_SHEET_HEIGHT_FRACTION: Float = MIUIX_SHEET_HEIGHT_FRACTION
 
 /** 顶栏右列主按钮沿用既有「继续」文案（D-S3-1：不改既有产品文案）. */
 internal const val HIG_ENTRY_CONTINUE_LABEL: String = "继续"

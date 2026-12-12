@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.domain.AccountId
@@ -30,18 +31,22 @@ import com.unifiedledger.ui.P806_DRILLDOWN_LOADING_TEXT
 import com.unifiedledger.ui.P806_DRILLDOWN_LOAD_ACTION_TEXT
 import com.unifiedledger.ui.P806_DRILLDOWN_NOT_LOADED_TEXT
 import com.unifiedledger.ui.P806_DRILLDOWN_UNWIRED_TEXT
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigDayHeader
-import com.unifiedledger.ui.components.hig.HigEmptyState
-import com.unifiedledger.ui.components.hig.HigLoading
-import com.unifiedledger.ui.components.hig.HigLoadingStyle
+import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.flowRowContentDescriptionFor
 import com.unifiedledger.ui.flowRowHeaderText
 import com.unifiedledger.ui.flowRowPostingLineText
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixBackLink
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixGroupHeader
+import com.unifiedledger.ui.miuix.MiuixPageLine
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.p806DrilldownCountText
 import com.unifiedledger.ui.p806DrilldownFace
 import com.unifiedledger.ui.p806DrilldownFailureText
@@ -50,11 +55,14 @@ import com.unifiedledger.ui.p806DrilldownHeaderLabel
 import com.unifiedledger.ui.p806DrilldownOldContextText
 import com.unifiedledger.ui.p806MinorUnitsText
 import com.unifiedledger.ui.p8GroupByDay
-import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.LocalDate
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §10.7: the page's own heading, verbatim from the P8 body's title row (D-S4-3-2: 文案不新造). */
 internal const val HIG_DRILLDOWN_TITLE: String = "报表明细"
+
+/** 卡片里一行流水与页尾留白的节奏（与账户流水页同一处行节奏）。 */
+private val HIG_FLOW_ROW_VERTICAL = 10.dp
 
 /**
  * The drilldown's day-group header text, the P8 body's own literal verbatim: the reporting day and the
@@ -96,7 +104,7 @@ internal fun higFlowRowMaskingAmountText(
  * The one flow row of the HIG secondary lists (the search results and the report drilldown): the SAME
  * header, posting lines and TalkBack sentence the shared P8 `LedgerEntryFlowRow` renders for the active
  * display profile ([flowRowHeaderText], [flowRowPostingLineText], [flowRowContentDescriptionFor]) in the
- * §9.6/§9.7 row material.
+ * card row of the new family.
  *
  * This row is deliberately built from those builders instead of the HIG home's `HigEntryRow`: the home
  * row's Android projection needs the catalog snapshot to state its amount lines, and neither of these
@@ -116,7 +124,6 @@ internal fun HigFlowRow(
     onSampleScroll: (() -> ListScrollPosition?)? = null,
     amountText: (Long, Int) -> String = ::formatMinorUnits,
 ) {
-    val tokens = LocalUiTokens.current
     val profile = LocalUiPresentationProfile.current
     val accountNameOf = { accountId: AccountId -> accountNames[accountId] ?: accountId.value }
     // D-S4-3-5 / r1 P1-1: the mask is pushed DOWN into the amount formatter, so the two P8 builders hide
@@ -144,11 +151,11 @@ internal fun HigFlowRow(
                     onSampleScroll?.invoke()
                     onSelectTransaction(row.transactionId)
                 }.semantics(mergeDescendants = true) { contentDescription = description }
-                .padding(vertical = tokens.spacing.s8),
+                .padding(horizontal = 16.dp, vertical = HIG_FLOW_ROW_VERTICAL),
     ) {
-        Text(text = flowRowHeaderText(profile, row), style = tokens.type.body, color = tokens.label)
+        Text(text = flowRowHeaderText(profile, row), style = MiuixTheme.textStyles.body1, color = MiuixTheme.colorScheme.onBackground)
         amountLines.forEach { line ->
-            Text(text = line, style = tokens.type.footnote, color = tokens.label2)
+            Text(text = line, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
     }
 }
@@ -159,6 +166,9 @@ internal fun HigFlowRow(
  * ([p806DrilldownFace], [p806DrilldownHeaderLabel], [p806DrilldownCountText],
  * [p806DrilldownFailureText], [p806DrilldownOldContextText], [p806DrilldownFooterState]) with the
  * manual page footer of D-S4-3-4.
+ *
+ * 2026-12-12 外观迁移（D-375）：整页换成组件库的推入页版式——顶部是内容里的「‹ 返回」加大标题，目标与
+ * 读取时刻是一行灰字，流水按日分组：日头是组头，当天的行装在同一张卡片里，取色与字号走 `MiuixTheme`。
  *
  * Zero write entries: the exits are 返回, the page reads (first page / 加载更多 / retry) and each row's
  * read-only detail entry, which carries this page's own sampled scroll. A loading or failed request
@@ -176,7 +186,6 @@ internal fun HigReportDrilldownScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
-    val tokens = LocalUiTokens.current
     val masked = LocalAmountMask.current
     val scrollState = rememberScrollState()
     LaunchedEffect(restoreScrollTo) {
@@ -190,83 +199,42 @@ internal fun HigReportDrilldownScreen(
         { ListScrollPosition(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = scrollState.value) }
     val rowSelect: (TransactionId) -> Unit = { transactionId -> onSelectTransaction?.invoke(transactionId, sampleScroll()) }
     val rowsEnabled = onSelectTransaction != null
-    Column(modifier = Modifier.fillMaxSize().background(tokens.grouped)) {
-        HigSmallPageHeader(title = HIG_DRILLDOWN_TITLE, onBack = onClose)
-        Column(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = tokens.spacing.s16)
-                    .padding(bottom = tokens.spacing.s24),
-        ) {
-            // The typed target + its read instant, present in every face (a loading/failed request must
-            // label the old payload whose rows it keeps visible).
-            Text(
-                text = p806DrilldownHeaderLabel(state),
-                style = tokens.type.footnote,
-                color = tokens.label2,
-                modifier = Modifier.padding(vertical = tokens.spacing.s4),
-            )
-            when (p806DrilldownFace(state)) {
-                P806DrilldownFace.UNWIRED -> HigDrilldownStatus(P806_DRILLDOWN_UNWIRED_TEXT)
-                P806DrilldownFace.NOT_LOADED -> {
-                    HigDrilldownStatus(P806_DRILLDOWN_NOT_LOADED_TEXT)
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigButton(
-                        text = P806_DRILLDOWN_LOAD_ACTION_TEXT,
-                        onClick = onLoadMore,
-                        variant = HigButtonVariant.Tinted,
-                        size = HigButtonSize.Medium,
-                    )
-                }
-                P806DrilldownFace.LOADING -> {
-                    HigLoading(style = HigLoadingStyle.Bars)
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigDrilldownStatus(P806_DRILLDOWN_LOADING_TEXT)
-                    // A continuation keeps the previous rows visible, labelled as old context, with the
-                    // footer saying the next page is in flight; the first-page read has no rows to keep.
-                    if (state.loadedRows.isNotEmpty()) {
-                        HigDrilldownOldRows(state = state, accountNames = accountNames, rowsEnabled = rowsEnabled, masked = masked, rowSelect = rowSelect)
-                        HigManualFlowFooter(
-                            state = p806DrilldownFooterState(state),
-                            onLoadMore = onLoadMore,
-                            onRetryLoadMore = onRetryLoadMore,
-                        )
-                    }
-                }
-                P806DrilldownFace.FAILED -> {
-                    HigDrilldownFailure(p806DrilldownFailureText(state.failure ?: P806SnapshotFailure.Unavailable))
-                    // r1 P1-2: a failed continuation keeps the last success visible, so it must be LABELLED
-                    // as old context and carry its own count — the P8 FAILED face renders P806DrilldownOldRows
-                    // for exactly that reason (D-343 §3.7 / V-7: 保留的上次成功绝不伪装成新数据).
-                    HigDrilldownOldRows(
-                        state = state,
-                        accountNames = accountNames,
-                        rowsEnabled = rowsEnabled,
-                        masked = masked,
-                        rowSelect = rowSelect,
-                    )
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigButton(
-                        text = HIG_FLOW_RETRY,
-                        onClick = onRetryLoadMore,
-                        variant = HigButtonVariant.Gray,
-                        size = HigButtonSize.Medium,
-                    )
-                }
-                P806DrilldownFace.READY_EMPTY -> {
-                    state.totalCount?.let { totalCount ->
-                        HigDrilldownStatus(p806DrilldownCountText(totalCount))
-                    }
-                    HigEmptyState(title = P806_DRILLDOWN_EMPTY_TEXT, body = "")
-                }
-                P806DrilldownFace.READY_NON_EMPTY -> {
-                    state.totalCount?.let { totalCount ->
-                        HigDrilldownStatus(p806DrilldownCountText(totalCount))
-                    }
-                    HigDrilldownRows(rows = state.loadedRows, accountNames = accountNames, rowsEnabled = rowsEnabled, masked = masked, rowSelect = rowSelect)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(scrollState)
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 返回」加系统手势。
+        MiuixBackLink(label = HIG_SMALL_PAGE_BACK, onClick = onClose)
+        HigLargeTitle(title = HIG_DRILLDOWN_TITLE)
+        // The typed target + its read instant, present in every face (a loading/failed request must
+        // label the old payload whose rows it keeps visible).
+        Text(
+            text = p806DrilldownHeaderLabel(state),
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 4.dp),
+        )
+        when (p806DrilldownFace(state)) {
+            P806DrilldownFace.UNWIRED -> MiuixPageLine(text = P806_DRILLDOWN_UNWIRED_TEXT)
+            P806DrilldownFace.NOT_LOADED -> {
+                MiuixPageLine(text = P806_DRILLDOWN_NOT_LOADED_TEXT)
+                MiuixTextKey(
+                    text = P806_DRILLDOWN_LOAD_ACTION_TEXT,
+                    onClick = onLoadMore,
+                    modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET),
+                )
+            }
+            P806DrilldownFace.LOADING -> {
+                MiuixPageLine(text = P806_DRILLDOWN_LOADING_TEXT)
+                // A continuation keeps the previous rows visible, labelled as old context, with the
+                // footer saying the next page is in flight; the first-page read has no rows to keep.
+                if (state.loadedRows.isNotEmpty()) {
+                    HigDrilldownOldRows(state = state, accountNames = accountNames, rowsEnabled = rowsEnabled, masked = masked, rowSelect = rowSelect)
                     HigManualFlowFooter(
                         state = p806DrilldownFooterState(state),
                         onLoadMore = onLoadMore,
@@ -274,7 +242,46 @@ internal fun HigReportDrilldownScreen(
                     )
                 }
             }
+            P806DrilldownFace.FAILED -> {
+                MiuixPageLine(
+                    text = p806DrilldownFailureText(state.failure ?: P806SnapshotFailure.Unavailable),
+                    color = MiuixTheme.colorScheme.error,
+                )
+                // r1 P1-2: a failed continuation keeps the last success visible, so it must be LABELLED
+                // as old context and carry its own count — the P8 FAILED face renders P806DrilldownOldRows
+                // for exactly that reason (D-343 §3.7 / V-7: 保留的上次成功绝不伪装成新数据).
+                HigDrilldownOldRows(
+                    state = state,
+                    accountNames = accountNames,
+                    rowsEnabled = rowsEnabled,
+                    masked = masked,
+                    rowSelect = rowSelect,
+                )
+                MiuixTextKey(
+                    text = HIG_FLOW_RETRY,
+                    onClick = onRetryLoadMore,
+                    modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET),
+                )
+            }
+            P806DrilldownFace.READY_EMPTY -> {
+                state.totalCount?.let { totalCount ->
+                    MiuixPageLine(text = p806DrilldownCountText(totalCount))
+                }
+                MiuixPageLine(text = P806_DRILLDOWN_EMPTY_TEXT)
+            }
+            P806DrilldownFace.READY_NON_EMPTY -> {
+                state.totalCount?.let { totalCount ->
+                    MiuixPageLine(text = p806DrilldownCountText(totalCount))
+                }
+                HigDrilldownRows(rows = state.loadedRows, accountNames = accountNames, rowsEnabled = rowsEnabled, masked = masked, rowSelect = rowSelect)
+                HigManualFlowFooter(
+                    state = p806DrilldownFooterState(state),
+                    onLoadMore = onLoadMore,
+                    onRetryLoadMore = onRetryLoadMore,
+                )
+            }
         }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -288,11 +295,11 @@ private fun HigDrilldownOldRows(
     rowSelect: (TransactionId) -> Unit,
 ) {
     p806DrilldownOldContextText(state)?.let { oldContext ->
-        HigDrilldownStatus(oldContext)
+        MiuixPageLine(text = oldContext)
     }
     if (state.loadedRows.isNotEmpty()) {
         state.totalCount?.let { totalCount ->
-            HigDrilldownStatus(p806DrilldownCountText(totalCount))
+            MiuixPageLine(text = p806DrilldownCountText(totalCount))
         }
         HigDrilldownRows(
             rows = state.loadedRows,
@@ -304,7 +311,10 @@ private fun HigDrilldownOldRows(
     }
 }
 
-/** The day-grouped rows, each group headed by the P8 body's own `{date} · {count} 笔` sentence. */
+/**
+ * The day-grouped rows, each group headed by the P8 body's own `{date} · {count} 笔` sentence drawn as a
+ * group header, its rows together in one card.
+ */
 @Composable
 private fun HigDrilldownRows(
     rows: List<LedgerEntryRow>,
@@ -313,37 +323,22 @@ private fun HigDrilldownRows(
     masked: Boolean,
     rowSelect: (TransactionId) -> Unit,
 ) {
-    val tokens = LocalUiTokens.current
     p8GroupByDay(rows).forEach { group ->
-        HigDayHeader(
-            leftText = higDrilldownDayHeaderText(group.date, group.count),
-            modifier = Modifier.padding(top = tokens.spacing.s8),
-        )
-        group.rows.forEach { row ->
-            // The drilldown's exact formatter stays in force (the P8 body passes it explicitly), so a
-            // balanced posting set carrying Long.MIN_VALUE keeps its exact last minor unit.
-            HigFlowRow(
-                row = row,
-                accountNames = accountNames,
-                onSelectTransaction = rowSelect,
-                interactionsEnabled = rowsEnabled,
-                masked = masked,
-                amountText = ::p806MinorUnitsText,
-            )
+        MiuixGroupHeader(higDrilldownDayHeaderText(group.date, group.count))
+        MiuixCardGroup {
+            group.rows.forEachIndexed { index, row ->
+                if (index > 0) MiuixRowDivider()
+                // The drilldown's exact formatter stays in force (the P8 body passes it explicitly), so a
+                // balanced posting set carrying Long.MIN_VALUE keeps its exact last minor unit.
+                HigFlowRow(
+                    row = row,
+                    accountNames = accountNames,
+                    onSelectTransaction = rowSelect,
+                    interactionsEnabled = rowsEnabled,
+                    masked = masked,
+                    amountText = ::p806MinorUnitsText,
+                )
+            }
         }
     }
-}
-
-/** One P8 sentence in the HIG body type: the face's own words, never a new one. */
-@Composable
-private fun HigDrilldownStatus(text: String) {
-    val tokens = LocalUiTokens.current
-    Text(text = text, style = tokens.type.footnote, color = tokens.label2)
-}
-
-/** The typed failure copy in the §4.2 destructive ink (the P8 body's `colorScheme.error`). */
-@Composable
-private fun HigDrilldownFailure(text: String) {
-    val tokens = LocalUiTokens.current
-    Text(text = text, style = tokens.type.footnote, color = tokens.negativeInk)
 }

@@ -326,13 +326,6 @@ internal fun higAccountsGroups(
                                     HigAccountsRowAction.NONE
                                 },
                         ),
-                        HigAccountsRow(
-                            title = HIG_ACCOUNTS_LENDING_ACCOUNT_TITLE,
-                            subtitle = HIG_ACCOUNTS_LENDING_ACCOUNT_SUBTITLE,
-                            value = null,
-                            enabled = false,
-                            action = HigAccountsRowAction.NONE,
-                        ),
                     ),
             ),
             HigAccountsGroupView(
