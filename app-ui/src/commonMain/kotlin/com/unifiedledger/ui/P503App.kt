@@ -8053,12 +8053,14 @@ private fun P503AppContent(
                                 if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
                                     MiuixDrawer(
                                         ledgerTitle = current.state.ledgerId.value,
-                                        // D-375 第 9 条: 这一行最终要直接落到管理页，但管理页此刻还是旧
-                                        // 外观（批 2 的「其余二级页换新族」），所以现在只切 Tab，等那一页
-                                        // 换成新族时和它一起改，避免抽屉一点就露出旧版式。
+                                        // D-375 第 9 条：抽屉「账户与分类管理」关抽屉后直接到管理页，不再停在
+                                        // 账户列表。两个既有事件按序走：SelectTab 选中账户 Tab 并把管理路由清成
+                                        // 关闭态（reducer 的 tab 切换即离开该路由），紧随的 OpenCatalogManagement
+                                        // 再把路由置为打开，所以最终落点是管理页本身，而不是列表页再点一次。
                                         onOpenLedgerManagement = {
                                             drawerClose()
                                             dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
+                                            dispatch(P503UiEvent.OpenCatalogManagement)
                                         },
                                         onOpenBackupRestore = {
                                             drawerClose()
