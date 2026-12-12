@@ -92,8 +92,6 @@ import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixGroupHeader
 import com.unifiedledger.ui.selectable
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -452,37 +450,67 @@ private fun HigImportOverviewItem(
         is ImportReviewRenderItem.SectionDivider -> Unit
         ImportReviewRenderItem.FormatSectionHeader -> MiuixGroupHeader(HIG_IMPORT_SECTION_FORMATS)
         is ImportReviewRenderItem.FormatEntry ->
-            HigImportCardBlock {
-                BasicComponent(
-                    title = item.entry.descriptor.displayName,
-                    summary = if (item.entry.availability != ImportFormatAvailability.AVAILABLE) HIG_IMPORT_FORMAT_UNAVAILABLE else null,
-                    titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
-                    // R-Q08-3: the honest pending-device sentence keeps its own ink.
-                    summaryColor = BasicComponentDefaults.summaryColor(color = MiuixTheme.colorScheme.error),
-                    endActions = {
-                        HigImportPrimaryButton(
-                            text = HIG_IMPORT_PICK_FILE,
-                            onClick = { onStartFilePick(item.entry.descriptor.identifier) },
+            // P8 body 的行节奏（上下 4dp、动作 32dp 高）在这里保住设备契约：一次选择之后，
+            // 「最近导入」的记录行仍落在首个可视区里（设备用例只读可见节点、不会为它滚动）。
+            MiuixCardGroup {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.entry.descriptor.displayName,
+                            style = MiuixTheme.textStyles.body1,
+                            color = MiuixTheme.colorScheme.onBackground,
                         )
-                    },
-                )
-            }
-        ImportReviewRenderItem.TemplateDownloadEntry ->
-            HigImportCardBlock {
-                BasicComponent(
-                    title = HIG_IMPORT_TEMPLATE_TITLE,
-                    summary = HIG_IMPORT_TEMPLATE_BODY,
-                    titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
-                    summaryColor = BasicComponentDefaults.summaryColor(color = MiuixTheme.colorScheme.onSurfaceVariantSummary),
-                    endActions = {
-                        if (onRequestTemplateDownload != null) {
-                            HigImportPrimaryButton(
-                                text = HIG_IMPORT_TEMPLATE_SAVE,
-                                onClick = onRequestTemplateDownload,
+                        if (item.entry.availability != ImportFormatAvailability.AVAILABLE) {
+                            // R-Q08-3: the honest pending-device sentence keeps its own ink.
+                            Text(
+                                text = HIG_IMPORT_FORMAT_UNAVAILABLE,
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.error,
                             )
                         }
-                    },
-                )
+                    }
+                    HigImportPrimaryButton(
+                        text = HIG_IMPORT_PICK_FILE,
+                        onClick = { onStartFilePick(item.entry.descriptor.identifier) },
+                        modifier = Modifier.height(32.dp),
+                    )
+                }
+            }
+        ImportReviewRenderItem.TemplateDownloadEntry ->
+            MiuixCardGroup {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = HIG_IMPORT_TEMPLATE_TITLE,
+                            style = MiuixTheme.textStyles.body1,
+                            color = MiuixTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = HIG_IMPORT_TEMPLATE_BODY,
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                    if (onRequestTemplateDownload != null) {
+                        HigImportPrimaryButton(
+                            text = HIG_IMPORT_TEMPLATE_SAVE,
+                            onClick = onRequestTemplateDownload,
+                            modifier = Modifier.height(32.dp),
+                        )
+                    }
+                }
             }
         ImportReviewRenderItem.IntakeSessionHeader -> MiuixGroupHeader(HIG_IMPORT_SECTION_INTAKE)
         is ImportReviewRenderItem.IntakeSessionLine ->
