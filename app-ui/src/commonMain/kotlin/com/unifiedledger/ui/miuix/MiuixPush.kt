@@ -57,10 +57,6 @@ private const val HIG_PUSH_RELEASE_MS = 200
  */
 internal fun miuixIsPushedSurface(state: P503AppState): Boolean =
     when (state) {
-        is P503AppState.Search,
-        is P503AppState.Browse,
-        is P503AppState.Calendar,
-        is P503AppState.BudgetConfig,
         is P503AppState.AccountFlow,
         is P503AppState.ReportDrilldown,
         is P503AppState.LendingPositions,

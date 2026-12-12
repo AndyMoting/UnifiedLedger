@@ -25,9 +25,12 @@ import com.unifiedledger.ui.hig.screens.HIG_CALENDAR_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_ACCOUNTS_SECTION
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_CREATE_ACCOUNT
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_DISABLED_SUFFIX
+import com.unifiedledger.ui.hig.screens.HIG_CATALOG_DISMISS
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_EXPENSE_SECTION
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_INCOME_SECTION
+import com.unifiedledger.ui.hig.screens.HIG_CATALOG_LOADING_TEXT
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_MERCHANTS_SECTION
+import com.unifiedledger.ui.hig.screens.HIG_CATALOG_REFRESH
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_TAGS_SECTION
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_TAG_MERCHANT_LOADING_TEXT
 import com.unifiedledger.ui.hig.screens.HIG_CATALOG_TAG_MERCHANT_SECTION
@@ -48,6 +51,7 @@ import com.unifiedledger.ui.hig.screens.higCatalogGroupActions
 import com.unifiedledger.ui.hig.screens.higCatalogItemActions
 import com.unifiedledger.ui.hig.screens.higCatalogItemTitle
 import com.unifiedledger.ui.hig.screens.higCatalogLeafActions
+import com.unifiedledger.ui.hig.screens.higCatalogManagementBackText
 import com.unifiedledger.ui.hig.screens.higDrilldownDayHeaderText
 import com.unifiedledger.ui.hig.screens.higFlowDayHeaderText
 import com.unifiedledger.ui.hig.screens.higFlowFooterText
@@ -293,6 +297,17 @@ class HigS4FlowScreensTest {
         assertEquals("更多操作", higActionMenuTriggerDescription("更多操作"))
         assertEquals("已展开", higActionMenuStateDescription(expanded = true))
         assertEquals("已收起", higActionMenuStateDescription(expanded = false))
+    }
+
+    @Test
+    fun theManagementPageStatesItsBackAndLoadingLines() {
+        // D-375 第 13 条：加载文案只陈述状态，不写「请点击刷新目录」这类操作说明。
+        assertEquals("正在读取目录…", HIG_CATALOG_LOADING_TEXT)
+        // The page's 返回 row reuses the pushed-page prefix over the accounts tab's own title — one
+        // phrasing of 返回 for the family, no second word invented for this page.
+        assertEquals("‹ 账户", higCatalogManagementBackText())
+        assertEquals(HIG_CATALOG_REFRESH, "刷新目录")
+        assertEquals(HIG_CATALOG_DISMISS, "知道了")
     }
 
     private fun calendarDay(
