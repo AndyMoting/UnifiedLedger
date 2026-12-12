@@ -42,11 +42,12 @@ import kotlin.test.assertTrue
 
 /**
  * G1's components that this batch OWNS (spec §9.6/§9.19/§9.21/§9.22): `HigLoading`, `HigBanner`,
- * `HigEmptyState`, `HigDisclosure` and `HigKvRow`. §9.17 is NOT re-implemented here — the S3-3
- * `HigCheckRow` already is the single-choice row, so S4 reuses it (r1 P2-3) and its geometry stays with
- * that component. Every projection below is a decision the component makes before it composes anything:
- * the §9.19 cycle/phase ladder, the four banner ink/fill/role projections, the empty state's action
- * availability, the disclosure's rotation and the key-value row's style and announcement.
+ * `HigEmptyState`, `HigDisclosure` and `HigKvRow`. §9.17 is NOT re-implemented here: the S3-3
+ * single-choice row that carried it was retired with the old top bar and bottom action bar (D-375
+ * 批 3), so there is no repo-side §9.17 component left to pin. Every projection below is a decision
+ * the component makes before it composes anything: the §9.19 cycle/phase ladder, the four banner
+ * ink/fill/role projections, the empty state's action availability, the disclosure's rotation and the
+ * key-value row's style and announcement.
  *
  * These are pure so they run in `commonTest` with no composition, no device and no clock; the token
  * instance every projection is asserted against is the HIG adapter itself, so the numbers below are
@@ -55,11 +56,6 @@ import kotlin.test.assertTrue
 class HigCoreComponentsTest {
     private val tokens = higTokens(dark = false)
     private val tolerance = 1e-6f
-
-    // ---- §9.17 单选行 ----
-    // The §9.17 single-choice row is the S3-3 `HigCheckRow` (`ui/components/hig/HigCheckRow.kt`); it
-    // landed and is already consumed by the reconciliation screen, so S4 reuses it instead of shipping
-    // a second §9.17 implementation (r1 P2-3). Its geometry lives with that component.
 
     // ---- §9.19 HigLoading ----
 

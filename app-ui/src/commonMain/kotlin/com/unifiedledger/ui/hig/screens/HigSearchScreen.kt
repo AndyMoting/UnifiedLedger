@@ -98,7 +98,7 @@ private const val HIG_SEARCH_SUBMIT_DESCRIPTION = "提交搜索"
  * D-375 批 2 步骤 3：这一面改成 Sheet 内容。Sheet 没有顶栏，所以标题与「关闭」并成一行
  * （[MiuixSheetHeader]）；条件区与结果区一律「组头 + 卡片 + 行」，行用组件库的
  * [BasicComponent]，值放 `endActions`。原来的 `HigLargeTitle` / `HigButton` / `HigSegmented` /
- * `HigGroupedList` / `HigRow` / `HigCheckRow` 与 `LocalUiTokens` 取色在本页清零。
+ * `HigGroupedList` / `HigRow` 与 `LocalUiTokens` 取色在本页清零。
  *
  * Every load-bearing decision is the P8 surface's own pure one — [searchFace], [searchSubmitEnabled],
  * [searchWindowOf], [searchWindowLabel], [searchTagMatchLabel], [searchFailureText],

@@ -34,8 +34,6 @@ import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentIndex
 import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentLabels
 import com.unifiedledger.ui.theme.UiDesignFamily
 import com.unifiedledger.ui.theme.categorySlot
-import com.unifiedledger.ui.theme.glass.HigGlassLevel
-import com.unifiedledger.ui.theme.glass.higGlassIsActive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -308,20 +306,6 @@ class HigEntryPresentationTest {
     private fun collect(): CollectDraft = CollectDraft(counterpartyId, "", "", "", destinationAccountId = accountId, occurredAt = occurredAt)
 
     private fun refund(): RefundReceiptDraft = RefundReceiptDraft(originalTransactionId, accountId, "", occurredAt)
-    // ---- F1: the four glass mounts' branch ----
-
-    @Test
-    fun aGlassSurfacePaintsGlassOnlyWhenTheLayerIsReal() {
-        // The S1/S2 defect was that `hasLayer` was ALWAYS false at the four mounts: publishing and
-        // registering were one call, so every sibling surface read the inert handle.
-        assertTrue(higGlassIsActive(HigGlassLevel.Default, hasLayer = true))
-        assertFalse(higGlassIsActive(HigGlassLevel.Default, hasLayer = false), "no layer -> flat token face")
-        HigGlassLevel.entries.forEach { level ->
-            assertEquals(!level.isSolid, higGlassIsActive(level, hasLayer = true), "only solid degrades")
-        }
-        assertFalse(higGlassIsActive(HigGlassLevel.Default, hasLayer = true, glassEnabled = false), "GLASS_ENABLED=false -> flat")
-    }
-
     // ---- F4: the keypad writes its own field ----
 
     @Test

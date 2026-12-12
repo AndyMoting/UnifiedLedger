@@ -193,7 +193,7 @@ private fun HigSheetGrabber() {
  *
  * Composition: a real-colour surface clipped to the variant's shape, whose top strip is the 56dp
  * three-column bar (plus the 4dp grabber on the Large variant) and whose body is the caller's content.
- * No `HigGlass` material is mounted any more: the sheet face is the themed `surfaceContainer`, the bar
+ * No repo-side glass material is mounted any more: the sheet face is the themed `surfaceContainer`, the bar
  * sits on it, and no flowing rim light is painted at all — the component library's runtime rim shader
  * renders opaque black on the device this batch was checked on.
  *
