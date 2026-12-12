@@ -164,6 +164,8 @@ import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.ui.components.hig.LocalHigBackProgress
 import com.unifiedledger.ui.hig.about.HigAboutScreen
+import com.unifiedledger.ui.hig.entry.HigEntryDiscardDialog
+import com.unifiedledger.ui.hig.entry.higEntryNeedsDiscardConfirm
 import com.unifiedledger.ui.hig.screens.HigBrowseScreen
 import com.unifiedledger.ui.hig.screens.HigDetailPush
 import com.unifiedledger.ui.hig.screens.HigLendingPositionsScreen
@@ -760,6 +762,8 @@ private fun P503AppContent(
     var editDialogOpen by remember { mutableStateOf(false) }
     // D-140 (spec 2.1): 键入文本宿主级提升；null = 未初始化，显示按 draft 派生。
     var hoistedOccurredAtText by remember { mutableStateOf<String?>(null) }
+    // D-375 第 11 条: 记一笔的草稿有内容时，返回与「取消」先弹确认；确认框开着时，返回只关它。
+    var entryDiscardConfirm by remember { mutableStateOf(false) }
     // P7-02.A E-2 (G-C): the host-held memory of one determinate-success intent for "record
     // again". Captured before submission, consumed by the authoritative refresh; never persisted.
     var retainedIntent by remember { mutableStateOf<RetainedEntryIntent?>(null) }
@@ -1532,16 +1536,29 @@ private fun P503AppContent(
     // Esc / system back reaches only the dialog layer and the edit page stays open.
     val backEnabled = isBackEnabled(state)
     val backGate = backEnabled && !editDialogOpen
+    // D-375 第 11 条: 判定「这次返回要不要先确认」要用 resolvedCurrency，而它必须声明在下面
+    // （它读的是函数里后声明的 options），所以沿用 landingHopCoordinator 的「先占槽后赋值」写法：
+    // 槽在 resolvedCurrency 下方立即赋值，每次调用都发生在组合完成之后。
+    var needsEntryDiscardConfirm: () -> Boolean = { false }
+    val designFamily = LocalUiDesignFamily.current
     val onBack: () -> Unit = {
-        // P5-04.3 double-fire guard: re-check at dispatch time and only dispatch while the
-        // state is still Back-legal, so a repeated back (fast double Esc / double system
-        // back) is ignored instead of crashing on (OverviewEmpty, Back).
-        // P8-01a i3a F10: leaving the evidence-focused reconciliation surface returns to the
-        // import review, whose derived 「已用于核对既有分录」 marker must be visible — so the list is
-        // re-read on the way back (the 返回 button applies the same rule).
-        val returnsToImportReview = (latestState.value as? P503AppState.ReconciliationDetail)?.returnTo is ReconciliationBackTarget.Overview
-        if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back)
-        if (returnsToImportReview) requestImportReview()
+        if (entryDiscardConfirm) {
+            // D-375 第 11 条: 确认框开着时，返回只关掉它，不关门后面的页面。
+            entryDiscardConfirm = false
+        } else if (needsEntryDiscardConfirm()) {
+            // D-375 第 11 条: 草稿里有内容，先问一句再走，系统手势不吞掉刚敲的东西。
+            entryDiscardConfirm = true
+        } else {
+            // P5-04.3 double-fire guard: re-check at dispatch time and only dispatch while the
+            // state is still Back-legal, so a repeated back (fast double Esc / double system
+            // back) is ignored instead of crashing on (OverviewEmpty, Back).
+            // P8-01a i3a F10: leaving the evidence-focused reconciliation surface returns to the
+            // import review, whose derived 「已用于核对既有分录」 marker must be visible — so the list is
+            // re-read on the way back (the 返回 button applies the same rule).
+            val returnsToImportReview = (latestState.value as? P503AppState.ReconciliationDetail)?.returnTo is ReconciliationBackTarget.Overview
+            if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back)
+            if (returnsToImportReview) requestImportReview()
+        }
     }
     // D-374 section 3.4 / D-S2-5: the HIG family installs the system predictive-back bridge instead of
     // the platform's plain back handler. The bridge receives the same gate and the same action, plus the
@@ -1579,6 +1596,14 @@ private fun P503AppContent(
             // ledger (ACCOUNTING_RULES.md:158), so its parse/display currency is the ledger's.
             is RefundReceiptDraft -> ledger.currency
         }
+
+    // D-375 第 11 条: 槽在这一行之后才有意义；它读的是当场的最新状态，所以返回手势与「取消」
+    // 共用同一格判断，不会一个看旧值一个看新值。
+    needsEntryDiscardConfirm = {
+        val now = latestState.value
+        now is P503AppState.Editing &&
+            higEntryNeedsDiscardConfirm(designFamily, now.draft, resolvedCurrency(now.draft).precision)
+    }
 
     // A-02 FIX-MONTH-1 (D-152): forward wiring slot for the host coordinator below. The
     // coordinator is constructed after this point (its callbacks need ::refresh/::submit/
@@ -8027,6 +8052,9 @@ private fun P503AppContent(
                                 if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
                                     MiuixDrawer(
                                         ledgerTitle = current.state.ledgerId.value,
+                                        // D-375 第 9 条: 这一行最终要直接落到管理页，但管理页此刻还是旧
+                                        // 外观（批 2 的「其余二级页换新族」），所以现在只切 Tab，等那一页
+                                        // 换成新族时和它一起改，避免抽屉一点就露出旧版式。
                                         onOpenLedgerManagement = {
                                             drawerClose()
                                             dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
@@ -9131,18 +9159,26 @@ private fun P503AppContent(
                                     )
                                 }, ::dispatch)
                             },
+                            // D-375 第 11 条: the sheet's 取消 asks first while the draft carries
+                            // content; the same predicate drives system back, so the two exits can
+                            // never disagree. The P8 editor keeps its direct-close path (第 17 条).
                             onClose =
-                                if (current.overview != null) {
-                                    { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
-                                } else if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
-                                    // D-S4-1-3 (spec §12.1): a draft the HIG result face's 「再记一笔」
-                                    // started carries no overview (the transient result object holds
-                                    // none), so its close is the SAME completion leg 「完成」 uses —
-                                    // no dead key and no accidental process exit. Every other editor
-                                    // and the whole P8 family keep the arms above/below unchanged.
-                                    { completeResult() }
-                                } else {
-                                    null
+                                when {
+                                    higEntryNeedsDiscardConfirm(designFamily, current.draft, resolvedCurrency(current.draft).precision) -> {
+                                        { entryDiscardConfirm = true }
+                                    }
+                                    current.overview != null -> {
+                                        { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
+                                    }
+                                    designFamily == UiDesignFamily.HIG -> {
+                                        // D-S4-1-3 (spec §12.1): a draft the HIG result face's 「再记一笔」
+                                        // started carries no overview (the transient result object holds
+                                        // none), so its close is the SAME completion leg 「完成」 uses —
+                                        // no dead key and no accidental process exit. Every other editor
+                                        // and the whole P8 family keep the arms above/below unchanged.
+                                        { completeResult() }
+                                    }
+                                    else -> null
                                 },
                             onDialogVisibilityChanged = { editDialogOpen = it },
                             // D-S3-2 (spec §9.14/§10.4; task book §0): the HIG entry sheet's parent view —
@@ -9403,6 +9439,20 @@ private fun P503AppContent(
                                 )
                         }
                 }
+            }
+            // D-375 第 11 条: 放弃确认盖在内容层之上；状态一旦离开编辑面就自动收起，不让它留在
+            // 另一个页面上。
+            LaunchedEffect(state is P503AppState.Editing) {
+                if (state !is P503AppState.Editing) entryDiscardConfirm = false
+            }
+            if (entryDiscardConfirm) {
+                HigEntryDiscardDialog(
+                    onDiscard = {
+                        entryDiscardConfirm = false
+                        if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back)
+                    },
+                    onKeep = { entryDiscardConfirm = false },
+                )
             }
         }
     }

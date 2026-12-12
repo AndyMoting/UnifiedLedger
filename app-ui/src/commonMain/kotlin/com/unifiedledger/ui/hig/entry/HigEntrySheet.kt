@@ -115,6 +115,7 @@ import com.unifiedledger.ui.refundCandidatesNotice
 import com.unifiedledger.ui.refundCandidatesRetryable
 import com.unifiedledger.ui.refundCandidatesView
 import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.toLocalDateTime
@@ -148,11 +149,13 @@ private const val HIG_ENTRY_NEW_COUNTERPARTY_LABEL = "新建往来对象"
 private const val HIG_ENTRY_ORIGINAL_TRANSACTION_LABEL = "原交易"
 
 /**
- * The §11.4 dirty-close predicate: an amount above zero, a chosen category or any typed note makes the
- * sheet dirty, so the drag gesture must not discard it. Pure, so the rule is asserted without a
- * composition. It gates ONLY the new drag-to-dismiss gesture (§9.14); the top bar's 取消 keeps the
- * existing direct-close path, because the product's editor has no discard-confirmation step today and
- * D-S3-6 forbids inventing one.
+ * The dirty-content predicate: an amount above zero, a chosen category, any typed note, any chosen tag
+ * or a chosen merchant makes the draft dirty, so no gesture and no exit may discard it silently. Pure,
+ * so the rule is asserted without a composition.
+ *
+ * D-375 第 11 条 put it in front of two exits: the drag-to-dismiss gesture (§9.14) simply is not
+ * offered while dirty, and the top bar's 取消 plus the system back ask for a confirmation first
+ * ([higEntryNeedsDiscardConfirm]). The P8 editor never reads it (D-375 第 17 条).
  */
 internal fun higEntryIsDirty(
     draft: TypedEntryDraft,
@@ -160,7 +163,20 @@ internal fun higEntryIsDirty(
 ): Boolean =
     higEntryAmountIsPositive(draft.amountText, currencyPrecision) ||
         draft.categoryId != null ||
-        draft.note.isNotEmpty()
+        draft.note.isNotEmpty() ||
+        draft.tagIds.isNotEmpty() ||
+        draft.merchantId != null
+
+/**
+ * D-375 第 11 条: only the HIG family asks before it throws a typed draft away, and only when the draft
+ * carries content ([higEntryIsDirty]). The P8 editor's cancel keeps its direct-close path, so the P8
+ * suite's bytes and behaviour stay unchanged.
+ */
+internal fun higEntryNeedsDiscardConfirm(
+    designFamily: UiDesignFamily,
+    draft: TypedEntryDraft,
+    currencyPrecision: Int,
+): Boolean = designFamily == UiDesignFamily.HIG && higEntryIsDirty(draft, currencyPrecision)
 
 /** Exact `> 0` on the typed amount text; an unparseable text is not positive (integer minor units only). */
 internal fun higEntryAmountIsPositive(
