@@ -3,17 +3,23 @@ package com.unifiedledger.ui.hig.about
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import com.unifiedledger.ui.components.hig.HigGroupedList
-import com.unifiedledger.ui.components.hig.HigRow
-import com.unifiedledger.ui.components.hig.HigTopBar
-import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixBackLink
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixCardNote
+import com.unifiedledger.ui.miuix.MiuixGroupHeader
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §10.7 关于页标题. */
 internal const val HIG_ABOUT_TITLE: String = "版本与许可"
@@ -73,60 +79,40 @@ fun HigAboutScreen(
     // page opened from the HOME shell) rendering `‹ 首页`.
     backLabel: String = "首页",
 ) {
-    val tokens = LocalUiTokens.current
-    Column(modifier.fillMaxSize().background(tokens.grouped)) {
-        HigTopBar(
-            title = HIG_ABOUT_TITLE,
-            inline = true,
-            onBack = onBack,
-            backLabel = backLabel,
-        )
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = tokens.spacing.s16),
-        ) {
-            if (versionLabel != null) {
-                HigAboutSectionCaption(HIG_ABOUT_VERSION_SECTION)
-                HigGroupedList {
-                    HigRow(
-                        title = HIG_ABOUT_VERSION_LABEL,
-                        value = versionLabel,
-                        showDivider = false,
-                    )
-                }
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(rememberScrollState())
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 上一页」加系统手势。
+        MiuixBackLink(label = backLabel, onClick = onBack)
+        HigLargeTitle(title = HIG_ABOUT_TITLE)
+        if (versionLabel != null) {
+            MiuixGroupHeader(HIG_ABOUT_VERSION_SECTION)
+            MiuixCardGroup {
+                BasicComponent(
+                    title = HIG_ABOUT_VERSION_LABEL,
+                    titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                    endActions = {
+                        Text(
+                            text = versionLabel,
+                            style = MiuixTheme.textStyles.headline1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    },
+                )
             }
-            HigAboutSectionCaption(HIG_ABOUT_LICENSE_SECTION)
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = tokens.spacing.s16)
-                        .padding(top = tokens.spacing.s4),
-            ) {
-                HIG_ABOUT_LICENSES.forEach { line ->
-                    Text(
-                        text = line,
-                        style = tokens.type.footnote,
-                        color = tokens.label2,
-                        modifier = Modifier.padding(bottom = tokens.spacing.s12),
-                    )
-                }
+        }
+        MiuixGroupHeader(HIG_ABOUT_LICENSE_SECTION)
+        MiuixCardGroup {
+            HIG_ABOUT_LICENSES.forEachIndexed { index, line ->
+                if (index > 0) MiuixRowDivider()
+                MiuixCardNote(line)
             }
         }
     }
-}
-
-/** One section caption, inset like the page's groups. */
-@Composable
-private fun HigAboutSectionCaption(text: String) {
-    val tokens = LocalUiTokens.current
-    Text(
-        text = text,
-        style = tokens.type.caption1,
-        color = tokens.label2,
-        modifier = Modifier.padding(start = tokens.spacing.s16, top = tokens.spacing.s16, bottom = tokens.spacing.s4),
-    )
 }

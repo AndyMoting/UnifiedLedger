@@ -1,22 +1,27 @@
 package com.unifiedledger.ui.hig.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.LocalAppearancePreferences
-import com.unifiedledger.ui.components.hig.HigGroupedList
-import com.unifiedledger.ui.components.hig.HigSegmented
-import com.unifiedledger.ui.components.hig.HigSwitchRow
-import com.unifiedledger.ui.components.hig.HigTopBar
-import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixBackLink
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixGroupHeader
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.basic.RadioButton
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §10.7 设置页标题. */
 internal const val HIG_SETTINGS_TITLE: String = "外观与显示"
@@ -79,43 +84,47 @@ fun HigSettingsScreen(
     // page opened from the HOME shell) rendering `‹ 首页`.
     backLabel: String = "首页",
 ) {
-    val tokens = LocalUiTokens.current
     val preferences = LocalAppearancePreferences.current
     val appearanceMode = preferences.appearance()
     val amountMasked = preferences.amountMasked()
-    Column(modifier.fillMaxSize().background(tokens.grouped)) {
-        HigTopBar(
-            title = HIG_SETTINGS_TITLE,
-            inline = true,
-            onBack = onBack,
-            backLabel = backLabel,
-        )
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = tokens.spacing.s16),
-        ) {
-            HigSectionCaption(HIG_SETTINGS_APPEARANCE_SECTION)
-            HigGroupedList {
-                Box(Modifier.padding(tokens.spacing.s16)) {
-                    HigSegmented(
-                        items = HIG_APPEARANCE_MODE_LABELS,
-                        selectedIndex = higAppearanceModeIndex(appearanceMode),
-                        onSelect = { index -> HIG_APPEARANCE_MODES.getOrNull(index)?.let(onSelectAppearanceMode) },
-                    )
-                }
-            }
-            HigSectionCaption(HIG_SETTINGS_DISPLAY_SECTION)
-            HigGroupedList {
-                HigSwitchRow(
-                    label = HIG_SETTINGS_AMOUNT_MASK_LABEL,
-                    subtitle = HIG_SETTINGS_AMOUNT_MASK_SUBTITLE,
-                    checked = amountMasked,
-                    onCheckedChange = { onToggleAmountMask() },
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(rememberScrollState())
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 上一页」加系统手势。
+        MiuixBackLink(label = backLabel, onClick = onBack)
+        HigLargeTitle(title = HIG_SETTINGS_TITLE)
+        MiuixGroupHeader(HIG_SETTINGS_APPEARANCE_SECTION)
+        MiuixCardGroup {
+            HIG_APPEARANCE_MODES.forEachIndexed { index, mode ->
+                if (index > 0) MiuixRowDivider()
+                BasicComponent(
+                    title = HIG_APPEARANCE_MODE_LABELS.getOrElse(index) { "" },
+                    titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                    onClick = { onSelectAppearanceMode(mode) },
+                    endActions = {
+                        RadioButton(selected = mode == appearanceMode, onClick = null)
+                    },
                 )
             }
+        }
+        MiuixGroupHeader(HIG_SETTINGS_DISPLAY_SECTION)
+        MiuixCardGroup {
+            BasicComponent(
+                title = HIG_SETTINGS_AMOUNT_MASK_LABEL,
+                summary = HIG_SETTINGS_AMOUNT_MASK_SUBTITLE,
+                titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                summaryColor = BasicComponentDefaults.summaryColor(color = MiuixTheme.colorScheme.onSurfaceVariantSummary),
+                onClick = { onToggleAmountMask() },
+                endActions = {
+                    Switch(checked = amountMasked, onCheckedChange = { onToggleAmountMask() })
+                },
+            )
         }
     }
 }
@@ -125,15 +134,3 @@ internal const val HIG_SETTINGS_APPEARANCE_SECTION: String = "外观"
 
 /** §10.7 分节标题：显示. */
 internal const val HIG_SETTINGS_DISPLAY_SECTION: String = "显示"
-
-/** One §6.1-ish section caption: `caption1 label2`, inset like the page's groups. */
-@Composable
-private fun HigSectionCaption(text: String) {
-    val tokens = LocalUiTokens.current
-    Text(
-        text = text,
-        style = tokens.type.caption1,
-        color = tokens.label2,
-        modifier = Modifier.padding(start = tokens.spacing.s16, top = tokens.spacing.s16, bottom = tokens.spacing.s4),
-    )
-}
