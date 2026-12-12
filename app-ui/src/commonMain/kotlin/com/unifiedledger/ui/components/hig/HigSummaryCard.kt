@@ -22,6 +22,7 @@ import com.unifiedledger.application.presentationAmountText
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.MonthlyRegionState
 import com.unifiedledger.ui.maskAmountText
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.monthRegionHeadline
 import com.unifiedledger.ui.monthlyRegionState
 import com.unifiedledger.ui.theme.LocalUiTokens
@@ -201,12 +202,12 @@ internal fun HigSummaryCard(
                 }
             }
             if (presentation.showsReload && onReloadMonth != null) {
+                // 2026-12-12 外观迁移（D-375）：次要动作换成组件库文字键（无底色、主色字），文案与出现
+                // 条件（需要重新加载该月且宿主接了月份游标）不变。
                 Spacer(Modifier.height(tokens.spacing.s8))
-                HigButton(
+                MiuixTextKey(
                     text = HIG_SUMMARY_RELOAD_TEXT,
                     onClick = onReloadMonth,
-                    variant = HigButtonVariant.Gray,
-                    size = HigButtonSize.Medium,
                 )
             }
         }

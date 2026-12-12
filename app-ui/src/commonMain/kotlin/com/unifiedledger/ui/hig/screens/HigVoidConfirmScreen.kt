@@ -1,27 +1,24 @@
 package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.unifiedledger.domain.VOID_REASON_NOTE_MAX_LENGTH
 import com.unifiedledger.domain.VoidReasonCode
 import com.unifiedledger.ui.HIG_SUBMITTING_TEXT
@@ -31,19 +28,24 @@ import com.unifiedledger.ui.P705CommitCheckOutcome
 import com.unifiedledger.ui.VOID_IMPACT_STATEMENT
 import com.unifiedledger.ui.VoidReasonDraft
 import com.unifiedledger.ui.VoidReasonFieldUpdate
-import com.unifiedledger.ui.components.hig.HigBanner
-import com.unifiedledger.ui.components.hig.HigBannerKind
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigCheckRow
-import com.unifiedledger.ui.components.hig.HigLoading
-import com.unifiedledger.ui.components.hig.HigLoadingStyle
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixGroupHeader
+import com.unifiedledger.ui.miuix.MiuixNoticeLine
+import com.unifiedledger.ui.miuix.MiuixNoticeTone
+import com.unifiedledger.ui.miuix.MiuixPageLine
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.p705NoticeText
 import com.unifiedledger.ui.p705RecheckStatusText
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.voidReasonCodeLabel
 import com.unifiedledger.ui.voidReasonDraftRejection
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.basic.RadioButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // S4-2 (D-S4-2-1/D-S4-2-2/D-S4-2-3; spec §10.7): the HIG face of the void confirmation page. Same
 // renderer, same pure decisions — the frozen five-value [VoidReasonCode] picker, the domain's
@@ -51,9 +53,15 @@ import com.unifiedledger.ui.voidReasonDraftRejection
 // the confirm gate and the frozen [VOID_IMPACT_STATEMENT]. The reason text still reaches only visible
 // text and `Modifier.semantics` labels — never a log line.
 //
+// 2026-12-12 外观迁移（D-375）：整页换成新族的件——提示是一句提示行（错误仍是 alert 播报），原因
+// 五个选项是一张卡片里的单选行，补充说明仍是同一个输入框，影响说明是一句页面说明，动作是两枚文字键，
+// 其中「确认作废」是危险动作所以取 error 色并排在最后。原来的横幅、旧族单选行、灰胶囊按钮与圆圈加载都
+// 不再出现；门（提交中不重入、原因必填）与文案一个字都没动。
+//
 // D-S4-2-3: 作废 removes the transaction from the month and the flow (it stays recoverable from the
-// recycle bin, as the P8 body's impact statement says), so 「确认作废」 takes the §9.13 destructive
-// variant instead of the main colour; every gate, sentence and confirmation step is the P8 body's.
+// recycle bin, as the P8 body's impact statement says), so 「确认作废」 keeps the destructive ink — in
+// the new family that is the error-coloured text key ([higVoidConfirmKey]), never the main-colour
+// primary button; every gate, sentence and confirmation step is the P8 body's.
 //
 // D-S4-2-5: this face renders no amount (the impact statement is the only number-free sentence).
 
@@ -70,10 +78,17 @@ internal const val HIG_VOID_CONFIRM_ACTION: String = "确认作废"
 internal const val HIG_VOID_CANCEL: String = "取消"
 
 /**
- * D-S4-2-3: the §9.13 variant of 「确认作废」. Pure, so the destructive-not-primary rule is asserted
- * without a composition.
+ * The page's one dangerous action in the new family's vocabulary: the frozen word plus the fact that it
+ * takes the error ink (`danger`) instead of the main colour. Pure, so the destructive-not-primary rule
+ * is asserted without a composition (the old family's `HigButtonVariant.Destructive` no longer exists).
  */
-internal fun higVoidConfirmVariant(): HigButtonVariant = HigButtonVariant.Destructive
+internal data class HigVoidConfirmKey(
+    val text: String,
+    val danger: Boolean,
+)
+
+/** D-S4-2-3: 「确认作废」 is the error-coloured text key of this page. */
+internal fun higVoidConfirmKey(): HigVoidConfirmKey = HigVoidConfirmKey(text = HIG_VOID_CONFIRM_ACTION, danger = true)
 
 /**
  * G6 (r1 P2-5): the confirm key's availability — the host wired the call site, no commit is in flight
@@ -116,60 +131,62 @@ internal fun HigVoidConfirmScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
+                    .padding(vertical = 8.dp),
         ) {
             state.notice?.let { notice ->
-                // V-17: the async rejection/stale outcome keeps its ASSERTIVE announcement (the §9.21
-                // error banner is the alert role).
-                HigBanner(kind = HigBannerKind.Error, text = p705NoticeText(notice))
-                Spacer(Modifier.height(tokens.spacing.s12))
+                // V-17: the async rejection/stale outcome keeps its ASSERTIVE announcement (an error
+                // tone is the alert role of the notice line).
+                MiuixNoticeLine(text = p705NoticeText(notice), tone = MiuixNoticeTone.Error)
             }
-            Text(HIG_VOID_REASON_SECTION, style = tokens.type.footnote, color = tokens.label2)
-            Spacer(Modifier.height(tokens.spacing.s8))
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(tokens.spacing.s8)) {
-                VoidReasonCode.entries.forEach { code ->
-                    HigCheckRow(
-                        text = voidReasonCodeLabel(code),
-                        selected = state.reason.code == code,
-                        onSelect = { onUpdateReason(VoidReasonFieldUpdate.Code(code)) },
+            MiuixGroupHeader(HIG_VOID_REASON_SECTION)
+            MiuixCardGroup(modifier = Modifier.selectableGroup()) {
+                VoidReasonCode.entries.forEachIndexed { index, code ->
+                    if (index > 0) MiuixRowDivider()
+                    BasicComponent(
+                        title = voidReasonCodeLabel(code),
+                        titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+                        onClick = { onUpdateReason(VoidReasonFieldUpdate.Code(code)) },
+                        endActions = {
+                            // 单选语义 (Role.RadioButton) 与旧族 HigCheckRow 相同：一组里只有一个原因。
+                            RadioButton(selected = state.reason.code == code, onClick = null)
+                        },
                     )
                 }
             }
-            Spacer(Modifier.height(tokens.spacing.s12))
-            // D-S4-2-2: the §9.12 floating field is single-line and has no multi-line growth, so the
-            // optional bounded note keeps its exact P8 field shape and its multi-line input semantics.
+            Spacer(Modifier.height(8.dp))
+            // D-S4-2-2: the optional bounded note keeps its exact P8 field shape and its multi-line
+            // input semantics.
             OutlinedTextField(
                 value = state.reason.note,
                 onValueChange = { onUpdateReason(VoidReasonFieldUpdate.Note(it)) },
                 label = { Text("补充说明（可选，最多 $VOID_REASON_NOTE_MAX_LENGTH 字）") },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
             )
-            Spacer(Modifier.height(tokens.spacing.s12))
-            Text(VOID_IMPACT_STATEMENT, style = tokens.type.subhead, color = tokens.label2)
-            Spacer(Modifier.height(tokens.spacing.s16))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(tokens.spacing.s12),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                HigButton(
-                    text = HIG_VOID_CONFIRM_ACTION,
-                    onClick = { onConfirm?.invoke() },
-                    variant = higVoidConfirmVariant(),
-                    size = HigButtonSize.Large,
-                    enabled = higVoidConfirmEnabled(wired = onConfirm != null, submitting = state.submitting, reason = state.reason),
+            MiuixPageLine(text = VOID_IMPACT_STATEMENT)
+            // 危险动作排最后一行：先取消（普通文字键），再「确认作废」（error 色文字键）。
+            if (onCancel != null) {
+                MiuixTextKey(
+                    text = HIG_VOID_CANCEL,
+                    onClick = onCancel,
+                    enabled = higVoidCancelEnabled(wired = true, submitting = state.submitting),
+                    modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET),
                 )
-                if (onCancel != null) {
-                    HigButton(
-                        text = HIG_VOID_CANCEL,
-                        onClick = onCancel,
-                        variant = HigButtonVariant.Plain,
-                        size = HigButtonSize.Large,
-                        enabled = higVoidCancelEnabled(wired = true, submitting = state.submitting),
-                    )
-                }
             }
+            val confirmKey = higVoidConfirmKey()
+            MiuixTextKey(
+                text = confirmKey.text,
+                onClick = { onConfirm?.invoke() },
+                enabled =
+                    higVoidConfirmEnabled(
+                        wired = onConfirm != null,
+                        submitting = state.submitting,
+                        reason = state.reason,
+                    ),
+                danger = confirmKey.danger,
+                modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET),
+            )
             if (state.submitting) {
-                Spacer(Modifier.height(tokens.spacing.s8))
+                Spacer(Modifier.height(8.dp))
                 HigP705SubmittingRow(onRecheck = onRecheck, outcome = state.checkOutcome)
             }
         }
@@ -177,48 +194,41 @@ internal fun HigVoidConfirmScreen(
 }
 
 /**
- * The shared "commit in flight" row of this batch's two correction surfaces (the P8 file's private
- * [P705SubmittingRow] is not reachable from this package, so the HIG shape is restated here once).
- *
- * Same facts as the P8 body: the frozen 「正在提交…」 line, and — only when the host still holds the
- * retained request snapshot — the existing 「重新核对」 key plus [p705RecheckStatusText]'s typed
- * status, announced through the same ASSERTIVE live region the P8 row uses. No
- * `minimumInteractiveComponentSize` is added (the §9.13 button already carries the touch floor).
+ * The shared "commit in flight" row of this page: the frozen 「正在提交…」 line as one gray sentence,
+ * and — only when the host still holds the retained request snapshot — the existing 「重新核对」 key
+ * plus [p705RecheckStatusText]'s typed status, announced through the same ASSERTIVE live region the P8
+ * row uses. The old family's spinner is gone: a state sentence is not a progress indicator, and
+ * nothing in the row can carry an amount or a reason text into a log line.
  */
 @Composable
 internal fun HigP705SubmittingRow(
     onRecheck: (() -> Unit)?,
     outcome: P705CommitCheckOutcome = P705CommitCheckOutcome.NONE,
 ) {
-    val tokens = LocalUiTokens.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        HigLoading(style = HigLoadingStyle.Circle)
-        Spacer(Modifier.width(tokens.spacing.s8))
-        Text(HIG_SUBMITTING_TEXT, style = tokens.type.footnote, color = tokens.label2)
-        if (onRecheck != null) {
-            Spacer(Modifier.width(tokens.spacing.s8))
-            HigButton(
-                text = HIG_UNKNOWN_COMMIT_RETRY,
-                onClick = onRecheck,
-                variant = HigButtonVariant.Gray,
-                size = HigButtonSize.Medium,
-            )
-            val status = p705RecheckStatusText(outcome)
-            if (status != null) {
-                Spacer(Modifier.width(tokens.spacing.s8))
-                Text(
-                    text = status,
-                    style = tokens.type.footnote,
-                    color = tokens.label2,
-                    // V-17: the re-check outcome is an async outcome, announced on change with the
-                    // same assertive live region as the void/restore notices.
-                    modifier =
-                        Modifier.semantics {
+    MiuixPageLine(text = HIG_SUBMITTING_TEXT)
+    if (onRecheck != null) {
+        MiuixTextKey(
+            text = HIG_UNKNOWN_COMMIT_RETRY,
+            onClick = onRecheck,
+            modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET),
+        )
+        val status = p705RecheckStatusText(outcome)
+        if (status != null) {
+            Text(
+                text = status,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MIUIX_SECTION_INSET, vertical = 4.dp)
+                        // V-17: the re-check outcome is an async outcome, announced on change with the
+                        // same assertive live region as the void/restore notices.
+                        .semantics {
                             contentDescription = status
                             liveRegion = LiveRegionMode.Assertive
                         },
-                )
-            }
+            )
         }
     }
 }

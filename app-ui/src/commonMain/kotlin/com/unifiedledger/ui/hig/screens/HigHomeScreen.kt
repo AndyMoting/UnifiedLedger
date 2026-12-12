@@ -50,9 +50,6 @@ import com.unifiedledger.ui.LedgerEntryFlowRow
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalUiPresentationProfile
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.components.hig.HigDayHeader
 import com.unifiedledger.ui.components.hig.HigEntryRow
 import com.unifiedledger.ui.components.hig.HigLargeTitle
@@ -71,6 +68,7 @@ import com.unifiedledger.ui.flowRowsForDisplay
 import com.unifiedledger.ui.homeRowAndroidPresentationFor
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.monthStepEdges
 import com.unifiedledger.ui.p8GroupByDay
 import com.unifiedledger.ui.p8SearchCapsuleVisible
@@ -350,10 +348,9 @@ internal fun HigHomeScreen(
                 }
             }
         }
-        // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-3): the two small gray browse keys sit AFTER the
-        // search field and BEFORE the day groups. `HigButton` paints a Gray/Small capsule and expands
-        // its hit area to the platform minimum (48dp), and the row is offered only when a key can
-        // actually open its page (the no-dead-affordance gate the search capsule follows).
+        // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-3): the two small browse keys sit AFTER the
+        // search field and BEFORE the day groups. 2026-12-12 外观迁移（D-375）：两枚键从旧族灰色胶囊
+        // 换成组件库的文字键（无底色、主色字），文案与「只有接了线的入口才显示」的门都不变。
         if (higBrowseKeysVisible(onOpenTags, onOpenMerchants, interactionsEnabled)) {
             item(key = "browse-entries") {
                 Row(
@@ -366,21 +363,17 @@ internal fun HigHomeScreen(
                     onOpenTags
                         ?.takeIf { interactionsEnabled }
                         ?.let { open ->
-                            HigButton(
+                            MiuixTextKey(
                                 text = HIG_BROWSE_TAGS_TITLE,
                                 onClick = open,
-                                variant = HigButtonVariant.Gray,
-                                size = HigButtonSize.Small,
                             )
                         }
                     onOpenMerchants
                         ?.takeIf { interactionsEnabled }
                         ?.let { open ->
-                            HigButton(
+                            MiuixTextKey(
                                 text = HIG_BROWSE_MERCHANTS_TITLE,
                                 onClick = open,
-                                variant = HigButtonVariant.Gray,
-                                size = HigButtonSize.Small,
                             )
                         }
                 }
@@ -554,11 +547,11 @@ private fun HigFlowFooterRow(
                 Text(text = HIG_FLOW_LOADING_TEXT, style = tokens.type.footnote, color = tokens.label2)
             }
             HigFlowFooter.RETRY ->
-                HigButton(
+                // 2026-12-12 外观迁移（D-375）：手动续页的失败重试从旧族灰键换成组件库文字键，
+                // 「加载失败」这句仍是既有文案（动作说明的去留按第 13 条留给文案清理，本批不动）。
+                MiuixTextKey(
                     text = HIG_FLOW_RETRY_TEXT,
                     onClick = onRetryLoadMore,
-                    variant = HigButtonVariant.Gray,
-                    size = HigButtonSize.Medium,
                 )
         }
     }

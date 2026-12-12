@@ -6,7 +6,6 @@ import com.unifiedledger.application.backup.BackupPreflightRejection
 import com.unifiedledger.application.export.readable.ReadableLedgerExportFailure
 import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
 import com.unifiedledger.domain.VoidReasonCode
-import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.hig.screens.HIG_ANNOTATION_CANCEL
 import com.unifiedledger.ui.hig.screens.HIG_ANNOTATION_CONFIRM
 import com.unifiedledger.ui.hig.screens.HIG_ANNOTATION_EDIT_TITLE
@@ -66,7 +65,7 @@ import com.unifiedledger.ui.hig.screens.higRestoreSwitchOutcomeTone
 import com.unifiedledger.ui.hig.screens.higStartupLiveRegion
 import com.unifiedledger.ui.hig.screens.higStartupMessage
 import com.unifiedledger.ui.hig.screens.higVoidConfirmEnabled
-import com.unifiedledger.ui.hig.screens.higVoidConfirmVariant
+import com.unifiedledger.ui.hig.screens.higVoidConfirmKey
 import com.unifiedledger.ui.miuix.MiuixNoticeTone
 import com.unifiedledger.ui.miuix.miuixNoticeLiveRegion
 import kotlin.test.Test
@@ -205,12 +204,16 @@ class HigS4SmallScreensTest {
     /**
      * 2026-12-12 外观迁移（D-375）：新族没有 destructive 按钮档，危险动作是「error 色文字键、排在最后」。
      * 本批六面里只有覆盖恢复（确认替换当前账本并恢复）是危险动作；两个导出都不覆盖任何东西，所以不再
-     * 需要「这个主键取哪一档」的投影。作废页与标注页不在此批，仍按旧族断言。
+     * 需要「这个主键取哪一档」的投影。批 3 起作废页也换新族，它的危险键断言从旧族的
+     * `HigButtonVariant.Destructive` 改成「同一枚键取 error 色（danger）+ 仍是既有文案」；标注页不在
+     * 本批，仍按旧族断言。
      */
     @Test
     fun theOnlyDangerousActionOfThisBatchIsTheLedgerReplace() {
         assertTrue(higRestoreSwitchDanger())
-        assertEquals(HigButtonVariant.Destructive, higVoidConfirmVariant())
+        // 确认作废：文案不变，且在新族里是 error 色的文字键（不是主色主按钮）。
+        assertEquals(HIG_VOID_CONFIRM_ACTION, higVoidConfirmKey().text)
+        assertTrue(higVoidConfirmKey().danger)
         // D-S4-2-6: a tag is an independent on/off choice (the P8 body's Checkbox role), never a
         // radio option of a single-choice group.
         assertEquals(Role.Checkbox, higAnnotationTagSelectionRole())

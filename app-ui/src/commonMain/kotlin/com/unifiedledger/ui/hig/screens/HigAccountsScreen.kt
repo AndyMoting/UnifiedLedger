@@ -40,9 +40,6 @@ import com.unifiedledger.ui.accountBalanceText
 import com.unifiedledger.ui.accountKindText
 import com.unifiedledger.ui.assetAccountGroups
 import com.unifiedledger.ui.assetNetWorthBlocks
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.summaryValueStyle
@@ -52,6 +49,9 @@ import com.unifiedledger.ui.miuix.MIUIX_CARD_RADIUS
 import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
+import com.unifiedledger.ui.miuix.MiuixNoticeLine
+import com.unifiedledger.ui.miuix.MiuixNoticeTone
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.theme.LocalUiTokens
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
@@ -658,9 +658,9 @@ internal fun higAccountsColumnValueStyle(base: TextStyle): TextStyle = summaryVa
 private const val HIG_TABULAR_FIGURES = "tnum"
 
 /**
- * §9.21's banner shape for the catalog notice: the message plus the existing 知道了 dismissal. A notice
- * is the surface's only feedback for a refused/failed catalog command, so the HIG family keeps it
- * visible instead of dropping the P8 body that hosted it.
+ * 2026-12-12 外观迁移（D-375）：目录提示不再画 §9.21 的横幅皮（不再取本地令牌调色、不再用旧族灰键），
+ * 换成组件库的一句提示行（错误 error 色 + alert、普通结果摘要色 + status）与一枚文字键。文案仍是既有
+ * 的 [HIG_NOTICE_DISMISS_TEXT]，出现条件仍是「有提示才显示」。
  */
 @Composable
 private fun HigCatalogNotice(
@@ -668,22 +668,15 @@ private fun HigCatalogNotice(
     error: Boolean,
     onDismiss: () -> Unit,
 ) {
-    val tokens = LocalUiTokens.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8)) {
-        Text(
-            text = message,
-            style = tokens.type.footnote,
-            color = if (error) tokens.negativeInk else tokens.tintInk,
-            modifier = Modifier.semantics { contentDescription = message },
-        )
-        Spacer(Modifier.height(tokens.spacing.s8))
-        HigButton(
-            text = HIG_NOTICE_DISMISS_TEXT,
-            onClick = onDismiss,
-            variant = HigButtonVariant.Gray,
-            size = HigButtonSize.Small,
-        )
-    }
+    MiuixNoticeLine(
+        text = message,
+        tone = if (error) MiuixNoticeTone.Error else MiuixNoticeTone.Info,
+    )
+    MiuixTextKey(
+        text = HIG_NOTICE_DISMISS_TEXT,
+        onClick = onDismiss,
+        modifier = Modifier.padding(horizontal = MIUIX_SECTION_INSET),
+    )
 }
 
 /** The existing dismissal word of the catalog notice (`P503CatalogManagementScreen`'s 知道了 button). */
