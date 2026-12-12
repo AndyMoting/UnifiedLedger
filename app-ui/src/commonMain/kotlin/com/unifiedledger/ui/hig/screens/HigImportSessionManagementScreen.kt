@@ -1,33 +1,24 @@
 package com.unifiedledger.ui.hig.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.ImportSessionListItem
 import com.unifiedledger.ui.ImportSessionManagementView
 import com.unifiedledger.ui.ImportSessionManagementWiring
 import com.unifiedledger.ui.ImportSessionUndoPhase
 import com.unifiedledger.ui.ImportSessionUndoWiring
-import com.unifiedledger.ui.components.hig.HigBanner
-import com.unifiedledger.ui.components.hig.HigBannerKind
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.importSessionDetailLines
 import com.unifiedledger.ui.importSessionListItemLines
 import com.unifiedledger.ui.importSessionManagementNoticeText
@@ -37,7 +28,9 @@ import com.unifiedledger.ui.importSessionUndoLines
 import com.unifiedledger.ui.importSessionUndoMemberCount
 import com.unifiedledger.ui.importSessionUndoOffered
 import com.unifiedledger.ui.importSessionUndoWithheldNotice
-import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** The panel's own sentences, each verbatim from the P8 panel/undo area (D-S4-4-3). */
 internal const val HIG_IMPORT_SESSION_TITLE: String = "导入会话"
@@ -68,88 +61,106 @@ internal fun higImportSessionEmptyText(management: ImportSessionManagementView):
  * D-S4-4-1/D-S4-4-5 (spec §10.7): the HIG face of the import-session panel, entered from the host's
  * per-screen guard on `ImportSessionManagementPanel`.
  *
+ * 2026-12-12 外观迁移（D-375）：面板不再自成一页，而是导入清单最前面的一个分组——标题行右侧是
+ * 刷新（组件库按钮）与收起（文字键），会话列表与会话详情都走卡片 + 行，撤销整批是最后一行 error 色文字。
+ *
  * Every line is the P8 panel's own projection ([importSessionListItemLines],
  * [importSessionDetailLines], [importSessionManagementNoticeText], and the undo area's
  * [importSessionUndoLines] with [importSessionUndoAuthorizationAllowed] as the ONE admission gate), so
- * the authoritative counts, the failure retries and the whole-batch undo remain byte-identical. The
- * containers are the §9.6 solid cards, §9.21 error banner and §9.13 keys; zero glass mount is added
- * (D-S4-4-4) and nothing here writes, selects or maps.
+ * the authoritative counts, the failure retries and the whole-batch undo remain byte-identical. Zero
+ * glass mount is added (D-S4-4-4) and nothing here writes, selects or maps.
  */
 @Composable
 internal fun HigImportSessionPanel(
     management: ImportSessionManagementView,
     wiring: ImportSessionManagementWiring,
 ) {
-    val tokens = LocalUiTokens.current
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = tokens.spacing.s8)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(HIG_IMPORT_SESSION_TITLE, style = tokens.type.headline, color = tokens.label, modifier = Modifier.weight(1f))
-            HigButton(
-                text = HIG_IMPORT_SESSION_REFRESH,
-                onClick = wiring.refresh,
-                variant = HigButtonVariant.Plain,
-                size = HigButtonSize.Medium,
+            Text(
+                text = HIG_IMPORT_SESSION_TITLE,
+                style = MiuixTheme.textStyles.title3,
+                color = MiuixTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f),
             )
-            HigButton(
-                text = HIG_IMPORT_SESSION_COLLAPSE,
-                onClick = wiring.close,
-                variant = HigButtonVariant.Plain,
-                size = HigButtonSize.Medium,
-            )
+            HigImportPrimaryButton(text = HIG_IMPORT_SESSION_REFRESH, onClick = wiring.refresh)
+            HigImportTextKey(text = HIG_IMPORT_SESSION_COLLAPSE, onClick = wiring.close)
         }
         management.notice?.let { notice ->
-            HigBanner(kind = HigBannerKind.Error, text = importSessionManagementNoticeText(notice))
+            HigImportStandaloneLine(
+                text = importSessionManagementNoticeText(notice),
+                color = MiuixTheme.colorScheme.error,
+            )
             // The failure's retry re-runs the very read that failed: the list round, or the opened
             // session's counts. Nothing else is offered, so a failure never looks like an end.
             val retryTarget = management.openedDetailInputRef
-            HigButton(
-                text = HIG_IMPORT_SESSION_RETRY,
-                onClick = { if (retryTarget != null) wiring.retryDetail(retryTarget) else wiring.refresh() },
-                variant = HigButtonVariant.Tinted,
-                size = HigButtonSize.Medium,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
+                horizontalArrangement = Arrangement.Start,
+            ) {
+                HigImportTextKey(
+                    text = HIG_IMPORT_SESSION_RETRY,
+                    onClick = { if (retryTarget != null) wiring.retryDetail(retryTarget) else wiring.refresh() },
+                )
+            }
         }
         val openedHandle = management.openedDetailInputRef
         val openedDetail = management.openedDetail
         if (openedHandle != null) {
-            HigImportSessionCard {
-                if (openedDetail != null) {
-                    importSessionDetailLines(openedDetail).forEachIndexed { index, line ->
+            HigImportCardBlock {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
+                ) {
+                    if (openedDetail != null) {
+                        importSessionDetailLines(openedDetail).forEachIndexed { index, line ->
+                            Text(
+                                text = line,
+                                style = if (index == 0) MiuixTheme.textStyles.body1 else MiuixTheme.textStyles.body2,
+                                color =
+                                    if (index == 0) {
+                                        MiuixTheme.colorScheme.onBackground
+                                    } else {
+                                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    },
+                            )
+                        }
+                    } else {
                         Text(
-                            text = line,
-                            style = if (index == 0) tokens.type.body else tokens.type.footnote,
-                            color = if (index == 0) tokens.label else tokens.label2,
+                            text = higImportSessionReadingText(openedHandle),
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
-                } else {
-                    Text(
-                        higImportSessionReadingText(openedHandle),
-                        style = tokens.type.footnote,
-                        color = tokens.label2,
-                    )
-                }
-                // D-372 batch 5 / SR-02: only a session that HAS a header can be voided as a batch; a
-                // header-less pick gets the P8 panel's one honest withholding line instead.
-                wiring.undo?.let { undoWiring ->
-                    if (importSessionUndoOffered(openedDetail)) {
-                        HigImportSessionUndoArea(management, openedHandle, undoWiring)
-                    } else {
-                        importSessionUndoWithheldNotice(openedDetail)?.let { line ->
-                            Text(line, style = tokens.type.footnote, color = tokens.label2)
+                    // D-372 batch 5 / SR-02: only a session that HAS a header can be voided as a batch; a
+                    // header-less pick gets the P8 panel's one honest withholding line instead.
+                    wiring.undo?.let { undoWiring ->
+                        if (importSessionUndoOffered(openedDetail)) {
+                            HigImportSessionUndoArea(management, openedHandle, undoWiring)
+                        } else {
+                            importSessionUndoWithheldNotice(openedDetail)?.let { line ->
+                                Text(
+                                    text = line,
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
         higImportSessionEmptyText(management)?.let { emptyLine ->
-            Text(emptyLine, style = tokens.type.footnote, color = tokens.label2)
+            HigImportStandaloneLine(text = emptyLine)
         }
         if (management.sessions.isNotEmpty()) {
-            // r1 P2-3: the eager session rows share ONE §9.6 `grouped2` card with separator hairlines.
-            HigGroupedList(flush = true) {
+            // r1 P2-3: the eager session rows share ONE card, separated by the divider hairline.
+            HigImportCardBlock {
                 management.sessions.forEachIndexed { index, item ->
                     HigImportSessionRow(
                         item = item,
@@ -160,21 +171,21 @@ internal fun HigImportSessionPanel(
             }
         }
         if (management.nextAfterInputRef != null) {
-            HigButton(
-                text = HIG_IMPORT_SESSION_LOAD_MORE,
-                onClick = wiring.loadMore,
-                variant = HigButtonVariant.Plain,
-                size = HigButtonSize.Medium,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                HigImportTextKey(text = HIG_IMPORT_SESSION_LOAD_MORE, onClick = wiring.loadMore)
+            }
         }
+        Spacer(Modifier.height(HIG_IMPORT_CARD_GAP))
     }
-    HorizontalDivider(thickness = 1.dp, color = tokens.separator)
 }
 
 /**
  * One bounded session row: the P8 panel's own identity/count lines plus its open hint. The row sits in
- * the page's one §9.6 grouped card (r1 P2-3) and the click carries NO `onClickLabel` (r1 N-1: the P8
- * body's plain `clickable {}` announces the row's own text, not the hint twice).
+ * the panel's one card (r1 P2-3) and the click carries NO `onClickLabel` (r1 N-1: the P8 body's plain
+ * `clickable {}` announces the row's own text, not the hint twice).
  */
 @Composable
 private fun HigImportSessionRow(
@@ -182,38 +193,41 @@ private fun HigImportSessionRow(
     onOpen: () -> Unit,
     showDivider: Boolean,
 ) {
-    val tokens = LocalUiTokens.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onOpen)
-                    .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+                    .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
         ) {
             importSessionListItemLines(item).forEachIndexed { index, line ->
                 Text(
                     text = line,
-                    style = if (index == 0) tokens.type.body else tokens.type.footnote,
-                    color = if (index == 0) tokens.label else tokens.label2,
+                    style = if (index == 0) MiuixTheme.textStyles.body1 else MiuixTheme.textStyles.body2,
+                    color =
+                        if (index == 0) {
+                            MiuixTheme.colorScheme.onBackground
+                        } else {
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        },
                 )
             }
-            Text(HIG_IMPORT_SESSION_OPEN_HINT, style = tokens.type.footnote, color = tokens.tintInk)
-        }
-        if (showDivider) {
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = tokens.separator,
-                modifier = Modifier.padding(start = tokens.spacing.s16),
+            Text(
+                text = HIG_IMPORT_SESSION_OPEN_HINT,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.primary,
             )
         }
+        if (showDivider) MiuixRowDivider()
     }
 }
 
 /**
  * The opened session's undo area: the P8 area's lines and the ONE action each phase allows, gated by
  * the same [importSessionUndoAuthorizationAllowed] the host checks, so a blocked, empty, unpreviewed
- * or stale round literally cannot render the confirmation.
+ * or stale round literally cannot render the confirmation. The confirmation itself is the danger
+ * action: it is the last line and the only error-coloured one.
  */
 @Composable
 private fun HigImportSessionUndoArea(
@@ -221,23 +235,25 @@ private fun HigImportSessionUndoArea(
     openedHandle: String,
     wiring: ImportSessionUndoWiring,
 ) {
-    val tokens = LocalUiTokens.current
-    Column(modifier = Modifier.fillMaxWidth().padding(top = tokens.spacing.s8)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
         val undo = management.undo
         if (undo == null) {
-            HigButton(
+            HigImportTextKey(
                 text = HIG_IMPORT_SESSION_UNDO_DELETE,
                 onClick = { wiring.begin(openedHandle) },
-                variant = HigButtonVariant.Plain,
-                size = HigButtonSize.Medium,
             )
             return@Column
         }
         importSessionUndoLines(undo).forEachIndexed { index, line ->
             Text(
                 text = line,
-                style = if (index == 0) tokens.type.body else tokens.type.footnote,
-                color = if (index == 0) tokens.label else tokens.label2,
+                style = if (index == 0) MiuixTheme.textStyles.body1 else MiuixTheme.textStyles.body2,
+                color =
+                    if (index == 0) {
+                        MiuixTheme.colorScheme.onBackground
+                    } else {
+                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    },
             )
         }
         when (undo.phase) {
@@ -245,27 +261,22 @@ private fun HigImportSessionUndoArea(
             ImportSessionUndoPhase.READY -> {
                 if (importSessionUndoAuthorizationAllowed(undo, openedHandle)) {
                     val count = importSessionUndoMemberCount(undo) ?: 0
-                    HigButton(
+                    HigImportTextKey(
                         text = higImportSessionUndoConfirmText(count),
                         onClick = wiring.confirm,
-                        variant = HigButtonVariant.Destructive,
-                        size = HigButtonSize.Medium,
+                        danger = true,
                     )
                 }
             }
             ImportSessionUndoPhase.UNKNOWN ->
-                HigButton(
+                HigImportTextKey(
                     text = HIG_IMPORT_SESSION_UNDO_RECHECK,
                     onClick = wiring.recheck,
-                    variant = HigButtonVariant.Tinted,
-                    size = HigButtonSize.Medium,
                 )
             ImportSessionUndoPhase.BLOCKED, ImportSessionUndoPhase.FAILED ->
-                HigButton(
+                HigImportTextKey(
                     text = HIG_IMPORT_SESSION_UNDO_REPREVIEW,
                     onClick = { wiring.begin(openedHandle) },
-                    variant = HigButtonVariant.Gray,
-                    size = HigButtonSize.Medium,
                 )
         }
     }
@@ -277,43 +288,17 @@ internal fun HigImportSessionScopeBanner(
     inputRef: String,
     onReturnToAll: () -> Unit,
 ) {
-    val tokens = LocalUiTokens.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = tokens.spacing.s4),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            importSessionScopeText(inputRef),
-            style = tokens.type.footnote,
-            color = tokens.label2,
+            text = importSessionScopeText(inputRef),
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(tokens.spacing.s4))
-        HigButton(
-            text = HIG_IMPORT_SESSION_RETURN_ALL,
-            onClick = onReturnToAll,
-            variant = HigButtonVariant.Tinted,
-            size = HigButtonSize.Medium,
-        )
+        Spacer(Modifier.width(4.dp))
+        HigImportTextKey(text = HIG_IMPORT_SESSION_RETURN_ALL, onClick = onReturnToAll)
     }
-}
-
-/** One §9.6 solid session card (`grouped2`, radius 12, 16/12 inner padding). */
-@Composable
-private fun HigImportSessionCard(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val tokens = LocalUiTokens.current
-    val shape = RoundedCornerShape(tokens.radii.listCard)
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(vertical = tokens.spacing.s4)
-                .clip(shape)
-                .background(tokens.grouped2)
-                .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
-        content = content,
-    )
 }
