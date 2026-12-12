@@ -792,7 +792,13 @@ class P805ReadableExportDeviceChainInstrumentedTest {
         const val UNWIRED_SUFFIX_TEXT = "暂未开放"
         const val START_BUTTON_TEXT = "开始导出"
         const val CANCEL_BUTTON_TEXT = "取消导出"
-        const val EXIT_BUTTON_TEXT = "返回"
+
+        /**
+         * The surface's exit. 2026-12-12 外观迁移（D-375）：推入页的返回是内容里的一行「‹ 上一页」，
+         * 词仍是旧页头那个「返回」，节点文本带上推入页的箭头前缀（与同一批推入页
+         * `‹ 首页` 的读法一致），所以这里跟着渲染后的节点文本走。
+         */
+        const val EXIT_BUTTON_TEXT = "‹ 返回"
 
         /** The D-E10 banner prefixes that must be absent before any run landed. */
         val OUTCOME_BANNER_PREFIXES =
