@@ -312,9 +312,8 @@ class HigLendingPositionsTest {
         val unwired = higAccountsGroups().single { group -> group.group == HigAccountsGroup.LENDING }
         assertTrue(wired.rows[0].enabled)
         assertEquals(HigAccountsRowAction.OPEN_LENDING_POSITIONS, wired.rows[0].action)
-        // The 借入-side placeholder stays inert in both graphs (§17 item 4).
-        assertFalse(wired.rows[1].enabled)
-        assertEquals(HigAccountsRowAction.NONE, wired.rows[1].action)
+        // D-375 第 13 条: 借入侧的占位行整行去掉，这一组只剩真正存在的那一行。
+        assertEquals(1, wired.rows.size)
         assertFalse(unwired.rows[0].enabled)
         assertEquals(HigAccountsRowAction.NONE, unwired.rows[0].action)
         // The row's words are the §12.2 words the placeholder already carried (no new copy).
