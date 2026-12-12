@@ -17,6 +17,7 @@ import com.unifiedledger.ui.hig.screens.HIG_IMPORT_DUP_DISTINCT
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_EMPTY_NONE
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_EMPTY_UNLOADED
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_NOT_SELECTABLE_DUPLICATE
+import com.unifiedledger.ui.hig.screens.HIG_IMPORT_PAGE_BACK
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_REFRESH
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_SECTION_FORMATS
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_SECTION_PENDING
@@ -66,9 +67,17 @@ class HigImportPresentationTest {
         assertEquals("待确认草稿", HIG_IMPORT_SECTION_PENDING)
     }
 
+    /**
+     * D-375 第 3 条把推入页的页头换成了内容里的一行「‹ 返回」，但那只是位置变了：词仍然是旧页头那个
+     * 「返回」键，所以这条断言盯住的是「返回文案不变」，而不是某个页头组件。
+     */
     @Test
-    fun entryEmptyStatesKeepTheP8Sentences() {
-        assertEquals("导入清单尚未加载。", HIG_IMPORT_EMPTY_UNLOADED)
+    fun pushedImportPagesKeepTheOldBackWord() {
+        assertEquals("返回", HIG_IMPORT_PAGE_BACK)
+    }
+
+    @Test
+    fun entryEmptyStatesKeepTheP8Sentences() {        assertEquals("导入清单尚未加载。", HIG_IMPORT_EMPTY_UNLOADED)
         assertEquals("暂无导入候选。", HIG_IMPORT_EMPTY_NONE)
         assertEquals(HIG_IMPORT_EMPTY_UNLOADED, higImportEmptyStateTitle(ImportReviewRenderItem.UnloadedEmptyState))
         assertEquals(HIG_IMPORT_EMPTY_NONE, higImportEmptyStateTitle(ImportReviewRenderItem.NoCandidatesEmptyState))

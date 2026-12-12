@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -28,10 +27,6 @@ import com.unifiedledger.ui.ImportBatchItemOutcome
 import com.unifiedledger.ui.ImportBatchSubmittingItem
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.P503AppState
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.importBatchConfirmItemSummary
 import com.unifiedledger.ui.importBatchConfirmItemTitle
@@ -42,7 +37,12 @@ import com.unifiedledger.ui.importBatchExitBannerText
 import com.unifiedledger.ui.importBatchItemProgressText
 import com.unifiedledger.ui.importBatchResumeActionText
 import com.unifiedledger.ui.importCandidateAmountText
-import com.unifiedledger.ui.theme.LocalUiTokens
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixBackLink
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** The two batch faces' own sentences, each verbatim from its P8 body branch. */
 internal const val HIG_IMPORT_BATCH_TITLE: String = "批量确认"
@@ -79,10 +79,12 @@ internal fun higImportBatchConfirmTitle(
 
 /**
  * D-S4-4-1 (spec §10.7): the HIG face of the batch confirmation page, entered from the host's
- * per-screen guard. The page keeps the P8 body's order and words — the R-10 per-item semantics, the
- * confirmation-time note, the visible per-item list with its own exclusion key, and the counted
- * authorization key with the SAME enabled condition; only the containers and keys change (solid
- * `grouped2` cards, §9.13 buttons).
+ * per-screen guard.
+ *
+ * 2026-12-12 外观迁移（D-375）：推入页改成内容里的「‹ 返回」+ 大标题，正文是卡片 + 行，主动作
+ * （确认入账）是组件库按钮，排除某一项是文字键。The page keeps the P8 body's order and words — the
+ * R-10 per-item semantics, the confirmation-time note, the visible per-item list with its own
+ * exclusion key, and the counted authorization key with the SAME enabled condition.
  */
 @Composable
 internal fun HigImportBatchConfirmScreen(
@@ -93,59 +95,58 @@ internal fun HigImportBatchConfirmScreen(
     onExcludeItem: (ImportCandidateId) -> Unit,
     onCancel: () -> Unit,
 ) {
-    val tokens = LocalUiTokens.current
     val masked = LocalAmountMask.current
-    Column(modifier = Modifier.fillMaxSize().background(tokens.grouped)) {
-        HigSmallPageHeader(title = HIG_IMPORT_BATCH_TITLE, onBack = onCancel)
-        Column(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = tokens.spacing.s16)
-                    .padding(bottom = tokens.spacing.s24),
-        ) {
-            // R-10: the authorization page states the per-item semantics up front.
-            Text(HIG_IMPORT_BATCH_SEMANTICS, style = tokens.type.body, color = tokens.label)
-            Text(IMPORT_BATCH_CONFIRM_TIME_NOTE, style = tokens.type.footnote, color = tokens.label2)
-            Spacer(Modifier.height(tokens.spacing.s8))
-            val items = importBatchConfirmItems(state.overview.importReview)
-            if (items.isEmpty()) {
-                Text(HIG_IMPORT_BATCH_EMPTY, style = tokens.type.body, color = tokens.label2)
-            } else {
-                // r1 P2-3: the eager item rows share ONE §9.6 `grouped2` card with separator hairlines.
-                HigGroupedList(flush = true) {
-                    items.forEachIndexed { index, entry ->
-                        HigBatchItemRow(
-                            entry = entry,
-                            masked = masked,
-                            parseAmount = parseAmount,
-                            defaultCurrency = defaultCurrency,
-                            onExcludeItem = onExcludeItem,
-                            showDivider = index < items.lastIndex,
-                        )
-                    }
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(rememberScrollState())
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 返回」加系统手势。
+        MiuixBackLink(label = HIG_IMPORT_PAGE_BACK, onClick = onCancel)
+        HigLargeTitle(title = HIG_IMPORT_BATCH_TITLE)
+        // R-10: the authorization page states the per-item semantics up front.
+        HigImportStandaloneLine(text = HIG_IMPORT_BATCH_SEMANTICS, color = MiuixTheme.colorScheme.onBackground)
+        HigImportStandaloneLine(text = IMPORT_BATCH_CONFIRM_TIME_NOTE)
+        val items = importBatchConfirmItems(state.overview.importReview)
+        if (items.isEmpty()) {
+            HigImportStandaloneLine(text = HIG_IMPORT_BATCH_EMPTY)
+        } else {
+            // r1 P2-3: the eager item rows share ONE card, separated by the divider hairline.
+            HigImportCardBlock {
+                items.forEachIndexed { index, entry ->
+                    HigBatchItemRow(
+                        entry = entry,
+                        masked = masked,
+                        parseAmount = parseAmount,
+                        defaultCurrency = defaultCurrency,
+                        onExcludeItem = onExcludeItem,
+                        showDivider = index < items.lastIndex,
+                    )
                 }
             }
-            Spacer(Modifier.height(tokens.spacing.s12))
-            HigButton(
-                text = higImportBatchAuthorizeText(items.size),
-                onClick = onAuthorize,
-                variant = HigButtonVariant.Filled,
-                size = HigButtonSize.Large,
-                enabled = higImportBatchAuthorizeEnabled(items),
-                modifier = Modifier.semantics { contentDescription = HIG_IMPORT_BATCH_AUTHORIZE_DESCRIPTION },
-            )
         }
+        HigImportPrimaryButton(
+            text = higImportBatchAuthorizeText(items.size),
+            onClick = onAuthorize,
+            enabled = higImportBatchAuthorizeEnabled(items),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp)
+                    .semantics { contentDescription = HIG_IMPORT_BATCH_AUTHORIZE_DESCRIPTION },
+        )
     }
 }
 
 /**
  * One authorization-page row: the P8 body's title and decision summary, plus the per-item exclusion
  * key that exists only while the page is open and only for an item that still has a row. The row
- * lives inside the page's one §9.6 grouped card (r1 P2-3), so consecutive rows are separated by the
- * §9.6 `separator` hairline rather than by their own card.
+ * lives inside the page's one card (r1 P2-3), so consecutive rows are separated by the divider
+ * hairline rather than by their own card.
  */
 @Composable
 private fun HigBatchItemRow(
@@ -156,36 +157,34 @@ private fun HigBatchItemRow(
     onExcludeItem: (ImportCandidateId) -> Unit,
     showDivider: Boolean,
 ) {
-    val tokens = LocalUiTokens.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
         ) {
-            Text(higImportBatchConfirmTitle(entry, masked), style = tokens.type.body, color = tokens.label)
             Text(
-                importBatchConfirmItemSummary(entry, parseAmount, defaultCurrency),
-                style = tokens.type.footnote,
-                color = tokens.label2,
+                text = higImportBatchConfirmTitle(entry, masked),
+                style = MiuixTheme.textStyles.body1,
+                color = MiuixTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = importBatchConfirmItemSummary(entry, parseAmount, defaultCurrency),
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
             // D-372 / PRODUCT_REQUIREMENTS L103: every presented item stays individually visible and
             // can be excluded BEFORE authorization; an authorized (in-flight) batch has no such action.
             if (entry.row != null) {
-                HigButton(
+                HigImportTextKey(
                     text = importBatchExcludeItemText(),
                     onClick = { onExcludeItem(entry.candidateId) },
-                    variant = HigButtonVariant.Plain,
-                    size = HigButtonSize.Medium,
                     modifier = Modifier.semantics { contentDescription = importBatchExcludeItemText() },
                 )
             }
         }
-        if (showDivider) {
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = tokens.separator,
-                modifier = Modifier.padding(start = tokens.spacing.s16),
-            )
-        }
+        if (showDivider) MiuixRowDivider()
     }
 }
 
@@ -193,10 +192,13 @@ private fun HigBatchItemRow(
  * D-S4-4-1 (spec §10.7): the HIG face of the per-item dispatch page, entered from the host's
  * per-screen guard.
  *
+ * The page has no back key while the run is live (the P8 body has none either): the two explicit
+ * exits below stay the only ways out, and 放弃本次批量 is the danger action, so it is the last line and
+ * the only error-coloured one.
+ *
  * The P8 body's own progress sentence per item ([importBatchItemProgressText]), its Unknown check
- * key and the two explicit exits (the SAME availability projection,
- * [importBatchExitAvailable], and the SAME banner and resume copy) are all passed through untouched;
- * only the containers and keys change. No exit is invented and no automatic retry is added.
+ * key and the two explicit exits (the SAME availability projection, [importBatchExitAvailable], and
+ * the SAME banner and resume copy) are all passed through untouched.
  */
 @Composable
 internal fun HigImportBatchSubmittingScreen(
@@ -205,26 +207,23 @@ internal fun HigImportBatchSubmittingScreen(
     onAbandon: () -> Unit,
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
 ) {
-    val tokens = LocalUiTokens.current
-    Column(modifier = Modifier.fillMaxSize().background(tokens.grouped)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(end = tokens.spacing.s16),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HigLargeTitle(title = HIG_IMPORT_SUBMITTING_TITLE, modifier = Modifier.weight(1f))
-        }
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(MiuixTheme.colorScheme.surface)
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        HigLargeTitle(title = HIG_IMPORT_SUBMITTING_TITLE)
         Column(
             modifier =
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = tokens.spacing.s16)
-                    .padding(bottom = tokens.spacing.s24),
+                    .verticalScroll(rememberScrollState()),
         ) {
-            Text(HIG_IMPORT_SUBMITTING_NOTE, style = tokens.type.footnote, color = tokens.label2)
-            Spacer(Modifier.height(tokens.spacing.s8))
-            HigGroupedList(flush = true) {
+            HigImportStandaloneLine(text = HIG_IMPORT_SUBMITTING_NOTE)
+            HigImportCardBlock {
                 state.items.forEachIndexed { index, itemState ->
                     HigImportSubmittingItemRow(
                         itemState = itemState,
@@ -234,30 +233,30 @@ internal fun HigImportBatchSubmittingScreen(
                 }
             }
             if (importBatchExitAvailable(state)) {
-                Spacer(Modifier.height(tokens.spacing.s12))
                 // P704D-SPEC-01: the exits render both while paused and in the residual stopped
                 // sub-state — the only in-session exits besides the check actions.
-                Text(
-                    importBatchExitBannerText(state),
-                    style = tokens.type.body,
-                    color = tokens.negativeInk,
+                HigImportStandaloneLine(
+                    text = importBatchExitBannerText(state),
+                    color = MiuixTheme.colorScheme.error,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(tokens.spacing.s8)) {
-                    HigButton(
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(HIG_IMPORT_CARD_GAP),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HigImportPrimaryButton(
                         text = importBatchResumeActionText(state),
                         onClick = onResume,
-                        variant = HigButtonVariant.Filled,
-                        size = HigButtonSize.Medium,
                         modifier = Modifier.semantics { contentDescription = importBatchResumeActionText(state) },
                     )
-                    HigButton(
+                    HigImportTextKey(
                         text = HIG_IMPORT_SUBMITTING_ABANDON,
                         onClick = onAbandon,
-                        variant = HigButtonVariant.Gray,
-                        size = HigButtonSize.Medium,
+                        danger = true,
                         modifier = Modifier.semantics { contentDescription = HIG_IMPORT_SUBMITTING_ABANDON_DESCRIPTION },
                     )
                 }
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
@@ -270,33 +269,31 @@ private fun HigImportSubmittingItemRow(
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
     showDivider: Boolean,
 ) {
-    val tokens = LocalUiTokens.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
         ) {
             Text(
-                HIG_IMPORT_SUBMITTING_CANDIDATE_PREFIX + itemState.item.candidateId.value,
-                style = tokens.type.body,
-                color = tokens.label,
+                text = HIG_IMPORT_SUBMITTING_CANDIDATE_PREFIX + itemState.item.candidateId.value,
+                style = MiuixTheme.textStyles.body1,
+                color = MiuixTheme.colorScheme.onBackground,
             )
-            Text(importBatchItemProgressText(itemState), style = tokens.type.footnote, color = tokens.label2)
+            Text(
+                text = importBatchItemProgressText(itemState),
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
             if (itemState.outcome is ImportBatchItemOutcome.Unknown) {
-                HigButton(
+                HigImportTextKey(
                     text = HIG_IMPORT_SUBMITTING_CHECK,
                     onClick = { onCheckUnknownItem(itemState.item.candidateId) },
-                    variant = HigButtonVariant.Tinted,
-                    size = HigButtonSize.Medium,
                     modifier = Modifier.semantics { contentDescription = HIG_IMPORT_SUBMITTING_CHECK_DESCRIPTION },
                 )
             }
         }
-        if (showDivider) {
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = tokens.separator,
-                modifier = Modifier.padding(start = tokens.spacing.s16),
-            )
-        }
+        if (showDivider) MiuixRowDivider()
     }
 }
