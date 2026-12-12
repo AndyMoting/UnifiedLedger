@@ -369,8 +369,7 @@ internal fun HigSearchScreen(
                                                 },
                                         ) {
                                             collapsedDays[group.date] = collapsedDays[group.date] != true
-                                        }
-                                        .padding(
+                                        }.padding(
                                             start = MIUIX_SECTION_INSET,
                                             end = MIUIX_SECTION_INSET,
                                             top = 12.dp,

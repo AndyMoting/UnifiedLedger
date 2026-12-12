@@ -95,8 +95,7 @@ internal fun MiuixSheetHeader(
                         } else {
                             Modifier
                         },
-                    )
-                    .padding(horizontal = 4.dp),
+                    ).padding(horizontal = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
