@@ -124,9 +124,12 @@ internal fun budgetConfigStatusText(
  * infrastructure escape of the 07.B boundary). It claims neither success nor a typed
  * rejection, and states that a re-attempt is safe (a landed first commit surfaces as the
  * typed revision conflict).
+ *
+ * D-375 第 13 条 / spec §3.7: 只陈述状态，不写「可重试」「返回后请…」这类操作说明；重试与返回的入口
+ * 由页面上的按钮承担。
  */
 internal const val BUDGET_COMMIT_UNKNOWN_NOTICE: String =
-    "提交结果未知（本地数据库无响应）。可重试：若上次已保存，重试会返回版本冲突提示；返回后请以当前显示额度为准。"
+    "提交结果未知（本地数据库无响应）；上次是否已保存未确认。"
 
 /** The landed command outcome banner; every family gets its own explicit copy. */
 internal fun budgetConfigNoticeText(result: BudgetCommandResult): String =
@@ -134,7 +137,7 @@ internal fun budgetConfigNoticeText(result: BudgetCommandResult): String =
         is BudgetCommandResult.Accepted -> "已保存（新 revision ${result.receipt.newRevision}）。"
         is BudgetCommandResult.NoChange -> "已确认（重复请求，返回原回执）。"
         is BudgetCommandResult.Rejected -> "未能保存：${result.failureCode.code}。"
-        is BudgetCommandResult.Conflict -> "保存冲突：${result.failureCode.code}（请重试）。"
+        is BudgetCommandResult.Conflict -> "保存冲突：${result.failureCode.code}。"
     }
 
 /** The typed limit-field draft: a valid non-negative minor amount, or [BudgetLimitDraft.Invalid]. */

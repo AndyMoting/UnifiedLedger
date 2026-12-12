@@ -1,8 +1,10 @@
 package com.unifiedledger.ui.miuix
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -52,6 +54,56 @@ internal fun MiuixBackLink(
                     .clickable(onClickLabel = "返回$label", onClick = onClick)
                     .padding(vertical = 10.dp),
         )
+    }
+}
+
+/** Sheet 顶行的关闭词；轻二级页没有顶栏，退出就靠这一行和下拉手势。 */
+internal const val MIUIX_SHEET_CLOSE_LABEL = "关闭"
+
+/**
+ * 底部 Sheet 的标题行：左标题（`title3`）、右「关闭」（`body2` + 主色）。
+ * 与推入页的「‹ 上一页」区分——Sheet 下面还压着上一页，退出说的是关闭这一层。
+ * [enabled] 为 false 时（例如预算提交中不允许离开）只把「关闭」画成不可用色，不响应点击。
+ */
+@Composable
+internal fun MiuixSheetHeader(
+    title: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(start = MIUIX_SECTION_INSET, end = MIUIX_SECTION_INSET, top = 4.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MiuixTheme.textStyles.title3,
+            color = MiuixTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier =
+                Modifier
+                    .heightIn(min = 44.dp)
+                    .then(
+                        if (enabled) {
+                            Modifier.clickable(onClickLabel = MIUIX_SHEET_CLOSE_LABEL, onClick = onClose)
+                        } else {
+                            Modifier
+                        },
+                    ).padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = MIUIX_SHEET_CLOSE_LABEL,
+                style = MiuixTheme.textStyles.body2,
+                color = if (enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.disabledOnSurface,
+            )
+        }
     }
 }
 

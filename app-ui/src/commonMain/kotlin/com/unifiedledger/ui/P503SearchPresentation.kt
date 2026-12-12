@@ -184,13 +184,16 @@ internal fun searchFooterState(state: P503AppState.Search): FlowFooterState =
 /**
  * The typed failure copy (V-7): each code names what happened, and NO branch carries the
  * empty-result sentence — a read failure is never rendered as "没有找到" (D-089 / R-Q06-4).
+ *
+ * D-375 第 13 条 / spec §3.7: 加载与失败文案只陈述状态。重试与刷新入口由搜索页的按钮承担，这里不再
+ * 重复「请重试」「请刷新后重试」这类操作说明。
  */
 internal fun searchFailureText(code: SearchFailureCode): String =
     when (code) {
-        SearchFailureCode.SEARCH_UNAVAILABLE -> "搜索读取失败，请重试"
-        SearchFailureCode.SEARCH_MISSING_PROJECTION -> "搜索读取失败：统计时间投影缺失，请刷新后重试"
-        SearchFailureCode.SEARCH_BAD_CATALOG -> "目录读取失败，请刷新目录后重试"
-        SearchFailureCode.SEARCH_INVALID_WINDOW -> "时间窗无效，请调整起止后重试"
+        SearchFailureCode.SEARCH_UNAVAILABLE -> "搜索读取失败。"
+        SearchFailureCode.SEARCH_MISSING_PROJECTION -> "搜索读取失败：统计时间投影缺失。"
+        SearchFailureCode.SEARCH_BAD_CATALOG -> "目录读取失败。"
+        SearchFailureCode.SEARCH_INVALID_WINDOW -> "时间窗无效。"
     }
 
 // ------------------------------------------------------------------ the condition area's option rules

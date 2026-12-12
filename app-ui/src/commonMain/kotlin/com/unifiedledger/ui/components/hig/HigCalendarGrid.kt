@@ -31,6 +31,7 @@ import com.unifiedledger.ui.p806CalendarMonthMaxExpense
 import com.unifiedledger.ui.theme.LocalUiTokens
 import com.unifiedledger.ui.theme.UiTokens
 import kotlinx.datetime.LocalDate
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §9.22 日历格：格高 ≥44（`tokens.sizes.touchLowerBound`）、7 列、格内 padding 4. */
 private val HIG_CALENDAR_CELL_PADDING = 4.dp
@@ -170,8 +171,8 @@ internal fun HigCalendarGrid(
             weekdayLabels.forEach { label ->
                 Text(
                     text = label,
-                    style = tokens.type.caption1,
-                    color = tokens.label2,
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.weight(1f).padding(vertical = tokens.spacing.s4),
                 )
             }
@@ -220,12 +221,16 @@ private fun HigCalendarDayCell(
                 .semantics { contentDescription = cell.description }
                 .padding(HIG_CALENDAR_CELL_PADDING),
     ) {
-        Text(text = cell.date.dayOfMonth.toString(), style = tokens.type.footnote, color = tokens.label)
+        Text(
+            text = cell.date.dayOfMonth.toString(),
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onBackground,
+        )
         cell.amountLines.forEach { line ->
-            Text(text = line, style = tokens.type.caption1, color = tokens.label2)
+            Text(text = line, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
         cell.countText?.let { count ->
-            Text(text = count, style = tokens.type.caption1, color = tokens.label2)
+            Text(text = count, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
     }
 }
