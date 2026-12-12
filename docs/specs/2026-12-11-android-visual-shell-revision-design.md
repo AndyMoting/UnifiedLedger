@@ -92,6 +92,21 @@ Android 端（`UiDesignFamily.HIG`）的外壳与三个主页面换成组件库�
 
 只陈述状态，不写操作说明（`D-375` 第 13 条）：`正在读取目录…`、`商家目录已更新。`、`未能保存映射；已记住的旧映射保持不变。`。重试入口由按钮承担，文案不再重复。
 
+### 3.8 时长与曲线
+
+一个曲线 `cubic-bezier(.32, .72, 0, 1)`（`HigMotion.standard`）走完整个新族；时长按场景取同表的常量，不在调用点写魔法数。
+
+| 场景 | 时长 | 曲线 |
+|---|---|---|
+| 推入页入场 | 460ms（`HigMotion.PUSH_MS`） | standard |
+| 推入页手势取消回位 | 200ms | standard |
+| 底部 Sheet 上滑入场 / 拖拽回位 | 460ms（`HigMotion.MODAL_MS`） | standard |
+| dock 选中指示器滑动 | 240ms（`HigMotion.TAB_FADE_IN_MS`） | standard |
+| 按下反馈（dock 项、悬浮圆钮、组件库按钮） | 120ms | standard |
+| 抽屉开合 | 460ms，M3 `ModalNavigationDrawer` 自带曲线 | — |
+
+抽屉是唯一的例外：它由 M3 组件托管，换曲线要重写抽屉容器；本批不动，记在这里。
+
 ## 4. 主题
 
 内容运行在组件库主题里。外观设置（跟随系统 / 浅 / 深）映射到组件库的 `ColorSchemeMode.System/Light/Dark`。

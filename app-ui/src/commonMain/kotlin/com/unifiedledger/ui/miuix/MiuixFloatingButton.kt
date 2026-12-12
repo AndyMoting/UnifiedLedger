@@ -28,6 +28,7 @@ import com.unifiedledger.ui.miuix.liquid.isInDarkTheme
 import com.unifiedledger.ui.miuix.liquid.lens
 import com.unifiedledger.ui.miuix.liquid.miuixRimBrush
 import com.unifiedledger.ui.miuix.liquid.vibrancy
+import com.unifiedledger.ui.theme.HigMotion
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.blur
@@ -62,7 +63,7 @@ internal fun MiuixFloatingButton(
     val scale =
         animateFloatAsState(
             targetValue = if (pressed) MIUIX_BUTTON_PRESSED_SCALE else 1f,
-            animationSpec = tween(durationMillis = MIUIX_BUTTON_PRESS_MS),
+            animationSpec = tween(durationMillis = MIUIX_BUTTON_PRESS_MS, easing = HigMotion.standard),
             label = "miuixFloatingButtonPress",
         )
     Box(
