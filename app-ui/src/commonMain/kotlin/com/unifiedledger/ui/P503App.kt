@@ -178,6 +178,7 @@ import com.unifiedledger.ui.hig.screens.higMerchantAccumulationBackEnabled
 import com.unifiedledger.ui.hig.screens.higMerchantAccumulationShiftedMonth
 import com.unifiedledger.ui.hig.settings.HigSettingsScreen
 import com.unifiedledger.ui.miuix.MiuixDrawer
+import com.unifiedledger.ui.miuix.MiuixSurfaceSheet
 import com.unifiedledger.ui.miuix.miuixIsPushedSurface
 import com.unifiedledger.ui.miuix.miuixPushModifier
 import com.unifiedledger.ui.theme.HigShape
@@ -8669,21 +8670,28 @@ private fun P503AppContent(
                     // steps and a day cell's shared detail entry (which carries this surface whole
                     // as the typed return target, so close restores the same month/payload/scroll
                     // with no re-read).
+                    // D-375 第 9 条: 收支日历是轻的一页，用底部 Sheet 起来，下面垫着上一页的只读快照；
+                    // 往下拖或者返回都回到原来那页（状态里带的就是那页的投影）。
                     is P503AppState.Calendar ->
-                        P503CalendarScreen(
-                            state = current,
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onShiftMonth = ::shiftCalendarMonth,
-                            onRetry = ::startCalendarRead,
-                            onOpenDay =
-                                if (drilldownWired) {
-                                    { day, sampledScroll -> openCalendarDay(day, sampledScroll) }
-                                } else {
-                                    null
-                                },
-                            restoreScrollTo = current.listScroll,
-                            onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                        )
+                        MiuixSurfaceSheet(
+                            parent = { miuixSheetParent(current.overview) },
+                            onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                        ) {
+                            P503CalendarScreen(
+                                state = current,
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onShiftMonth = ::shiftCalendarMonth,
+                                onRetry = ::startCalendarRead,
+                                onOpenDay =
+                                    if (drilldownWired) {
+                                        { day, sampledScroll -> openCalendarDay(day, sampledScroll) }
+                                    } else {
+                                        null
+                                    },
+                                restoreScrollTo = current.listScroll,
+                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                            )
+                        }
                     // S4-5a (spec §12.2; D-S4-5a-1..4): the read-only lending-positions page — ONE
                     // whole-ledger read taken at the entry, zero writes; 返回 closes back to the
                     // preserved overview (tab/month/payload kept) with no re-read.
@@ -8708,15 +8716,20 @@ private fun P503AppContent(
                     // — ONE selection-options read taken at the entry, zero writes; 返回 closes back to the
                     // preserved overview with no re-read; a tap runs the frozen search sequence (D-S4-5c-2).
                     is P503AppState.Browse ->
-                        HigBrowseScreen(
-                            state = current,
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onRetry = ::startBrowseRead,
-                            onSelect = { itemId ->
-                                val browse = latestState.value as? P503AppState.Browse
-                                if (browse != null) openBrowseSelection(browse.kind, itemId)
-                            },
-                        )
+                        MiuixSurfaceSheet(
+                            parent = { miuixSheetParent(current.overview) },
+                            onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                        ) {
+                            HigBrowseScreen(
+                                state = current,
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onRetry = ::startBrowseRead,
+                                onSelect = { itemId ->
+                                    val browse = latestState.value as? P503AppState.Browse
+                                    if (browse != null) openBrowseSelection(browse.kind, itemId)
+                                },
+                            )
+                        }
                     // P8-01a i3a (spec sections 2.2/2.3): the account reconciliation queue.
                     is P503AppState.ReconciliationQueue ->
                         P503ReconciliationQueueScreen(
@@ -8966,15 +8979,20 @@ private fun P503AppContent(
                         }
                     }
                     is P503AppState.BudgetConfig ->
-                        P503BudgetConfigScreen(
-                            current = current,
-                            categoryName = { id -> budgetCategoryNames[id] },
-                            currency = ledger.currency,
-                            onLimitTextChange = { text -> dispatch(P503UiEvent.UpdateBudgetLimitText(text)) },
-                            onConfirmLimit = { confirmBudgetLimit(current) },
-                            onCloseMonitoring = { confirmBudgetClose(current) },
+                        MiuixSurfaceSheet(
+                            parent = { miuixSheetParent(current.overview) },
                             onDismiss = { dispatch(P503UiEvent.CloseBudgetConfig) },
-                        )
+                        ) {
+                            P503BudgetConfigScreen(
+                                current = current,
+                                categoryName = { id -> budgetCategoryNames[id] },
+                                currency = ledger.currency,
+                                onLimitTextChange = { text -> dispatch(P503UiEvent.UpdateBudgetLimitText(text)) },
+                                onConfirmLimit = { confirmBudgetLimit(current) },
+                                onCloseMonitoring = { confirmBudgetClose(current) },
+                                onDismiss = { dispatch(P503UiEvent.CloseBudgetConfig) },
+                            )
+                        }
                     // P8-02 i2a (D7-1..D7-7; spec sections 2.1/2.4/2.5): the independent search result
                     // surface. The condition area's option projections come from the SAME cached
                     // authority that feeds the editor and the management sections, through the rule
@@ -8986,37 +9004,42 @@ private fun P503AppContent(
                     // scroll sampler runs synchronously at click time.
                     is P503AppState.Search -> {
                         val authority = cachedTagMerchantAuthority
-                        P503SearchScreen(
-                            state = current,
-                            accountNames = current.overview.state.accountNames,
-                            tagOptions = authority?.tags?.let(::searchTagConditionOptions),
-                            merchantOptions = authority?.merchants?.let(::searchMerchantConditionOptions),
-                            onKeywordChange = { text -> dispatch(P503UiEvent.UpdateSearchKeyword(text)) },
-                            onSelectWindow = { choice -> dispatch(P503UiEvent.SelectSearchWindow(choice)) },
-                            onUpdateCustomStart = { text -> dispatch(P503UiEvent.UpdateSearchCustomStart(text)) },
-                            onUpdateCustomEnd = { text -> dispatch(P503UiEvent.UpdateSearchCustomEnd(text)) },
-                            onToggleTag = { tagId -> dispatch(P503UiEvent.ToggleSearchTag(tagId)) },
-                            onSetTagMatch = { mode -> dispatch(P503UiEvent.SetSearchTagMatch(mode)) },
-                            onSelectMerchant = { merchantId -> dispatch(P503UiEvent.SelectSearchMerchant(merchantId)) },
-                            onSubmit = ::submitSearch,
-                            onLoadMore = ::requestSearchNextPage,
-                            onRetryLoadMore = ::requestSearchNextPage,
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onSelectTransaction =
-                                if (ledger.surfaces.ledgerView) {
-                                    { transactionId ->
-                                        val search = latestState.value as? P503AppState.Search
-                                        if (search != null) {
-                                            selectTransaction(transactionId, searchScrollSampler(), TransactionDetailReturnTo.Search(search))
+                        MiuixSurfaceSheet(
+                            parent = { miuixSheetParent(current.overview) },
+                            onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                        ) {
+                            P503SearchScreen(
+                                state = current,
+                                accountNames = current.overview.state.accountNames,
+                                tagOptions = authority?.tags?.let(::searchTagConditionOptions),
+                                merchantOptions = authority?.merchants?.let(::searchMerchantConditionOptions),
+                                onKeywordChange = { text -> dispatch(P503UiEvent.UpdateSearchKeyword(text)) },
+                                onSelectWindow = { choice -> dispatch(P503UiEvent.SelectSearchWindow(choice)) },
+                                onUpdateCustomStart = { text -> dispatch(P503UiEvent.UpdateSearchCustomStart(text)) },
+                                onUpdateCustomEnd = { text -> dispatch(P503UiEvent.UpdateSearchCustomEnd(text)) },
+                                onToggleTag = { tagId -> dispatch(P503UiEvent.ToggleSearchTag(tagId)) },
+                                onSetTagMatch = { mode -> dispatch(P503UiEvent.SetSearchTagMatch(mode)) },
+                                onSelectMerchant = { merchantId -> dispatch(P503UiEvent.SelectSearchMerchant(merchantId)) },
+                                onSubmit = ::submitSearch,
+                                onLoadMore = ::requestSearchNextPage,
+                                onRetryLoadMore = ::requestSearchNextPage,
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onSelectTransaction =
+                                    if (ledger.surfaces.ledgerView) {
+                                        { transactionId ->
+                                            val search = latestState.value as? P503AppState.Search
+                                            if (search != null) {
+                                                selectTransaction(transactionId, searchScrollSampler(), TransactionDetailReturnTo.Search(search))
+                                            }
                                         }
-                                    }
-                                } else {
-                                    null
-                                },
-                            registerListState = { searchListState = it },
-                            restoreScrollTo = current.listScroll,
-                            onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                        )
+                                    } else {
+                                        null
+                                    },
+                                registerListState = { searchListState = it },
+                                restoreScrollTo = current.listScroll,
+                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                            )
+                        }
                     }
                     is P503AppState.BackupExport ->
                         P503BackupExportScreen(
@@ -10261,4 +10284,14 @@ private fun higEntryParentView(snapshot: com.unifiedledger.application.LedgerCur
     return {
         P503OverviewScreen(state = snapshot, interactionsEnabled = false)
     }
+}
+
+/**
+ * D-375 第 9 条: the read-only page a bottom sheet is drawn over. Every sheet surface carries the
+ * {@link P503AppState.OverviewEmpty} it was opened from, so the parent is the SAME projection the home
+ * body renders — no invented page, and no second read.
+ */
+@Composable
+private fun miuixSheetParent(overview: P503AppState.OverviewEmpty) {
+    P503OverviewScreen(state = overview.state, interactionsEnabled = false)
 }
