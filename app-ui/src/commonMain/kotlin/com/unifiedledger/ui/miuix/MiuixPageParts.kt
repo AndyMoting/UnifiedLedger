@@ -13,13 +13,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -34,22 +30,17 @@ private val MIUIX_BACK_LINK_HEIGHT = 44.dp
 /**
  * 推入页左上角的「‹ 上一页」：一个文字按钮，没有边框也没有底色。Miuix 的页面没有顶栏，
  * 返回就靠这一行和系统手势两处。
+ *
+ * [enabled] 为 false 时（提交中不重入，例如导出或恢复正在跑）只把这行画成不可用色、不接点击，
+ * 与旧族页头那个禁用的「返回」键同一个门。
  */
 @Composable
 internal fun MiuixBackLink(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    // 禁用态沿用旧页头的「提交中不重入」门：字仍在那儿，只是不响应点击。
     enabled: Boolean = true,
 ) {
-    val target =
-        if (enabled) {
-            Modifier.clickable(onClickLabel = "返回$label", onClick = onClick)
-        } else {
-            Modifier
-        }
-    val textModifier = Modifier.heightIn(min = MIUIX_BACK_LINK_HEIGHT).then(target).padding(vertical = 10.dp)
     Column(
         modifier =
             modifier
@@ -61,7 +52,16 @@ internal fun MiuixBackLink(
             text = "‹ $label",
             style = MiuixTheme.textStyles.body1,
             color = if (enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.disabledOnSurface,
-            modifier = textModifier,
+            modifier =
+                Modifier
+                    .heightIn(min = MIUIX_BACK_LINK_HEIGHT)
+                    .then(
+                        if (enabled) {
+                            Modifier.clickable(onClickLabel = "返回$label", onClick = onClick)
+                        } else {
+                            Modifier
+                        },
+                    ).padding(vertical = 10.dp),
         )
     }
 }
@@ -169,67 +169,6 @@ internal fun MiuixCardNote(
         style = MiuixTheme.textStyles.body2,
         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-    )
-}
-
-/**
- * 卡片外的一整句：加载中、失败、空态这类只陈述状态的文字。左缩进与卡片里的文字对齐（卡片外
- * 12 + 行内 16），所以它排在两张卡片之间也不会看起来是另一组。
- */
-@Composable
-internal fun MiuixPageLine(
-    text: String,
-    modifier: Modifier = Modifier,
-    color: Color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-) {
-    Text(
-        text = text,
-        style = MiuixTheme.textStyles.body2,
-        color = color,
-        modifier = modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET, vertical = 10.dp),
-    )
-}
-
-/** 页面上的推进动作：组件库主按钮，底色与禁用态都由组件库自己画。 */
-@Composable
-internal fun MiuixPrimaryButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    Button(
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        colors = ButtonDefaults.buttonColorsPrimary(),
-    ) {
-        Text(text = text)
-    }
-}
-
-/**
- * 文字键：没有底色也没有边框的一行字，放次要动作（加载更多、重试、展开/收起）与危险动作。
- * [danger] 为 true 时用 error 色，危险动作一律排在最后一行。
- */
-@Composable
-internal fun MiuixTextKey(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    danger: Boolean = false,
-) {
-    TextButton(
-        text = text,
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        colors =
-            ButtonDefaults.textButtonColors(
-                color = Color.Transparent,
-                textColor = if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
-            ),
     )
 }
 
