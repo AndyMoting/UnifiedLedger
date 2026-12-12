@@ -210,7 +210,7 @@ internal fun higImportMappingNoticeText(notice: ImportMappingNotice): String =
     when (notice) {
         ImportMappingNotice.REMEMBERED -> "已记住本次明确选择的账户／分类，仅用于未来同类单据的空白预填。"
         ImportMappingNotice.READ_FAILED -> "无法读取已保存的草稿或已记住的账户／分类映射；本次未自动填充，其他字段不受影响。"
-        ImportMappingNotice.WRITE_FAILED -> "未能保存映射；已记住的旧映射保持不变，请稍后重试。"
+        ImportMappingNotice.WRITE_FAILED -> "未能保存映射；已记住的旧映射保持不变。"
     }
 
 /** The positive tone of [ImportMappingNotice.REMEMBERED] (the P8 body's `colorScheme.primary`). */

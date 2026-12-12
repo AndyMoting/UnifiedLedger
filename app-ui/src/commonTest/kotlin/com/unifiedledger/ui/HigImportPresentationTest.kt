@@ -142,7 +142,7 @@ class HigImportPresentationTest {
             higImportMappingNoticeText(ImportMappingNotice.READ_FAILED),
         )
         assertEquals(
-            "未能保存映射；已记住的旧映射保持不变，请稍后重试。",
+            "未能保存映射；已记住的旧映射保持不变。",
             higImportMappingNoticeText(ImportMappingNotice.WRITE_FAILED),
         )
         assertTrue(higImportMappingNoticePositive(ImportMappingNotice.REMEMBERED))

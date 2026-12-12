@@ -370,13 +370,14 @@ class HigMerchantAccumulationTest {
     fun everyTypedFailureStatesItsOwnCause() {
         val sentences = TagMerchantFilterFailureCode.entries.map { code -> higMerchantAccumulationFailureText(code) }
         assertEquals(sentences.size, sentences.distinct().size)
-        sentences.forEach { sentence -> assertTrue(sentence.contains("重试")) }
+        // D-375 第 13 条: 失败文案只陈述状态，不写「请重试」这类操作说明。
+        sentences.forEach { sentence -> assertFalse(sentence.contains("重试")) }
         assertEquals(
-            "商家累计读取失败，可点击重试。",
+            "商家累计读取失败。",
             higMerchantAccumulationFailureText(TagMerchantFilterFailureCode.FILTER_UNAVAILABLE),
         )
         assertEquals(
-            "商家目录已更新，请重试。",
+            "商家目录已更新。",
             higMerchantAccumulationFailureText(TagMerchantFilterFailureCode.FILTER_CATALOG_GENERATION_MISMATCH),
         )
     }
