@@ -14,9 +14,6 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.FlowRowsView
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.components.hig.HigTransitionHost
-import com.unifiedledger.ui.theme.glass.HigGlassBackdropProvider
-import com.unifiedledger.ui.theme.glass.HigGlassLayer
-import com.unifiedledger.ui.theme.glass.rememberHigGlassBackdrop
 import kotlinx.datetime.YearMonth
 
 /**
@@ -32,13 +29,10 @@ import kotlinx.datetime.YearMonth
  * bar and FAB are absent because the detail state owns the whole surface — unchanged from today's
  * full-screen detail.
  *
- * **Glass (r1 P2-8, r2 P1-②).** The parent gets the same two-piece mount the shell uses: a handle created
- * here, published with [HigGlassBackdropProvider], and the HOME CONTENT registered as the sampling layer with
- * [HigGlassLayer]. With no resting toolbar above the home content there is no sibling bar to keep outside
- * the layer, so the layer wraps the home content whole. Without the mount the parent's own glass surfaces
- * (the home's controls) fell back to the flat token face while the resting home surface was real glass —
- * the same surface would have changed material purely because a detail was pushed over it. No new §7.4
- * mount point is introduced: the home content keeps the glass mount it already had.
+ * **Glass (r1 P2-8, r2 P1-②; 2026-12-12 D-375)：** 这一对采样层在本批已经没有要采样的 surface 了——
+ * 新的外壳与页面都不再画 `HigGlassSurface` 的流动高光，采样层只剩空壳，所以推入页不再挂
+ * provider / layer，父视图直接是重建出来的首页。布局（整屏父视图、压暗与位移由
+ * [HigTransitionHost] 负责）与父视图的语义（下面那条 [clearAndSetSemantics]）都不变。
  *
  * **Accessibility (r1 P2-9).** The dim layer is a pointer barrier, not a semantics one, so the parent's own
  * nodes are cleared ([clearAndSetSemantics]) while the page is up: TalkBack reads the pushed page only.
@@ -79,43 +73,38 @@ internal fun HigDetailPush(
     onOpenLedgerPicker: (() -> Unit)? = null,
     targetCurrency: CurrencyUnit? = null,
 ) {
-    val backdrop = rememberHigGlassBackdrop()
-    HigGlassBackdropProvider(backdrop = backdrop) {
-        HigTransitionHost(
-            pushed = true,
-            parent = {
-                // D-375: no resting toolbar sits above the home content any more, so the sampling layer
-                // wraps the whole rebuilt home surface and there is no sibling bar to keep outside it.
-                Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
-                    HigGlassLayer(backdrop = backdrop, modifier = Modifier.fillMaxSize()) {
-                        HigHomeScreen(
-                            state = state,
-                            showMonthlyRegion = showMonthlyRegion,
-                            selectedMonth = selectedMonth,
-                            resolvedCurrentMonth = resolvedCurrentMonth,
-                            selectableMonths = selectableMonths,
-                            monthlyActivity = monthlyActivity,
-                            monthlyReloadRequired = monthlyReloadRequired,
-                            flowRows = flowRows,
-                            onLoadMore = onLoadMore,
-                            onRetryLoadMore = onRetryLoadMore,
-                            onSelectTransaction = onSelectTransaction,
-                            onSelectMonth = onSelectMonth,
-                            interactionsEnabled = interactionsEnabled,
-                            onOpenSearch = onOpenSearch,
-                            onOpenCalendar = onOpenCalendar,
-                            restoreScrollTo = restoreScrollTo,
-                            onScrollRestored = onScrollRestored,
-                            onSampleScroll = onSampleScroll,
-                            catalogSnapshot = catalogSnapshot,
-                            ledgerCatalog = ledgerCatalog,
-                            onOpenLedgerPicker = onOpenLedgerPicker,
-                            targetCurrency = targetCurrency,
-                        )
-                    }
-                }
-            },
-            page = page,
-        )
-    }
+    HigTransitionHost(
+        pushed = true,
+        parent = {
+            // D-375: 采样层已无 surface 可采，父视图就是重建的首页整屏；语义仍整体清空（见类注释的
+            // P2-9 段），压暗与位移由转场宿主自己画。
+            Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                HigHomeScreen(
+                    state = state,
+                    showMonthlyRegion = showMonthlyRegion,
+                    selectedMonth = selectedMonth,
+                    resolvedCurrentMonth = resolvedCurrentMonth,
+                    selectableMonths = selectableMonths,
+                    monthlyActivity = monthlyActivity,
+                    monthlyReloadRequired = monthlyReloadRequired,
+                    flowRows = flowRows,
+                    onLoadMore = onLoadMore,
+                    onRetryLoadMore = onRetryLoadMore,
+                    onSelectTransaction = onSelectTransaction,
+                    onSelectMonth = onSelectMonth,
+                    interactionsEnabled = interactionsEnabled,
+                    onOpenSearch = onOpenSearch,
+                    onOpenCalendar = onOpenCalendar,
+                    restoreScrollTo = restoreScrollTo,
+                    onScrollRestored = onScrollRestored,
+                    onSampleScroll = onSampleScroll,
+                    catalogSnapshot = catalogSnapshot,
+                    ledgerCatalog = ledgerCatalog,
+                    onOpenLedgerPicker = onOpenLedgerPicker,
+                    targetCurrency = targetCurrency,
+                )
+            }
+        },
+        page = page,
+    )
 }
