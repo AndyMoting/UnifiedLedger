@@ -10,14 +10,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,17 +45,18 @@ import com.unifiedledger.ui.accountFlowOldContextText
 import com.unifiedledger.ui.accountFlowRowAmountText
 import com.unifiedledger.ui.accountFlowRowContentDescription
 import com.unifiedledger.ui.accountFlowRowHeadlineText
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigEmptyState
-import com.unifiedledger.ui.components.hig.HigGroupedList
 import com.unifiedledger.ui.components.hig.HigLargeTitle
-import com.unifiedledger.ui.components.hig.HigLoading
-import com.unifiedledger.ui.components.hig.HigLoadingStyle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixBackLink
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixPageLine
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.p806MinorUnitsText
-import com.unifiedledger.ui.theme.LocalUiTokens
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §10.7: the page's own heading, verbatim from the P8 body's title row (D-S4-3-2: 文案不新造). */
 internal const val HIG_ACCOUNT_FLOW_TITLE: String = "账户流水"
@@ -66,7 +64,12 @@ internal const val HIG_ACCOUNT_FLOW_TITLE: String = "账户流水"
 /** The paged-footer words of the P8 `P8FlowFooter`, verbatim (D-S4-3-4 keeps the manual semantics). */
 internal const val HIG_FLOW_LOAD_MORE: String = "加载更多"
 internal const val HIG_FLOW_LOADING_MORE: String = "正在加载更多…"
-internal const val HIG_FLOW_RETRY_MORE: String = "加载失败，点击重试"
+
+/**
+ * The retry face's state line. D-375 第 13 条：失败文案只陈述状态，所以旧的「加载失败，点击重试」
+ * 去掉操作说明——接下来做什么由它下面那一行「重试」键承担。
+ */
+internal const val HIG_FLOW_RETRY_MORE: String = "加载失败"
 internal const val HIG_FLOW_END: String = "已到末页"
 
 /** The P8 bodies' own retry word (the account flow and the drilldown failures). */
@@ -74,6 +77,10 @@ internal const val HIG_FLOW_RETRY: String = "重试"
 
 /** The shared flow row's click label (the P8 `LedgerEntryFlowRow`'s own `onClickLabel`). */
 internal const val HIG_FLOW_VIEW_DETAIL: String = "查看交易详情"
+
+/** 卡片里一行文字的上下内边距、卡片外整句的上下留白与页尾留白（与账户页同一处行节奏）。 */
+private val HIG_FLOW_ROW_VERTICAL = 12.dp
+private val HIG_FLOW_HEADLINE_VERTICAL = 14.dp
 
 /**
  * Replaces ONE already-formatted amount segment inside a composite sentence with its masked form, and
@@ -107,10 +114,12 @@ internal fun higFlowFooterText(state: FlowFooterState): String =
 /**
  * The HIG page footer of every paged list in this batch (D-S4-3-4: 手动分页).
  *
- * It is the §9.19/§9.13 material over the SAME [FlowFooterState] vocabulary the P8 `P8FlowFooter`
- * renders — loading bars beside the existing sentence, the two explicit keys for 重试/加载更多 and the
- * frozen 已到末页 line — and it deliberately starts NO read on composition: no `LaunchedEffect`, no
- * scroll-end auto-continuation. The user's own click is the only way to ask for the next page.
+ * It is the same [FlowFooterState] vocabulary the P8 `P8FlowFooter` renders — the loading and
+ * end-of-list states are one gray line each, the two live states are text keys (加载更多 / 重试) and a
+ * failed continuation states its failure above the key instead of inside the key, so the copy only
+ * states the state (D-375 第 13 条). It deliberately starts NO read on composition: no
+ * `LaunchedEffect`, no scroll-end auto-continuation. The user's own click is the only way to ask for
+ * the next page.
  */
 @Composable
 internal fun HigManualFlowFooter(
@@ -119,30 +128,16 @@ internal fun HigManualFlowFooter(
     onRetryLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalUiTokens.current
-    Column(modifier.fillMaxWidth().padding(vertical = tokens.spacing.s8)) {
+    Column(modifier.fillMaxWidth()) {
         when (state) {
-            FlowFooterState.LOADING ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    HigLoading(style = HigLoadingStyle.Bars)
-                    Spacer(Modifier.width(tokens.spacing.s8))
-                    Text(text = HIG_FLOW_LOADING_MORE, style = tokens.type.footnote, color = tokens.label2)
-                }
-            FlowFooterState.RETRY ->
-                HigButton(
-                    text = HIG_FLOW_RETRY_MORE,
-                    onClick = onRetryLoadMore,
-                    variant = HigButtonVariant.Gray,
-                    size = HigButtonSize.Medium,
-                )
+            FlowFooterState.LOADING -> MiuixPageLine(text = HIG_FLOW_LOADING_MORE)
+            FlowFooterState.RETRY -> {
+                MiuixPageLine(text = HIG_FLOW_RETRY_MORE, color = MiuixTheme.colorScheme.error)
+                MiuixTextKey(text = HIG_FLOW_RETRY, onClick = onRetryLoadMore, modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET))
+            }
             FlowFooterState.FETCH_MORE ->
-                HigButton(
-                    text = HIG_FLOW_LOAD_MORE,
-                    onClick = onLoadMore,
-                    variant = HigButtonVariant.Tinted,
-                    size = HigButtonSize.Medium,
-                )
-            FlowFooterState.END -> Text(text = HIG_FLOW_END, style = tokens.type.footnote, color = tokens.label2)
+                MiuixTextKey(text = HIG_FLOW_LOAD_MORE, onClick = onLoadMore, modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET))
+            FlowFooterState.END -> MiuixPageLine(text = HIG_FLOW_END)
         }
     }
 }
@@ -150,6 +145,10 @@ internal fun HigManualFlowFooter(
 /**
  * The §10.7 HIG face of the read-only account-flow page: the account's identity and exact balance as
  * the page head, then the account's own postings in the read's order, then the manual page footer.
+ *
+ * 2026-12-12 外观迁移（D-375）：整页换成组件库的推入页版式——顶部是内容里的「‹ 返回」加大标题，余额
+ * 与身份行落在一张卡片里，账户对账是标题下的一行文字键，分录是组头 + 卡片 + 行，取色与字号全部走
+ * `MiuixTheme`，不再用 HIG 的页头、分组列表、空态与页脚组件。
  *
  * Every face decision, sentence, count and row text comes from the SAME pure projections the P8 body
  * reads ([accountFlowBodyFace], [accountFlowCountText], [accountFlowFailureText],
@@ -176,7 +175,6 @@ internal fun HigAccountFlowScreen(
     restoreScrollTo: ListScrollPosition? = null,
     onScrollRestored: () -> Unit = {},
 ) {
-    val tokens = LocalUiTokens.current
     val masked = LocalAmountMask.current
     val profile = LocalUiPresentationProfile.current
     val scrollState = rememberScrollState()
@@ -189,76 +187,60 @@ internal fun HigAccountFlowScreen(
         }
     }
     val accountName = accountNames[state.accountId] ?: state.accountId.value
-    Column(modifier = Modifier.fillMaxSize().background(tokens.grouped)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(end = tokens.spacing.s16), verticalAlignment = Alignment.CenterVertically) {
-            HigLargeTitle(title = HIG_ACCOUNT_FLOW_TITLE, modifier = Modifier.weight(1f))
-            if (onOpenReconciliation != null) {
-                HigButton(
-                    text = RECONCILIATION_TITLE,
-                    onClick = onOpenReconciliation,
-                    variant = HigButtonVariant.Tinted,
-                    size = HigButtonSize.Medium,
-                )
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(scrollState)
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 返回」加系统手势。
+        MiuixBackLink(label = HIG_SMALL_PAGE_BACK, onClick = onClose)
+        HigLargeTitle(title = HIG_ACCOUNT_FLOW_TITLE)
+        HigAccountFlowHeadline(
+            balanceText = higMaskedAmount(accountBalanceText(state.balanceMinorUnits, state.balanceCurrency), masked),
+            balanceLine = state.balanceLine,
+        )
+        if (onOpenReconciliation != null) {
+            // 次要动作是文字键：与卡片里的文字左对齐，不和卡片抢分量。
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
+            ) {
+                MiuixTextKey(text = RECONCILIATION_TITLE, onClick = onOpenReconciliation)
             }
-            HigButton(
-                text = HIG_SMALL_PAGE_BACK,
-                onClick = onClose,
-                variant = HigButtonVariant.Plain,
-                size = HigButtonSize.Medium,
-            )
         }
-        Column(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = tokens.spacing.s16)
-                    .padding(bottom = tokens.spacing.s24),
-        ) {
-            HigAccountFlowHeadline(
-                balanceText = higMaskedAmount(accountBalanceText(state.balanceMinorUnits, state.balanceCurrency), masked),
-                balanceLine = state.balanceLine,
-            )
-            val face = accountFlowBodyFace(state)
-            when (face) {
-                AccountFlowBodyFace.UNWIRED -> HigAccountFlowStatus(ACCOUNT_FLOW_UNWIRED_TEXT)
-                AccountFlowBodyFace.NOT_LOADED -> {
-                    HigAccountFlowStatus(ACCOUNT_FLOW_NOT_LOADED_TEXT)
-                    accountFlowLoadActionLabel(face)?.let { label ->
-                        Spacer(Modifier.height(tokens.spacing.s8))
-                        HigButton(
-                            text = label,
-                            onClick = onLoadMore,
-                            variant = HigButtonVariant.Tinted,
-                            size = HigButtonSize.Medium,
-                        )
+        val face = accountFlowBodyFace(state)
+        when (face) {
+            AccountFlowBodyFace.UNWIRED -> MiuixPageLine(text = ACCOUNT_FLOW_UNWIRED_TEXT)
+            AccountFlowBodyFace.NOT_LOADED -> {
+                MiuixPageLine(text = ACCOUNT_FLOW_NOT_LOADED_TEXT)
+                accountFlowLoadActionLabel(face)?.let { label ->
+                    MiuixTextKey(text = label, onClick = onLoadMore, modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET))
+                }
+            }
+            AccountFlowBodyFace.LOADING -> MiuixPageLine(text = ACCOUNT_FLOW_LOADING_TEXT)
+            AccountFlowBodyFace.FAILED -> HigAccountFlowRetryFace(state = state, onRetryLoadMore = onRetryLoadMore)
+            AccountFlowBodyFace.EMPTY -> MiuixPageLine(text = ACCOUNT_FLOW_EMPTY_TEXT)
+            AccountFlowBodyFace.LIST -> {
+                state.totalCount?.let { totalCount ->
+                    MiuixPageLine(text = accountFlowCountText(totalCount))
+                }
+                accountFlowOldContextText(state)?.let { oldContext ->
+                    MiuixPageLine(text = oldContext)
+                }
+                // A failed continuation shows its typed copy beside the previous payload; while the
+                // retry is in flight the footer already says so, so the stale copy is not repeated.
+                if (!state.rowsLoading) {
+                    state.failure?.let { failure ->
+                        MiuixPageLine(text = accountFlowFailureText(failure), color = MiuixTheme.colorScheme.error)
                     }
                 }
-                AccountFlowBodyFace.LOADING -> {
-                    HigLoading(style = HigLoadingStyle.Bars)
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigAccountFlowStatus(ACCOUNT_FLOW_LOADING_TEXT)
-                }
-                AccountFlowBodyFace.FAILED -> HigAccountFlowRetryFace(state = state, onRetryLoadMore = onRetryLoadMore)
-                AccountFlowBodyFace.EMPTY -> HigEmptyState(title = ACCOUNT_FLOW_EMPTY_TEXT, body = "")
-                AccountFlowBodyFace.LIST -> {
-                    state.totalCount?.let { totalCount ->
-                        HigAccountFlowStatus(accountFlowCountText(totalCount))
-                    }
-                    accountFlowOldContextText(state)?.let { oldContext ->
-                        HigAccountFlowStatus(oldContext)
-                    }
-                    // A failed continuation shows its typed copy beside the previous payload; while the
-                    // retry is in flight the footer already says so, so the stale copy is not repeated.
-                    if (!state.rowsLoading) {
-                        state.failure?.let { failure ->
-                            HigAccountFlowFailure(accountFlowFailureText(failure))
-                        }
-                    }
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigGroupedList(flush = true) {
+                if (state.loadedRows.isNotEmpty()) {
+                    MiuixCardGroup {
                         state.loadedRows.forEachIndexed { index, row ->
+                            if (index > 0) MiuixRowDivider()
                             HigAccountFlowRow(
                                 row = row,
                                 accountName = accountName,
@@ -266,23 +248,17 @@ internal fun HigAccountFlowScreen(
                                 profile = profile,
                                 onSelectTransaction = onSelectTransaction,
                             )
-                            if (index < state.loadedRows.lastIndex) {
-                                HorizontalDivider(
-                                    thickness = 1.dp,
-                                    color = tokens.separator,
-                                    modifier = Modifier.padding(start = tokens.spacing.s16),
-                                )
-                            }
                         }
                     }
-                    HigManualFlowFooter(
-                        state = accountFlowFooterState(state),
-                        onLoadMore = onLoadMore,
-                        onRetryLoadMore = onRetryLoadMore,
-                    )
                 }
+                HigManualFlowFooter(
+                    state = accountFlowFooterState(state),
+                    onLoadMore = onLoadMore,
+                    onRetryLoadMore = onRetryLoadMore,
+                )
             }
         }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -292,25 +268,13 @@ private fun HigAccountFlowHeadline(
     balanceText: String,
     balanceLine: String,
 ) {
-    val tokens = LocalUiTokens.current
-    Column(modifier = Modifier.fillMaxWidth().padding(top = tokens.spacing.s8, bottom = tokens.spacing.s12)) {
-        Text(text = balanceText, style = tokens.type.title2, color = tokens.label)
-        Text(text = balanceLine, style = tokens.type.footnote, color = tokens.label2)
+    MiuixCardGroup {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = HIG_FLOW_HEADLINE_VERTICAL)) {
+            Text(text = balanceText, style = MiuixTheme.textStyles.headline1, color = MiuixTheme.colorScheme.onBackground)
+            Spacer(Modifier.height(2.dp))
+            Text(text = balanceLine, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
     }
-}
-
-/** One P8 sentence in the HIG body type: the face's own words, never a new one. */
-@Composable
-private fun HigAccountFlowStatus(text: String) {
-    val tokens = LocalUiTokens.current
-    Text(text = text, style = tokens.type.footnote, color = tokens.label2)
-}
-
-/** The typed failure copy in the §4.2 destructive ink (the P8 body's `colorScheme.error`). */
-@Composable
-private fun HigAccountFlowFailure(text: String) {
-    val tokens = LocalUiTokens.current
-    Text(text = text, style = tokens.type.footnote, color = tokens.negativeInk)
 }
 
 /**
@@ -323,27 +287,27 @@ private fun HigAccountFlowRetryFace(
     state: P503AppState.AccountFlow,
     onRetryLoadMore: () -> Unit,
 ) {
-    val tokens = LocalUiTokens.current
     if (state.rowsLoading) {
-        HigAccountFlowStatus(ACCOUNT_FLOW_LOADING_TEXT)
+        MiuixPageLine(text = ACCOUNT_FLOW_LOADING_TEXT)
         return
     }
-    HigAccountFlowFailure(accountFlowFailureText(state.failure ?: P806SnapshotFailure.Unavailable))
-    Spacer(Modifier.height(tokens.spacing.s8))
-    HigButton(
+    MiuixPageLine(
+        text = accountFlowFailureText(state.failure ?: P806SnapshotFailure.Unavailable),
+        color = MiuixTheme.colorScheme.error,
+    )
+    MiuixTextKey(
         text = HIG_FLOW_RETRY,
         onClick = onRetryLoadMore,
-        variant = HigButtonVariant.Gray,
-        size = HigButtonSize.Medium,
+        modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET),
     )
 }
 
 /**
- * One posting row (the §9.6 list material over the P8 canvas-06 row): the existing headline (「资金发生
- * 日期」 + the Shanghai local day + note/kind) and the existing account-and-amount line, both in one
- * merged announcable node whose sentence is the P8 `accountFlowRowContentDescription`. The mask hides the
- * amount run of BOTH strings and only that run (r1 P1-1), so the date and the account name TalkBack reads
- * are the same ones the row shows.
+ * One posting row (the card row of the new family over the P8 canvas-06 row): the existing headline
+ * (「资金发生日期」 + the Shanghai local day + note/kind) and the existing account-and-amount line, both
+ * in one merged announcable node whose sentence is the P8 `accountFlowRowContentDescription`. The mask
+ * hides the amount run of BOTH strings and only that run (r1 P1-1), so the date and the account name
+ * TalkBack reads are the same ones the row shows.
  *
  * The row stays inert when the host wired no detail entry (the P8 F1 shape): a null callback renders no
  * dead click.
@@ -356,7 +320,6 @@ private fun HigAccountFlowRow(
     profile: UiPresentationProfile,
     onSelectTransaction: ((TransactionId) -> Unit)?,
 ) {
-    val tokens = LocalUiTokens.current
     val headline = accountFlowRowHeadlineText(row, profile)
     // D-S4-3-5 / r1 P1-1: the mask reaches the AMOUNT RUN only. The date, the note and the account name
     // keep their digits — exactly as the headline above shows them — so the visible line and the
@@ -374,13 +337,9 @@ private fun HigAccountFlowRow(
                 ) {
                     onSelectTransaction?.invoke(row.transactionId)
                 }.semantics(mergeDescendants = true) { contentDescription = description }
-                .padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
+                .padding(horizontal = 16.dp, vertical = HIG_FLOW_ROW_VERTICAL),
     ) {
-        Text(text = headline, style = tokens.type.body, color = tokens.label)
-        Text(
-            text = amountLine,
-            style = tokens.type.footnote,
-            color = if (row.amount.minorUnits < 0L) tokens.negativeInk else tokens.label2,
-        )
+        Text(text = headline, style = MiuixTheme.textStyles.body1, color = MiuixTheme.colorScheme.onBackground)
+        Text(text = amountLine, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -22,20 +21,21 @@ import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.MerchantAccumulationRow
 import com.unifiedledger.ui.MonthStepEdges
 import com.unifiedledger.ui.P503AppState
-import com.unifiedledger.ui.components.hig.HigButton
-import com.unifiedledger.ui.components.hig.HigButtonSize
-import com.unifiedledger.ui.components.hig.HigButtonVariant
-import com.unifiedledger.ui.components.hig.HigEmptyState
-import com.unifiedledger.ui.components.hig.HigGroupedList
-import com.unifiedledger.ui.components.hig.HigKvRow
-import com.unifiedledger.ui.components.hig.HigLoading
-import com.unifiedledger.ui.components.hig.HigLoadingStyle
+import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.HigPeriodSwitch
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MiuixBackLink
+import com.unifiedledger.ui.miuix.MiuixCardGroup
+import com.unifiedledger.ui.miuix.MiuixPageLine
+import com.unifiedledger.ui.miuix.MiuixRowDivider
+import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.monthStepEdges
-import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.YearMonth
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §12.3: the page's own heading word. */
 internal const val HIG_MERCHANT_ACCUMULATION_TITLE: String = "商家累计"
@@ -54,9 +54,6 @@ internal const val HIG_MERCHANT_ACCUMULATION_LOADING_TEXT: String = "正在读�
 internal const val HIG_MERCHANT_ACCUMULATION_UNWIRED_TEXT: String = "商家累计不可用（本版本未接线）。"
 internal const val HIG_MERCHANT_ACCUMULATION_NO_MERCHANTS_TEXT: String = "还没有可累计的商家。"
 internal const val HIG_MERCHANT_ACCUMULATION_EMPTY_TEXT: String = "本月没有商家累计支出。"
-
-/** §9.6/§9.21's one hairline between two merchants and the block's inset inside the list card. */
-private val HIG_MERCHANT_ACCUMULATION_DIVIDER = 1.dp
 
 /**
  * One per-currency line of a merchant: the currency code and the already-masked AMOUNT-ONLY text
@@ -222,10 +219,14 @@ internal fun higMerchantAccumulationShiftedMonth(
 internal fun higMerchantAccumulationBackEnabled(): Boolean = true
 
 /**
- * §12.3's merchant-accumulation page: the inline 返回 + 「商家累计」 title, the §9.10 period switch over
- * the page's OWN month cursor, and the per-merchant ranking (name + per-currency net expense) of that
+ * §12.3's merchant-accumulation page: the inline 返回 + 「商家累计」 title, the period switch over the
+ * page's OWN month cursor, and the per-merchant ranking (name + per-currency net expense) of that
  * month. Zero writes and zero state: the host performed the N single-merchant reads at the entry and on
  * every period step, and the retry is the explicit failure key.
+ *
+ * 2026-12-12 外观迁移（D-375）：整页换成组件库的推入页版式——顶部是内容里的「‹ 返回」加大标题，月份行
+ * 仍用既有的 `HigPeriodSwitch`（本页的游标就是它，不另画），排行是一张卡片、每个商家一块，文字与
+ * 取色走 `MiuixTheme`。
  *
  * Every amount passes the display mask at the one place it becomes text (G4). A failed or unwired read
  * never renders an empty ranking (fail-closed), and a merchant with no activity in the month is never
@@ -239,104 +240,81 @@ internal fun HigMerchantAccumulationScreen(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalUiTokens.current
     val masked = LocalAmountMask.current
     val loaded = state.loaded.orEmpty()
     val rows = remember(loaded, masked) { higMerchantNetRows(loaded, masked) }
     val emptyText = remember(loaded) { higMerchantAccumulationEmptyText(loaded) }
     val edges = remember(state.month, state.overview.selectedMonth, state.overview.selectableMonths) { higMerchantAccumulationStepEdges(state) }
-    Column(modifier = modifier.fillMaxSize().background(tokens.grouped)) {
-        // The ONE shared §9.1-style small-page header of this package (title + the existing 返回 key).
-        HigSmallPageHeader(title = HIG_MERCHANT_ACCUMULATION_TITLE, onBack = onClose)
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                // 推入页是叠在上一页之上的，自己必须铺底，否则上一页会透出来。
+                .background(MiuixTheme.colorScheme.surface)
+                .verticalScroll(rememberScrollState())
+                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+    ) {
+        // D-375 第 3 条: 推入页没有顶栏，返回是内容里的一行「‹ 返回」加系统手势。
+        MiuixBackLink(label = HIG_SMALL_PAGE_BACK, onClick = onClose)
+        HigLargeTitle(title = HIG_MERCHANT_ACCUMULATION_TITLE)
         HigPeriodSwitch(
             label = state.month.toString(),
             onPrevious = edges.previous?.let { { onShiftMonth(-1) } },
             onNext = edges.next?.let { { onShiftMonth(1) } },
         )
-        Column(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = tokens.spacing.s16)
-                    .padding(vertical = tokens.spacing.s8),
-        ) {
-            when (higMerchantAccumulationFace(state)) {
-                HigMerchantAccumulationFace.UNWIRED -> HigMerchantStatus(HIG_MERCHANT_ACCUMULATION_UNWIRED_TEXT)
-                HigMerchantAccumulationFace.LOADING -> {
-                    HigLoading(style = HigLoadingStyle.Bars)
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigMerchantStatus(HIG_MERCHANT_ACCUMULATION_LOADING_TEXT)
-                }
-                HigMerchantAccumulationFace.FAILED -> {
-                    // FAILED is exactly `state.failure != null` (see the face decision); the default is
-                    // the defensive typed outage, never a silent blank face.
-                    HigMerchantStatus(
-                        higMerchantAccumulationFailureText(state.failure ?: TagMerchantFilterFailureCode.FILTER_UNAVAILABLE),
-                        error = true,
-                    )
-                    Spacer(Modifier.height(tokens.spacing.s8))
-                    HigButton(
-                        text = HIG_FLOW_RETRY,
-                        onClick = onRetry,
-                        variant = HigButtonVariant.Gray,
-                        size = HigButtonSize.Medium,
-                    )
-                }
-                HigMerchantAccumulationFace.READY -> HigMerchantReadyBody(rows, emptyText)
+        when (higMerchantAccumulationFace(state)) {
+            HigMerchantAccumulationFace.UNWIRED -> MiuixPageLine(text = HIG_MERCHANT_ACCUMULATION_UNWIRED_TEXT)
+            HigMerchantAccumulationFace.LOADING -> MiuixPageLine(text = HIG_MERCHANT_ACCUMULATION_LOADING_TEXT)
+            HigMerchantAccumulationFace.FAILED -> {
+                // FAILED is exactly `state.failure != null` (see the face decision); the default is
+                // the defensive typed outage, never a silent blank face.
+                MiuixPageLine(
+                    text = higMerchantAccumulationFailureText(state.failure ?: TagMerchantFilterFailureCode.FILTER_UNAVAILABLE),
+                    color = MiuixTheme.colorScheme.error,
+                )
+                MiuixTextKey(text = HIG_FLOW_RETRY, onClick = onRetry, modifier = Modifier.padding(horizontal = MIUIX_CARD_INSET))
             }
+            HigMerchantAccumulationFace.READY -> HigMerchantReadyBody(rows, emptyText)
         }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
 /**
- * The READY body: §9.22's empty block (a read that really found no merchant / no spending this month) or
- * the §12.3 ranking. One block per merchant — its name then one [HigKvRow] per currency, whose label is
- * the currency code (an existing product word, never new copy) and whose value is the AMOUNT alone, so the
- * code is painted exactly once per line; the value is allowed to wrap so an amount is never truncated (§15).
+ * The READY body: the empty sentence (a read that really found no merchant / no spending this month) or
+ * the §12.3 ranking. One block per merchant — its name then one `label / value` line per currency, whose
+ * label is the currency code (an existing product word, never new copy) and whose value is the AMOUNT
+ * alone, so the code is painted exactly once per line; the value is allowed to wrap so an amount is never
+ * truncated (§15).
  */
 @Composable
 private fun HigMerchantReadyBody(
     rows: List<HigMerchantNetRow>,
     emptyText: String?,
 ) {
-    val tokens = LocalUiTokens.current
     if (emptyText != null) {
-        HigEmptyState(title = emptyText, body = "")
+        MiuixPageLine(text = emptyText)
         return
     }
-    HigGroupedList(flush = true) {
+    MiuixCardGroup {
         rows.forEachIndexed { index, row ->
+            if (index > 0) MiuixRowDivider()
             Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .semantics(mergeDescendants = true) { contentDescription = row.description }
-                        .padding(start = tokens.spacing.s16, end = tokens.spacing.s16, top = tokens.spacing.s8),
+                        .semantics(mergeDescendants = true) { contentDescription = row.description },
             ) {
-                Text(text = row.name, style = tokens.type.body, color = tokens.label)
-                row.currencies.forEach { net ->
-                    HigKvRow(label = net.currencyCode, value = net.amountText, mono = true)
-                }
-            }
-            if (index < rows.lastIndex) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = tokens.spacing.s16),
-                    thickness = HIG_MERCHANT_ACCUMULATION_DIVIDER,
-                    color = tokens.separator,
+                Text(
+                    text = row.name,
+                    style = MiuixTheme.textStyles.body1,
+                    color = MiuixTheme.colorScheme.onBackground,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 )
+                row.currencies.forEach { net ->
+                    MiuixDetailValueRow(label = net.currencyCode, value = net.amountText)
+                }
             }
         }
     }
-}
-
-/** One P8-shaped status sentence of the page's own face; the failure one takes §4.2's destructive ink. */
-@Composable
-private fun HigMerchantStatus(
-    text: String,
-    error: Boolean = false,
-) {
-    val tokens = LocalUiTokens.current
-    Text(text = text, style = tokens.type.footnote, color = if (error) tokens.negativeInk else tokens.label2)
 }
