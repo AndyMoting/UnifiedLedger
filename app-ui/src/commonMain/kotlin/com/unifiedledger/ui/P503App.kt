@@ -8674,7 +8674,7 @@ private fun P503AppContent(
                     // 往下拖或者返回都回到原来那页（状态里带的就是那页的投影）。
                     is P503AppState.Calendar ->
                         MiuixSurfaceSheet(
-                            parent = { miuixSheetParent(current.overview) },
+                            parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
                             onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
                         ) {
                             P503CalendarScreen(
@@ -8717,7 +8717,7 @@ private fun P503AppContent(
                     // preserved overview with no re-read; a tap runs the frozen search sequence (D-S4-5c-2).
                     is P503AppState.Browse ->
                         MiuixSurfaceSheet(
-                            parent = { miuixSheetParent(current.overview) },
+                            parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
                             onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
                         ) {
                             HigBrowseScreen(
@@ -8980,7 +8980,7 @@ private fun P503AppContent(
                     }
                     is P503AppState.BudgetConfig ->
                         MiuixSurfaceSheet(
-                            parent = { miuixSheetParent(current.overview) },
+                            parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
                             onDismiss = { dispatch(P503UiEvent.CloseBudgetConfig) },
                         ) {
                             P503BudgetConfigScreen(
@@ -9005,7 +9005,7 @@ private fun P503AppContent(
                     is P503AppState.Search -> {
                         val authority = cachedTagMerchantAuthority
                         MiuixSurfaceSheet(
-                            parent = { miuixSheetParent(current.overview) },
+                            parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
                             onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
                         ) {
                             P503SearchScreen(
@@ -10292,6 +10292,20 @@ private fun higEntryParentView(snapshot: com.unifiedledger.application.LedgerCur
  * body renders — no invented page, and no second read.
  */
 @Composable
-private fun miuixSheetParent(overview: P503AppState.OverviewEmpty) {
-    P503OverviewScreen(state = overview.state, interactionsEnabled = false)
+private fun miuixSheetParent(
+    overview: P503AppState.OverviewEmpty,
+    tagMerchantAuthority: TagMerchantAuthority?,
+) {
+    // 按来源 Tab 选父视图：账户 Tab 垫管理页，其余垫首页投影。分析 Tab 的月度载荷没有随状态
+    // 携带，只能退回首页投影（规格 §8.2 残余）。
+    when (overview.selectedTab) {
+        P503Tab.ACCOUNTS ->
+            P503CatalogManagementScreen(
+                state = overview,
+                onEvent = {},
+                onSubmit = {},
+                tagMerchantAuthority = tagMerchantAuthority,
+            )
+        else -> P503OverviewScreen(state = overview.state, interactionsEnabled = false)
+    }
 }
