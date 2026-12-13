@@ -10,6 +10,7 @@ import com.unifiedledger.application.ImportCommitIds
 import com.unifiedledger.application.ImportConfirmDecisionFields
 import com.unifiedledger.application.ImportConfirmationId
 import com.unifiedledger.application.ImportDuplicateStatus
+import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportIdSource
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestId
