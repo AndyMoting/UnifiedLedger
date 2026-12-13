@@ -1,5 +1,6 @@
 package com.unifiedledger.data
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
@@ -396,7 +397,7 @@ class D376ImportReadableFieldsMigrationV42ToV43Test : MigrationTestSupport() {
                 sql,
                 { cursor ->
                     check(cursor.next().value)
-                    app.cash.sqldelight.db.QueryResult.Value(cursor.getString(0))
+                    QueryResult.Value(cursor.getString(0))
                 },
                 0,
             ).value

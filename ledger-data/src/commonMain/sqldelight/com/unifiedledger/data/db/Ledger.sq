@@ -8051,6 +8051,9 @@ CREATE TABLE import_request (
   operation TEXT NOT NULL CHECK (operation IN ('intake', 'confirm_candidate', 'reject_candidate')),
   PRIMARY KEY (ledger_id, request_id)
 );
+-- D-376 batch 1 (v43, `42.sqm`): display-only readable texts captured by the parser. These
+-- columns are OUTSIDE the source facts and the content fingerprint; a v42 row keeps all five
+-- NULL and the read adapter returns a null carrier for it.
 CREATE TABLE import_source_record (
   ledger_id TEXT NOT NULL,
   source_id TEXT NOT NULL,
@@ -8071,9 +8074,6 @@ CREATE TABLE import_source_record (
   funding_rule_id TEXT NOT NULL DEFAULT 'migration-v24-unresolved',
   funding_rule_version INTEGER NOT NULL DEFAULT 1,
   candidate_generated_at TEXT NOT NULL DEFAULT 'migration-v24-unresolved',
-  -- D-376 batch 1 (v43, `42.sqm`): display-only readable texts captured by the parser. These
-  -- columns are OUTSIDE the source facts and the content fingerprint; a v42 row keeps all five
-  -- NULL and the read adapter returns a null carrier for it.
   counterparty_text TEXT,
   item_text TEXT,
   payment_method_text TEXT,

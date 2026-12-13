@@ -1450,9 +1450,10 @@ class P708RestoreRoundtripEquivalenceTest {
      *
      * Owners: the v1 baseline expense chain the migration chain itself carries (`ledger-a`), one
      * manual expense chain with its claim row and receipt, the four `catalog_*` owners from the real
-     * bootstrap, one real import intake ([seedImportIntakeChain]) and one import session whose
-     * single intaken item carries an explicit `selected_override` recorded through the v41
-     * selection port — the row shape `41.sqm`'s guards read.
+     * bootstrap, one real import intake ([seedV41ImportIntakeChain], using v41's 19-column
+     * `import_source_record`) and one import session whose single intaken item carries an explicit
+     * `selected_override` recorded through the v41 selection port — the row shape `41.sqm`'s
+     * guards read.
      */
     private fun seedV41Library(url: String) {
         DriverManager.getConnection(url).use { connection ->
@@ -1495,8 +1496,8 @@ class P708RestoreRoundtripEquivalenceTest {
             assertIs<CatalogBootstrapResult.Seeded>(
                 SqlDelightCatalogStore(database, driver).bootstrap(LedgerId(ledgerId), restoreCatalogSeed()),
             )
-            // One real import intake: claim, source, evidence, candidate, status history, receipt.
-            seedImportIntakeChain(database, driver)
+            // One real import intake: claim, source (v41 19-col), evidence, candidate, status history, receipt.
+            seedV41ImportIntakeChain(database, driver)
             // One import session with one intaken item under that pick, then the explicit selection
             // through the v41 UPDATE face — the ONLY face a v41 file has, since `41.sqm` adds the
             // INSERT face this leg migrates to.
@@ -1567,6 +1568,80 @@ class P708RestoreRoundtripEquivalenceTest {
             assetLegKindToken = "asset_leg",
             creditLegKindToken = "credit_leg",
         )
+
+    /**
+     * Seeds the same seven import-spine owner rows as [seedImportIntakeChain] onto a genuine v41
+     * database whose `import_source_record` does not yet carry the five v43 readable columns.
+     */
+    private fun seedV41ImportIntakeChain(
+        database: LedgerDatabase,
+        driver: JdbcSqliteDriver,
+    ) {
+        val facts = importRoundtripFacts
+        val digest = ImportContentFingerprint().digest(ImportRecordKind.ORDINARY_FLOW_SOURCE, facts)
+        val requestId = "import-request-roundtrip"
+        val sourceId = "import-source-roundtrip"
+        val evidenceId = "import-evidence-roundtrip"
+        val candidateId = "import-candidate-roundtrip"
+        val statusId = "import-status-roundtrip"
+        database.ledgerQueries.claimImportRequest(ledgerId, requestId, "intake")
+        driver.execute(
+            null,
+            "INSERT INTO import_source_record(" +
+                "ledger_id, source_id, owner_request_id, input_ref, record_ordinal, record_kind, " +
+                "content_hash, contract_version, completeness, amount_minor, currency_code, " +
+                "currency_precision, occurred_at, direction_token, status_token, funding_state, " +
+                "funding_rule_id, funding_rule_version, candidate_generated_at" +
+                ") VALUES (" +
+                "'$ledgerId', '$sourceId', '$requestId', 'roundtrip-input', 0, 'ordinary_flow_source', " +
+                "'$digest', 1, 'valid_complete', ${facts.amountMinor}, '${facts.currencyCode}', " +
+                "${facts.currencyPrecision}, '${facts.occurredAt}', '${facts.directionToken}', " +
+                "'${facts.statusToken}', '${facts.fundingState.name}', '${facts.fundingRuleId}', " +
+                "${facts.fundingRuleVersion}, 'roundtrip-intake-v1')",
+            0,
+        )
+        database.ledgerQueries.insertImportEvidence(
+            ledger_id = ledgerId,
+            evidence_id = evidenceId,
+            source_id = sourceId,
+            evidence_kind = "source_observation",
+            observed_at = facts.occurredAt,
+        )
+        database.ledgerQueries.insertImportCandidate(
+            ledger_id = ledgerId,
+            candidate_id = candidateId,
+            source_id = sourceId,
+            candidate_kind = "ordinary_flow",
+            confidence = "1.00",
+            rule = "ordinary_flow_source",
+            rule_version = 1L,
+        )
+        database.ledgerQueries.insertImportCandidateRequirement(
+            ledger_id = ledgerId,
+            candidate_id = candidateId,
+            requirement_index = 0L,
+            requirement = "formal_transaction_creation",
+        )
+        database.ledgerQueries.insertImportStatusHistory(
+            ledger_id = ledgerId,
+            candidate_id = candidateId,
+            sequence = 1L,
+            status_id = statusId,
+            status = "pending_confirmation",
+            request_id = requestId,
+            operation_class = "creation",
+        )
+        database.ledgerQueries.insertImportReceipt(
+            ledger_id = ledgerId,
+            request_id = requestId,
+            outcome = "accepted",
+            source_id = sourceId,
+            evidence_id = evidenceId,
+            candidate_id = candidateId,
+            confirmation_id = null,
+            transaction_id = null,
+        )
+    }
 
     /**
      * Runs ONE import intake through the real product port ([SqlDelightImportSpineStore.commitIntake]).
