@@ -57,9 +57,10 @@ data class ImportFallbackCategories(
  */
 fun normalizeImportMerchantKey(readableFields: ImportReadableFields?): String? {
     if (readableFields == null) return null
-    val raw = normalizeImportMerchantText(readableFields.counterpartyText)
-        ?: normalizeImportMerchantText(readableFields.itemText)
-        ?: return null
+    val raw =
+        normalizeImportMerchantText(readableFields.counterpartyText)
+            ?: normalizeImportMerchantText(readableFields.itemText)
+            ?: return null
     val builder = StringBuilder(raw.length)
     var pendingSpace = false
     for (character in raw.trim()) {

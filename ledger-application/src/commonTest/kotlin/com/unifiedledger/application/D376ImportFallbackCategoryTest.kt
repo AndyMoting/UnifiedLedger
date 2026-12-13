@@ -201,12 +201,13 @@ class D376ImportFallbackCategoryTest {
                 kind = CategoryKind.EXPENSE,
                 name = "其他支出",
             )
-        val world = World(
-            catalogOf(
-                accounts = listOf(expensePostingAccount),
-                categories = listOf(inactiveParent, staleLeaf),
-            ),
-        )
+        val world =
+            World(
+                catalogOf(
+                    accounts = listOf(expensePostingAccount),
+                    categories = listOf(inactiveParent, staleLeaf),
+                ),
+            )
         val useCase = useCase(world)
 
         val created = useCase.ensureFallbackCategory(ledgerId, CategoryKind.EXPENSE, IMPORT_FALLBACK_EXPENSE_CATEGORY_NAME)
