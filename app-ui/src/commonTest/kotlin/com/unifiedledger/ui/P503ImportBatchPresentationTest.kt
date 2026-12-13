@@ -1636,7 +1636,7 @@ class P503ImportBatchPresentationTest {
         assertTrue(classifyImportCandidate(effective).selectable, "the effective routed row enters the decision matrix")
         assertEquals(1, projection.sequence)
         assertEquals("category-food", projection.categoryId)
-        assertEquals(AccountId("asset-payment"), projection.fundingAccountId)
+        assertEquals("asset-payment", projection.fundingAccountId)
         assertEquals(com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME, projection.kind)
     }
 
