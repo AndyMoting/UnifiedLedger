@@ -5,7 +5,7 @@ import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.domain.LedgerId
 
-/**
+/*
  * D-376 batch 2: the application-layer seams of the import preview.
  *
  * These ports are pure application shapes over the existing import owners. They exist so the host

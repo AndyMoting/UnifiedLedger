@@ -96,7 +96,8 @@ class EnsureImportFallbackCategory(
                 }
             when (result) {
                 is CatalogCommandResult.Accepted,
-                is CatalogCommandResult.NoChange -> {
+                is CatalogCommandResult.NoChange,
+                -> {
                     val reloaded = catalogAuthorityReader.load(ledgerId) ?: return null
                     return findValidLeaf(reloaded, ledgerId, kind, name)?.id
                 }

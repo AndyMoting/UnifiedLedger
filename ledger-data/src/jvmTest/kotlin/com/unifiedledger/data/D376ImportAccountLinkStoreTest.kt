@@ -422,9 +422,13 @@ class D376ImportAccountLinkStoreTest {
         sql: String,
     ): Long =
         driver
-            .executeQuery(null, sql, { cursor ->
-                cursor.next()
-                QueryResult.Value(cursor.getLong(0) ?: 0L)
-            }, 0)
-            .value
+            .executeQuery(
+                null,
+                sql,
+                { cursor ->
+                    cursor.next()
+                    QueryResult.Value(cursor.getLong(0) ?: 0L)
+                },
+                0,
+            ).value
 }
