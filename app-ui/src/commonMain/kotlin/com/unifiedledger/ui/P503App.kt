@@ -10745,7 +10745,7 @@ private fun preAppendImportBatchRoute(
     val reviewFlags = importRouteRepairReviewFlags(row, routing)
     val request =
         com.unifiedledger.application.ImportRouteRevisionRequest(
-            identity = ImportRequestIdentity(ledgerId, com.unifiedledger.application.ImportRequestId(requestId)),
+            identity = ImportRequestIdentity(ledgerId, requestId),
             candidateId = item.candidateId,
             expectedContentHash = item.expectedContentHash ?: row.contentHash,
             routeKind = kind,

@@ -680,8 +680,9 @@ class P503ImportBatchReducerTest {
                 ),
             )
 
-        assertEquals(ImportRequestId("route-request-1"), dispatching.items.single().item.routeRequestId)
-        assertEquals(ImportRequestId("request-batch-1"), dispatching.items.single().item.requestId)
+        val item = dispatching.items.single().item
+        assertEquals(ImportRequestId("route-request-1"), item.routeRequestId)
+        assertEquals(ImportRequestId("request-batch-1"), item.requestId)
     }
 
     @Test

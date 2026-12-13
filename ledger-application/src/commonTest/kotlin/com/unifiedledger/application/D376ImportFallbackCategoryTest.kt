@@ -88,13 +88,13 @@ class D376ImportFallbackCategoryTest {
         assertNotNull(fallbacks.otherIncomeCategoryId)
         assertNull(fallbacks.wechatRedPacketExpenseCategoryId, "an unrequested fallback is never created")
         assertNull(fallbacks.wechatRedPacketIncomeCategoryId)
-        val names = world.authority.catalog.categories.map { it.name }
+        val names = world.categories.map { it.name }
         assertTrue(IMPORT_FALLBACK_EXPENSE_CATEGORY_NAME in names)
         assertTrue(IMPORT_FALLBACK_INCOME_CATEGORY_NAME in names)
         assertTrue(IMPORT_FALLBACK_RED_PACKET_CATEGORY_NAME !in names)
 
-        val expenseLeaf = world.authority.catalog.categories.first { it.id == fallbacks.otherExpenseCategoryId }
-        val incomeLeaf = world.authority.catalog.categories.first { it.id == fallbacks.otherIncomeCategoryId }
+        val expenseLeaf = world.categories.first { it.id == fallbacks.otherExpenseCategoryId }
+        val incomeLeaf = world.categories.first { it.id == fallbacks.otherIncomeCategoryId }
         assertEquals(CategoryKind.EXPENSE, expenseLeaf.kind)
         assertEquals(CategoryKind.INCOME, incomeLeaf.kind)
     }
@@ -109,7 +109,7 @@ class D376ImportFallbackCategoryTest {
 
         assertNotNull(created)
         assertEquals(1, world.commitCount)
-        val leaf = world.authority.catalog.categories.first { it.id == created }
+        val leaf = world.categories.first { it.id == created }
         assertEquals(parent.id, leaf.parentId)
         assertEquals(CategoryKind.EXPENSE, leaf.kind)
         assertEquals(expensePostingAccountId, leaf.postingAccountId)
@@ -150,7 +150,7 @@ class D376ImportFallbackCategoryTest {
 
         assertNotNull(created)
         assertEquals(2, world.commitCount, "one conflict, then one successful retry")
-        val leaf = world.authority.catalog.categories.first { it.id == created }
+        val leaf = world.categories.first { it.id == created }
         assertEquals("其他支出", leaf.name)
         assertEquals(CategoryKind.EXPENSE, leaf.kind)
     }
@@ -168,8 +168,8 @@ class D376ImportFallbackCategoryTest {
         assertNotNull(expense)
         assertNotNull(income)
         assertNotEquals(expense, income)
-        assertEquals(CategoryKind.EXPENSE, world.authority.catalog.categories.first { it.id == expense }.kind)
-        assertEquals(CategoryKind.INCOME, world.authority.catalog.categories.first { it.id == income }.kind)
+        assertEquals(CategoryKind.EXPENSE, world.categories.first { it.id == expense }.kind)
+        assertEquals(CategoryKind.INCOME, world.categories.first { it.id == income }.kind)
     }
 
     @Test
@@ -182,8 +182,8 @@ class D376ImportFallbackCategoryTest {
         val created = useCase.ensureFallbackCategory(ledgerId, CategoryKind.EXPENSE, IMPORT_FALLBACK_EXPENSE_CATEGORY_NAME)
 
         assertNotNull(created)
-        val leaf = world.authority.catalog.categories.first { it.id == created }
-        val parent = assertNotNull(leaf.parentId?.let { parentId -> world.authority.catalog.categories.first { it.id == parentId } })
+        val leaf = world.categories.first { it.id == created }
+        val parent = assertNotNull(leaf.parentId?.let { parentId -> world.categories.first { it.id == parentId } })
         assertEquals("其他支出（导入）", parent.name)
         assertTrue(parent.active)
         assertEquals("其他支出", leaf.name, "the leaf keeps the requested fallback name")
@@ -216,6 +216,10 @@ class D376ImportFallbackCategoryTest {
     }
 
     // ---- fixtures ----
+
+    /** The fake world's current categories, split out so tests avoid a long member chain. */
+    private val World.categories: List<Category>
+        get() = authority.catalog.categories
 
     private fun useCase(world: World): EnsureImportFallbackCategory {
         var requestCounter = 0

@@ -1321,11 +1321,9 @@ class P503ImportBatchPresentationTest {
             reviewFlags = null,
         )
 
-    private fun missingLegRow(candidateId: String): ImportReviewRow =
-        row(candidateId, candidateKind = "transfer_flow_missing_leg", directionToken = "out")
+    private fun missingLegRow(candidateId: String): ImportReviewRow = row(candidateId, candidateKind = "transfer_flow_missing_leg", directionToken = "out")
 
-    private fun missingLegDrafts(candidateId: String): Map<ImportCandidateId, ImportDecisionDraft> =
-        mapOf(ImportCandidateId(candidateId) to completeOrdinaryDraft())
+    private fun missingLegDrafts(candidateId: String): Map<ImportCandidateId, ImportDecisionDraft> = mapOf(ImportCandidateId(candidateId) to completeOrdinaryDraft())
 
     private fun assertConfirmedAfterPreAppend(
         useCases: ImportConfirmUseCaseSet? = wiredUseCases,
@@ -1603,8 +1601,9 @@ class P503ImportBatchPresentationTest {
         assertEquals(ImportBatchDispatchRun.Completed, run)
         assertEquals(1, preAppendCalls)
         assertEquals(1, executions)
-        assertIs<ImportBatchItemOutcome.Confirmed>(results.single().outcome)
-        assertEquals(refundFallbackSnapshot(), results.single().item.route)
+        val result = results.single()
+        assertIs<ImportBatchItemOutcome.Confirmed>(result.outcome)
+        assertEquals(refundFallbackSnapshot(), result.item.route)
     }
 
     @Test
@@ -1619,9 +1618,11 @@ class P503ImportBatchPresentationTest {
         assertEquals(ImportBatchDispatchRun.Completed, run)
         assertEquals(1, preAppendCalls)
         assertEquals(1, executions)
-        assertIs<ImportBatchItemOutcome.Confirmed>(results.single().outcome)
-        assertEquals(refundReceiptSnapshot(), results.single().item.route)
-        assertEquals(1, results.single().item.route?.sequence)
+        val result = results.single()
+        assertIs<ImportBatchItemOutcome.Confirmed>(result.outcome)
+        val route = result.item.route
+        assertEquals(refundReceiptSnapshot(), route)
+        assertEquals(1, route?.sequence)
     }
 
     @Test
@@ -1647,9 +1648,10 @@ class P503ImportBatchPresentationTest {
             }
 
         assertEquals(ImportBatchDispatchRun.Completed, run)
-        assertIs<ImportBatchItemOutcome.Rejected>(results.single().outcome)
+        val result = results.single()
+        assertIs<ImportBatchItemOutcome.Rejected>(result.outcome)
         assertEquals(0, results.count { it.outcome is ImportBatchItemOutcome.Confirmed })
-        assertEquals(refundFallbackSnapshot(), results.single().item.route)
+        assertEquals(refundFallbackSnapshot(), result.item.route)
     }
 
     @Test

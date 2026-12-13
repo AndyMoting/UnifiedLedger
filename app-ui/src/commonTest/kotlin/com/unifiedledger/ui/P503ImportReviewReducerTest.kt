@@ -482,8 +482,10 @@ class P503ImportReviewReducerTest {
             assertIs<P503AppState.ImportCandidateDetail>(
                 reducer.reduce(state, P503UiEvent.ToggleImportCandidateSelection(ImportCandidateId("candidate-pending"))),
             )
-        assertTrue(ImportCandidateId("candidate-pending") in toggled.overview.importReview!!.userTouchedCandidateIds)
-        assertTrue(toggled.overview.importReview!!.userEditedDraftCandidateIds.isEmpty())
+        val toggledOverview = toggled.overview
+        val toggledView = toggledOverview.importReview!!
+        assertTrue(ImportCandidateId("candidate-pending") in toggledView.userTouchedCandidateIds)
+        assertTrue(toggledView.userEditedDraftCandidateIds.isEmpty())
 
         val edited =
             assertIs<P503AppState.ImportCandidateDetail>(
@@ -492,7 +494,9 @@ class P503ImportReviewReducerTest {
                     P503UiEvent.UpdateImportDecisionField(ImportDecisionFieldUpdate.FundingAccount(AccountId("asset-1"))),
                 ),
             )
-        assertTrue(ImportCandidateId("candidate-pending") in edited.overview.importReview!!.userEditedDraftCandidateIds)
+        val editedOverview = edited.overview
+        val editedView = editedOverview.importReview!!
+        assertTrue(ImportCandidateId("candidate-pending") in editedView.userEditedDraftCandidateIds)
     }
 
     /**
