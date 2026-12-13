@@ -2,6 +2,7 @@ package com.unifiedledger.application.import.selfentry
 
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 import java.io.ByteArrayInputStream
@@ -53,6 +54,10 @@ class SelfEntryXlsxParserJvmTest {
         assertEquals("现金", expense.matchInputs.accountPrimary)
         assertEquals("", expense.matchInputs.accountSecondary)
         assertEquals("示例：支出行，账户2 与 二级分类 留空", expense.noteText)
+        assertEquals(
+            ImportReadableFields(remarkText = "示例：支出行，账户2 与 二级分类 留空"),
+            expense.readableFields,
+        )
         val income = assertIs<SelfEntryRowResult.Accepted>(batch.rows[1])
         assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, income.recordKind)
         assertEquals(

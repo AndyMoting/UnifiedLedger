@@ -147,6 +147,21 @@ const val IMPORT_FUNDING_RULE_WECHAT_SETTLED_MISSING_LEG_ORDINARY = "wechat-sett
  */
 const val IMPORT_REFUND_SETTLED_STATUS_TOKEN = "refund_settled"
 
+/**
+ * D-376 batch 1: display-only readable texts captured by every bill parser (counterparty, item,
+ * payment method, remark) plus the provider-neutral account link key. This carrier is deliberately
+ * OUTSIDE [ImportSourceFacts], [ImportContentFingerprint], the duplicate comparison snapshot and
+ * every diagnostic message: it is session display data, so dedup and `NoChange` idempotence stay
+ * byte-identical whether or not these texts are present (D-016/D-376).
+ */
+data class ImportReadableFields(
+    val counterpartyText: String? = null,
+    val itemText: String? = null,
+    val paymentMethodText: String? = null,
+    val remarkText: String? = null,
+    val accountLinkKey: String? = null,
+)
+
 data class ImportSourceFacts(
     val amountMinor: Long,
     val currencyCode: String,
@@ -176,6 +191,12 @@ data class ImportIntakeRequest(
      * frozen format's rule write byte-identical.
      */
     val candidateRuleOverride: String? = null,
+    /**
+     * D-376 batch 1: display-only readable texts captured by the parser. Null keeps every legacy
+     * format and every existing construction byte-identical; it never participates in the facts,
+     * the content fingerprint or dedup.
+     */
+    val readableFields: ImportReadableFields? = null,
 )
 
 data class ImportIntakeSnapshot(
@@ -190,6 +211,8 @@ data class ImportIntakeSnapshot(
     val paymentProfile: ImportPaymentProfile? = null,
     /** P8-04 i3a (D-18): relayed verbatim from [ImportIntakeRequest.candidateRuleOverride]. */
     val candidateRuleOverride: String? = null,
+    /** D-376 batch 1: relayed verbatim from [ImportIntakeRequest.readableFields]. */
+    val readableFields: ImportReadableFields? = null,
 )
 
 data class ImportDuplicateComparisonSnapshot(
@@ -730,6 +753,7 @@ class ExecuteImportIntake(
                 candidateGeneratedAt = request.candidateGeneratedAt,
                 paymentProfile = request.paymentProfile,
                 candidateRuleOverride = request.candidateRuleOverride,
+                readableFields = request.readableFields,
             )
         return commitPort.commitIntake(identity, snapshot) { requiredDuplicateIds ->
             idSource.next(requiredDuplicateIds)

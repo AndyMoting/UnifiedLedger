@@ -3,6 +3,7 @@ package com.unifiedledger.application.import.cmb
 import com.unifiedledger.application.IMPORT_FUNDING_RULE_LEGACY_SETTLED
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 import java.math.BigDecimal
@@ -242,13 +243,13 @@ object CmbBillParser {
         if (fields[6].isNotEmpty() && stripSingleLeadingTab(fields[6]) == null) return rejectedRecord(inputRef, ordinal)
 
         val typeToken = fields[5]
-        // Judgment order 1: refund.
-        if (typeToken.contains(CmbSourceTokens.REFUND_MARKER)) {
-            return CmbRowResult.Rejected(ordinal, listOf(CmbDiagnostics.refundUnsupported(inputRef, ordinal)))
-        }
+        // D-376 batch 1: a settled refund row is admitted by its 收入/支出 direction as an
+        // ordinary candidate with a review marker, instead of the previous hard rejection.
+        val isRefund = typeToken.contains(CmbSourceTokens.REFUND_MARKER)
         // Judgment order 3: unknown token fail-closed.
         val recordKind =
             when {
+                isRefund -> ImportRecordKind.ORDINARY_FLOW_SOURCE
                 typeToken in CmbSourceTokens.TRANSFER_TX_TYPES -> ImportRecordKind.TRANSFER_FLOW_SOURCE
                 typeToken in CmbSourceTokens.ORDINARY_TX_TYPES -> ImportRecordKind.ORDINARY_FLOW_SOURCE
                 else -> return CmbRowResult.Rejected(ordinal, listOf(CmbDiagnostics.unknownToken(inputRef, ordinal)))
@@ -300,8 +301,30 @@ object CmbBillParser {
                 fundingRuleId = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
                 fundingRuleVersion = 1,
             )
-        return CmbRowResult.Accepted(ordinal, recordKind, facts, ImportCompleteness.VALID_COMPLETE, diagnostics)
+        return CmbRowResult.Accepted(
+            ordinal,
+            recordKind,
+            facts,
+            ImportCompleteness.VALID_COMPLETE,
+            diagnostics,
+            reviewFlags = if (isRefund) CmbSourceTokens.REVIEW_FLAG_REFUND else null,
+            readableFields = readableFieldsOf(fields),
+        )
     }
+
+    /**
+     * D-376 batch 1: the display-only readable texts of one accepted CMB row. The 交易备注 cell
+     * carries the format's single leading tab, stripped here; whitespace is trimmed and a blank
+     * cell normalizes to null. The payment method and account link key are the format's fixed
+     * statement values.
+     */
+    private fun readableFieldsOf(fields: List<String>): ImportReadableFields =
+        ImportReadableFields(
+            itemText = fields[5].trim().takeUnless { it.isEmpty() },
+            remarkText = stripSingleLeadingTab(fields[6])?.trim()?.takeUnless { it.isEmpty() },
+            paymentMethodText = CmbSourceTokens.PAYMENT_METHOD_TEXT,
+            accountLinkKey = CmbSourceTokens.ACCOUNT_LINK_KEY,
+        )
 
     private fun rejectedRecord(
         inputRef: String,

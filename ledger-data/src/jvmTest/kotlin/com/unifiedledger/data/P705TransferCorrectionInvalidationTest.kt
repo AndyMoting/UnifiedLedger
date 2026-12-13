@@ -1267,6 +1267,12 @@ internal class P705TransferCorrectionInvalidationTest : P705TransferCorrectionTe
             "rule-$linkId",
             1L,
             occurredAt,
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            null,
+            null,
+            null,
+            null,
+            null,
         )
         harness.database.ledgerQueries.insertImportEvidence(ledgerId.value, evidenceId, sourceId, "source_observation", occurredAt)
         harness.database.ledgerQueries.insertP408PostingReconciliation(ledgerId.value, "reconciliation-$linkId", postingId)

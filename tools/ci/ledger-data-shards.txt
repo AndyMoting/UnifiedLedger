@@ -35,6 +35,7 @@
 2	com.unifiedledger.data.D372ImportRouteConfirmDataTest
 2	com.unifiedledger.data.D372ImportSessionItemReviewFlagTest
 2	com.unifiedledger.data.D372ImportSessionMigrationV38ToV39Test
+2	com.unifiedledger.data.D376ImportReadableFieldsMigrationV42ToV43Test
 2	com.unifiedledger.data.DefABoundedReadsEquivalenceTest
 2	com.unifiedledger.data.DuplicateMatchCountEquivalenceDataTest
 2	com.unifiedledger.data.ImportSpineTransferEndToEndTest

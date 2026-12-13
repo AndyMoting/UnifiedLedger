@@ -3,6 +3,7 @@ package com.unifiedledger.application.import.ccb
 import com.unifiedledger.application.IMPORT_FUNDING_RULE_LEGACY_SETTLED
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
@@ -171,15 +172,15 @@ object CcbBillParser {
 
         val summary = cellText(row.getCell(1))
         val remark = cellText(row.getCell(7))
-        // Judgment order 1: refund marker in the summary or the remark.
-        if (summary.contains(CcbSourceTokens.REFUND_MARKER) ||
-            remark.contains(CcbSourceTokens.REFUND_MARKER)
-        ) {
-            return CcbRowResult.Rejected(ordinal, listOf(CcbDiagnostics.refundUnsupported(inputRef, ordinal)))
-        }
+        // D-376 batch 1: a settled refund row is admitted according to its amount sign as an
+        // ordinary candidate with a review marker, instead of the previous hard rejection.
+        val isRefund =
+            summary.contains(CcbSourceTokens.REFUND_MARKER) ||
+                remark.contains(CcbSourceTokens.REFUND_MARKER)
         // Judgment order 3: unknown summary token fail-closed.
         val recordKind =
             when {
+                isRefund -> ImportRecordKind.ORDINARY_FLOW_SOURCE
                 summary in CcbSourceTokens.TRANSFER_SUMMARY_TYPES -> ImportRecordKind.TRANSFER_FLOW_SOURCE
                 summary in CcbSourceTokens.ORDINARY_SUMMARY_TYPES -> ImportRecordKind.ORDINARY_FLOW_SOURCE
                 else -> return CcbRowResult.Rejected(ordinal, listOf(CcbDiagnostics.unknownToken(inputRef, ordinal)))
@@ -228,8 +229,31 @@ object CcbBillParser {
                 fundingRuleVersion = 1,
             )
         val completeness = if (diagnostics.isEmpty()) ImportCompleteness.VALID_COMPLETE else ImportCompleteness.VALID_INCOMPLETE
-        return CcbRowResult.Accepted(ordinal, recordKind, facts, completeness, diagnostics)
+        return CcbRowResult.Accepted(
+            ordinal,
+            recordKind,
+            facts,
+            completeness,
+            diagnostics,
+            reviewFlags = if (isRefund) CcbSourceTokens.REVIEW_FLAG_REFUND else null,
+            readableFields = readableFieldsOf(row),
+        )
     }
+
+    /**
+     * D-376 batch 1: the display-only readable texts of one accepted CCB row: the 摘要 (item), the
+     * 交易地点/附言 (remark), and the 对方账号与户名 (counterparty) when present. Whitespace is
+     * trimmed and a blank cell normalizes to null; the payment method and account link key are the
+     * format's fixed statement values.
+     */
+    private fun readableFieldsOf(row: Row): ImportReadableFields =
+        ImportReadableFields(
+            counterpartyText = cellText(row.getCell(8)).trim().takeUnless { it.isEmpty() },
+            itemText = cellText(row.getCell(1)).trim().takeUnless { it.isEmpty() },
+            paymentMethodText = CcbSourceTokens.PAYMENT_METHOD_TEXT,
+            remarkText = cellText(row.getCell(7)).trim().takeUnless { it.isEmpty() },
+            accountLinkKey = CcbSourceTokens.ACCOUNT_LINK_KEY,
+        )
 
     private fun rejectedRecord(
         inputRef: String,

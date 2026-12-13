@@ -2,6 +2,7 @@ package com.unifiedledger.application.import.alipay
 
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportPaymentProfile
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 
@@ -44,6 +45,11 @@ sealed interface AlipayRowResult {
          * byte-identical.
          */
         val reviewFlags: String? = null,
+        /**
+         * D-376 batch 1: the row's display-only readable texts. Never part of [facts], the content
+         * fingerprint or any diagnostic; null keeps every pre-batch row byte-identical.
+         */
+        val readableFields: ImportReadableFields? = null,
     ) : AlipayRowResult
 
     /** Rejected rows carry exactly one diagnostic and produce no record (zero write). */

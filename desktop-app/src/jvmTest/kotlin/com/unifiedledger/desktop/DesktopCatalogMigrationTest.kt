@@ -470,6 +470,14 @@ class DesktopCatalogMigrationTest {
         // table, so the edge would otherwise abort on an already-present object. It has no own
         // dependants, so the table drop is the whole requirement.
         driver.execute(null, "DROP TABLE IF EXISTS import_candidate_decision_draft", 0)
+        // ... and the D-376 batch 1 v43 readable-fields edge (`42.sqm`): the look-alike is built
+        // from the CURRENT schema, so the two mapping tables and the five appended columns must
+        // go or the edge aborts on already-present objects/duplicate columns.
+        driver.execute(null, "DROP TABLE IF EXISTS import_merchant_category_memory", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS import_payment_account_mapping", 0)
+        listOf("account_link_key", "remark_text", "payment_method_text", "item_text", "counterparty_text").forEach { column ->
+            driver.execute(null, "ALTER TABLE import_source_record DROP COLUMN $column", 0)
+        }
     }
 
     private fun JdbcSqliteDriver.hasTableForMigrationTest(table: String): Boolean {

@@ -5,6 +5,7 @@ import com.unifiedledger.application.IMPORT_FUNDING_RULE_WECHAT_SETTLED_MISSING_
 import com.unifiedledger.application.IMPORT_REFUND_SETTLED_STATUS_TOKEN
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 import org.apache.poi.xssf.usermodel.XSSFSheet
@@ -741,13 +742,13 @@ class WechatBillParserJvmTest {
     }
 
     /**
-     * Plan group 21 (user ruling 2026-12-03): a red-packet EXPENSE row carrying `退款` keeps
-     * its own original expense plus the review marker and stays complete; red-packet income
-     * and markerless red-packet expense stay on the registered unsupported paths (S), never
-     * on the ordinary/transfer routes.
+     * Plan group 21 (user ruling 2026-12-03), relaxed by D-376 batch 1: a red-packet EXPENSE row
+     * carrying `退款` keeps its own original expense plus the review marker; red-packet income
+     * carrying a refund marker stays a refund-family rejection; a markerless settled red-packet
+     * expense now routes as an ordinary candidate with the red-packet review marker.
      */
     @Test
-    fun refundMarkedRedPacketExpenseKeepsTheOriginalExpenseWhileIncomeAndUnmarkedStayUnsupported() {
+    fun refundMarkedRedPacketExpenseKeepsTheOriginalExpenseWhileIncomeStaysUnsupported() {
         val builder =
             WorkbookBuilder()
                 .apply {
@@ -759,7 +760,8 @@ class WechatBillParserJvmTest {
                     dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 25), 11, 0)), "微信红包", "支出", num(11.0), "已退款(11.00)"))
                     // Red-packet income with a marker stays on the registered refund-family rejection.
                     dataRow(21, rowCells(num(serialOf(LocalDate.of(2026, 8, 25), 12, 0)), "微信红包", "收入", num(12.0), "已退款(12.00)"))
-                    // A markerless red-packet expense stays on the registered unsupported-type rejection.
+                    // D-376 batch 1: a markerless settled red-packet expense is admitted as an
+                    // ordinary candidate with the red-packet review marker.
                     dataRow(22, rowCells(num(serialOf(LocalDate.of(2026, 8, 25), 13, 0)), "微信红包（单发）", "支出", num(22.0), "支付成功"))
                 }
         val result =
@@ -777,11 +779,16 @@ class WechatBillParserJvmTest {
             assertEquals(emptyList(), original.diagnostics)
         }
         assertDiagnostic(rejected(result.rows, 3).diagnostics.single(), "SPINE_WEIXIN_REFUND_UNSUPPORTED", "unsupported", "record", 3)
-        assertDiagnostic(rejected(result.rows, 4).diagnostics.single(), "SPINE_WEIXIN_UNSUPPORTED_TX_TYPE", "unsupported", "record", 4)
+        val settledRedPacket = accepted(result.rows, 4)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, settledRedPacket.recordKind)
+        assertEquals("out", settledRedPacket.facts.directionToken)
+        assertEquals(WechatSourceTokens.REVIEW_FLAG_RED_PACKET, settledRedPacket.reviewFlags)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, settledRedPacket.completeness)
+        assertEquals(emptyList(), settledRedPacket.diagnostics)
     }
 
     @Test
-    fun redPacketTypeVariantsRejectAsUnsupportedTypeNotUnknownToken() {
+    fun settledRedPacketTypeVariantsRouteAsOrdinaryWithReviewMarker() {
         val builder =
             WorkbookBuilder()
                 .apply {
@@ -793,8 +800,13 @@ class WechatBillParserJvmTest {
                 }
         val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("10.0" to "10.00", "20.0" to "20.00", "30.0" to "30.00")))
 
+        assertEquals(listOf("in", "out", "out"), (0..2).map { accepted(result.rows, it).facts.directionToken })
         (0..2).forEach { ordinal ->
-            assertDiagnostic(rejected(result.rows, ordinal).diagnostics.single(), "SPINE_WEIXIN_UNSUPPORTED_TX_TYPE", "unsupported", "record", ordinal)
+            val row = accepted(result.rows, ordinal)
+            assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, row.recordKind)
+            assertEquals(WechatSourceTokens.REVIEW_FLAG_RED_PACKET, row.reviewFlags)
+            assertEquals(ImportCompleteness.VALID_COMPLETE, row.completeness)
+            assertEquals(emptyList(), row.diagnostics)
         }
     }
 
@@ -822,6 +834,18 @@ class WechatBillParserJvmTest {
         forbidden.forEach { secret ->
             assertTrue(outputStrings.none { it == secret || it.contains(secret) }, "forbidden value leaked: $secret")
         }
+        // D-376 batch 1: the same texts ARE captured on the display-only carrier, which is never
+        // part of the facts, the content fingerprint or the diagnostics asserted above.
+        assertEquals(
+            ImportReadableFields(
+                counterpartyText = "SYN-SECRET-COUNTERPARTY",
+                itemText = "SYN-SECRET-PRODUCT",
+                paymentMethodText = "SYN-SECRET-METHOD",
+                remarkText = "SYN-SECRET-NOTE",
+                accountLinkKey = "SYN-SECRET-METHOD",
+            ),
+            accepted(result.rows, 0).readableFields,
+        )
     }
 
     @Test

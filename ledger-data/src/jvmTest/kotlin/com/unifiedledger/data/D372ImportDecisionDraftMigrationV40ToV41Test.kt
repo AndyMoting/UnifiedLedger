@@ -63,7 +63,7 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(42L, LedgerDatabase.Schema.version)
+            assertEquals(43L, LedgerDatabase.Schema.version)
             assertEquals(
                 1L,
                 queryCount(
@@ -208,12 +208,13 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
 
             val fresh = schemaMetadata(urlOf(freshPath))
             val migrated = schemaMetadata(urlOf(migratedPath))
-            // `40.sqm` appends the override column with ALTER TABLE, so the session item's stored
-            // CREATE text cannot equal the fresh inline DDL byte for byte (CONTRIBUTING rule 3).
-            // Compare every other object exactly, then the altered table through columnInfo.
+            // `40.sqm` appends the override column with ALTER TABLE, and `42.sqm` appends the five
+            // readable columns the same way, so those two tables' stored CREATE texts cannot equal
+            // the fresh inline DDL byte for byte (CONTRIBUTING rule 3). Compare every other object
+            // exactly, then both altered tables through columnInfo.
             assertEquals(
-                fresh.objects.filterNot { it.startsWith("table|import_session_item|") },
-                migrated.objects.filterNot { it.startsWith("table|import_session_item|") },
+                fresh.objects.filterNot { it.startsWith("table|import_session_item|") || it.startsWith("table|import_source_record|") },
+                migrated.objects.filterNot { it.startsWith("table|import_session_item|") || it.startsWith("table|import_source_record|") },
                 "fresh and migrated agree on every object, foreign key and index through the whole chain",
             )
             assertEquals(fresh.foreignKeys, migrated.foreignKeys)
@@ -227,6 +228,22 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
                 "selected_override|INTEGER|0|0",
                 columnInfo(urlOf(migratedPath), "import_session_item").last(),
                 "the override is a nullable INTEGER at the table tail (existing rows stay unknown)",
+            )
+            assertEquals(
+                columnInfo(urlOf(freshPath), "import_source_record"),
+                columnInfo(urlOf(migratedPath), "import_source_record"),
+                "the v43 readable columns land the same columnInfo contract as the fresh schema",
+            )
+            assertEquals(
+                listOf(
+                    "counterparty_text|TEXT|0|0",
+                    "item_text|TEXT|0|0",
+                    "payment_method_text|TEXT|0|0",
+                    "remark_text|TEXT|0|0",
+                    "account_link_key|TEXT|0|0",
+                ),
+                columnInfo(urlOf(migratedPath), "import_source_record").takeLast(5),
+                "all five readable columns are nullable TEXT at the table tail",
             )
             assertTrue(
                 migrated.objects.any { it.startsWith("table|import_candidate_decision_draft|") },

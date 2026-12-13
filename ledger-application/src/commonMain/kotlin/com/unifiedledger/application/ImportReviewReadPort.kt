@@ -183,6 +183,12 @@ data class ImportReviewRow(
      * the session marker alone (the marker can be missing while the source and receipt exist).
      */
     val fundingRuleId: String? = null,
+    /**
+     * D-376 batch 1: the source row's display-only readable texts. Null for every legacy (pre-v43)
+     * row whose five columns are all NULL, and for any row captured before this carrier existed;
+     * never part of the content hash, the duplicate comparison or any diagnostic.
+     */
+    val readableFields: ImportReadableFields? = null,
 )
 
 /** Single-candidate detail (spec section 4.5.4): every list-row field plus the history count. */

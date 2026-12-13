@@ -3,6 +3,7 @@ package com.unifiedledger.application.import.selfentry
 import com.unifiedledger.application.IMPORT_FUNDING_RULE_LEGACY_SETTLED
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 import com.unifiedledger.application.import.wechat.BoundedXlsxReader
@@ -400,6 +401,7 @@ object SelfEntryXlsxParser {
                 accountPrimary = textOf(row.getCell(SelfEntrySourceTokens.ACCOUNT_PRIMARY_COLUMN)),
                 accountSecondary = textOf(row.getCell(SelfEntrySourceTokens.ACCOUNT_SECONDARY_COLUMN)),
             )
+        val noteText = textOf(row.getCell(SelfEntrySourceTokens.NOTE_COLUMN))
         return SelfEntryRowResult.Accepted(
             recordOrdinal = ordinal,
             recordKind = recordKind,
@@ -407,7 +409,12 @@ object SelfEntryXlsxParser {
             completeness = completeness,
             diagnostics = diagnostics,
             matchInputs = matchInputs,
-            noteText = textOf(row.getCell(SelfEntrySourceTokens.NOTE_COLUMN)),
+            noteText = noteText,
+            readableFields =
+                ImportReadableFields(
+                    remarkText = noteText.trim().takeUnless { it.isEmpty() },
+                    accountLinkKey = null,
+                ),
         )
     }
 
@@ -562,6 +569,11 @@ sealed interface SelfEntryRowResult {
         val matchInputs: SelfEntryMatchInputs,
         /** D-7/D-16.9: display-only; never persisted, dropped at the orchestrator boundary today. */
         val noteText: String,
+        /**
+         * D-376 batch 1: the same 备注 cell as the display-only readable remark; the self-entry
+         * format has no counterparty/item/payment method and no account link key.
+         */
+        val readableFields: ImportReadableFields? = null,
     ) : SelfEntryRowResult
 
     /** Rejected rows carry exactly one diagnostic and produce no record (zero write). */

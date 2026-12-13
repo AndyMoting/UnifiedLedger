@@ -275,6 +275,14 @@ class SqlDelightImportSpineStore private constructor(
                         funding_rule_id = snapshot.facts.fundingRuleId,
                         funding_rule_version = snapshot.facts.fundingRuleVersion.toLong(),
                         candidate_generated_at = snapshot.candidateGeneratedAt,
+                        // D-376 batch 1: display-only readable texts. They are written beside the
+                        // source facts but never into them, so the content hash and dedup are
+                        // unchanged; a null carrier writes five NULLs (the legacy shape).
+                        counterparty_text = snapshot.readableFields?.counterpartyText,
+                        item_text = snapshot.readableFields?.itemText,
+                        payment_method_text = snapshot.readableFields?.paymentMethodText,
+                        remark_text = snapshot.readableFields?.remarkText,
+                        account_link_key = snapshot.readableFields?.accountLinkKey,
                     )
                     database.ledgerQueries.insertImportEvidence(
                         ledger_id = snapshot.identity.ledgerId.value,

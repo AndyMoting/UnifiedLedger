@@ -588,6 +588,12 @@ private class EntryReadHarness(
             "rule-p703",
             1L,
             "2026-01-01T00:00:00Z",
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            null,
+            null,
+            null,
+            null,
+            null,
         )
         database.ledgerQueries.insertImportEvidence(
             ledgerId.value,

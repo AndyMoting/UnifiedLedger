@@ -423,7 +423,12 @@ class D372ImportSessionItemReviewFlagTest {
         }
     }
 
-    /** SPEC-01/QUALITY-02: all three registered red-packet expense spellings with a marker. */
+    /**
+     * SPEC-01/QUALITY-02: all three registered red-packet expense spellings with a refund marker
+     * become pending-confirmation originals; D-376 batch 1 additionally admits the markerless
+     * settled red-packet expense with a `red-packet` review marker while a refund-marked
+     * red-packet income stays on the refund-family rejection.
+     */
     @Test
     fun refundMarkedRedPacketExpenseRowsBecomePendingConfirmationOriginals() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
@@ -470,7 +475,9 @@ class D372ImportSessionItemReviewFlagTest {
                     ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
                     ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
                     ImportIntakeRecordDisposition.PARSER_REJECTED,
-                    ImportIntakeRecordDisposition.PARSER_REJECTED,
+                    // D-376 batch 1: a normally settled red-packet row is no longer rejected; it
+                    // lands as an ordinary candidate with the red-packet review marker.
+                    ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
                 ),
                 accepted.records.map { it.disposition },
             )
@@ -491,16 +498,16 @@ class D372ImportSessionItemReviewFlagTest {
                     listOf("1", "intaken", "review:refund-marker", "1"),
                     listOf("2", "intaken", "review:refund-marker", "1"),
                     listOf("3", "parser_rejected", "SPINE_WEIXIN_REFUND_UNSUPPORTED", "0"),
-                    listOf("4", "parser_rejected", "SPINE_WEIXIN_UNSUPPORTED_TX_TYPE", "0"),
+                    listOf("4", "intaken", "review:red-packet", "1"),
                 ),
                 items,
             )
             assertEquals(
-                List(3) { "pending_confirmation" },
+                List(4) { "pending_confirmation" },
                 queryColumn(driver, "SELECT status FROM import_candidate_status_history WHERE ledger_id = '${ledgerId.value}'"),
             )
             assertEquals(
-                List(3) { "valid_complete" },
+                List(4) { "valid_complete" },
                 queryColumn(driver, "SELECT completeness FROM import_source_record WHERE ledger_id = '${ledgerId.value}'"),
             )
         } finally {

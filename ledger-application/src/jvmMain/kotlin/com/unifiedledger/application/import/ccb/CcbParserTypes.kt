@@ -1,6 +1,7 @@
 package com.unifiedledger.application.import.ccb
 
 import com.unifiedledger.application.ImportCompleteness
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 
@@ -35,6 +36,13 @@ sealed interface CcbRowResult {
         val facts: ImportSourceFacts,
         val completeness: ImportCompleteness,
         override val diagnostics: List<CcbDiagnostic>,
+        /**
+         * D-376 batch 1: a safe review marker for a settled refund row admitted by sign/direction
+         * (`refund-marker`). Never a diagnostic, so the row keeps its parsed completeness.
+         */
+        val reviewFlags: String? = null,
+        /** D-376 batch 1: display-only readable texts; never part of the facts or the digest. */
+        val readableFields: ImportReadableFields? = null,
     ) : CcbRowResult
 
     /** Rejected rows carry exactly one diagnostic and produce no record (zero write). */

@@ -294,6 +294,12 @@ internal abstract class P705TransferCorrectionTestSupport {
             "rule-$linkId",
             1L,
             P705Fixture.marchStatistics.toString(),
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            null,
+            null,
+            null,
+            null,
+            null,
         )
         harness.database.ledgerQueries.insertImportEvidence(
             ledgerId.value,

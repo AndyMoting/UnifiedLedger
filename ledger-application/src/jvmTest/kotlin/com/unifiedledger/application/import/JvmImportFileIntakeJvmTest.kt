@@ -928,8 +928,9 @@ class JvmImportFileIntakeJvmTest {
      * A-04.2 flip: CCB XLS on Android is no longer a typed (a)-gate rejection — the matrix
      * unit flipped to AVAILABLE after A-04.1's instrumented verification, so the intake
      * dispatches the real fixture bytes to the parser. The dispatch face must equal the
-     * P-49 oracle of tests/fixtures/batch-bp01-ccb-a.xls: 13 accepted records reach the
-     * spine (the recording port's snapshots) and 5 parser-rejected rows never do.
+     * P-49 oracle of tests/fixtures/batch-bp01-ccb-a.xls: 14 accepted records reach the
+     * spine (the recording port's snapshots) and 4 parser-rejected rows never do. D-376
+     * batch 1 admits the settled B10 refund row by its positive amount.
      */
     @Test
     fun ccbXlsOnAndroidNowDispatchesToTheParser() {
@@ -952,9 +953,9 @@ class JvmImportFileIntakeJvmTest {
 
         val accepted = assertIs<ImportFileIntakeOutcome.Accepted>(outcome)
         assertEquals(18, accepted.records.size)
-        assertEquals(13, accepted.records.count { it.disposition == ImportIntakeRecordDisposition.INTAKE_ACCEPTED })
-        assertEquals(5, accepted.records.count { it.disposition == ImportIntakeRecordDisposition.PARSER_REJECTED })
-        assertEquals(13, port.snapshots.size)
+        assertEquals(14, accepted.records.count { it.disposition == ImportIntakeRecordDisposition.INTAKE_ACCEPTED })
+        assertEquals(4, accepted.records.count { it.disposition == ImportIntakeRecordDisposition.PARSER_REJECTED })
+        assertEquals(14, port.snapshots.size)
     }
 
     @Test

@@ -20,6 +20,7 @@ import com.unifiedledger.application.ImportIntakeRecordSummary
 import com.unifiedledger.application.ImportIntakeRequest
 import com.unifiedledger.application.ImportIntakeResult
 import com.unifiedledger.application.ImportPaymentProfile
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReturnedIdKind
@@ -302,6 +303,9 @@ class JvmImportFileIntake(
                             candidateGeneratedAt = generatedAt,
                             paymentProfile = record.paymentProfile,
                             candidateRuleOverride = if (matchInputs != null) SELF_ENTRY_CANDIDATE_RULE else null,
+                            // D-376 batch 1: the parser's display-only readable texts ride beside
+                            // the facts; they never enter the fingerprint or dedup.
+                            readableFields = record.readableFields,
                         )
                     // DEF-IMPORT-ENOSPC-CRASH-01 (D-276 item 2): the catch wraps this dispatch
                     // call only — never the parser above, never the aggregation below. An
@@ -544,6 +548,11 @@ class JvmImportFileIntake(
              * whose parser sets none, which keeps those arms byte-identical.
              */
             val reviewFlags: String? = null,
+            /**
+             * D-376 batch 1: the parser's display-only readable texts, relayed verbatim into the
+             * request. Null on every arm whose parser sets none.
+             */
+            val readableFields: ImportReadableFields? = null,
         ) : ParsedRecord
 
         class Rejected(
@@ -559,7 +568,15 @@ class JvmImportFileIntake(
         toParsedBatch(WechatBillParser.parse(inputRef, bytes)) { row ->
             when (row) {
                 is WechatRowResult.Accepted ->
-                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, null, reviewFlags = row.reviewFlags)
+                    ParsedRecord.Accepted(
+                        row.recordOrdinal,
+                        row.recordKind,
+                        row.facts,
+                        row.completeness,
+                        null,
+                        reviewFlags = row.reviewFlags,
+                        readableFields = row.readableFields,
+                    )
                 is WechatRowResult.Rejected -> ParsedRecord.Rejected(row.recordOrdinal, row.diagnostics.first().toDigest())
             }
         }
@@ -578,6 +595,7 @@ class JvmImportFileIntake(
                         row.completeness,
                         row.paymentProfile,
                         reviewFlags = row.reviewFlags,
+                        readableFields = row.readableFields,
                     )
                 is AlipayRowResult.Rejected -> ParsedRecord.Rejected(row.recordOrdinal, row.diagnostics.first().toDigest())
             }
@@ -590,7 +608,15 @@ class JvmImportFileIntake(
         toParsedBatch(CmbBillParser.parse(inputRef, bytes)) { row ->
             when (row) {
                 is CmbRowResult.Accepted ->
-                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, null)
+                    ParsedRecord.Accepted(
+                        row.recordOrdinal,
+                        row.recordKind,
+                        row.facts,
+                        row.completeness,
+                        null,
+                        reviewFlags = row.reviewFlags,
+                        readableFields = row.readableFields,
+                    )
                 is CmbRowResult.Rejected -> ParsedRecord.Rejected(row.recordOrdinal, row.diagnostics.first().toDigest())
             }
         }
@@ -602,7 +628,15 @@ class JvmImportFileIntake(
         toParsedBatch(CcbBillParser.parse(inputRef, bytes)) { row ->
             when (row) {
                 is CcbRowResult.Accepted ->
-                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, null)
+                    ParsedRecord.Accepted(
+                        row.recordOrdinal,
+                        row.recordKind,
+                        row.facts,
+                        row.completeness,
+                        null,
+                        reviewFlags = row.reviewFlags,
+                        readableFields = row.readableFields,
+                    )
                 is CcbRowResult.Rejected -> ParsedRecord.Rejected(row.recordOrdinal, row.diagnostics.first().toDigest())
             }
         }
@@ -620,7 +654,16 @@ class JvmImportFileIntake(
         toParsedBatch(SelfEntryXlsxParser.parse(inputRef, bytes)) { row ->
             when (row) {
                 is SelfEntryRowResult.Accepted ->
-                    ParsedRecord.Accepted(row.recordOrdinal, row.recordKind, row.facts, row.completeness, null, row.matchInputs, row.noteText)
+                    ParsedRecord.Accepted(
+                        row.recordOrdinal,
+                        row.recordKind,
+                        row.facts,
+                        row.completeness,
+                        null,
+                        row.matchInputs,
+                        row.noteText,
+                        readableFields = row.readableFields,
+                    )
                 is SelfEntryRowResult.Rejected -> ParsedRecord.Rejected(row.recordOrdinal, row.diagnostics.first().toDigest())
             }
         }

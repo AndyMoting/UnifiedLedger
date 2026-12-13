@@ -3,6 +3,7 @@ package com.unifiedledger.application.import.cmb
 import com.unifiedledger.application.IMPORT_FUNDING_RULE_LEGACY_SETTLED
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 import java.nio.file.Files
@@ -181,10 +182,24 @@ class CmbBillParserJvmTest {
     }
 
     @Test // P-09
-    fun r09RefundRejectedByJudgmentOrderOne() {
+    fun r09SettledRefundIsAdmittedByDirectionWithReviewMarker() {
+        // D-376 batch 1: a settled row whose 交易类型 contains 退款 is no longer hard-rejected.
         val result = parseFixture(inputRef, "batch-bp01-cmb-a.csv")
-        val r09 = rejected(result.rows, 8)
-        assertDiagnostic(r09.diagnostics.single(), "SPINE_CMB_REFUND_UNSUPPORTED", "unsupported", "record", 8)
+        val r09 = accepted(result.rows, 8)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, r09.recordKind)
+        assertEquals(settledFacts(3000, "2026-08-17T09:30:00+08:00", "in"), r09.facts)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, r09.completeness)
+        assertEquals(emptyList(), r09.diagnostics)
+        assertEquals(CmbSourceTokens.REVIEW_FLAG_REFUND, r09.reviewFlags)
+        assertEquals(
+            ImportReadableFields(
+                itemText = "网联退款",
+                remarkText = "SYN-CMB-REMARK-R9",
+                paymentMethodText = CmbSourceTokens.PAYMENT_METHOD_TEXT,
+                accountLinkKey = CmbSourceTokens.ACCOUNT_LINK_KEY,
+            ),
+            r09.readableFields,
+        )
     }
 
     @Test // P-10
@@ -254,17 +269,17 @@ class CmbBillParserJvmTest {
     // ---- P-18: CMB main batch whole-batch oracle ----
 
     @Test // P-18
-    fun wholeCmbMainBatchIsPartialWithElevenRecordsAndFrozenDiagnostics() {
+    fun wholeCmbMainBatchIsPartialWithTwelveRecordsAndFrozenDiagnostics() {
         val result = parseFixture(inputRef, "batch-bp01-cmb-a.csv")
         assertEquals(CmbBatchOutcome.PARTIAL, result.outcome)
         assertNull(result.diagnostic)
 
         assertEquals(17, result.rows.size)
         val acceptedRows = result.rows.filterIsInstance<CmbRowResult.Accepted>()
-        assertEquals(11, acceptedRows.size)
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 10, 15, 16), acceptedRows.map { it.recordOrdinal })
+        assertEquals(12, acceptedRows.size)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 15, 16), acceptedRows.map { it.recordOrdinal })
         assertTrue(acceptedRows.all { it.completeness == ImportCompleteness.VALID_COMPLETE })
-        assertEquals(6, result.rows.count { it is CmbRowResult.Rejected })
+        assertEquals(5, result.rows.count { it is CmbRowResult.Rejected })
         result.rows.filterIsInstance<CmbRowResult.Rejected>().forEach {
             assertEquals(1, it.diagnostics.size, "rejected row carries exactly one diagnostic")
         }
@@ -275,7 +290,6 @@ class CmbBillParserJvmTest {
                 .sortedWith(compareBy({ it.second ?: -1 }, { it.first }))
         assertEquals(
             listOf(
-                Triple("SPINE_CMB_REFUND_UNSUPPORTED", 8, null),
                 Triple("SPINE_CMB_UNKNOWN_TOKEN", 9, null),
                 Triple("SPINE_BANK_BALANCE_CONTINUITY", 10, null),
                 Triple("FIELD_AMOUNT_INVALID", 11, "amount"),
@@ -530,6 +544,10 @@ class CmbBillParserJvmTest {
         secrets.forEach { secret ->
             assertTrue(outputs.none { it == secret || it.contains(secret) }, "metadata/remark value leaked: $secret")
         }
+        // D-376 batch 1: the remark is captured on the display-only carrier, never in the facts
+        // and diagnostics asserted above.
+        assertEquals("SYN-CMB-REMARK-R1", accepted(result.rows, 0).readableFields?.remarkText)
+        assertEquals("网联协议支付", accepted(result.rows, 0).readableFields?.itemText)
     }
 
     private fun vectorCsv(rows: List<String>): ByteArray {

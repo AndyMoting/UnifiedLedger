@@ -1067,10 +1067,12 @@ internal class AndroidRestoreUseCases(
  * v39 batch repaired for v39). The D-372 batch-7 v42 selection-guard slice extends it to
  * `{1, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41}`: 41 is the immediately preceding version, whose
  * `41.sqm` guard edge is the one a v41 backup must pass, so admitting it keeps that backup
- * restorable through its own migration instead of a typed rejection. The set remains a
- * spec-recognised EXPLICIT set, never automatically derived.
+ * restorable through its own migration instead of a typed rejection. The D-376 batch-1 v43
+ * readable-fields slice extends it to include 42, the immediately preceding version whose
+ * `42.sqm` edge a v42 backup must pass. The set remains a spec-recognised EXPLICIT set, never
+ * automatically derived.
  */
-internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L)
+internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L)
 
 /**
  * The product's fixed single-ledger identity. F-8: ONE constant, used both by [buildLedgerGraph]

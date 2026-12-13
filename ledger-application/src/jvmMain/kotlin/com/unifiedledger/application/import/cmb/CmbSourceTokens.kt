@@ -56,8 +56,21 @@ object CmbSourceTokens {
             "朝朝宝赎回",
         )
 
-    /** Refund rows (type token containing this marker) are rejected (judgment order 1). */
+    /**
+     * D-376 batch 1: a settled row whose 交易类型 contains this marker is admitted according to
+     * its 收入/支出 direction as an ordinary candidate with [REVIEW_FLAG_REFUND], instead of being
+     * hard-rejected. The frozen marker text is unchanged.
+     */
     const val REFUND_MARKER: String = "退款"
+
+    /** D-376 batch 1: review marker of a settled refund row admitted by direction. */
+    const val REVIEW_FLAG_REFUND: String = "refund-marker"
+
+    /** D-376 batch 1: the fixed readable payment method of a CMB statement row. */
+    const val PAYMENT_METHOD_TEXT: String = "招商银行"
+
+    /** D-376 batch 1: the fixed account link key of a CMB statement row. */
+    const val ACCOUNT_LINK_KEY: String = "statement"
 
     /** Frozen evidence constants (spec sections 2.1/2.3); never read from the file. */
     const val CURRENCY_CNY: String = "CNY"
