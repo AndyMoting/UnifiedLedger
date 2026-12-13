@@ -360,6 +360,29 @@ internal fun importDecisionDraftFormForRow(
     }
 }
 
+/**
+ * D-376 batch 2: restores a whole session's saved drafts in ONE pass, keyed by candidate.
+ *
+ * The per-candidate reverse projection ([importDecisionDraftFormForRow]) is reused verbatim, but
+ * the row lookup is indexed once instead of probing the list per draft. A draft whose stored shape
+ * no longer matches the row is ignored (the same stale-shape rule as the single-candidate read),
+ * and a candidate absent from [rows] is skipped rather than shown on the wrong row.
+ */
+internal fun restoreImportDecisionDrafts(
+    rows: List<ImportReviewRow>,
+    savedDrafts: Map<ImportCandidateId, ImportDecisionDraftInput>,
+): Map<ImportCandidateId, ImportDecisionDraft> {
+    if (savedDrafts.isEmpty() || rows.isEmpty()) return emptyMap()
+    val rowsById = rows.associateBy { it.candidateId }
+    val restored = LinkedHashMap<ImportCandidateId, ImportDecisionDraft>()
+    for ((candidateId, input) in savedDrafts) {
+        val row = rowsById[candidateId] ?: continue
+        val form = importDecisionDraftFormForRow(row, input, row.currencyPrecision) ?: continue
+        restored[candidateId] = form
+    }
+    return restored
+}
+
 private fun importDraftLegMinor(
     text: String,
     parseAmount: ParseManualExpenseAmount,

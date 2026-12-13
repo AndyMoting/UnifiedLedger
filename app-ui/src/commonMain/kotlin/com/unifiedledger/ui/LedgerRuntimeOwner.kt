@@ -957,6 +957,18 @@ class LedgerLeaseScope(
                 // session-only calendar query (never an invocation), so the HOME month row renders
                 // the calendar entry only when that capability exists.
                 p806Calendar = facade.p806CalendarQuery != null,
+                // D-376 batch 2: the bounded preview-prefill read half is fully wired — the
+                // session prefill read, the account mapping read, the merchant memory and the
+                // lazy fallback creator. Pure null checks, never invocations; the host runs the
+                // reads inside its operation lease.
+                importPreviewPrefill =
+                    facade.importSessionPrefillRead != null &&
+                        facade.importAccountLinkRead != null &&
+                        facade.importMerchantMemory != null &&
+                        facade.importFallbackCategory != null,
+                // D-376 batch 2: the explicit account-link write half. A pure null check; a root
+                // without it offers no save action at all.
+                importAccountLinking = facade.importAccountLinkWrite != null,
             )
         }
 
@@ -1240,6 +1252,14 @@ data class LedgerSurfaces(
     // built the calendar read. A pure field probe, never an invocation, so the HOME month row
     // renders the 收支日历 entry only when the month can actually be read.
     val p806Calendar: Boolean = false,
+    // D-376 batch 2: the preview prefill surface — the bounded session-prefill read, the account
+    // mapping read, the merchant memory and the lazy fallback creator. All four feed one projection,
+    // so the host renders no prefill affordance unless the whole bounded read half exists.
+    val importPreviewPrefill: Boolean = false,
+    // D-376 batch 2: the account-link mapping WRITE half (the explicit "remember this account"
+    // action). Kept separate from the read probe so a root that can read a preview but cannot
+    // persist a choice never presents a save action whose write would silently do nothing.
+    val importAccountLinking: Boolean = false,
 ) {
     /** The queue surface (entry A) is reachable: the read face is wired. */
     val accountReconciliationQueue: Boolean

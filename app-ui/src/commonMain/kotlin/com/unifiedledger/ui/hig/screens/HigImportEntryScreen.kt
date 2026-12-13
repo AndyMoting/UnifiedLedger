@@ -73,6 +73,7 @@ import com.unifiedledger.ui.groupDispositionItemOutcomeTechnicalRows
 import com.unifiedledger.ui.groupDispositionItemOutcomeText
 import com.unifiedledger.ui.groupDispositionItemTechnicalRows
 import com.unifiedledger.ui.groupKeepImportContentDescription
+import com.unifiedledger.ui.importBatchCanPreAppendSelect
 import com.unifiedledger.ui.importCandidateAmountText
 import com.unifiedledger.ui.importCandidateClassLabel
 import com.unifiedledger.ui.importCandidateMetaText
@@ -750,8 +751,9 @@ private fun HigImportCandidateRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // A routed repair row classifies through the decision matrix, so the same gate also
-            // renders its box (and lets the seeded default be unchecked).
-            if (rowClass.selectable) {
+            // renders its box (and lets the seeded default be unchecked). B-1: a route
+            // pre-appendable row is explicitly selectable too.
+            if (rowClass.selectable || importBatchCanPreAppendSelect(row)) {
                 Checkbox(
                     state = ToggleableState(selected),
                     onClick = { onToggleSelection(row.candidateId) },

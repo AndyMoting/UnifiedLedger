@@ -8,9 +8,12 @@ import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportReviewRow
+import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.TransactionDetailResult
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
@@ -658,5 +661,57 @@ class P503ImportBatchReducerTest {
             P503AppState.InfrastructureFailure(InfrastructureFailureContext.READ),
             P503AppState.UnknownCommit(draft, requestId),
         )
+    }
+
+    // ---- D-376 batch 2: route pre-append ids in the authorization snapshot ----
+
+    @Test
+    fun authorizeFreezesTheHostMintedRoutePreAppendRequestId() {
+        val source = overview(selection = setOf(ImportCandidateId("candidate-pending")))
+        val dispatching =
+            assertIs<P503AppState.ImportBatchSubmitting>(
+                reducer.reduce(
+                    P503AppState.ImportBatchConfirm(source),
+                    P503UiEvent.AuthorizeImportBatch(
+                        confirmedAt = confirmedAt,
+                        requestIds = mapOf(ImportCandidateId("candidate-pending") to ImportRequestId("request-batch-1")),
+                        routeRequestIds = mapOf(ImportCandidateId("candidate-pending") to ImportRequestId("route-request-1")),
+                    ),
+                ),
+            )
+
+        assertEquals(ImportRequestId("route-request-1"), dispatching.items.single().item.routeRequestId)
+        assertEquals(ImportRequestId("request-batch-1"), dispatching.items.single().item.requestId)
+    }
+
+    @Test
+    fun anUnknownItemKeepsTheRouteSnapshotCarriedByTheDispatchedItem() {
+        val route =
+            ImportBatchRouteSnapshot(
+                sequence = 3,
+                kind = ImportRouteKind.ORDINARY_EXPENSE,
+                categoryId = CategoryId("category-food"),
+                fundingAccountId = AccountId("asset-payment"),
+                fromAccountId = null,
+                toAccountId = null,
+                reviewFlags = null,
+            )
+        val routedItem =
+            ImportBatchItem(
+                candidateId = ImportCandidateId("candidate-pending"),
+                requestId = ImportRequestId("request-batch-1"),
+                route = route,
+                routeRequestId = ImportRequestId("route-request-1"),
+            )
+        val state = submitting(items = listOf(ImportBatchSubmittingItem(routedItem), ImportBatchSubmittingItem(batchItem("candidate-retainable", "request-batch-2"))))
+
+        val updated =
+            assertIs<P503AppState.ImportBatchSubmitting>(
+                reducer.reduce(state, P503UiEvent.ImportItemResult(routedItem, ImportBatchItemOutcome.Unknown)),
+            )
+
+        assertEquals(route, updated.items[0].item.route, "the unknown item keeps the appended route for replay")
+        assertIs<ImportBatchItemOutcome.Unknown>(updated.items[0].outcome)
+        assertTrue(updated.dispatchPaused)
     }
 }

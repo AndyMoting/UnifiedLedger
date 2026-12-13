@@ -37,6 +37,7 @@ import com.unifiedledger.application.CounterpartyCommands
 import com.unifiedledger.application.CreditFlowFormalFactory
 import com.unifiedledger.application.DEFAULT_EXPENSE_LEAF_ID
 import com.unifiedledger.application.DEFAULT_MANAGEABLE_ACCOUNT_ID
+import com.unifiedledger.application.EnsureImportFallbackCategory
 import com.unifiedledger.application.ExecuteCatalogCommand
 import com.unifiedledger.application.ExecuteConfirmedManualExpense
 import com.unifiedledger.application.ExecuteConfirmedManualIncome
@@ -151,6 +152,7 @@ import com.unifiedledger.data.SqlDelightEntryPreferenceStore
 import com.unifiedledger.data.SqlDelightEvidenceProjectionStore
 import com.unifiedledger.data.SqlDelightImportDecisionDraftStore
 import com.unifiedledger.data.SqlDelightImportMappingStore
+import com.unifiedledger.data.SqlDelightImportPreviewStore
 import com.unifiedledger.data.SqlDelightImportReviewReadAdapter
 import com.unifiedledger.data.SqlDelightImportRouteReplacementCommitStatusAdapter
 import com.unifiedledger.data.SqlDelightImportRouteReplacementPreviewAdapter
@@ -1153,6 +1155,10 @@ internal fun buildLedgerGraph(
     val importDecisionDraftStore = SqlDelightImportDecisionDraftStore(database)
     val importSessionSelectionStore = SqlDelightImportSessionSelectionStore(database)
     val importMappingStore = SqlDelightImportMappingStore(database)
+    // D-376 batch 2: the bounded preview store over the same connection and the lazy fallback
+    // creator over the catalog authority plus the already-wired catalog command surface.
+    val importPreviewStore = SqlDelightImportPreviewStore(database)
+    val ensureImportFallbackCategory = EnsureImportFallbackCategory(store, catalogCommands)
     // D-372 batch 5 (seam C1): the whole-batch undo over the same connection. The refund
     // dependency is the batch-3 owner's ledger-wide relation, read ONCE per attempt through the
     // adapter beside SqlDelightEffectiveRefunds; the store keeps its claim-first command and
@@ -1413,6 +1419,12 @@ internal fun buildLedgerGraph(
             importDecisionDraft = importDecisionDraftStore,
             importSessionSelection = importSessionSelectionStore,
             importMapping = importMappingStore,
+            // D-376 batch 2: the preview prefill / account-linking seams over the same store.
+            importAccountLinkRead = importPreviewStore,
+            importAccountLinkWrite = importPreviewStore,
+            importMerchantMemory = importPreviewStore,
+            importFallbackCategory = ensureImportFallbackCategory,
+            importSessionPrefillRead = importPreviewStore,
             // D-372 batch 5 (seam C1): all three undo entries are real, so the opened session's
             // whole-batch undo is reachable from the product path instead of being hidden.
             importSessionUndoPreview = previewImportSessionUndo,

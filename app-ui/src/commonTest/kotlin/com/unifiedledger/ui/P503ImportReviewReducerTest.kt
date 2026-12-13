@@ -87,6 +87,11 @@ class P503ImportReviewReducerTest {
         fundingState: ImportFundingState = ImportFundingState.SETTLED,
         completeness: ImportCompleteness = ImportCompleteness.VALID_COMPLETE,
         sourceInputRef: String = "pick-handle-1",
+        directionToken: String = "expense",
+        statusToken: String = "trade_success",
+        fundingRuleId: String? = null,
+        sessionFormatId: String? = null,
+        usedForReconciliation: Boolean = false,
     ): ImportReviewRow =
         ImportReviewRow(
             candidateId = ImportCandidateId(candidateId),
@@ -96,8 +101,8 @@ class P503ImportReviewReducerTest {
             currencyCode = "CNY",
             currencyPrecision = 2,
             occurredAt = "2026-03-15T02:00:00Z",
-            directionToken = "expense",
-            statusToken = "trade_success",
+            directionToken = directionToken,
+            statusToken = statusToken,
             fundingState = fundingState,
             completeness = completeness,
             contentHash = "sha256:fixed-$candidateId",
@@ -108,6 +113,9 @@ class P503ImportReviewReducerTest {
             paymentProfileVariant = null,
             paymentProfileAssetLegKindToken = null,
             paymentProfileCreditLegKindToken = null,
+            sessionFormatId = sessionFormatId,
+            fundingRuleId = fundingRuleId,
+            usedForReconciliation = usedForReconciliation,
         )
 
     private fun overview(
@@ -426,6 +434,106 @@ class P503ImportReviewReducerTest {
         // The gate holds inside the detail: a suspected row on the carried overview absorbs it.
         val suspectedDetail = detail(candidateId = "candidate-suspected", row = suspectedRow)
         assertSame(suspectedDetail, reducer.reduce(suspectedDetail, P503UiEvent.ToggleImportCandidateSelection(ImportCandidateId("candidate-suspected"))))
+    }
+
+    /**
+     * B-1: the batch's route pre-append admits an explicit selection of a WeChat/Alipay settled
+     * refund that the FROZEN classification matrix still calls 来源事实不完整. The plain
+     * unroutable incomplete row keeps its original rejection, and the toggle writes only
+     * `userTouchedCandidateIds` — never the edited-draft set (M-2).
+     */
+    @Test
+    fun selectionTogglesAllowARoutePreAppendableRefundButNotAPlainIncompleteRow() {
+        val refundRow =
+            importRow(
+                "candidate-refund",
+                candidateStatus = "incomplete",
+                directionToken = "in",
+                statusToken = "refund_settled",
+                fundingRuleId = "wechat-refund-income-v1",
+                sessionFormatId = "wechat-xlsx",
+            )
+        val base = overview(rows = listOf(refundRow, incompleteRow))
+
+        val selected =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(base, P503UiEvent.ToggleImportCandidateSelection(refundRow.candidateId)),
+            )
+
+        assertEquals(setOf(refundRow.candidateId), selected.importReview?.selectedCandidateIds)
+        assertTrue(refundRow.candidateId in selected.importReview!!.userTouchedCandidateIds)
+        assertTrue(selected.importReview!!.userEditedDraftCandidateIds.isEmpty())
+        // The ordinary incomplete row (no provable route facts) is still rejected by the gate.
+        assertSame(base, reducer.reduce(base, P503UiEvent.ToggleImportCandidateSelection(ImportCandidateId("candidate-incomplete"))))
+    }
+
+    /** M-2: a selection toggle is not a draft edit; only a real field change marks the candidate. */
+    @Test
+    fun onlyARealDraftFieldEditMarksTheCandidateEdited() {
+        val state =
+            detail(
+                candidateId = "candidate-pending",
+                row = pendingRow,
+                overviewState = overview(),
+                duplicates = ImportDuplicateReviewsResult.NoDuplicates,
+            )
+
+        val toggled =
+            assertIs<P503AppState.ImportCandidateDetail>(
+                reducer.reduce(state, P503UiEvent.ToggleImportCandidateSelection(ImportCandidateId("candidate-pending"))),
+            )
+        assertTrue(ImportCandidateId("candidate-pending") in toggled.overview.importReview!!.userTouchedCandidateIds)
+        assertTrue(toggled.overview.importReview!!.userEditedDraftCandidateIds.isEmpty())
+
+        val edited =
+            assertIs<P503AppState.ImportCandidateDetail>(
+                reducer.reduce(
+                    state,
+                    P503UiEvent.UpdateImportDecisionField(ImportDecisionFieldUpdate.FundingAccount(AccountId("asset-1"))),
+                ),
+            )
+        assertTrue(ImportCandidateId("candidate-pending") in edited.overview.importReview!!.userEditedDraftCandidateIds)
+    }
+
+    /**
+     * N-1: the prefill landing only protects a HAND-EDITED draft. A row the user merely checked
+     * still receives the generated fields, while an edited row keeps its own form untouched.
+     */
+    @Test
+    fun thePrefillLandingSkipsOnlyHandEditedRows() {
+        val pendingId = pendingRow.candidateId
+        val editedId = retainableRow.candidateId
+        val incoming =
+            ImportDecisionDraft(
+                categoryId = CategoryId("category-incoming"),
+                fundingAccountId = AccountId("asset-incoming"),
+            )
+        val kept = ImportDecisionDraft(categoryId = CategoryId("category-kept"))
+        val base = overview(rows = listOf(pendingRow, retainableRow), drafts = mapOf(editedId to kept))
+        val withToggles =
+            base.copy(
+                importReview =
+                    base.importReview!!.copy(
+                        selectedCandidateIds = setOf(pendingId, editedId),
+                        userTouchedCandidateIds = setOf(pendingId, editedId),
+                        userEditedDraftCandidateIds = setOf(editedId),
+                    ),
+            )
+
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    withToggles,
+                    P503UiEvent.ApplyImportPreviewPrefill(
+                        inputRef = null,
+                        drafts = mapOf(pendingId to incoming, editedId to incoming),
+                    ),
+                ),
+            )
+
+        val drafts = landed.importReview!!.decisionDrafts
+        assertEquals(incoming, drafts[pendingId], "a mere selection toggle still receives the prefill")
+        assertEquals(kept, drafts[editedId], "a hand-edited draft is never overwritten")
     }
 
     // ---- SubmitImportDuplicateReview / ImportDuplicateReviewResult (期间禁重复提交) ----

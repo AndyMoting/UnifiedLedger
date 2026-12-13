@@ -15025,3 +15025,96 @@ LEFT JOIN catalog_account AS account
 WHERE parsed.occurred_at_nanos IS NOT NULL
   AND CAST(parsed.occurred_at_nanos AS INTEGER) >= :window_start_nanos
   AND CAST(parsed.occurred_at_nanos AS INTEGER) < :window_end_nanos;
+
+-- D-376 batch 2: the ONE bounded read of a session's distinct account-link keys. The key comes
+-- from the immutable source row, the format from the session, and the optional mapping target
+-- from the format-scoped mapping owner. Blank keys and the parser's placeholder are excluded so
+-- an unknown method never becomes a memory key. Grouping by (key, mapping target) keeps one row
+-- per key (the mapping target is unique per key); MIN(record_ordinal) preserves intake order.
+selectSessionAccountLinkSummaries:
+SELECT
+  source.account_link_key AS account_link_key,
+  COUNT(*) AS row_count,
+  mapping.account_id AS mapped_account_id
+FROM import_session_item AS item
+JOIN import_session AS session
+  ON session.ledger_id = item.ledger_id
+ AND session.input_ref = item.input_ref
+JOIN import_source_record AS source
+  ON source.ledger_id = item.ledger_id
+ AND source.source_id = item.source_id
+LEFT JOIN import_payment_account_mapping AS mapping
+  ON mapping.ledger_id = session.ledger_id
+ AND mapping.format_id = session.format_id
+ AND mapping.account_link_key = source.account_link_key
+WHERE item.ledger_id = ?
+  AND item.input_ref = ?
+  AND source.account_link_key IS NOT NULL
+  AND TRIM(source.account_link_key) != ''
+  AND source.account_link_key != '/'
+GROUP BY source.account_link_key, mapping.account_id
+ORDER BY MIN(item.record_ordinal) ASC;
+
+-- D-376 batch 2: the format-scoped account-link mapping, read in one statement.
+selectPaymentAccountMappingsForFormat:
+SELECT account_link_key, account_id
+FROM import_payment_account_mapping
+WHERE ledger_id = ? AND format_id = ?;
+
+-- M-4: SQLite 3.38 native atomic upsert (the project dialect), so one batch never needs a
+-- read-then-write decision per key and a concurrent writer can never interleave a half-row.
+upsertPaymentAccountMapping:
+INSERT INTO import_payment_account_mapping(ledger_id, format_id, account_link_key, account_id, updated_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(ledger_id, format_id, account_link_key) DO UPDATE SET
+  account_id = excluded.account_id,
+  updated_at = excluded.updated_at;
+
+-- D-376 batch 2: the format-scoped merchant/category memory, read in one statement and upserted
+-- with the same explicit update-then-insert discipline.
+selectMerchantCategoryMemoryForFormat:
+SELECT merchant_key, category_id
+FROM import_merchant_category_memory
+WHERE ledger_id = ? AND format_id = ?;
+
+upsertMerchantCategoryMemory:
+INSERT INTO import_merchant_category_memory(ledger_id, format_id, merchant_key, category_id, updated_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(ledger_id, format_id, merchant_key) DO UPDATE SET
+  category_id = excluded.category_id,
+  updated_at = excluded.updated_at;
+
+-- D-376 batch 2: the whole session's saved decision drafts in ONE read. The join reaches the
+-- candidate through the session row's source (the draft is candidate-keyed) and never runs a
+-- query per candidate.
+selectSessionDecisionDrafts:
+SELECT
+  draft.candidate_id AS candidate_id,
+  draft.decision_shape AS decision_shape,
+  draft.draft_revision AS draft_revision,
+  draft.category_id AS category_id,
+  draft.funding_account_id AS funding_account_id,
+  draft.from_account_id AS from_account_id,
+  draft.to_account_id AS to_account_id,
+  draft.credit_liability_account_id AS credit_liability_account_id,
+  draft.asset_account_id AS asset_account_id,
+  draft.original_transaction_id AS original_transaction_id,
+  draft.asset_leg_minor AS asset_leg_minor,
+  draft.credit_leg_minor AS credit_leg_minor,
+  draft.explicit_confirmed_at AS explicit_confirmed_at,
+  draft.updated_at AS updated_at
+FROM import_session_item AS item
+JOIN import_candidate AS candidate
+  ON candidate.ledger_id = item.ledger_id
+ AND candidate.source_id = item.source_id
+JOIN import_candidate_decision_draft AS draft
+  ON draft.ledger_id = candidate.ledger_id
+ AND draft.candidate_id = candidate.candidate_id
+WHERE item.ledger_id = ?
+  AND item.input_ref = ?;
+
+-- D-376 batch 2: the ledger's whole provider-neutral mapping surface in ONE read.
+selectAllImportMappingsForLedger:
+SELECT dimension, semantic_key, account_id, category_id, updated_at
+FROM import_mapping
+WHERE ledger_id = ?;

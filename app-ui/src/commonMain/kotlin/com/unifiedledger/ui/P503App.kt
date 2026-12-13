@@ -61,6 +61,7 @@ import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.application.ImportMappingDimension
 import com.unifiedledger.application.ImportMappingRecord
 import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsPageResult
 import com.unifiedledger.application.ImportReviewRowsResult
 import com.unifiedledger.application.ImportRouteReplacementPreview
@@ -155,6 +156,7 @@ import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.P705FailureCode
@@ -5772,6 +5774,10 @@ private fun P503AppContent(
         val undispatchedCandidateIds = undispatched.map { it.candidateId.value }
         val drafts = submitting.overview.importReview?.decisionDrafts ?: emptyMap()
         val confirmedAt = submitting.confirmedAt
+        // D-376 batch 2: one append-time sample for every pre-appended route of this run. It is
+        // taken on the main thread with the other authorization-time captures, so the frozen
+        // request never reads the clock again inside the loop.
+        val routeCreatedAt = ledger.ledgerClock.now().toString()
         coordinator.startImportBatchDispatchOnce {
             scope.launch(Dispatchers.Default) {
                 // P704D-QUAL-01/SPEC-02: the whole run body is guarded so the single-flight slot
@@ -5820,6 +5826,26 @@ private fun P503AppContent(
                                 completed = true
                             }
                             is ImportBatchDispatchPrePhase.Ready -> {
+                                // D-376 batch 2: the two-step leg — for a qualifying no-route
+                                // item the loop appends the route first and confirms with THAT
+                                // snapshot. It runs inside the same operation lease (the passed
+                                // facade is this run's graph), and its request id was frozen at
+                                // authorization.
+                                val preAppendRoute: ((ImportBatchItem, ImportReviewRow, ImportDecisionDraft) -> ImportBatchRoutePreAppendOutcome)? =
+                                    if (ledger.surfaces.importRouteRepair) {
+                                        { item, row, draft ->
+                                            preAppendImportBatchRoute(
+                                                facade = facade,
+                                                ledgerId = ledger.ledgerId,
+                                                item = item,
+                                                row = row,
+                                                draft = draft,
+                                                createdAt = routeCreatedAt,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    }
                                 val loop =
                                     ImportBatchDispatchLoop(
                                         items = undispatched,
@@ -5830,6 +5856,7 @@ private fun P503AppContent(
                                         ledgerId = ledger.ledgerId,
                                         parseAmount = ledger.parseAmount,
                                         defaultCurrency = ledger.currency,
+                                        preAppendRoute = preAppendRoute,
                                     )
                                 val run =
                                     loop.run(
@@ -5897,7 +5924,23 @@ private fun P503AppContent(
             selected.associateWith { candidateId ->
                 com.unifiedledger.application.ImportRequestId(requestIdSource())
             }
-        dispatch(P503UiEvent.AuthorizeImportBatch(confirmedAt, requestIds))
+        // D-376 batch 2: mint the PRE-APPEND request id for exactly the items whose decision needs
+        // a route revision before the confirm. The id is reused verbatim by that one append (同
+        // 意图不换 ID). An unwired route surface mints none, so the frozen draft path is untouched.
+        val review = confirmState.overview.importReview
+        val routeRequestIds =
+            if (ledger.surfaces.importRouteRepair && review != null) {
+                selected
+                    .mapNotNull { candidateId ->
+                        val row = review.rows.firstOrNull { it.candidateId == candidateId } ?: return@mapNotNull null
+                        if (!importBatchNeedsRoutePreAppend(row)) return@mapNotNull null
+                        val routeRequestId = ledger.importRouteRequestId() ?: return@mapNotNull null
+                        candidateId to com.unifiedledger.application.ImportRequestId(routeRequestId)
+                    }.toMap()
+            } else {
+                emptyMap()
+            }
+        dispatch(P503UiEvent.AuthorizeImportBatch(confirmedAt, requestIds, routeRequestIds))
         runImportBatchDispatch()
     }
 
@@ -5926,6 +5969,191 @@ private fun P503AppContent(
     fun abandonImportBatch() {
         dispatch(P503UiEvent.AbandonImportBatch)
         requestImportReviewRowsRead()
+    }
+
+    // ---- D-376 batch 2: preview prefill / account-linking host helpers ----
+    //
+    // These are the host-side seams the next batch's screen calls; each one runs its ledger work
+    // inside ONE operation lease on the background dispatcher and returns null/false instead of
+    // fabricating a result when the runtime is not Ready or the surface is unwired.
+
+    /** The session's distinct account-link keys (one bounded read), or null when unavailable. */
+    suspend fun loadImportSessionAccountLinks(inputRef: String): List<com.unifiedledger.application.ImportAccountLinkSummary>? =
+        withContext(Dispatchers.Default) {
+            try {
+                when (val outcome = ledger.leased { facade, _ ->
+                    facade.importAccountLinkRead?.loadSessionAccountLinks(ledger.ledgerId, inputRef)
+                }) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> null
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /** The explicit account-mapping save for one format; false when no write was performed. */
+    suspend fun saveImportAccountMappings(
+        formatId: String,
+        mappings: Map<String, AccountId>,
+    ): Boolean =
+        withContext(Dispatchers.Default) {
+            if (mappings.isEmpty()) return@withContext false
+            try {
+                when (val outcome = ledger.leased { facade, _ ->
+                    val write = facade.importAccountLinkWrite ?: return@leased false
+                    write.saveAccountMappings(
+                        ledgerId = ledger.ledgerId,
+                        formatId = formatId,
+                        mappings = mappings,
+                        updatedAt = ledger.ledgerClock.now().toString(),
+                    )
+                    true
+                }) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> false
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+    /**
+     * One explicit merchant/category memory save: only a HAND-EDITED row with a normalized
+     * merchant key and a category the CURRENT catalog still allows becomes a memory. A generated
+     * fallback the user never picked (or a mere selection toggle) therefore cannot leak here.
+     */
+    suspend fun saveUserMerchantCategoryMemory(
+        formatId: String,
+        candidateId: ImportCandidateId,
+        categoryId: CategoryId,
+    ): Boolean =
+        withContext(Dispatchers.Default) {
+            try {
+                when (val outcome = ledger.leased { facade, _ ->
+                    val read =
+                        (facade.queryImportReviewRows?.queryRowsForCandidates(ledger.ledgerId, listOf(candidateId.value)) as? ImportReviewRowsResult.Rows)
+                            ?.rows
+                            ?.firstOrNull { it.candidateId == candidateId }
+                            ?: return@leased false
+                    val merchantKey =
+                        com.unifiedledger.application.normalizeImportMerchantKey(read.readableFields)
+                            ?: return@leased false
+                    val kind =
+                        when (read.directionToken) {
+                            "out" -> com.unifiedledger.domain.CategoryKind.EXPENSE
+                            "in" -> com.unifiedledger.domain.CategoryKind.INCOME
+                            else -> return@leased false
+                        }
+                    val catalog = facade.currentAuthoritativeCatalog()
+                    val allowed =
+                        when (kind) {
+                            com.unifiedledger.domain.CategoryKind.EXPENSE ->
+                                com.unifiedledger.application.QueryManualExpenseOptions(ledger.ledgerId, catalog)
+                                    .queryOptions()
+                                    .expenseCategories
+                                    .map { it.categoryId }
+                                    .toSet()
+
+                            com.unifiedledger.domain.CategoryKind.INCOME ->
+                                com.unifiedledger.application.QueryManualIncomeOptions(ledger.ledgerId, catalog)
+                                    .queryOptions()
+                                    .incomeCategories
+                                    .map { it.categoryId }
+                                    .toSet()
+                        }
+                    if (categoryId !in allowed) return@leased false
+                    val write = facade.importMerchantMemory ?: return@leased false
+                    write.saveMerchantCategories(
+                        ledgerId = ledger.ledgerId,
+                        formatId = formatId,
+                        mappings = mapOf(merchantKey to categoryId),
+                        updatedAt = ledger.ledgerClock.now().toString(),
+                    )
+                    true
+                }) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> false
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+    /**
+     * The bounded preview prefill: one session's rows, saved drafts, account mappings, merchant
+     * memory, legacy semantic mappings and the lazy standard fallbacks feed ONE pure projection.
+     * The landing event is dispatched only for the OverviewEmpty view of the SAME session and
+     * only on the graph generation the reads ran under.
+     */
+    fun applyImportSessionPreviewPrefill(
+        inputRef: String,
+        formatId: String,
+    ) {
+        val current = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val view = current.importReview ?: return
+        if (view.openSessionInputRef != inputRef) return
+        val existingDrafts = view.decisionDrafts
+        val userEditedDraftCandidateIds = view.userEditedDraftCandidateIds
+        val started =
+            coordinator.startImportPreviewPrefillOnce {
+                scope.launch(Dispatchers.Default) {
+                    var runGeneration: Generation? = null
+                    val drafts =
+                        try {
+                            val outcome =
+                                ledger.leased { facade, generation ->
+                                    runGeneration = generation
+                                    computeImportSessionPreviewPrefill(
+                                        facade = facade,
+                                        ledgerId = ledger.ledgerId,
+                                        inputRef = inputRef,
+                                        formatId = formatId,
+                                        existingDrafts = existingDrafts,
+                                        userEditedDraftCandidateIds = userEditedDraftCandidateIds,
+                                    )
+                                }
+                            when (outcome) {
+                                is LeaseOutcome.Completed -> outcome.value
+                                LeaseOutcome.NotReady -> null
+                            }
+                        } catch (cancellation: CancellationException) {
+                            throw cancellation
+                        } catch (_: Exception) {
+                            null
+                        }
+                    scope.launch {
+                        coordinator.importPreviewPrefillCompleted()
+                        // M-5: a session switch that arrived during this read is re-run ONCE, but
+                        // only while it still matches the visible session.
+                        val pending = coordinator.consumePendingImportPreviewPrefill()
+                        val landingGeneration = runGeneration
+                        if (landingGeneration != null &&
+                            ledger.isCurrentGeneration(landingGeneration) &&
+                            drafts != null
+                        ) {
+                            dispatch(P503UiEvent.ApplyImportPreviewPrefill(inputRef, drafts))
+                        }
+                        if (pending != null) {
+                            val visibleSession = (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.openSessionInputRef
+                            if (visibleSession == pending.first) {
+                                applyImportSessionPreviewPrefill(pending.first, pending.second)
+                            }
+                        }
+                    }
+                }
+            }
+        if (!started) {
+            // The slot is held by another prefill: remember the newest target so the holder's
+            // landing hop can run it instead of silently dropping the session switch.
+            coordinator.deferImportPreviewPrefill(inputRef, formatId)
+        }
     }
 
     /**
@@ -10299,6 +10527,280 @@ private fun higEntryParentView(snapshot: com.unifiedledger.application.LedgerCur
  * {@link P503AppState.OverviewEmpty} it was opened from, so the parent is the SAME projection the home
  * body renders — no invented page, and no second read.
  */
+/**
+ * D-376 batch 2: the bounded session read behind the preview prefill. The host pages the existing
+ * session-scoped review read (the same one the list uses) and concatenates the pages; a failed
+ * page stops the walk instead of fabricating rows.
+ */
+private fun readImportSessionRows(
+    facade: P503LedgerFacade,
+    ledgerId: LedgerId,
+    inputRef: String,
+): List<ImportReviewRow> {
+    val query = facade.queryImportReviewRows ?: return emptyList()
+    val rows = mutableListOf<ImportReviewRow>()
+    var cursor: String? = null
+    while (true) {
+        when (val page = query.querySessionPage(ledgerId, inputRef, IMPORT_REVIEW_PAGE_SIZE, cursor)) {
+            is ImportReviewRowsPageResult.Page -> {
+                rows += page.rows
+                cursor = page.nextAfterCandidateId
+                if (cursor == null) break
+            }
+
+            ImportReviewRowsPageResult.Unavailable -> break
+        }
+    }
+    return rows
+}
+
+/**
+ * D-376 batch 2: the one computational body of the prefill, run inside the caller's lease.
+ *
+ * Every read is bounded (one session read per owner). The fallback categories are ensured lazily
+ * from the pure need projection BEFORE the final projection, so a preview never creates a fallback
+ * it will not use, and a reused existing fallback costs zero writes.
+ */
+private fun computeImportSessionPreviewPrefill(
+    facade: P503LedgerFacade,
+    ledgerId: LedgerId,
+    inputRef: String,
+    formatId: String,
+    existingDrafts: Map<ImportCandidateId, ImportDecisionDraft>,
+    userEditedDraftCandidateIds: Set<ImportCandidateId>,
+): Map<ImportCandidateId, ImportDecisionDraft>? {
+    val prefillRead = facade.importSessionPrefillRead ?: return null
+    val accountLinkRead = facade.importAccountLinkRead ?: return null
+    val merchantMemory = facade.importMerchantMemory ?: return null
+    val fallbackPort = facade.importFallbackCategory ?: return null
+    val rows = readImportSessionRows(facade, ledgerId, inputRef)
+    val savedDrafts =
+        restoreImportDecisionDrafts(
+            rows = rows,
+            savedDrafts = prefillRead.loadSessionDecisionDrafts(ledgerId, inputRef),
+        )
+    val accountMappings = LinkedHashMap<String, AccountId>()
+    accountMappings.putAll(accountLinkRead.loadAccountMappings(ledgerId, formatId))
+    accountLinkRead.loadSessionAccountLinks(ledgerId, inputRef).forEach { link ->
+        val mappedAccountId = link.mappedAccountId ?: return@forEach
+        accountMappings[link.accountLinkKey] = mappedAccountId
+    }
+    val merchantCategories = merchantMemory.loadMerchantCategories(ledgerId, formatId)
+    val legacyMappings = prefillRead.loadAllImportMappings(ledgerId)
+    val catalog = facade.currentAuthoritativeCatalog()
+    val expenseOptions =
+        com.unifiedledger.application.QueryManualExpenseOptions(ledgerId, catalog).queryOptions()
+    val incomeOptions =
+        com.unifiedledger.application.QueryManualIncomeOptions(ledgerId, catalog).queryOptions()
+    val allowedAssetAccounts = expenseOptions.paymentAccounts.map { it.accountId }.toSet()
+    val allowedExpenseCategories = expenseOptions.expenseCategories.map { it.categoryId }.toSet()
+    val allowedIncomeCategories = incomeOptions.incomeCategories.map { it.categoryId }.toSet()
+    // N-2: only the FEW unrouted generic-refund rows need a detail read to tell a deterministic
+    // linked refund from an unlinked fallback. Non-refund rows add ZERO queries, and a failed or
+    // unreadable detail simply stays out of the linked set (the conservative fallback path).
+    val linkedRefundCandidateIds =
+        rows
+            .filter { it.route == null && importRowIsRefundFallbackCandidate(it) }
+            .mapNotNull { row ->
+                val routing =
+                    (facade.queryImportCandidateDetail?.query(ledgerId, row.candidateId) as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
+                        ?.detail
+                        ?.refundRouting
+                row.candidateId.takeIf { routing is com.unifiedledger.application.ImportRefundRouting.Linked }
+            }.toSet()
+    val needs =
+        requiredImportFallbackNeeds(
+            rows = rows,
+            existingDrafts = existingDrafts,
+            userEditedDraftCandidateIds = userEditedDraftCandidateIds,
+            savedDrafts = savedDrafts,
+            merchantCategoriesByKey = merchantCategories,
+            legacyMappings = legacyMappings,
+            allowedExpenseCategories = allowedExpenseCategories,
+            allowedIncomeCategories = allowedIncomeCategories,
+            linkedRefundCandidateIds = linkedRefundCandidateIds,
+        )
+    val fallbackCategories =
+        fallbackPort.ensureStandardFallbacks(
+            ledgerId = ledgerId,
+            needExpenseOther = needs.expenseOther,
+            needIncomeOther = needs.incomeOther,
+            needRedPacketExpense = needs.redPacketExpense,
+            needRedPacketIncome = needs.redPacketIncome,
+        )
+    // The lazy creator may have just created a fallback; a creation goes through the store, not
+    // the session's cached catalog, so extend the allowed sets with exactly the ids it returned.
+    // They satisfy the same active-leaf/posting-account rule the option projection enforces.
+    val allowedExpenseAfterFallback =
+        allowedExpenseCategories +
+            listOfNotNull(
+                fallbackCategories.otherExpenseCategoryId,
+                fallbackCategories.wechatRedPacketExpenseCategoryId,
+            )
+    val allowedIncomeAfterFallback =
+        allowedIncomeCategories +
+            listOfNotNull(
+                fallbackCategories.otherIncomeCategoryId,
+                fallbackCategories.wechatRedPacketIncomeCategoryId,
+            )
+    return prefillImportReviewDrafts(
+        rows = rows,
+        existingDrafts = existingDrafts,
+        userEditedDraftCandidateIds = userEditedDraftCandidateIds,
+        savedDrafts = savedDrafts,
+        accountMappingsByKey = accountMappings,
+        merchantCategoriesByKey = merchantCategories,
+        legacyMappings = legacyMappings,
+        fallbackCategories = fallbackCategories,
+        allowedAssetAccounts = allowedAssetAccounts,
+        allowedExpenseCategories = allowedExpenseAfterFallback,
+        allowedIncomeCategories = allowedIncomeAfterFallback,
+        linkedRefundCandidateIds = linkedRefundCandidateIds,
+    )
+}
+
+/**
+ * D-376 batch 2: one item's route PRE-APPEND inside the dispatch run's operation lease.
+ *
+ * The host passes the run's own facade, so the append and the immediately following confirm bind
+ * to the same graph generation. The refund verdict comes from a fresh detail read (never from a
+ * guessed shape): a linked relation names `REFUND_RECEIPT` with the inherited category, an
+ * unlinked one names the explicit `REFUND_FALLBACK_INCOME`, and a blocked/unread one returns a
+ * typed skip — no downgrade. Missing-leg and incomplete ordinary rows become the direction's
+ * ordinary kind with the existing repair review flag.
+ *
+ * The returned [ImportBatchRoutePreAppendOutcome.Ready] snapshot is the ONLY decision the confirm
+ * is built from; a successful append followed by a rejected/skipped/unknown confirm is never
+ * reported as confirmed.
+ */
+private fun preAppendImportBatchRoute(
+    facade: P503LedgerFacade,
+    ledgerId: LedgerId,
+    item: ImportBatchItem,
+    row: ImportReviewRow,
+    draft: ImportDecisionDraft,
+    createdAt: String,
+): ImportBatchRoutePreAppendOutcome {
+    if (!importBatchNeedsRoutePreAppend(row)) return ImportBatchRoutePreAppendOutcome.NotNeeded
+    val requestId =
+        item.routeRequestId
+            ?: return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DISPATCH_UNAVAILABLE)
+    val replace = facade.replaceImportCandidateRoute
+        ?: return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DISPATCH_UNAVAILABLE)
+    val isRefund = importRowIsRefundFallbackCandidate(row)
+    val routing =
+        if (isRefund) {
+            (facade.queryImportCandidateDetail?.query(ledgerId, item.candidateId) as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
+                ?.detail
+                ?.refundRouting
+        } else {
+            null
+        }
+    val fundingAccountId = draft.fundingAccountId
+    val kind: com.unifiedledger.application.ImportRouteKind
+    val categoryId: CategoryId?
+    val originalTransactionId: TransactionId?
+    val inheritedCategoryId: String?
+    when {
+        isRefund -> {
+            when (routing) {
+                is com.unifiedledger.application.ImportRefundRouting.Linked -> {
+                    kind = com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT
+                    categoryId = null
+                    originalTransactionId = TransactionId(routing.originalTransactionId)
+                    inheritedCategoryId = routing.categoryId
+                }
+
+                is com.unifiedledger.application.ImportRefundRouting.Unlinked -> {
+                    kind = com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME
+                    categoryId =
+                        draft.categoryId
+                            ?: return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DECISION_INCOMPLETE)
+                    originalTransactionId = null
+                    inheritedCategoryId = null
+                }
+
+                is com.unifiedledger.application.ImportRefundRouting.Blocked,
+                null -> return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+            }
+        }
+
+        else -> {
+            kind =
+                if (row.directionToken == "out") {
+                    com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE
+                } else {
+                    com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME
+                }
+            categoryId =
+                draft.categoryId
+                    ?: return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DECISION_INCOMPLETE)
+            originalTransactionId = null
+            inheritedCategoryId = null
+        }
+    }
+    if (fundingAccountId == null) {
+        return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DECISION_INCOMPLETE)
+    }
+    val reviewFlags = importRouteRepairReviewFlags(row, routing)
+    val request =
+        com.unifiedledger.application.ImportRouteRevisionRequest(
+            identity = ImportRequestIdentity(ledgerId, com.unifiedledger.application.ImportRequestId(requestId)),
+            candidateId = item.candidateId,
+            expectedContentHash = item.expectedContentHash ?: row.contentHash,
+            routeKind = kind,
+            categoryId = categoryId,
+            fundingAccountId = fundingAccountId,
+            originalTransactionId = originalTransactionId,
+            reviewFlags = reviewFlags,
+            // A first revision was authorized against no route; the store CASes this inside the
+            // claim transaction, so a concurrent writer fails typed instead of stacking a revision.
+            expectedLatestSequence = item.route?.sequence ?: 0,
+            createdAt = createdAt,
+        )
+    val result =
+        try {
+            replace.execute(request)
+        } catch (failure: Exception) {
+            // The append's hand-over lost its verdict: the item stays Unknown and the loop pauses.
+            return ImportBatchRoutePreAppendOutcome.Unknown
+        }
+    return when (result) {
+        is com.unifiedledger.application.ImportRouteRevisionResult.Accepted ->
+            ImportBatchRoutePreAppendOutcome.Ready(
+                ImportBatchRouteSnapshot(
+                    sequence = result.sequence,
+                    kind = kind,
+                    categoryId = categoryId,
+                    fundingAccountId = fundingAccountId,
+                    fromAccountId = null,
+                    toAccountId = null,
+                    reviewFlags = reviewFlags,
+                    originalTransactionId = originalTransactionId?.value,
+                    inheritedCategoryId = inheritedCategoryId,
+                ),
+            )
+
+        is com.unifiedledger.application.ImportRouteRevisionResult.NoChange ->
+            ImportBatchRoutePreAppendOutcome.Ready(
+                ImportBatchRouteSnapshot(
+                    sequence = result.sequence,
+                    kind = kind,
+                    categoryId = categoryId,
+                    fundingAccountId = fundingAccountId,
+                    fromAccountId = null,
+                    toAccountId = null,
+                    reviewFlags = reviewFlags,
+                    originalTransactionId = originalTransactionId?.value,
+                    inheritedCategoryId = inheritedCategoryId,
+                ),
+            )
+
+        is com.unifiedledger.application.ImportRouteRevisionResult.Rejected ->
+            ImportBatchRoutePreAppendOutcome.Rejected(result.diagnostic.code)
+    }
+}
+
 @Composable
 private fun miuixSheetParent(
     overview: P503AppState.OverviewEmpty,

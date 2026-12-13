@@ -1104,6 +1104,72 @@ internal class P503HostCoordinator(
     internal fun importUnknownCheckCompleted() {
         importUnknownCheckInFlight = false
     }
+
+    // ---- D-376 batch 2 preview prefill / account-linking single flights ----
+
+    /** Whether one bounded preview-prefill load is in flight. */
+    @Volatile
+    private var importPreviewPrefillInFlight = false
+
+    /** Whether one explicit account-mapping save is in flight. */
+    @Volatile
+    private var importAccountLinkSaveInFlight = false
+
+    /**
+     * D-376 batch 2: at most one preview-prefill load may run at a time; a duplicate trigger is
+     * dropped until [importPreviewPrefillCompleted] clears the slot. Returns whether this call
+     * started the load.
+     */
+    internal fun startImportPreviewPrefillOnce(action: () -> Unit): Boolean {
+        if (importPreviewPrefillInFlight) return false
+        importPreviewPrefillInFlight = true
+        action()
+        return true
+    }
+
+    /** Clears the preview-prefill marker once its landing hop has been queued. */
+    internal fun importPreviewPrefillCompleted() {
+        importPreviewPrefillInFlight = false
+    }
+
+    /**
+     * D-376 batch 2: at most one explicit account-mapping save may be in flight; a double tap is
+     * dropped until [importAccountLinkSaveCompleted] clears the slot.
+     */
+    internal fun startImportAccountLinkSaveOnce(action: () -> Unit): Boolean {
+        if (importAccountLinkSaveInFlight) return false
+        importAccountLinkSaveInFlight = true
+        action()
+        return true
+    }
+
+    /** Clears the account-mapping-save marker once its landing hop has been queued. */
+    internal fun importAccountLinkSaveCompleted() {
+        importAccountLinkSaveInFlight = false
+    }
+
+    /**
+     * M-5: the single "run again after this one" slot for the preview prefill. A session switch
+     * that arrives while a prefill is in flight must not be dropped; the landing hop consumes this
+     * once and re-runs the prefill only if the target still matches the current surface.
+     */
+    @Volatile
+    private var pendingImportPreviewPrefill: Pair<String, String>? = null
+
+    /** Records the (inputRef, formatId) that arrived while another prefill held the slot. */
+    internal fun deferImportPreviewPrefill(
+        inputRef: String,
+        formatId: String,
+    ) {
+        pendingImportPreviewPrefill = inputRef to formatId
+    }
+
+    /** Consumes the deferred target exactly once (null when none). */
+    internal fun consumePendingImportPreviewPrefill(): Pair<String, String>? {
+        val pending = pendingImportPreviewPrefill
+        pendingImportPreviewPrefill = null
+        return pending
+    }
 }
 
 /**

@@ -1521,6 +1521,14 @@ sealed interface P503UiEvent {
     data class AuthorizeImportBatch(
         val confirmedAt: String,
         val requestIds: Map<com.unifiedledger.application.ImportCandidateId, com.unifiedledger.application.ImportRequestId>,
+        /**
+         * D-376 batch 2: the per-item route PRE-APPEND request ids, minted by the host exactly once
+         * for the items whose decision needs a route revision before the confirm (`transfer_flow_
+         * missing_leg`, a generic refund, or a routeable incomplete ordinary row). An item without
+         * an entry keeps the frozen no-route draft path. Empty keeps every pre-batch construction
+         * byte-identical.
+         */
+        val routeRequestIds: Map<com.unifiedledger.application.ImportCandidateId, com.unifiedledger.application.ImportRequestId> = emptyMap(),
     ) : P503UiEvent
 
     /**
@@ -1573,6 +1581,19 @@ sealed interface P503UiEvent {
     data class ImportUnknownItemCheckResult(
         val item: ImportBatchItem,
         val outcome: ImportUnknownCheckOutcome,
+    ) : P503UiEvent
+
+    /**
+     * D-376 batch 2: the host's bounded preview prefill landing. [inputRef] names the session the
+     * prefill was computed for (null = the whole-ledger view), and [drafts] are the candidate-keyed
+     * forms the pure projection produced. Effect only on OverviewEmpty's IMPORT view: a candidate
+     * the user has explicitly touched keeps its own draft untouched; every other candidate adopts
+     * the event's form. Absorbed everywhere else (the batch snapshot in particular never accepts a
+     * prefill landing — an authorized run reads only its frozen draft).
+     */
+    data class ApplyImportPreviewPrefill(
+        val inputRef: String?,
+        val drafts: Map<com.unifiedledger.application.ImportCandidateId, ImportDecisionDraft>,
     ) : P503UiEvent
 
     // ---- P7-05 correction/void/recycle-bin events (D-156; spec sections 3.5/4.4) ----
