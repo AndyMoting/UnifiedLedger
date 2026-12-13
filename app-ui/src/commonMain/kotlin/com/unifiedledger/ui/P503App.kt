@@ -49,6 +49,8 @@ import com.unifiedledger.application.EntryPinTarget
 import com.unifiedledger.application.ExpenseDraft
 import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.ExplicitlyConfirmedTransactionCorrection
+import com.unifiedledger.application.ImportAccountLinkSummary
+import com.unifiedledger.application.ImportCandidateDetailResult
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportDuplicateCandidateId
 import com.unifiedledger.application.ImportDuplicateReviewRequest
@@ -60,14 +62,18 @@ import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.application.ImportMappingDimension
 import com.unifiedledger.application.ImportMappingRecord
+import com.unifiedledger.application.ImportRefundRouting
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsPageResult
 import com.unifiedledger.application.ImportReviewRowsResult
+import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteReplacementPreview
 import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
 import com.unifiedledger.application.ImportRouteReplacementRequest
 import com.unifiedledger.application.ImportRouteReplacementResult
+import com.unifiedledger.application.ImportRouteRevisionRequest
+import com.unifiedledger.application.ImportRouteRevisionResult
 import com.unifiedledger.application.ImportSessionUndoPreviewResult
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSessionUndoResult
@@ -123,6 +129,8 @@ import com.unifiedledger.application.P806CalendarDayView
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.application.ParseManualExpenseAmount
+import com.unifiedledger.application.QueryManualExpenseOptions
+import com.unifiedledger.application.QueryManualIncomeOptions
 import com.unifiedledger.application.RecycleBinResult
 import com.unifiedledger.application.RefundReceiptDraft
 import com.unifiedledger.application.RequestId
@@ -150,10 +158,12 @@ import com.unifiedledger.application.export.readable.ReadableLedgerExport
 import com.unifiedledger.application.export.readable.ReadableLedgerExportFailure
 import com.unifiedledger.application.export.readable.ReadableLedgerExportProgressListener
 import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
+import com.unifiedledger.application.normalizeImportMerchantKey
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.LedgerId
@@ -5978,12 +5988,14 @@ private fun P503AppContent(
     // fabricating a result when the runtime is not Ready or the surface is unwired.
 
     /** The session's distinct account-link keys (one bounded read), or null when unavailable. */
-    suspend fun loadImportSessionAccountLinks(inputRef: String): List<com.unifiedledger.application.ImportAccountLinkSummary>? =
+    suspend fun loadImportSessionAccountLinks(inputRef: String): List<ImportAccountLinkSummary>? =
         withContext(Dispatchers.Default) {
             try {
-                when (val outcome = ledger.leased { facade, _ ->
-                    facade.importAccountLinkRead?.loadSessionAccountLinks(ledger.ledgerId, inputRef)
-                }) {
+                val outcome =
+                    ledger.leased { facade, _ ->
+                        facade.importAccountLinkRead?.loadSessionAccountLinks(ledger.ledgerId, inputRef)
+                    }
+                when (outcome) {
                     is LeaseOutcome.Completed -> outcome.value
                     LeaseOutcome.NotReady -> null
                 }
@@ -6002,16 +6014,18 @@ private fun P503AppContent(
         withContext(Dispatchers.Default) {
             if (mappings.isEmpty()) return@withContext false
             try {
-                when (val outcome = ledger.leased { facade, _ ->
-                    val write = facade.importAccountLinkWrite ?: return@leased false
-                    write.saveAccountMappings(
-                        ledgerId = ledger.ledgerId,
-                        formatId = formatId,
-                        mappings = mappings,
-                        updatedAt = ledger.ledgerClock.now().toString(),
-                    )
-                    true
-                }) {
+                val outcome =
+                    ledger.leased { facade, _ ->
+                        val write = facade.importAccountLinkWrite ?: return@leased false
+                        write.saveAccountMappings(
+                            ledgerId = ledger.ledgerId,
+                            formatId = formatId,
+                            mappings = mappings,
+                            updatedAt = ledger.ledgerClock.now().toString(),
+                        )
+                        true
+                    }
+                when (outcome) {
                     is LeaseOutcome.Completed -> outcome.value
                     LeaseOutcome.NotReady -> false
                 }
@@ -6034,48 +6048,50 @@ private fun P503AppContent(
     ): Boolean =
         withContext(Dispatchers.Default) {
             try {
-                when (val outcome = ledger.leased { facade, _ ->
-                    val read =
-                        (facade.queryImportReviewRows?.queryRowsForCandidates(ledger.ledgerId, listOf(candidateId.value)) as? ImportReviewRowsResult.Rows)
-                            ?.rows
-                            ?.firstOrNull { it.candidateId == candidateId }
-                            ?: return@leased false
-                    val merchantKey =
-                        com.unifiedledger.application.normalizeImportMerchantKey(read.readableFields)
-                            ?: return@leased false
-                    val kind =
-                        when (read.directionToken) {
-                            "out" -> com.unifiedledger.domain.CategoryKind.EXPENSE
-                            "in" -> com.unifiedledger.domain.CategoryKind.INCOME
-                            else -> return@leased false
-                        }
-                    val catalog = facade.currentAuthoritativeCatalog()
-                    val allowed =
-                        when (kind) {
-                            com.unifiedledger.domain.CategoryKind.EXPENSE ->
-                                com.unifiedledger.application.QueryManualExpenseOptions(ledger.ledgerId, catalog)
-                                    .queryOptions()
-                                    .expenseCategories
-                                    .map { it.categoryId }
-                                    .toSet()
+                val outcome =
+                    ledger.leased { facade, _ ->
+                        val read =
+                            (facade.queryImportReviewRows?.queryRowsForCandidates(ledger.ledgerId, listOf(candidateId.value)) as? ImportReviewRowsResult.Rows)
+                                ?.rows
+                                ?.firstOrNull { it.candidateId == candidateId }
+                                ?: return@leased false
+                        val merchantKey =
+                            normalizeImportMerchantKey(read.readableFields)
+                                ?: return@leased false
+                        val kind =
+                            when (read.directionToken) {
+                                "out" -> CategoryKind.EXPENSE
+                                "in" -> CategoryKind.INCOME
+                                else -> return@leased false
+                            }
+                        val catalog = facade.currentAuthoritativeCatalog()
+                        val allowed =
+                            when (kind) {
+                                CategoryKind.EXPENSE ->
+                                    QueryManualExpenseOptions(ledger.ledgerId, catalog)
+                                        .queryOptions()
+                                        .expenseCategories
+                                        .map { it.categoryId }
+                                        .toSet()
 
-                            com.unifiedledger.domain.CategoryKind.INCOME ->
-                                com.unifiedledger.application.QueryManualIncomeOptions(ledger.ledgerId, catalog)
-                                    .queryOptions()
-                                    .incomeCategories
-                                    .map { it.categoryId }
-                                    .toSet()
-                        }
-                    if (categoryId !in allowed) return@leased false
-                    val write = facade.importMerchantMemory ?: return@leased false
-                    write.saveMerchantCategories(
-                        ledgerId = ledger.ledgerId,
-                        formatId = formatId,
-                        mappings = mapOf(merchantKey to categoryId),
-                        updatedAt = ledger.ledgerClock.now().toString(),
-                    )
-                    true
-                }) {
+                                CategoryKind.INCOME ->
+                                    QueryManualIncomeOptions(ledger.ledgerId, catalog)
+                                        .queryOptions()
+                                        .incomeCategories
+                                        .map { it.categoryId }
+                                        .toSet()
+                            }
+                        if (categoryId !in allowed) return@leased false
+                        val write = facade.importMerchantMemory ?: return@leased false
+                        write.saveMerchantCategories(
+                            ledgerId = ledger.ledgerId,
+                            formatId = formatId,
+                            mappings = mapOf(merchantKey to categoryId),
+                            updatedAt = ledger.ledgerClock.now().toString(),
+                        )
+                        true
+                    }
+                when (outcome) {
                     is LeaseOutcome.Completed -> outcome.value
                     LeaseOutcome.NotReady -> false
                 }
@@ -10527,6 +10543,25 @@ private fun higEntryParentView(snapshot: com.unifiedledger.application.LedgerCur
  * {@link P503AppState.OverviewEmpty} it was opened from, so the parent is the SAME projection the home
  * body renders — no invented page, and no second read.
  */
+@Composable
+private fun miuixSheetParent(
+    overview: P503AppState.OverviewEmpty,
+    tagMerchantAuthority: TagMerchantAuthority?,
+) {
+    // 按来源 Tab 选父视图：账户 Tab 垫管理页，其余垫首页投影。分析 Tab 的月度载荷没有随状态
+    // 携带，只能退回首页投影（规格 §8.2 残余）。
+    when (overview.selectedTab) {
+        P503Tab.ACCOUNTS ->
+            P503CatalogManagementScreen(
+                state = overview,
+                onEvent = {},
+                onSubmit = {},
+                tagMerchantAuthority = tagMerchantAuthority,
+            )
+        else -> P503OverviewScreen(state = overview.state, interactionsEnabled = false)
+    }
+}
+
 /**
  * D-376 batch 2: the bounded session read behind the preview prefill. The host pages the existing
  * session-scoped review read (the same one the list uses) and concatenates the pages; a failed
@@ -10589,9 +10624,11 @@ private fun computeImportSessionPreviewPrefill(
     val legacyMappings = prefillRead.loadAllImportMappings(ledgerId)
     val catalog = facade.currentAuthoritativeCatalog()
     val expenseOptions =
-        com.unifiedledger.application.QueryManualExpenseOptions(ledgerId, catalog).queryOptions()
+        QueryManualExpenseOptions(ledgerId, catalog)
+            .queryOptions()
     val incomeOptions =
-        com.unifiedledger.application.QueryManualIncomeOptions(ledgerId, catalog).queryOptions()
+        QueryManualIncomeOptions(ledgerId, catalog)
+            .queryOptions()
     val allowedAssetAccounts = expenseOptions.paymentAccounts.map { it.accountId }.toSet()
     val allowedExpenseCategories = expenseOptions.expenseCategories.map { it.categoryId }.toSet()
     val allowedIncomeCategories = incomeOptions.incomeCategories.map { it.categoryId }.toSet()
@@ -10603,11 +10640,12 @@ private fun computeImportSessionPreviewPrefill(
             .filter { it.route == null && importRowIsRefundFallbackCandidate(it) }
             .mapNotNull { row ->
                 val routing =
-                    (facade.queryImportCandidateDetail?.query(ledgerId, row.candidateId) as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
+                    (facade.queryImportCandidateDetail?.query(ledgerId, row.candidateId) as? ImportCandidateDetailResult.Found)
                         ?.detail
                         ?.refundRouting
-                row.candidateId.takeIf { routing is com.unifiedledger.application.ImportRefundRouting.Linked }
-            }.toSet()
+                row.candidateId.takeIf { routing is ImportRefundRouting.Linked }
+            }
+            .toSet()
     val needs =
         requiredImportFallbackNeeds(
             rows = rows,
@@ -10685,34 +10723,35 @@ private fun preAppendImportBatchRoute(
     val requestId =
         item.routeRequestId
             ?: return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DISPATCH_UNAVAILABLE)
-    val replace = facade.replaceImportCandidateRoute
-        ?: return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DISPATCH_UNAVAILABLE)
+    val replace =
+        facade.replaceImportCandidateRoute
+            ?: return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DISPATCH_UNAVAILABLE)
     val isRefund = importRowIsRefundFallbackCandidate(row)
     val routing =
         if (isRefund) {
-            (facade.queryImportCandidateDetail?.query(ledgerId, item.candidateId) as? com.unifiedledger.application.ImportCandidateDetailResult.Found)
+            (facade.queryImportCandidateDetail?.query(ledgerId, item.candidateId) as? ImportCandidateDetailResult.Found)
                 ?.detail
                 ?.refundRouting
         } else {
             null
         }
     val fundingAccountId = draft.fundingAccountId
-    val kind: com.unifiedledger.application.ImportRouteKind
+    val kind: ImportRouteKind
     val categoryId: CategoryId?
     val originalTransactionId: TransactionId?
     val inheritedCategoryId: String?
     when {
         isRefund -> {
             when (routing) {
-                is com.unifiedledger.application.ImportRefundRouting.Linked -> {
-                    kind = com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT
+                is ImportRefundRouting.Linked -> {
+                    kind = ImportRouteKind.REFUND_RECEIPT
                     categoryId = null
                     originalTransactionId = TransactionId(routing.originalTransactionId)
                     inheritedCategoryId = routing.categoryId
                 }
 
-                is com.unifiedledger.application.ImportRefundRouting.Unlinked -> {
-                    kind = com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME
+                is ImportRefundRouting.Unlinked -> {
+                    kind = ImportRouteKind.REFUND_FALLBACK_INCOME
                     categoryId =
                         draft.categoryId
                             ?: return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DECISION_INCOMPLETE)
@@ -10720,17 +10759,18 @@ private fun preAppendImportBatchRoute(
                     inheritedCategoryId = null
                 }
 
-                is com.unifiedledger.application.ImportRefundRouting.Blocked,
-                null -> return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+                is ImportRefundRouting.Blocked,
+                null,
+                -> return ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
             }
         }
 
         else -> {
             kind =
                 if (row.directionToken == "out") {
-                    com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE
+                    ImportRouteKind.ORDINARY_EXPENSE
                 } else {
-                    com.unifiedledger.application.ImportRouteKind.ORDINARY_INCOME
+                    ImportRouteKind.ORDINARY_INCOME
                 }
             categoryId =
                 draft.categoryId
@@ -10744,7 +10784,7 @@ private fun preAppendImportBatchRoute(
     }
     val reviewFlags = importRouteRepairReviewFlags(row, routing)
     val request =
-        com.unifiedledger.application.ImportRouteRevisionRequest(
+        ImportRouteRevisionRequest(
             identity = ImportRequestIdentity(ledgerId, requestId),
             candidateId = item.candidateId,
             expectedContentHash = item.expectedContentHash ?: row.contentHash,
@@ -10766,7 +10806,7 @@ private fun preAppendImportBatchRoute(
             return ImportBatchRoutePreAppendOutcome.Unknown
         }
     return when (result) {
-        is com.unifiedledger.application.ImportRouteRevisionResult.Accepted ->
+        is ImportRouteRevisionResult.Accepted ->
             ImportBatchRoutePreAppendOutcome.Ready(
                 ImportBatchRouteSnapshot(
                     sequence = result.sequence,
@@ -10781,7 +10821,7 @@ private fun preAppendImportBatchRoute(
                 ),
             )
 
-        is com.unifiedledger.application.ImportRouteRevisionResult.NoChange ->
+        is ImportRouteRevisionResult.NoChange ->
             ImportBatchRoutePreAppendOutcome.Ready(
                 ImportBatchRouteSnapshot(
                     sequence = result.sequence,
@@ -10796,26 +10836,7 @@ private fun preAppendImportBatchRoute(
                 ),
             )
 
-        is com.unifiedledger.application.ImportRouteRevisionResult.Rejected ->
+        is ImportRouteRevisionResult.Rejected ->
             ImportBatchRoutePreAppendOutcome.Rejected(result.diagnostic.code)
-    }
-}
-
-@Composable
-private fun miuixSheetParent(
-    overview: P503AppState.OverviewEmpty,
-    tagMerchantAuthority: TagMerchantAuthority?,
-) {
-    // 按来源 Tab 选父视图：账户 Tab 垫管理页，其余垫首页投影。分析 Tab 的月度载荷没有随状态
-    // 携带，只能退回首页投影（规格 §8.2 残余）。
-    when (overview.selectedTab) {
-        P503Tab.ACCOUNTS ->
-            P503CatalogManagementScreen(
-                state = overview,
-                onEvent = {},
-                onSubmit = {},
-                tagMerchantAuthority = tagMerchantAuthority,
-            )
-        else -> P503OverviewScreen(state = overview.state, interactionsEnabled = false)
     }
 }
