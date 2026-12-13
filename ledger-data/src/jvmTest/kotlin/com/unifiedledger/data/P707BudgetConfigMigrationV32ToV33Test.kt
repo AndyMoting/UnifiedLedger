@@ -41,7 +41,7 @@ class P707BudgetConfigMigrationV32ToV33Test {
 
     @Test
     fun versionThirtyThreeIsCurrent() {
-        assertEquals(42L, LedgerDatabase.Schema.version)
+        assertEquals(43L, LedgerDatabase.Schema.version)
     }
 
     @Test

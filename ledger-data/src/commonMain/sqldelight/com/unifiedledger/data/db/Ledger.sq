@@ -8071,6 +8071,14 @@ CREATE TABLE import_source_record (
   funding_rule_id TEXT NOT NULL DEFAULT 'migration-v24-unresolved',
   funding_rule_version INTEGER NOT NULL DEFAULT 1,
   candidate_generated_at TEXT NOT NULL DEFAULT 'migration-v24-unresolved',
+  -- D-376 batch 1 (v43, `42.sqm`): display-only readable texts captured by the parser. These
+  -- columns are OUTSIDE the source facts and the content fingerprint; a v42 row keeps all five
+  -- NULL and the read adapter returns a null carrier for it.
+  counterparty_text TEXT,
+  item_text TEXT,
+  payment_method_text TEXT,
+  remark_text TEXT,
+  account_link_key TEXT,
   PRIMARY KEY (ledger_id, source_id),
   UNIQUE (ledger_id, input_ref, record_ordinal),
   UNIQUE (ledger_id, owner_request_id),
@@ -8388,6 +8396,30 @@ CREATE TABLE import_mapping (
   PRIMARY KEY (ledger_id, dimension, semantic_key),
   CHECK ((dimension = 'funding_account' AND account_id IS NOT NULL AND category_id IS NULL)
          OR (dimension IN ('expense_category', 'income_category') AND category_id IS NOT NULL AND account_id IS NULL))
+);
+
+-- D-376 batch 1 (v43, `42.sqm`): the local account mapping keyed by the parser's account link
+-- key (a normalized payment-method/asset-family token) per format. Purely additive: no FK to the
+-- account catalog, so a deleted or renamed account leaves the mapping row intact and the reader
+-- can resolve it against the current catalog.
+CREATE TABLE import_payment_account_mapping (
+  ledger_id TEXT NOT NULL,
+  format_id TEXT NOT NULL,
+  account_link_key TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, format_id, account_link_key)
+);
+-- D-376 batch 1 (v43, `42.sqm`): the local merchant/category memory keyed by the parser's
+-- merchant key (a normalized readable counterparty/item text) per format. Additive and
+-- independent of the source rows; it never participates in dedup or the content fingerprint.
+CREATE TABLE import_merchant_category_memory (
+  ledger_id TEXT NOT NULL,
+  format_id TEXT NOT NULL,
+  merchant_key TEXT NOT NULL,
+  category_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, format_id, merchant_key)
 );
 
 -- One claimed command per request: session confirm, route replacement or session undo. The
@@ -9010,8 +9042,9 @@ insertImportSourceRecord:
 INSERT INTO import_source_record(
   ledger_id, source_id, owner_request_id, input_ref, record_ordinal, record_kind,
   content_hash, contract_version, completeness, amount_minor, currency_code,
-  currency_precision, occurred_at, direction_token, status_token, funding_state, funding_rule_id, funding_rule_version, candidate_generated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  currency_precision, occurred_at, direction_token, status_token, funding_state, funding_rule_id, funding_rule_version, candidate_generated_at,
+  counterparty_text, item_text, payment_method_text, remark_text, account_link_key
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 insertDuplicateCandidate:
 INSERT INTO import_duplicate_candidate(ledger_id, candidate_id, subject_source_id, possible_existing_source_id, kind, comparison_fingerprint, comparison_snapshot, provenance, confidence, rule_id, rule_version, generated_at, creation_request_id)
@@ -9182,7 +9215,8 @@ selectImportSessionSourceReceipts:
 SELECT source.record_ordinal, source.source_id, source.owner_request_id, source.funding_state,
   receipt.outcome, receipt.source_id AS receipt_source_id,
   confirmation.transaction_id AS confirmed_transaction_id, confirmation.confirmed_at,
-  effective.is_effective AS confirmed_effective
+  effective.is_effective AS confirmed_effective,
+  source.counterparty_text, source.item_text, source.payment_method_text, source.remark_text, source.account_link_key
 FROM import_source_record AS source
 LEFT JOIN import_receipt AS receipt
   ON receipt.ledger_id = source.ledger_id AND receipt.request_id = source.owner_request_id
@@ -9236,6 +9270,7 @@ SELECT source.source_id, source.owner_request_id, source.input_ref, source.recor
   source.contract_version, source.completeness, source.amount_minor, source.currency_code, source.currency_precision,
   source.occurred_at, source.direction_token, source.status_token, source.funding_state, source.funding_rule_id,
   source.funding_rule_version, source.candidate_generated_at,
+  source.counterparty_text, source.item_text, source.payment_method_text, source.remark_text, source.account_link_key,
   profile.variant, profile.asset_leg_kind_token, profile.credit_leg_kind_token
 FROM import_source_record AS source
 LEFT JOIN import_candidate AS candidate
@@ -9249,6 +9284,7 @@ SELECT source.source_id, source.owner_request_id, source.input_ref, source.recor
   source.contract_version, source.completeness, source.amount_minor, source.currency_code, source.currency_precision,
   source.occurred_at, source.direction_token, source.status_token, source.funding_state, source.funding_rule_id,
   source.funding_rule_version, source.candidate_generated_at,
+  source.counterparty_text, source.item_text, source.payment_method_text, source.remark_text, source.account_link_key,
   profile.variant, profile.asset_leg_kind_token, profile.credit_leg_kind_token
 FROM import_source_record AS source
 LEFT JOIN import_candidate AS candidate
@@ -9260,7 +9296,8 @@ WHERE source.ledger_id = ? AND source.owner_request_id = ?;
 selectImportSourceForCandidate:
 SELECT source.source_id, source.content_hash, source.completeness, source.amount_minor,
   source.currency_code, source.currency_precision, source.occurred_at, source.direction_token,
-  source.status_token, source.funding_state, source.funding_rule_id
+  source.status_token, source.funding_state, source.funding_rule_id,
+  source.counterparty_text, source.item_text, source.payment_method_text, source.remark_text, source.account_link_key
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -10256,7 +10293,13 @@ SELECT
   -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
   session_item.selected_override AS session_selected_override,
   session_item.record_ordinal AS session_record_ordinal,
-  session_item.diagnostic_code AS session_diagnostic_code
+  session_item.diagnostic_code AS session_diagnostic_code,
+  -- D-376 batch 1: the source row's display-only readable texts, shared by all five review reads.
+  source.counterparty_text AS source_counterparty_text,
+  source.item_text AS source_item_text,
+  source.payment_method_text AS source_payment_method_text,
+  source.remark_text AS source_remark_text,
+  source.account_link_key AS source_account_link_key
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -10434,7 +10477,13 @@ SELECT
   -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
   session_item.selected_override AS session_selected_override,
   session_item.record_ordinal AS session_record_ordinal,
-  session_item.diagnostic_code AS session_diagnostic_code
+  session_item.diagnostic_code AS session_diagnostic_code,
+  -- D-376 batch 1: the source row's display-only readable texts, shared by all five review reads.
+  source.counterparty_text AS source_counterparty_text,
+  source.item_text AS source_item_text,
+  source.payment_method_text AS source_payment_method_text,
+  source.remark_text AS source_remark_text,
+  source.account_link_key AS source_account_link_key
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -10632,7 +10681,13 @@ SELECT
   -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
   session_item.selected_override AS session_selected_override,
   session_item.record_ordinal AS session_record_ordinal,
-  session_item.diagnostic_code AS session_diagnostic_code
+  session_item.diagnostic_code AS session_diagnostic_code,
+  -- D-376 batch 1: the source row's display-only readable texts, shared by all five review reads.
+  source.counterparty_text AS source_counterparty_text,
+  source.item_text AS source_item_text,
+  source.payment_method_text AS source_payment_method_text,
+  source.remark_text AS source_remark_text,
+  source.account_link_key AS source_account_link_key
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -10816,7 +10871,13 @@ SELECT
   -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
   session_item.selected_override AS session_selected_override,
   session_item.record_ordinal AS session_record_ordinal,
-  session_item.diagnostic_code AS session_diagnostic_code
+  session_item.diagnostic_code AS session_diagnostic_code,
+  -- D-376 batch 1: the source row's display-only readable texts, shared by all five review reads.
+  source.counterparty_text AS source_counterparty_text,
+  source.item_text AS source_item_text,
+  source.payment_method_text AS source_payment_method_text,
+  source.remark_text AS source_remark_text,
+  source.account_link_key AS source_account_link_key
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
@@ -11001,7 +11062,13 @@ SELECT
   -- ordinal the selection write is keyed on. Both come from the same 1:1 session-item join.
   session_item.selected_override AS session_selected_override,
   session_item.record_ordinal AS session_record_ordinal,
-  session_item.diagnostic_code AS session_diagnostic_code
+  session_item.diagnostic_code AS session_diagnostic_code,
+  -- D-376 batch 1: the source row's display-only readable texts, shared by all five review reads.
+  source.counterparty_text AS source_counterparty_text,
+  source.item_text AS source_item_text,
+  source.payment_method_text AS source_payment_method_text,
+  source.remark_text AS source_remark_text,
+  source.account_link_key AS source_account_link_key
 FROM import_candidate AS candidate
 JOIN import_source_record AS source
   ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id

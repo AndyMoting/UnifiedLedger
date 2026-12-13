@@ -1,6 +1,7 @@
 package com.unifiedledger.application.import.wechat
 
 import com.unifiedledger.application.ImportCompleteness
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 
@@ -40,6 +41,11 @@ sealed interface WechatRowResult {
          * it unconfirmable.
          */
         val reviewFlags: String? = null,
+        /**
+         * D-376 batch 1: the row's display-only readable texts. Never part of [facts], the content
+         * fingerprint or any diagnostic; null keeps every pre-batch row byte-identical.
+         */
+        val readableFields: ImportReadableFields? = null,
     ) : WechatRowResult
 
     /** Rejected rows carry exactly one diagnostic and produce no record (zero write). */

@@ -711,6 +711,12 @@ internal class P705Database private constructor(
             "rule-p705",
             1L,
             P705Fixture.marchStatistics.toString(),
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            null,
+            null,
+            null,
+            null,
+            null,
         )
         database.ledgerQueries.insertImportEvidence(
             P705Fixture.ledgerId.value,

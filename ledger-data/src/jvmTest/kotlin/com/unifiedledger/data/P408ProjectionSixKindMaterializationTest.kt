@@ -720,6 +720,12 @@ class P408ProjectionSixKindMaterializationTest {
             funding_rule_id = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
             funding_rule_version = 1L,
             candidate_generated_at = "generated-k",
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            counterparty_text = null,
+            item_text = null,
+            payment_method_text = null,
+            remark_text = null,
+            account_link_key = null,
         )
         db.ledgerQueries.insertImportEvidence(
             ledger_id = "ledger-k",
@@ -758,6 +764,12 @@ class P408ProjectionSixKindMaterializationTest {
             funding_rule_id = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
             funding_rule_version = 1L,
             candidate_generated_at = "generated-k",
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            counterparty_text = null,
+            item_text = null,
+            payment_method_text = null,
+            remark_text = null,
+            account_link_key = null,
         )
         db.ledgerQueries.insertImportEvidence(
             ledger_id = "ledger-k",

@@ -740,6 +740,12 @@ private fun seedHistoricalSettledSources(
                 funding_rule_id = facts.fundingRuleId,
                 funding_rule_version = facts.fundingRuleVersion.toLong(),
                 candidate_generated_at = SCALE_FIXTURE_GENERATED_AT,
+                // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+                counterparty_text = null,
+                item_text = null,
+                payment_method_text = null,
+                remark_text = null,
+                account_link_key = null,
             )
         }
     }

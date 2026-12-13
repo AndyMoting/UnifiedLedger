@@ -12,6 +12,7 @@ import com.unifiedledger.application.ImportDuplicateReviewsForSessionPage
 import com.unifiedledger.application.ImportDuplicateReviewsForSessionRow
 import com.unifiedledger.application.ImportDuplicateStatus
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportReviewReadPort
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsPage
@@ -790,6 +791,12 @@ private data class ImportReviewRowColumns(
     val session_selected_override: Long?,
     val session_record_ordinal: Long?,
     val session_diagnostic_code: String?,
+    // D-376 batch 1: the source row's display-only readable texts (all five nullable).
+    val source_counterparty_text: String?,
+    val source_item_text: String?,
+    val source_payment_method_text: String?,
+    val source_remark_text: String?,
+    val source_account_link_key: String?,
 )
 
 private fun com.unifiedledger.data.db.ImportReviewRowsForLedger.toColumns(): ImportReviewRowColumns =
@@ -832,6 +839,12 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedger.toColumns(): Imp
         session_selected_override,
         session_record_ordinal,
         session_diagnostic_code,
+        // D-376 batch 1: display-only readable texts, shared by all five review reads.
+        source_counterparty_text,
+        source_item_text,
+        source_payment_method_text,
+        source_remark_text,
+        source_account_link_key,
     )
 
 private fun com.unifiedledger.data.db.ImportReviewRowForCandidate.toColumns(): ImportReviewRowColumns =
@@ -874,6 +887,12 @@ private fun com.unifiedledger.data.db.ImportReviewRowForCandidate.toColumns(): I
         session_selected_override,
         session_record_ordinal,
         session_diagnostic_code,
+        // D-376 batch 1: display-only readable texts, shared by all five review reads.
+        source_counterparty_text,
+        source_item_text,
+        source_payment_method_text,
+        source_remark_text,
+        source_account_link_key,
     )
 
 /**
@@ -922,6 +941,12 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForLedgerPage.toColumns():
         session_selected_override,
         session_record_ordinal,
         session_diagnostic_code,
+        // D-376 batch 1: display-only readable texts, shared by all five review reads.
+        source_counterparty_text,
+        source_item_text,
+        source_payment_method_text,
+        source_remark_text,
+        source_account_link_key,
     )
 
 /**
@@ -970,6 +995,12 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForSessionPage.toColumns()
         session_selected_override,
         session_record_ordinal,
         session_diagnostic_code,
+        // D-376 batch 1: display-only readable texts, shared by all five review reads.
+        source_counterparty_text,
+        source_item_text,
+        source_payment_method_text,
+        source_remark_text,
+        source_account_link_key,
     )
 
 /**
@@ -1019,6 +1050,12 @@ private fun com.unifiedledger.data.db.ImportReviewRowsForCandidates.toColumns():
         session_selected_override,
         session_record_ordinal,
         session_diagnostic_code,
+        // D-376 batch 1: display-only readable texts, shared by all five review reads.
+        source_counterparty_text,
+        source_item_text,
+        source_payment_method_text,
+        source_remark_text,
+        source_account_link_key,
     )
 
 private fun ImportReviewRowColumns.toImportReviewRow(
@@ -1078,6 +1115,29 @@ private fun ImportReviewRowColumns.toImportReviewRow(
         // D-372 batch 3: the refund discriminator is the source fact, not the session marker
         // (a restored session or an older v40 row may have no item row).
         fundingRuleId = source_funding_rule_id,
+        readableFields = toReadableFields(),
+    )
+}
+
+/**
+ * D-376 batch 1: the null-carrier rule. A v42 (or otherwise legacy) row carries five NULLs and
+ * must read back as `null`, not as an empty carrier, so existing row equality stays unchanged.
+ */
+private fun ImportReviewRowColumns.toReadableFields(): ImportReadableFields? {
+    if (source_counterparty_text == null &&
+        source_item_text == null &&
+        source_payment_method_text == null &&
+        source_remark_text == null &&
+        source_account_link_key == null
+    ) {
+        return null
+    }
+    return ImportReadableFields(
+        counterpartyText = source_counterparty_text,
+        itemText = source_item_text,
+        paymentMethodText = source_payment_method_text,
+        remarkText = source_remark_text,
+        accountLinkKey = source_account_link_key,
     )
 }
 

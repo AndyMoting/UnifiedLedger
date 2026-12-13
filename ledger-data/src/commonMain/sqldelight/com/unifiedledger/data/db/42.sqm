@@ -1,0 +1,38 @@
+-- D-376 batch 1: readable import fields plus the two local mapping tables, v42 -> v43.
+--
+-- Scope of this edge: five nullable columns on `import_source_record` and two additive tables.
+-- The readable texts (counterparty/item/payment method/remark and the provider-neutral account
+-- link key) are DISPLAY-ONLY session data: they deliberately stay outside ImportSourceFacts, the
+-- content fingerprint and the duplicate comparison, so dedup and NoChange idempotence are
+-- unchanged. Every v42 row keeps all five columns NULL and the read adapter returns a null
+-- carrier for it. The two mapping tables are empty on this edge: nothing is backfilled.
+--
+-- Pure additive: no table is rebuilt, no existing column is altered or dropped, no row is
+-- rewritten. The caller wraps Schema.migrate in one outer transaction (26.sqm discipline), so a
+-- failure rolls the whole migration back. The two CREATE TABLE texts match the fresh Ledger.sq
+-- terminal definitions byte for byte, so fresh = migrated holds for this edge by construction;
+-- the five added columns are verified through the columnInfo contract (CONTRIBUTING rule 3)
+-- because ALTER appends their definitions to the same physical row.
+ALTER TABLE import_source_record ADD COLUMN counterparty_text TEXT;
+ALTER TABLE import_source_record ADD COLUMN item_text TEXT;
+ALTER TABLE import_source_record ADD COLUMN payment_method_text TEXT;
+ALTER TABLE import_source_record ADD COLUMN remark_text TEXT;
+ALTER TABLE import_source_record ADD COLUMN account_link_key TEXT;
+
+CREATE TABLE import_payment_account_mapping (
+  ledger_id TEXT NOT NULL,
+  format_id TEXT NOT NULL,
+  account_link_key TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, format_id, account_link_key)
+);
+
+CREATE TABLE import_merchant_category_memory (
+  ledger_id TEXT NOT NULL,
+  format_id TEXT NOT NULL,
+  merchant_key TEXT NOT NULL,
+  category_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, format_id, merchant_key)
+);

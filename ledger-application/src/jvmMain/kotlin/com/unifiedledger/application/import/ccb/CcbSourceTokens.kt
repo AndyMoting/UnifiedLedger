@@ -41,8 +41,21 @@ object CcbSourceTokens {
     /** Frozen self-transfer/self-owned-asset summary set (spec section 3.2). */
     val TRANSFER_SUMMARY_TYPES: Set<String> = setOf("充值", "支付机构提现", "数字人民币兑出")
 
-    /** Refund rows (summary OR remark containing this marker) are rejected (judgment order 1). */
+    /**
+     * D-376 batch 1: a settled row whose 摘要 or 交易地点/附言 contains this marker is admitted
+     * according to its amount sign as an ordinary candidate with [REVIEW_FLAG_REFUND], instead of
+     * being hard-rejected. The frozen marker text is unchanged.
+     */
     const val REFUND_MARKER: String = "退款"
+
+    /** D-376 batch 1: review marker of a settled refund row admitted by sign/direction. */
+    const val REVIEW_FLAG_REFUND: String = "refund-marker"
+
+    /** D-376 batch 1: the fixed readable payment method of a CCB statement row. */
+    const val PAYMENT_METHOD_TEXT: String = "建设银行"
+
+    /** D-376 batch 1: the fixed account link key of a CCB statement row. */
+    const val ACCOUNT_LINK_KEY: String = "statement"
 
     /** Frozen 钞汇 value domain (spec section 2.2); anything outside fails closed. */
     val CURRENCY_KIND_VALUES: Set<String> = setOf("钞", "汇")

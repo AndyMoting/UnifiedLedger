@@ -59,8 +59,14 @@ object WechatSourceTokens {
      */
     const val TRANSFER_QIANBAO_BANK_PREFIX: String = "转入零钱通-来自招商银行"
 
-    /** Frozen out-of-scope type set: typed rejection, registered for later batches. */
-    val REJECTED_TX_TYPES: Set<String> = setOf("微信红包", "微信红包（单发）", "微信红包（群红包）")
+    /**
+     * D-376 batch 1: the three registered red-packet type spellings. They are no longer an
+     * out-of-scope rejection set: a normally settled red-packet row routes as an ordinary
+     * expense/income candidate carrying [REVIEW_FLAG_RED_PACKET]. A refund-marked red-packet
+     * expense keeps its original-expense branch; a refund-marked red-packet income stays the
+     * frozen refund-family rejection (it is neither a `-退款` type nor an original expense).
+     */
+    val RED_PACKET_TX_TYPES: Set<String> = setOf("微信红包", "微信红包（单发）", "微信红包（群红包）")
 
     /**
      * Refund marker (judgment order 1). The single frozen string `退款`: `已退还` does not
@@ -112,6 +118,9 @@ object WechatSourceTokens {
     const val STATUS_NO_FUNDS: String = "no_funds"
     const val REVIEW_FLAG_UNRECOGNIZED_TYPE: String = "unrecognized-settled-type"
     const val REVIEW_FLAG_MISSING_LEG: String = "missing-leg-as-ordinary"
+
+    /** D-376 batch 1: a normally settled red-packet row admitted as an ordinary candidate. */
+    const val REVIEW_FLAG_RED_PACKET: String = "red-packet"
 
     /** D-372 batch 3 safe review markers for the inbound refund source. */
     const val REVIEW_FLAG_REFUND_INBOUND: String = "refund-inbound"

@@ -5,6 +5,7 @@ import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportPaymentProfile
 import com.unifiedledger.application.ImportPaymentVariant
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 import com.unifiedledger.application.importRouteFundingNotAuthorized
@@ -1082,6 +1083,16 @@ class AlipayCsvParserJvmTest {
         forbidden.forEach { secret ->
             assertTrue(outputs.none { it == secret || it.contains(secret) }, "forbidden value leaked: $secret")
         }
+        // D-376 batch 1: the same texts ARE captured on the display-only carrier, never in the
+        // facts or diagnostics asserted above. A blank column 7 yields a null payment text/key.
+        assertEquals(
+            ImportReadableFields(
+                counterpartyText = "SYN-SECRET-COUNTERPARTY",
+                itemText = "SYN-SECRET-PRODUCT",
+                remarkText = "SYN-SECRET-NOTE",
+            ),
+            accepted(result.rows, 0).readableFields,
+        )
     }
 
     // ---- §9.5 corrective-amendment consistency tests (real-header / real-layout) ----
@@ -1153,5 +1164,9 @@ class AlipayCsvParserJvmTest {
             outputs.none { it == productDescription || it.contains(productDescription) },
             "商品说明 value leaked into facts/diagnostics: $productDescription",
         )
+        // D-376 batch 1: 商品说明 is captured on the display-only carrier instead.
+        assertEquals(productDescription, row.readableFields?.itemText)
+        assertEquals("SYN-SECRET-COUNTERPARTY", row.readableFields?.counterpartyText)
+        assertEquals("SYN-SECRET-NOTE", row.readableFields?.remarkText)
     }
 }

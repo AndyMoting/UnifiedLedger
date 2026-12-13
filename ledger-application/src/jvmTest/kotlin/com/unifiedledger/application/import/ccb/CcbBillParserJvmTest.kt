@@ -215,10 +215,24 @@ class CcbBillParserJvmTest {
     }
 
     @Test // P-40
-    fun b10RemarkRefundMarkerRejectedByJudgmentOrderOne() {
+    fun b10SettledRefundIsAdmittedBySignWithReviewMarker() {
+        // D-376 batch 1: a settled row whose 摘要 or remark contains 退款 is no longer hard-rejected;
+        // its positive amount makes it an ordinary income candidate with a review marker.
         val result = parseFixture(inputRef, "batch-bp01-ccb-a.xls")
-        val b10 = rejected(result.rows, 9)
-        assertDiagnostic(b10.diagnostics.single(), "SPINE_CCB_REFUND_UNSUPPORTED", "unsupported", "record", 9)
+        val b10 = accepted(result.rows, 9)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, b10.recordKind)
+        assertEquals(
+            ImportSourceFacts(1000, "CNY", 2, "2026-08-28T00:00:00+08:00", "in", "settled", ImportFundingState.SETTLED, IMPORT_FUNDING_RULE_LEGACY_SETTLED, 1),
+            b10.facts,
+        )
+        assertEquals(ImportCompleteness.VALID_COMPLETE, b10.completeness)
+        assertEquals(emptyList(), b10.diagnostics)
+        assertEquals(CcbSourceTokens.REVIEW_FLAG_REFUND, b10.reviewFlags)
+        val readable = b10.readableFields
+        assertEquals("消费", readable?.itemText)
+        assertTrue(readable?.remarkText?.contains("退款") == true, "the remark marker text is captured on the readable carrier")
+        assertEquals(CcbSourceTokens.PAYMENT_METHOD_TEXT, readable?.paymentMethodText)
+        assertEquals(CcbSourceTokens.ACCOUNT_LINK_KEY, readable?.accountLinkKey)
     }
 
     @Test // P-41
@@ -309,18 +323,18 @@ class CcbBillParserJvmTest {
     // ---- P-49: CCB main batch whole-batch oracle ----
 
     @Test // P-49
-    fun wholeCcbMainBatchIsPartialWithThirteenRecordsAndFrozenDiagnostics() {
+    fun wholeCcbMainBatchIsPartialWithFourteenRecordsAndFrozenDiagnostics() {
         val result = parseFixture(inputRef, "batch-bp01-ccb-a.xls")
         assertEquals(CcbBatchOutcome.PARTIAL, result.outcome)
         assertNull(result.diagnostic)
 
         assertEquals(18, result.rows.size)
         val acceptedRows = result.rows.filterIsInstance<CcbRowResult.Accepted>()
-        assertEquals(13, acceptedRows.size)
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14), acceptedRows.map { it.recordOrdinal })
-        assertEquals(12, acceptedRows.count { it.completeness == ImportCompleteness.VALID_COMPLETE })
+        assertEquals(14, acceptedRows.size)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14), acceptedRows.map { it.recordOrdinal })
+        assertEquals(13, acceptedRows.count { it.completeness == ImportCompleteness.VALID_COMPLETE })
         assertEquals(1, acceptedRows.count { it.completeness == ImportCompleteness.VALID_INCOMPLETE })
-        assertEquals(5, result.rows.count { it is CcbRowResult.Rejected })
+        assertEquals(4, result.rows.count { it is CcbRowResult.Rejected })
         result.rows.filterIsInstance<CcbRowResult.Rejected>().forEach {
             assertEquals(1, it.diagnostics.size, "rejected row carries exactly one diagnostic")
         }
@@ -333,7 +347,6 @@ class CcbBillParserJvmTest {
             listOf(
                 Triple("REQUIRED_FACT_UNRESOLVED", 7, "direction"),
                 Triple("SPINE_CCB_UNKNOWN_TOKEN", 8, null),
-                Triple("SPINE_CCB_REFUND_UNSUPPORTED", 9, null),
                 Triple("SPINE_BANK_BALANCE_CONTINUITY", 10, null),
                 Triple("FIELD_AMOUNT_INVALID", 15, "amount"),
                 Triple("FIELD_TIME_INVALID", 16, "occurred_at"),
@@ -466,6 +479,13 @@ class CcbBillParserJvmTest {
         secrets.forEach { secret ->
             assertTrue(outputs.none { it == secret || it.contains(secret) }, "title/remark/opponent value leaked: $secret")
         }
+        // D-376 batch 1: the counterparty/remark texts ARE captured on the display-only carrier,
+        // never in the facts and diagnostics asserted above.
+        assertEquals("SYN-CCB-OPP-B1", accepted(result.rows, 0).readableFields?.counterpartyText)
+        assertTrue(
+            accepted(result.rows, 9).readableFields?.remarkText?.contains("退款") == true,
+            "the refund remark is captured on the readable carrier",
+        )
     }
 
     private fun vectorWorkbook(rows: List<List<String>>): ByteArray {

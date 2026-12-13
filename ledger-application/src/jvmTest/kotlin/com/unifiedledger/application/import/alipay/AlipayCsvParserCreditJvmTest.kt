@@ -5,6 +5,7 @@ import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportPaymentProfile
 import com.unifiedledger.application.ImportPaymentVariant
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import java.nio.charset.Charset
 import kotlin.test.Test
@@ -640,5 +641,20 @@ class AlipayCsvParserCreditJvmTest {
                 "forbidden column-7 content leaked: $secret",
             )
         }
+        // D-376 batch 1: the readable payment text is captured verbatim, while the account link
+        // key is the normalized asset leg only (never a credit leg and never a raw annotation).
+        assertEquals("花呗分期(3期)", accepted(result.rows, 0).readableFields?.paymentMethodText)
+        assertNull(accepted(result.rows, 0).readableFields?.accountLinkKey, "a pure credit leg has no account link key")
+        assertEquals("招商银行储蓄卡(4567)", accepted(result.rows, 1).readableFields?.paymentMethodText)
+        assertEquals("招商银行储蓄卡", accepted(result.rows, 1).readableFields?.accountLinkKey)
+        assertEquals(
+            ImportReadableFields(
+                counterpartyText = "SYN-SECRET-COUNTERPARTY",
+                itemText = "SYN-SECRET-PRODUCT",
+                paymentMethodText = "花呗分期(3期)",
+                remarkText = "SYN-SECRET-NOTE",
+            ),
+            accepted(result.rows, 0).readableFields,
+        )
     }
 }

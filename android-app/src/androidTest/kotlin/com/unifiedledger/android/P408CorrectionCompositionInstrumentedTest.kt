@@ -300,6 +300,12 @@ class P408CorrectionCompositionInstrumentedTest {
             funding_rule_id = "rule-$linkId",
             funding_rule_version = 1L,
             candidate_generated_at = statisticsAt.toString(),
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            counterparty_text = null,
+            item_text = null,
+            payment_method_text = null,
+            remark_text = null,
+            account_link_key = null,
         )
         queries.insertImportEvidence(ledgerId.value, evidenceId, sourceId, "source_observation", statisticsAt.toString())
         queries.insertP408PostingReconciliation(ledgerId.value, reconciliationId, postingId)

@@ -6,6 +6,7 @@ import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportPaymentProfile
 import com.unifiedledger.application.ImportPaymentVariant
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportSourceFacts
 import java.math.BigDecimal
@@ -123,6 +124,19 @@ object AlipayCsvParser {
     // composition is identified before the status/funding gate. Structure, amount and time
     // errors still hard-reject; only business routing is relaxed.
     private fun parseDataRow(
+        inputRef: String,
+        ordinal: Int,
+        line: String,
+    ): AlipayRowResult {
+        // D-376 batch 1: attach the display-only readable texts to every accepted row. A rejected
+        // row carries no carrier; the wrapper only copies an Already-Accepted result (never facts,
+        // never a diagnostic), so the content fingerprint and dedup are unchanged.
+        val routed = routeDataRow(inputRef, ordinal, line)
+        if (routed !is AlipayRowResult.Accepted) return routed
+        return routed.copy(readableFields = readableFieldsFor(line.split(",")))
+    }
+
+    private fun routeDataRow(
         inputRef: String,
         ordinal: Int,
         line: String,
@@ -550,6 +564,30 @@ object AlipayCsvParser {
             if (normalized in AlipaySourceTokens.CREDIT_LEG_TOKENS) credit += normalized else asset += normalized
         }
         return PaymentLegs(credit, asset)
+    }
+
+    /**
+     * D-376 batch 1: the five display-only readable texts of one accepted row. Whitespace is
+     * trimmed; a blank cell or the Alipay placeholder `/` normalizes to null. [accountLinkKey] is
+     * the first normalized asset leg of column 7 when the composition has one; a pure credit
+     * composition or a blank column stays null (a credit leg is never an account link key).
+     */
+    private fun readableFieldsFor(fields: List<String>): ImportReadableFields {
+        val paymentMethod = normalizedReadableText(fields[7])
+        return ImportReadableFields(
+            counterpartyText = normalizedReadableText(fields[2]),
+            itemText = normalizedReadableText(fields[4]),
+            paymentMethodText = paymentMethod,
+            remarkText = normalizedReadableText(fields[11]),
+            accountLinkKey = paymentMethod?.let(::firstAssetLegToken),
+        )
+    }
+
+    private fun normalizedReadableText(raw: String): String? = raw.trim().takeUnless { it.isEmpty() || it == "/" }
+
+    private fun firstAssetLegToken(paymentMethodText: String): String? {
+        val legs = parsePaymentLegs(paymentMethodText) ?: return null
+        return legs.assetTokens.firstOrNull()
     }
 
     // D-372 batch 3: the whole payment composition of an ordinary row. Unlike the strict refund

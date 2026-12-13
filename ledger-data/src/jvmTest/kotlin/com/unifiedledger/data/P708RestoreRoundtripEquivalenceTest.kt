@@ -489,7 +489,9 @@ class P708RestoreRoundtripEquivalenceTest {
                     source.path,
                     snapshot.path,
                     migratedOwnerTables,
-                )
+                ) { table ->
+                    if (table == "import_source_record") v41ImportSourceColumns else null
+                }
                 assertBothBudgetHistoriesReadBack(isolated)
                 assertCatalogOwnersReadBackNonVacuously(isolated)
                 assertConfirmPathOwnersReadBack(isolated)
@@ -558,7 +560,9 @@ class P708RestoreRoundtripEquivalenceTest {
                 // cross the untouched edges unchanged. The 11 annotation tables are deliberately
                 // NOT in this list: a v33 source does not have them (see
                 // [preAnnotationEdgeOwnerTables]).
-                assertValueIdentical(source.path, snapshot.path, preAnnotationEdgeOwnerTables)
+                assertValueIdentical(source.path, snapshot.path, preAnnotationEdgeOwnerTables) { table ->
+                    if (table == "import_source_record") v41ImportSourceColumns else null
+                }
                 // The migrated copy also READS BACK both immutable chains through the real store.
                 assertBothBudgetHistoriesReadBack(isolated)
                 assertCatalogOwnersReadBackNonVacuously(isolated)
@@ -655,7 +659,18 @@ class P708RestoreRoundtripEquivalenceTest {
      * outside the set BEFORE it migrates, so passing 41 with this exact set proves both halves of
      * the gate that the restore whitelist carries.
      */
-    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L)
+    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L)
+
+    /**
+     * The v41 projection of `import_source_record`: every column a genuine v41 file carries.
+     * `42.sqm` appends five nullable readable columns, so a `SELECT *` comparison against the
+     * un-migrated source would compare 19 values with 24. The added columns are asserted to be
+     * NULL separately after the edge.
+     */
+    private val v41ImportSourceColumns =
+        "ledger_id, source_id, owner_request_id, input_ref, record_ordinal, record_kind, content_hash, " +
+            "contract_version, completeness, amount_minor, currency_code, currency_precision, occurred_at, " +
+            "direction_token, status_token, funding_state, funding_rule_id, funding_rule_version, candidate_generated_at"
 
     /** The pick the v41 leg seeds: the session's own `input_ref`, shared with its source record. */
     private val v41SessionInputRef = "roundtrip-input"
@@ -664,7 +679,7 @@ class P708RestoreRoundtripEquivalenceTest {
      * P7-08 08.D A04, the v41 leg — the newest conditional-admission ring of the restore whitelist.
      *
      * The legs above stop at v33/v34, and this class registers only those two rings. The schema has
-     * since reached v42 through D-372 batch 7 (`41.sqm`), so the v41 ring needs the same evidence:
+     * since reached v43 through the additive `41.sqm`/`42.sqm` edges, so the v41 ring needs the same evidence:
      * a library that carries real rows must cross the edge with every owner intact and every row
      * value-identical. Unlike those legs — which reverse-engineer an older file from the fresh
      * schema — this one builds a GENUINE v41 file: the v1 baseline DDL and its rows
@@ -681,7 +696,8 @@ class P708RestoreRoundtripEquivalenceTest {
      * `41.sqm`'s two guards read.
      *
      * The supply chain is the real restore chain: `VACUUM INTO` the seeded file, run the same
-     * strict isolated migration the preflight runs (41 -> 42), then assert the migrated outcome,
+     * strict isolated migration the preflight runs (41 -> 43 through the `41.sqm`/`42.sqm` edges),
+     * then assert the migrated outcome,
      * the three post-migration validations of 06.C section 6.4 (foreign keys, integrity, domain),
      * the user-checkable owner counts of 06.D section 5.5 field 6 and one row count per seeded
      * owner table — all against the SAME driver, sampled before and after the edge — and finally
@@ -714,11 +730,11 @@ class P708RestoreRoundtripEquivalenceTest {
                 }
                 // The strict path migrates the v41 file onto the current schema and stamps it.
                 assertEquals(
-                    StrictMigrationResult.Migrated(41L, 42L),
+                    StrictMigrationResult.Migrated(41L, 43L),
                     migrateIsolatedSnapshotStrictlyOn(isolated, 41L, v41SupportedSourceVersions),
-                    "the strict path must migrate the v41 snapshot onto the v42 schema",
+                    "the strict path must migrate the v41 snapshot onto the v43 schema through both edges",
                 )
-                assertEquals(42L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
+                assertEquals(43L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
                 // The edge's whole write surface is now present and nothing else moved: the guard
                 // count is 2 -> 4 (the UPDATE pair stays, the INSERT pair lands).
                 assertEquals(2L, sessionItemInsertGuardCountOn(isolated), "the v42 INSERT guard pair must land")
@@ -765,7 +781,7 @@ class P708RestoreRoundtripEquivalenceTest {
                     assertEquals(
                         tableCountsBefore.getValue(table),
                         countOn(isolated, "SELECT count(*) FROM $table"),
-                        "$table row count moved across the v41 -> v42 edge",
+                        "$table row count moved across the v41 -> v43 migration chain",
                     )
                 }
                 // The session row itself: the intake default is still 1 and the explicit v41
@@ -789,10 +805,24 @@ class P708RestoreRoundtripEquivalenceTest {
                     ),
                     "the session header must survive with its live-intake provenance",
                 )
+                // `42.sqm` adds five nullable readable columns; the pre-existing source row keeps
+                // them all NULL (the null carrier), never a fabricated text.
+                assertEquals(
+                    1L,
+                    countOn(
+                        isolated,
+                        "SELECT count(*) FROM import_source_record WHERE ledger_id = '$ledgerId' " +
+                            "AND counterparty_text IS NULL AND item_text IS NULL AND payment_method_text IS NULL " +
+                            "AND remark_text IS NULL AND account_link_key IS NULL",
+                    ),
+                    "the additive readable columns stay NULL on a v41 row",
+                )
             }
             // Value-for-value, not merely counts: every seeded row of every seeded owner reads back
             // identical from the un-migrated source file and the migrated snapshot.
-            assertValueIdentical(source.path, snapshot.path, v41OwnerTables)
+            assertValueIdentical(source.path, snapshot.path, v41OwnerTables) { table ->
+                if (table == "import_source_record") v41ImportSourceColumns else null
+            }
         } finally {
             dir.deleteRecursively()
         }
@@ -1414,7 +1444,8 @@ class P708RestoreRoundtripEquivalenceTest {
      * Seeds a GENUINE v41 library: the v1 baseline DDL and its rows ([VERSION_ONE_STATEMENTS]) are
      * migrated up the whole chain with `Schema.migrate(driver, 1, 41)` and the file is stamped 41,
      * then the owners are written through the current product writers. A v41 file differs from the
-     * v42 schema only by `41.sqm`'s two BEFORE INSERT triggers, so every statement those writers
+     * v43 schema only by the two additive edges (`41.sqm`'s INSERT triggers and `42.sqm`'s five
+     * nullable readable columns), so every statement those writers
      * emit runs unchanged here.
      *
      * Owners: the v1 baseline expense chain the migration chain itself carries (`ledger-a`), one
@@ -2330,6 +2361,14 @@ class P708RestoreRoundtripEquivalenceTest {
         // table, so the edge would otherwise abort on an already-present object. It has no own
         // dependants, so the table drop is the whole requirement.
         driver.execute(null, "DROP TABLE IF EXISTS import_candidate_decision_draft", 0)
+        // ... and the D-376 batch 1 v43 readable-fields edge (`42.sqm`): the snapshot is built
+        // from the CURRENT schema, so the two mapping tables and the five appended columns must
+        // go or the edge aborts on already-present objects/duplicate columns.
+        driver.execute(null, "DROP TABLE IF EXISTS import_merchant_category_memory", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS import_payment_account_mapping", 0)
+        listOf("account_link_key", "remark_text", "payment_method_text", "item_text", "counterparty_text").forEach { column ->
+            driver.execute(null, "ALTER TABLE import_source_record DROP COLUMN $column", 0)
+        }
     }
 
     private fun stageVersion(stage: Stage): Long =

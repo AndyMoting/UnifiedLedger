@@ -1123,6 +1123,12 @@ class P705CorrectionCommitPortTest {
             IMPORT_FUNDING_RULE_LEGACY_SETTLED,
             1L,
             occurredAt,
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            null,
+            null,
+            null,
+            null,
+            null,
         )
         harness.database.ledgerQueries.insertImportEvidence(
             ledgerId.value,

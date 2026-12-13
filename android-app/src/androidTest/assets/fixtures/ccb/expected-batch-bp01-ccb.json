@@ -156,9 +156,22 @@
           "diagnostics": [{"code": "SPINE_CCB_UNKNOWN_TOKEN", "severity": "unsupported", "scope": "record", "inputRef": "batch-bp01-ccb-a", "recordOrdinal": 8, "fieldRole": null}]
         },
         {
-          "kind": "rejected",
+          "kind": "accepted",
           "recordOrdinal": 9,
-          "diagnostics": [{"code": "SPINE_CCB_REFUND_UNSUPPORTED", "severity": "unsupported", "scope": "record", "inputRef": "batch-bp01-ccb-a", "recordOrdinal": 9, "fieldRole": null}]
+          "recordKind": "ORDINARY_FLOW_SOURCE",
+          "facts": {
+            "amountMinor": 1000,
+            "currencyCode": "CNY",
+            "currencyPrecision": 2,
+            "occurredAt": "2026-08-28T00:00:00+08:00",
+            "directionToken": "in",
+            "statusToken": "settled",
+            "fundingState": "SETTLED",
+            "fundingRuleId": "legacy-settled-v1",
+            "fundingRuleVersion": 1
+          },
+          "completeness": "VALID_COMPLETE",
+          "diagnostics": []
         },
         {
           "kind": "accepted",

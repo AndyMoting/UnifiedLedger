@@ -372,6 +372,13 @@ class AlipayCsvParserYuebaoTransferJvmTest {
         // The 收/支 column never persists its raw value on an investment row: a mapped token
         // becomes in/out and a neutral cell becomes the safe unresolved token, so the legal
         // direction column is verified separately from the content-bearing column values above.
+        // D-376 batch 1: the 商品说明 subtype and counterparty/remark ARE captured on the
+        // display-only carrier, never in the facts or diagnostics asserted above.
+        assertEquals("余额宝-自动转入", accepted(result.rows, 0).readableFields?.itemText)
+        assertEquals("SYN-SECRET-COUNTERPARTY", accepted(result.rows, 0).readableFields?.counterpartyText)
+        assertEquals("SYN-SECRET-NOTE", accepted(result.rows, 0).readableFields?.remarkText)
+        assertNull(accepted(result.rows, 0).readableFields?.paymentMethodText)
+        assertEquals("账户余额", accepted(result.rows, 1).readableFields?.accountLinkKey)
     }
 
     // ---- T-18 / P-18 + R-01: judgment-order defense and ordinary-route invariance ----

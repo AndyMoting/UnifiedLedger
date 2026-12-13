@@ -157,6 +157,12 @@ class D372ImportSessionUndoTest {
             "seed-rule",
             1L,
             occurredAt,
+            // D-376 batch 1: the readable columns stay NULL for this synthetic seed.
+            null,
+            null,
+            null,
+            null,
+            null,
         )
         database.ledgerQueries.insertImportCandidate(
             ledgerId.value,
