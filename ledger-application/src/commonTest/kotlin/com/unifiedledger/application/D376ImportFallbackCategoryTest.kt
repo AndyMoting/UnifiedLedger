@@ -112,7 +112,7 @@ class D376ImportFallbackCategoryTest {
         val leaf = world.categories.first { it.id == created }
         assertEquals(parent.id, leaf.parentId)
         assertEquals(CategoryKind.EXPENSE, leaf.kind)
-        assertEquals(expensePostingAccountId, leaf.postingAccountId)
+        assertEquals(AccountId("posting-account-1"), leaf.postingAccountId)
     }
 
     @Test
