@@ -10636,16 +10636,17 @@ private fun computeImportSessionPreviewPrefill(
     // linked refund from an unlinked fallback. Non-refund rows add ZERO queries, and a failed or
     // unreadable detail simply stays out of the linked set (the conservative fallback path).
     val linkedRefundCandidateIds =
-        rows
-            .filter { it.route == null && importRowIsRefundFallbackCandidate(it) }
-            .mapNotNull { row ->
-                val routing =
-                    (facade.queryImportCandidateDetail?.query(ledgerId, row.candidateId) as? ImportCandidateDetailResult.Found)
-                        ?.detail
-                        ?.refundRouting
-                row.candidateId.takeIf { routing is ImportRefundRouting.Linked }
+        buildSet {
+            for (row in rows) {
+                if (row.route == null && importRowIsRefundFallbackCandidate(row)) {
+                    val detailResult = facade.queryImportCandidateDetail?.query(ledgerId, row.candidateId)
+                    val routing = (detailResult as? ImportCandidateDetailResult.Found)?.detail?.refundRouting
+                    if (routing is ImportRefundRouting.Linked) {
+                        add(row.candidateId)
+                    }
+                }
             }
-            .toSet()
+        }
     val needs =
         requiredImportFallbackNeeds(
             rows = rows,
