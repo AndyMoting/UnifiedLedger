@@ -10,6 +10,7 @@ import com.unifiedledger.application.ImportCommitIds
 import com.unifiedledger.application.ImportConfirmDecisionFields
 import com.unifiedledger.application.ImportConfirmationId
 import com.unifiedledger.application.ImportDuplicateStatus
+import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportIdSource
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestId
@@ -1306,5 +1307,433 @@ class P503ImportBatchPresentationTest {
                 cny,
             )
         assertTrue(incomplete.contains("路线字段未补全"))
+    }
+
+    // ---- D-376 batch 2: the route pre-append + confirm two-step leg ----
+
+    private fun preAppendRouteSnapshot(): ImportBatchRouteSnapshot =
+        ImportBatchRouteSnapshot(
+            sequence = 1,
+            kind = com.unifiedledger.application.ImportRouteKind.ORDINARY_EXPENSE,
+            categoryId = CategoryId("category-food"),
+            fundingAccountId = AccountId("asset-payment"),
+            fromAccountId = null,
+            toAccountId = null,
+            reviewFlags = null,
+        )
+
+    private fun missingLegRow(candidateId: String): ImportReviewRow = row(candidateId, candidateKind = "transfer_flow_missing_leg", directionToken = "out")
+
+    private fun missingLegDrafts(candidateId: String): Map<ImportCandidateId, ImportDecisionDraft> = mapOf(ImportCandidateId(candidateId) to completeOrdinaryDraft())
+
+    private fun assertConfirmedAfterPreAppend(
+        useCases: ImportConfirmUseCaseSet? = wiredUseCases,
+        execute: (ImportCandidateConfirmRequest) -> ImportCandidateDecisionResult,
+    ): Pair<ImportBatchDispatchRun, List<ImportBatchDispatchResult>> {
+        val candidateId = "c-route"
+        val rows = ImportReviewRowsResult.Rows(listOf(missingLegRow(candidateId)))
+        val loop =
+            ImportBatchDispatchLoop(
+                items = listOf(batchItem(candidateId)),
+                rows = rows,
+                drafts = missingLegDrafts(candidateId),
+                confirmedAt = confirmedAt,
+                useCases = useCases,
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+                preAppendRoute = { _, _, _ -> ImportBatchRoutePreAppendOutcome.Ready(preAppendRouteSnapshot()) },
+            )
+        val results = mutableListOf<ImportBatchDispatchResult>()
+        val run = loop.run(dispatch = { results += it }, execute = { _, request -> execute(request) })
+        return run to results
+    }
+
+    @Test
+    fun aPreAppendedRouteConfirmsAsConfirmed() {
+        var executions = 0
+        val (run, results) =
+            assertConfirmedAfterPreAppend { request ->
+                executions += 1
+                ImportCandidateDecisionResult.Accepted(receipt(request.candidateId.value), emptyList())
+            }
+
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        assertEquals(1, executions)
+        val result = results.single()
+        assertIs<ImportBatchItemOutcome.Confirmed>(result.outcome)
+        assertEquals(preAppendRouteSnapshot(), result.item.route)
+    }
+
+    @Test
+    fun aPreAppendedRouteFollowedByARejectedConfirmIsNeverConfirmed() {
+        val (run, results) =
+            assertConfirmedAfterPreAppend { request ->
+                ImportCandidateDecisionResult.Rejected(SpineDiagnostics.candidateNotPending(request.candidateId))
+            }
+
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        val result = results.single()
+        assertIs<ImportBatchItemOutcome.Rejected>(result.outcome)
+        assertEquals(0, results.count { it.outcome is ImportBatchItemOutcome.Confirmed })
+        assertEquals(preAppendRouteSnapshot(), result.item.route)
+    }
+
+    @Test
+    fun aPreAppendedRouteWithAnUnwiredConfirmIsSkippedAndNeverConfirmed() {
+        var executions = 0
+        val (run, results) =
+            assertConfirmedAfterPreAppend(useCases = null) {
+                executions += 1
+                ImportCandidateDecisionResult.Accepted(receipt(it.candidateId.value), emptyList())
+            }
+
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        assertEquals(0, executions)
+        val skipped = assertIs<ImportBatchItemOutcome.Skipped>(results.single().outcome)
+        assertEquals(IMPORT_BATCH_CONFIRM_UNWIRED, skipped.code)
+        assertEquals(0, results.count { it.outcome is ImportBatchItemOutcome.Confirmed })
+    }
+
+    @Test
+    fun aPreAppendedRouteWithAThrownConfirmIsUnknownAndReplayable() {
+        val (run, results) =
+            assertConfirmedAfterPreAppend {
+                throw IllegalStateException("synthetic handover failure")
+            }
+
+        val paused = assertIs<ImportBatchDispatchRun.PausedAtUnknown>(run)
+        assertEquals(preAppendRouteSnapshot(), paused.unknownItem.route)
+        val result = results.single()
+        assertSame(ImportBatchItemOutcome.Unknown, result.outcome)
+        assertEquals(0, results.count { it.outcome is ImportBatchItemOutcome.Confirmed })
+
+        val context =
+            importUnknownCheckContext(
+                item = result.item,
+                rows = ImportReviewRowsResult.Rows(listOf(missingLegRow("c-route"))),
+                drafts = missingLegDrafts("c-route"),
+                confirmedAt = confirmedAt,
+                useCases = wiredUseCases,
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+            )
+        assertEquals(1, context?.request?.routeSequence, "the replay must reuse the appended route sequence")
+    }
+
+    @Test
+    fun aPreAppendRejectionFinishesTheItemWithoutCallingConfirm() {
+        var executions = 0
+        val rows = ImportReviewRowsResult.Rows(listOf(missingLegRow("c-route")))
+        val loop =
+            ImportBatchDispatchLoop(
+                items = listOf(batchItem("c-route")),
+                rows = rows,
+                drafts = missingLegDrafts("c-route"),
+                confirmedAt = confirmedAt,
+                useCases = wiredUseCases,
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+                preAppendRoute = { _, _, _ -> ImportBatchRoutePreAppendOutcome.Rejected("SPINE_ROUTE_SEQUENCE_STALE") },
+            )
+        val results = mutableListOf<ImportBatchDispatchResult>()
+        val run =
+            loop.run(
+                dispatch = { results += it },
+                execute = { _, _ ->
+                    executions += 1
+                    ImportCandidateDecisionResult.Accepted(receipt("c-route"), emptyList())
+                },
+            )
+
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        assertEquals(0, executions)
+        val rejected = assertIs<ImportBatchItemOutcome.Rejected>(results.single().outcome)
+        assertEquals("SPINE_ROUTE_SEQUENCE_STALE", rejected.code)
+    }
+
+    @Test
+    fun aPreAppendSkipFinishesTheItemWithoutCallingConfirm() {
+        var executions = 0
+        val rows = ImportReviewRowsResult.Rows(listOf(missingLegRow("c-route")))
+        val loop =
+            ImportBatchDispatchLoop(
+                items = listOf(batchItem("c-route")),
+                rows = rows,
+                drafts = missingLegDrafts("c-route"),
+                confirmedAt = confirmedAt,
+                useCases = wiredUseCases,
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+                preAppendRoute = { _, _, _ -> ImportBatchRoutePreAppendOutcome.Skipped(IMPORT_BATCH_DECISION_INCOMPLETE) },
+            )
+        val results = mutableListOf<ImportBatchDispatchResult>()
+        loop.run(
+            dispatch = { results += it },
+            execute = { _, _ ->
+                executions += 1
+                ImportCandidateDecisionResult.Accepted(receipt("c-route"), emptyList())
+            },
+        )
+
+        assertEquals(0, executions)
+        val skipped = assertIs<ImportBatchItemOutcome.Skipped>(results.single().outcome)
+        assertEquals(IMPORT_BATCH_DECISION_INCOMPLETE, skipped.code)
+    }
+
+    @Test
+    fun aPreAppendUnknownPausesWithoutCallingConfirm() {
+        var executions = 0
+        val rows = ImportReviewRowsResult.Rows(listOf(missingLegRow("c-route")))
+        val loop =
+            ImportBatchDispatchLoop(
+                items = listOf(batchItem("c-route"), batchItem("c-later")),
+                rows = rows,
+                drafts = missingLegDrafts("c-route"),
+                confirmedAt = confirmedAt,
+                useCases = wiredUseCases,
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+                preAppendRoute = { _, _, _ -> ImportBatchRoutePreAppendOutcome.Unknown },
+            )
+        val results = mutableListOf<ImportBatchDispatchResult>()
+        val run =
+            loop.run(
+                dispatch = { results += it },
+                execute = { _, _ ->
+                    executions += 1
+                    ImportCandidateDecisionResult.Accepted(receipt("c-route"), emptyList())
+                },
+            )
+
+        assertIs<ImportBatchDispatchRun.PausedAtUnknown>(run)
+        assertEquals(0, executions)
+        assertEquals(1, results.size)
+        assertSame(ImportBatchItemOutcome.Unknown, results.single().outcome)
+    }
+
+    // ---- D-376 batch 2 rework: incomplete refund rows enter the pre-append leg (B-1/B-2/B-3) ----
+
+    private fun incompleteRefundRow(candidateId: String): ImportReviewRow =
+        row(
+            candidateId,
+            candidateStatus = "incomplete",
+            statusToken = com.unifiedledger.application.IMPORT_REFUND_SETTLED_STATUS_TOKEN,
+            directionToken = "in",
+            fundingRuleId = "wechat-refund-income-v1",
+            sessionFormatId = "wechat-xlsx",
+        )
+
+    private fun refundUseCases(): ImportConfirmUseCaseSet =
+        ImportConfirmUseCaseSet(
+            ordinaryFlow = stubUseCase(),
+            transferFlow = stubUseCase(),
+            creditExpense = stubUseCase(),
+            creditRepayment = stubUseCase(),
+            mixedPayment = stubUseCase(),
+            refundReceipt = stubUseCase(),
+        )
+
+    private fun refundFallbackSnapshot(): ImportBatchRouteSnapshot =
+        ImportBatchRouteSnapshot(
+            sequence = 1,
+            kind = com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME,
+            categoryId = CategoryId("category-food"),
+            fundingAccountId = AccountId("asset-payment"),
+            fromAccountId = null,
+            toAccountId = null,
+            reviewFlags = null,
+        )
+
+    private fun refundReceiptSnapshot(): ImportBatchRouteSnapshot =
+        ImportBatchRouteSnapshot(
+            sequence = 1,
+            kind = com.unifiedledger.application.ImportRouteKind.REFUND_RECEIPT,
+            categoryId = null,
+            fundingAccountId = AccountId("asset-payment"),
+            fromAccountId = null,
+            toAccountId = null,
+            reviewFlags = null,
+            originalTransactionId = "tx-original",
+            inheritedCategoryId = "category-food",
+        )
+
+    private fun runIncompleteRefund(
+        snapshot: ImportBatchRouteSnapshot,
+        useCases: ImportConfirmUseCaseSet? = refundUseCases(),
+        execute: (ImportCandidateConfirmRequest) -> ImportCandidateDecisionResult,
+    ): Triple<ImportBatchDispatchRun, List<ImportBatchDispatchResult>, Int> {
+        val candidateId = "c-refund-incomplete"
+        val rows = ImportReviewRowsResult.Rows(listOf(incompleteRefundRow(candidateId)))
+        var preAppendCalls = 0
+        val loop =
+            ImportBatchDispatchLoop(
+                items = listOf(batchItem(candidateId)),
+                rows = rows,
+                drafts = mapOf(ImportCandidateId(candidateId) to ImportDecisionDraft(fundingAccountId = AccountId("asset-payment"), categoryId = CategoryId("category-food"))),
+                confirmedAt = confirmedAt,
+                useCases = useCases,
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+                preAppendRoute = { _, _, _ ->
+                    preAppendCalls += 1
+                    ImportBatchRoutePreAppendOutcome.Ready(snapshot)
+                },
+            )
+        val results = mutableListOf<ImportBatchDispatchResult>()
+        val run = loop.run(dispatch = { results += it }, execute = { _, request -> execute(request) })
+        return Triple(run, results, preAppendCalls)
+    }
+
+    @Test
+    fun anIncompleteRefundRowPreAppendsTheFallbackRouteAndConfirms() {
+        var executions = 0
+        val (run, results, preAppendCalls) =
+            runIncompleteRefund(refundFallbackSnapshot()) { request ->
+                executions += 1
+                ImportCandidateDecisionResult.Accepted(receipt(request.candidateId.value), emptyList())
+            }
+
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        assertEquals(1, preAppendCalls)
+        assertEquals(1, executions)
+        val result = results.single()
+        assertIs<ImportBatchItemOutcome.Confirmed>(result.outcome)
+        assertEquals(refundFallbackSnapshot(), result.item.route)
+    }
+
+    @Test
+    fun anIncompleteRefundRowPreAppendsTheLinkedReceiptRouteAndConfirms() {
+        var executions = 0
+        val (run, results, preAppendCalls) =
+            runIncompleteRefund(refundReceiptSnapshot()) { request ->
+                executions += 1
+                ImportCandidateDecisionResult.Accepted(receipt(request.candidateId.value), emptyList())
+            }
+
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        assertEquals(1, preAppendCalls)
+        assertEquals(1, executions)
+        val result = results.single()
+        assertIs<ImportBatchItemOutcome.Confirmed>(result.outcome)
+        val route = result.item.route
+        assertEquals(refundReceiptSnapshot(), route)
+        assertEquals(1, route?.sequence)
+    }
+
+    @Test
+    fun anEffectiveRowWithAPreAppendedRouteClassifiesAsSelectable() {
+        val row = incompleteRefundRow("c-route-effective")
+        assertFalse(classifyImportCandidate(row).selectable, "an unrouted incomplete row keeps the red line")
+
+        val projection = refundFallbackSnapshot().toImportRouteProjection()
+        val effective = row.copy(route = projection)
+
+        assertTrue(classifyImportCandidate(effective).selectable, "the effective routed row enters the decision matrix")
+        assertEquals(1, projection.sequence)
+        assertEquals("category-food", projection.categoryId)
+        assertEquals("asset-payment", projection.fundingAccountId)
+        assertEquals(com.unifiedledger.application.ImportRouteKind.REFUND_FALLBACK_INCOME, projection.kind)
+    }
+
+    @Test
+    fun anIncompleteRefundRouteFollowedByARejectedConfirmIsNeverConfirmed() {
+        val (run, results, _) =
+            runIncompleteRefund(refundFallbackSnapshot()) { request ->
+                ImportCandidateDecisionResult.Rejected(SpineDiagnostics.candidateNotPending(request.candidateId))
+            }
+
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        val result = results.single()
+        assertIs<ImportBatchItemOutcome.Rejected>(result.outcome)
+        assertEquals(0, results.count { it.outcome is ImportBatchItemOutcome.Confirmed })
+        assertEquals(refundFallbackSnapshot(), result.item.route)
+    }
+
+    @Test
+    fun anIncompleteRefundRouteFollowedByAThrownConfirmIsUnknownAndReplayable() {
+        val (run, results, _) =
+            runIncompleteRefund(refundReceiptSnapshot()) {
+                throw IllegalStateException("synthetic handover failure")
+            }
+
+        val paused = assertIs<ImportBatchDispatchRun.PausedAtUnknown>(run)
+        assertEquals(refundReceiptSnapshot(), paused.unknownItem.route)
+        assertSame(ImportBatchItemOutcome.Unknown, results.single().outcome)
+        assertEquals(0, results.count { it.outcome is ImportBatchItemOutcome.Confirmed })
+
+        val context =
+            importUnknownCheckContext(
+                item = results.single().item,
+                rows = ImportReviewRowsResult.Rows(listOf(incompleteRefundRow("c-refund-incomplete"))),
+                drafts = emptyMap(),
+                confirmedAt = confirmedAt,
+                useCases = refundUseCases(),
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+            )
+        assertEquals(1, context?.request?.routeSequence)
+    }
+
+    @Test
+    fun ineligibleUnroutedRowsNeverReachThePreAppendCallback() {
+        val noFunds =
+            incompleteRefundRow("c-nofunds").copy(
+                fundingState = ImportFundingState.NO_FUNDS,
+                duplicateStatus = ImportDuplicateStatus.DEFERRED,
+            )
+        val confirmedDuplicate =
+            row(
+                "c-confirmed-duplicate",
+                candidateKind = "transfer_flow_missing_leg",
+                directionToken = "out",
+                duplicateStatus = ImportDuplicateStatus.CONFIRMED_DUPLICATE,
+            )
+        val usedForReconciliation =
+            row(
+                "c-used",
+                candidateKind = "transfer_flow_missing_leg",
+                directionToken = "out",
+                usedForReconciliation = true,
+            )
+        val unsupportedFormat =
+            row(
+                "c-unsupported",
+                candidateStatus = "incomplete",
+                statusToken = com.unifiedledger.application.IMPORT_REFUND_SETTLED_STATUS_TOKEN,
+                directionToken = "in",
+                fundingRuleId = "wechat-refund-income-v1",
+                sessionFormatId = "cmb-csv",
+            )
+        val rows = ImportReviewRowsResult.Rows(listOf(noFunds, confirmedDuplicate, usedForReconciliation, unsupportedFormat))
+        var preAppendCalls = 0
+        val loop =
+            ImportBatchDispatchLoop(
+                items = rows.rows.map { batchItem(it.candidateId.value) },
+                rows = rows,
+                drafts = emptyMap(),
+                confirmedAt = confirmedAt,
+                useCases = refundUseCases(),
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+                preAppendRoute = { _, _, _ ->
+                    preAppendCalls += 1
+                    ImportBatchRoutePreAppendOutcome.Ready(refundFallbackSnapshot())
+                },
+            )
+        val results = mutableListOf<ImportBatchDispatchResult>()
+        val run = loop.run(dispatch = { results += it }, execute = { _, _ -> error("no confirm may run") })
+
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        assertEquals(0, preAppendCalls)
+        assertEquals(4, results.size)
+        assertTrue(results.all { it.outcome is ImportBatchItemOutcome.Skipped })
     }
 }

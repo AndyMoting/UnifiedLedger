@@ -98,6 +98,14 @@ data class ImportBatchItem(
      * (which authorizes ids it also carries as rows) behaviourally identical.
      */
     val rowPresentAtAuthorization: Boolean = true,
+    /**
+     * D-376 batch 2: the fresh request id of this item's optional route PRE-APPEND. It is minted
+     * once at authorization for the rows whose decision needs a route revision first
+     * (`transfer_flow_missing_leg`, a generic refund, or a routeable incomplete ordinary row), and
+     * reused verbatim by that one append. Null = no pre-append for this item; the frozen [draft]
+     * path runs exactly as before.
+     */
+    val routeRequestId: ImportRequestId? = null,
 )
 
 /** The immutable route revision frozen into one authorization-snapshot item (D-372 batch 2c). */

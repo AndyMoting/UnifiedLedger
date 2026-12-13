@@ -134,6 +134,8 @@ class P503ReducerImpl(
         // page or a stale detail can never open a panel on a surface that is not the import list
         // (the same central-guard shape as the families above, and no new `unhandled` combination).
         if (importSessionEventAbsorbed(effective, event)) return effective
+        // D-376 batch 2: the preview prefill family's central guard (the same shape).
+        if (importPreviewPrefillEventAbsorbed(effective, event)) return effective
         // D-372 batch 5: the 整组「仍然导入」 intent. Its one designed effect is the
         // open group card on the IMPORT overview; every other surface absorbs it here (the same
         // central-guard shape), so the new event adds no `unhandled` combination.
@@ -1130,6 +1132,21 @@ class P503ReducerImpl(
         }
 
     /**
+     * D-376 batch 2: the preview prefill's central guard. Its one designed effect is the IMPORT
+     * overview's draft map; every other surface (including the batch snapshot, which reads only its
+     * frozen draft) absorbs it instead of reaching `unhandled`.
+     */
+    private fun importPreviewPrefillEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean =
+        when (event) {
+            is P503UiEvent.ApplyImportPreviewPrefill ->
+                !(state is P503AppState.OverviewEmpty && state.importReview != null)
+            else -> false
+        }
+
+    /**
      * D-372 batch 5: the 整组「仍然导入」 family's central guard. Only the IMPORT overview
      * carries the group card, so every other surface absorbs the intent instead of reaching
      * `unhandled`.
@@ -1994,6 +2011,9 @@ class P503ReducerImpl(
             is P503UiEvent.ImportFileIntakeResult -> reduceImportFileIntakeResult(state, event)
             is P503UiEvent.ImportReviewResult -> reduceImportReviewResult(state, event)
             is P503UiEvent.AppendImportReviewPage -> reduceAppendImportReviewPage(state, event)
+            // D-376 batch 2: the preview prefill lands on the list's drafts only. A candidate the
+            // user explicitly touched is never overwritten (the frozen edit wins).
+            is P503UiEvent.ApplyImportPreviewPrefill -> reduceApplyImportPreviewPrefill(state, event)
             // D-372 batch 5: the import-session management entry and the session-scoped
             // list. All seven events are pure state transitions here; the reads are the host's.
             P503UiEvent.OpenImportSessionManagement -> openSessionManagement(state)
@@ -3879,6 +3899,36 @@ class P503ReducerImpl(
     }
 
     /**
+     * D-376 batch 2: the host's prefill landing. It only reaches the IMPORT list's drafts; a
+     * landing computed for another session is absorbed (both null = the whole-ledger view, which
+     * matches only a whole-ledger view), and a candidate the user already touched is skipped so the
+     * prefill can never undo an edit.
+     */
+    private fun reduceApplyImportPreviewPrefill(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.ApplyImportPreviewPrefill,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        if (event.inputRef != view.openSessionInputRef) return state
+        val merged = LinkedHashMap(view.decisionDrafts)
+        var changed = false
+        for ((candidateId, incoming) in event.drafts) {
+            // N-1: only a HAND-EDITED draft is protected. A mere selection toggle
+            // (userTouchedCandidateIds) still receives the generated preview fields.
+            if (candidateId in view.userEditedDraftCandidateIds) continue
+            // The event's sketch was projected from the drafts at READ time; a field the user
+            // filled while the read was in flight wins over the older sketch.
+            val mergedDraft = mergeImportDrafts(view.decisionDrafts[candidateId], incoming)
+            if (mergedDraft != view.decisionDrafts[candidateId]) {
+                merged[candidateId] = mergedDraft
+                changed = true
+            }
+        }
+        if (!changed) return state
+        return state.copy(importReview = view.copy(decisionDrafts = merged))
+    }
+
+    /**
      * P7-04.C: the review-list read result (table 6.2a). Success replaces the rows and clears the
      * banner; a typed failure keeps the previous successful list and surfaces the explicit
      * failure banner (读失败不篡改， F1). A first-ever failure still materializes the projection so
@@ -4419,8 +4469,15 @@ class P503ReducerImpl(
         val row = view.rows.firstOrNull { it.candidateId == candidateId } ?: return state
         // A routed repair row classifies through the decision matrix, so the single classification
         // gate decides; an id already selected may always be unchecked (the user's explicit
-        // deselection wins over the seeded default).
-        if (!classifyImportCandidate(row).selectable && candidateId !in view.selectedCandidateIds) return state
+        // deselection wins over the seeded default). D-376 batch 2 rework (B-1): a row the batch
+        // can pre-append a route for is explicitly selectable even though the ordinary matrix
+        // (kept frozen) still calls it 来源事实不完整.
+        if (!classifyImportCandidate(row).selectable &&
+            !importBatchCanPreAppendSelect(row) &&
+            candidateId !in view.selectedCandidateIds
+        ) {
+            return state
+        }
         val next =
             if (candidateId in view.selectedCandidateIds) {
                 view.selectedCandidateIds - candidateId
@@ -4719,8 +4776,28 @@ class P503ReducerImpl(
             P503UiEvent.CloseImportCandidateDetail -> closeImportCandidateDetail(state)
             // SPEC:281: system back = close semantics (返回 OverviewEmpty(IMPORT) 保留清单/勾选集).
             P503UiEvent.Back -> closeImportCandidateDetail(state)
-            is P503UiEvent.UpdateImportDecisionField ->
-                state.copy(form = state.form.withImportDecisionUpdate(event.update))
+            is P503UiEvent.UpdateImportDecisionField -> {
+                val nextForm = state.form.withImportDecisionUpdate(event.update)
+                if (nextForm == state.form) {
+                    state
+                } else {
+                    // M-2: only a real draft-field change marks the candidate EDITED. A selection
+                    // toggle (userTouched) is a different fact and must not block the prefill.
+                    state.copy(
+                        form = nextForm,
+                        overview =
+                            state.overview.copy(
+                                importReview =
+                                    state.overview.importReview?.let { view ->
+                                        view.copy(
+                                            userEditedDraftCandidateIds =
+                                                view.userEditedDraftCandidateIds + state.candidateId,
+                                        )
+                                    },
+                            ),
+                    )
+                }
+            }
             is P503UiEvent.ImportDraftSaveResult ->
                 if (event.candidateId == state.candidateId) {
                     state.copy(importDraftConflict = event.conflict)
@@ -4746,10 +4823,14 @@ class P503ReducerImpl(
                         ?.detail
                         ?.row
                 val carried =
-                    if (row != null && row.candidateId == event.candidateId && classifyImportCandidate(row).selectable) {
+                    if (row != null &&
+                        row.candidateId == event.candidateId &&
+                        (classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row))
+                    ) {
                         toggleImportSelectionOnOverview(state.overview, event.candidateId)
                     } else {
-                        // 详情内勾选同门：the classification gate decides; unknown/unselectable absorbs.
+                        // 详情内勾选同门：the classification/pre-append gate decides; unknown or
+                        // genuinely unroutable-unselectable rows absorb.
                         state.overview
                     }
                 if (carried === state.overview) state else state.copy(overview = carried)
@@ -5167,6 +5248,9 @@ class P503ReducerImpl(
                                             draft = view.decisionDrafts[candidateId] ?: ImportDecisionDraft(),
                                             expectedContentHash = row?.contentHash,
                                             rowPresentAtAuthorization = row != null,
+                                            // D-376 batch 2: freeze the host-minted pre-append
+                                            // request id with the rest of the authorization.
+                                            routeRequestId = event.routeRequestIds[candidateId],
                                         ),
                                     )
                                 },
@@ -5489,7 +5573,11 @@ class P503ReducerImpl(
         val items =
             state.items.map { itemState ->
                 if (itemState.item.candidateId == event.item.candidateId && itemState.outcome == null) {
-                    itemState.copy(outcome = event.outcome)
+                    // D-376 batch 2: keep the dispatched item itself, not just its outcome. A route
+                    // pre-appended before the confirm is already part of the authorization
+                    // snapshot; an Unknown verdict must retain that route so the replay rebuilds
+                    // the SAME request shape instead of falling back to the draft path.
+                    itemState.copy(item = event.item, outcome = event.outcome)
                 } else {
                     itemState
                 }

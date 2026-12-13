@@ -61,6 +61,7 @@ import com.unifiedledger.ui.classifyImportCandidate
 import com.unifiedledger.ui.components.hig.HigFloatingField
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
+import com.unifiedledger.ui.importBatchCanPreAppendSelect
 import com.unifiedledger.ui.importCandidateAmountText
 import com.unifiedledger.ui.importCandidateClassLabel
 import com.unifiedledger.ui.importCandidateMetaText
@@ -716,7 +717,7 @@ private fun HigImportDetailFooter(
     onRequestBatchConfirm: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (rowClass.selectable) {
+        if (rowClass.selectable || importBatchCanPreAppendSelect(row)) {
             HigImportCardBlock {
                 HigImportSelectionRow(row = row, selected = selected, onToggleSelection = onToggleSelection)
             }

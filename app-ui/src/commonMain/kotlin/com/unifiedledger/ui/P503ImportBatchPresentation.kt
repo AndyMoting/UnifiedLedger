@@ -5,10 +5,12 @@ import com.unifiedledger.application.ImportCandidateConfirmRequest
 import com.unifiedledger.application.ImportCandidateDecisionResult
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportConfirmDecisionFields
+import com.unifiedledger.application.ImportDuplicateStatus
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsResult
 import com.unifiedledger.application.ImportRouteKind
+import com.unifiedledger.application.ImportRouteProjection
 import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
@@ -288,6 +290,28 @@ internal fun importBatchRouteSnapshot(row: ImportReviewRow): ImportBatchRouteSna
     }
 
 /**
+ * D-376 batch 2 rework (B-3): the review projection of a route pre-appended by THIS dispatch.
+ *
+ * A pre-appended route is not yet visible on the frozen row (the loop's `rows` is the run-start
+ * read), so the admission classifier needs the effective decision it just authorized. Mapping the
+ * snapshot back to the same [ImportRouteProjection] shape lets the FROZEN classification matrix
+ * decide: an `incomplete` row with a route enters its routed branch and becomes selectable, while
+ * an item without a route keeps `effectiveRow == row` and every existing verdict unchanged.
+ */
+internal fun ImportBatchRouteSnapshot.toImportRouteProjection(): ImportRouteProjection =
+    ImportRouteProjection(
+        sequence = sequence,
+        kind = kind,
+        categoryId = categoryId?.value,
+        fundingAccountId = fundingAccountId?.value,
+        fromAccountId = fromAccountId?.value,
+        toAccountId = toAccountId?.value,
+        reviewFlags = reviewFlags,
+        originalTransactionId = originalTransactionId,
+        inheritedCategoryId = inheritedCategoryId,
+    )
+
+/**
  * D-372 batch 2c: the use case a stored route shape dispatches to. The ordinary, transfer and
  * linked-refund shapes are all two-posting shapes; the linked refund has its own factory because
  * it re-derives the original and inherits the category, so it needs its own slot. A route kind
@@ -518,7 +542,17 @@ internal fun admitImportBatchItem(
     // duplicate stays review-first and a confirmed duplicate stays blocked, exactly like an
     // unrouted pending candidate. A routed incomplete row classifies through the decision matrix
     // now that the route is the user's decision.
-    if (!classifyImportCandidate(row).selectable) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+    //
+    // D-376 batch 2 rework (B-3): a route PRE-APPENDED by this dispatch is not on the run-start
+    // row yet, so classify the EFFECTIVE row carrying that route. Without a snapshot this is the
+    // same row and every pre-existing verdict is byte-identical.
+    val effectiveRow =
+        if (item.route != null && row.route == null) {
+            row.copy(route = item.route.toImportRouteProjection())
+        } else {
+            row
+        }
+    if (!classifyImportCandidate(effectiveRow).selectable) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
     // D-372 batch 3 C1: a generic refund source has no no-route confirmation — the data gate
     // refuses a plain ordinary confirm for it — so an item without a refund route is typed as
     // skipped instead of being submitted to a guaranteed rejection.
@@ -736,6 +770,56 @@ internal fun importBatchRunLevelFailureResults(
     code: String,
 ): List<ImportBatchDispatchResult> = items.map { ImportBatchDispatchResult(it, ImportBatchItemOutcome.Skipped(code)) }
 
+// ------------------------------------------------------------------ route pre-append (D-376 batch 2)
+
+/**
+ * D-376 batch 2: whether one row needs a route revision BEFORE its confirm.
+ *
+ * Only three ordinary cases qualify: a missing-leg transfer, a parser-proven generic refund
+ * source, and a routeable incomplete ordinary income/expense. Every other row keeps the frozen
+ * draft path. The check is pure and reads only the row's own facts; the host still gates the
+ * actual append on the wiring and the fresh-row admission.
+ */
+internal fun importBatchNeedsRoutePreAppend(row: ImportReviewRow): Boolean =
+    row.route == null &&
+        // M-1: the same persistent-route gate the append port enforces — NO_FUNDS, a confirmed
+        // duplicate, a row already bound to an existing entry, invalid source facts, unproven
+        // settlement or an unsupported format never enters the pre-append leg.
+        importRouteEligible(row) &&
+        (
+            row.candidateKind == "transfer_flow_missing_leg" ||
+                importRowIsRefundFallbackCandidate(row) ||
+                row.candidateStatus == "incomplete"
+        )
+
+/**
+ * D-376 batch 2: the verdict of one item's optional route pre-append.
+ *
+ * - [NotNeeded]: the item takes the ordinary frozen-draft path.
+ * - [Ready]: a route revision was appended; [route] is the snapshot the confirm must use, and the
+ *   item is dispatched with it even when the later confirm is rejected/skipped/unknown.
+ * - [Rejected] / [Skipped]: the append failed typed; the item is finished WITHOUT calling the
+ *   confirm use case.
+ * - [Unknown]: the append call threw; the item is Unknown and PAUSES the loop (不自动重试).
+ */
+internal sealed interface ImportBatchRoutePreAppendOutcome {
+    data object NotNeeded : ImportBatchRoutePreAppendOutcome
+
+    data class Ready(
+        val route: ImportBatchRouteSnapshot,
+    ) : ImportBatchRoutePreAppendOutcome
+
+    data class Rejected(
+        val code: String,
+    ) : ImportBatchRoutePreAppendOutcome
+
+    data class Skipped(
+        val code: String,
+    ) : ImportBatchRoutePreAppendOutcome
+
+    data object Unknown : ImportBatchRoutePreAppendOutcome
+}
+
 // ------------------------------------------------------------------ sequential dispatch loop (逐项原子派发)
 
 /** One per-item result the loop dispatches back to the host (and the reducer event's payload). */
@@ -773,6 +857,13 @@ internal class ImportBatchDispatchLoop(
     private val ledgerId: LedgerId,
     private val parseAmount: ParseManualExpenseAmount,
     private val defaultCurrency: CurrencyUnit,
+    /**
+     * D-376 batch 2: the optional two-step leg. It runs BEFORE the confirm admission for a
+     * no-route item that passes the basic fresh-row checks and returns either a new route snapshot
+     * to confirm with or a typed terminal verdict. Null keeps every pre-batch construction and
+     * every unrouted run byte-identical.
+     */
+    private val preAppendRoute: ((ImportBatchItem, ImportReviewRow, ImportDecisionDraft) -> ImportBatchRoutePreAppendOutcome)? = null,
 ) {
     /**
      * Runs the loop. [dispatch] receives every per-item result as it is produced (the host hops
@@ -785,20 +876,58 @@ internal class ImportBatchDispatchLoop(
         execute: (ConfirmImportCandidate, ImportCandidateConfirmRequest) -> ImportCandidateDecisionResult,
     ): ImportBatchDispatchRun {
         for (item in items) {
-            val outcome =
-                when (val admission = admitImportBatchItem(item, rows, drafts, confirmedAt, useCases, ledgerId, parseAmount, defaultCurrency)) {
-                    is ImportBatchItemAdmission.Skip -> ImportBatchItemOutcome.Skipped(admission.code)
-                    is ImportBatchItemAdmission.Submit ->
+            var effectiveItem = item
+            var preAppendOutcome: ImportBatchItemOutcome? = null
+            if (preAppendRoute != null && item.route == null) {
+                val row = (rows as? ImportReviewRowsResult.Rows)?.rows?.firstOrNull { it.candidateId == item.candidateId }
+                val basicAdmission =
+                    rows is ImportReviewRowsResult.Rows &&
+                        item.rowPresentAtAuthorization &&
+                        row != null &&
+                        (item.expectedContentHash == null || row.contentHash == item.expectedContentHash) &&
+                        (classifyImportCandidate(row).selectable || importBatchNeedsRoutePreAppend(row)) &&
+                        row.duplicateStatus != ImportDuplicateStatus.DEFERRED &&
+                        row.duplicateStatus != ImportDuplicateStatus.CONFIRMED_DUPLICATE &&
+                        !row.usedForReconciliation
+                if (basicAdmission && row != null) {
+                    val preAppend =
                         try {
-                            mapImportConfirmOutcome(execute(admission.useCase, admission.request))
+                            preAppendRoute.invoke(item, row, importBatchFrozenDraft(item, drafts))
                         } catch (failure: Exception) {
-                            // 逐项提交未知：会话内 Unknown（提交交接后结果不可判）—— pause, never auto-retry.
-                            ImportBatchItemOutcome.Unknown
+                            // The append call threw: the item is Unknown and the loop pauses, exactly
+                            // like a confirm whose hand-over lost its verdict (不自动重试).
+                            ImportBatchRoutePreAppendOutcome.Unknown
                         }
+                    when (preAppend) {
+                        ImportBatchRoutePreAppendOutcome.NotNeeded -> Unit
+                        is ImportBatchRoutePreAppendOutcome.Ready -> effectiveItem = item.copy(route = preAppend.route)
+                        is ImportBatchRoutePreAppendOutcome.Rejected -> preAppendOutcome = ImportBatchItemOutcome.Rejected(preAppend.code)
+                        is ImportBatchRoutePreAppendOutcome.Skipped -> preAppendOutcome = ImportBatchItemOutcome.Skipped(preAppend.code)
+                        ImportBatchRoutePreAppendOutcome.Unknown -> preAppendOutcome = ImportBatchItemOutcome.Unknown
+                    }
                 }
-            dispatch(ImportBatchDispatchResult(item, outcome))
+            }
+            val outcome =
+                if (preAppendOutcome != null) {
+                    preAppendOutcome
+                } else {
+                    when (val admission = admitImportBatchItem(effectiveItem, rows, drafts, confirmedAt, useCases, ledgerId, parseAmount, defaultCurrency)) {
+                        is ImportBatchItemAdmission.Skip -> ImportBatchItemOutcome.Skipped(admission.code)
+                        is ImportBatchItemAdmission.Submit ->
+                            try {
+                                mapImportConfirmOutcome(execute(admission.useCase, admission.request))
+                            } catch (failure: Exception) {
+                                // 逐项提交未知：会话内 Unknown（提交交接后结果不可判）—— pause, never auto-retry.
+                                ImportBatchItemOutcome.Unknown
+                            }
+                    }
+                }
+            // The effective item (with the just-appended route, when one landed) travels with the
+            // verdict even on Rejected/Skipped/Unknown, so an Unknown replay can rebuild the SAME
+            // request shape and the result summary shows what was actually authorized.
+            dispatch(ImportBatchDispatchResult(effectiveItem, outcome))
             if (outcome is ImportBatchItemOutcome.Unknown) {
-                return ImportBatchDispatchRun.PausedAtUnknown(item)
+                return ImportBatchDispatchRun.PausedAtUnknown(effectiveItem)
             }
         }
         return ImportBatchDispatchRun.Completed

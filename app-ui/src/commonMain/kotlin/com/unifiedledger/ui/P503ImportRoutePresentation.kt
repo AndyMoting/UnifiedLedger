@@ -325,7 +325,7 @@ internal fun importRouteEntryAvailable(
  * already bound to an existing entry, an unreliable fact set or an unproven provider never becomes
  * formal through a route.
  */
-private fun importRouteEligible(row: ImportReviewRow): Boolean {
+internal fun importRouteEligible(row: ImportReviewRow): Boolean {
     if (row.candidateKind !in IMPORT_ROUTE_REPAIRABLE_KINDS) return false
     val refundFallback = importRowIsRefundFallbackCandidate(row)
     val repairable =
@@ -355,6 +355,21 @@ private fun importRouteEligible(row: ImportReviewRow): Boolean {
         row.statusToken == "对方已退还" ||
         row.statusToken in IMPORT_ROUTE_LEGACY_POSITIVE_STATUS_TOKENS
 }
+
+/**
+ * D-376 batch 2 rework (B-1): whether a row that is NOT selectable under the ordinary
+ * classification matrix may still be checked so the batch can PRE-APPEND its route and confirm the
+ * repaired shape. This is deliberately narrower than [importRouteEligible]: a suspected duplicate
+ * (`DEFERRED`) stays review-first even when a route could otherwise be appended.
+ *
+ * The classification matrix and the default-preselection projection stay untouched: this gate
+ * only widens the explicit user toggle (and the batch dispatch admission), so the frozen
+ * presentation tests keep their expected classes and defaults.
+ */
+internal fun importBatchCanPreAppendSelect(row: ImportReviewRow): Boolean =
+    row.route == null &&
+        importRouteEligible(row) &&
+        row.duplicateStatus != ImportDuplicateStatus.DEFERRED
 
 /** The review marker an append request carries for [row] (null when the route needs none). */
 internal fun importRouteRepairReviewFlags(

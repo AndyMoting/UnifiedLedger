@@ -454,6 +454,15 @@ data class ImportReviewView(
      * transitions that touch it, and none of them writes anything.
      */
     val sessionManagement: ImportSessionManagementView? = null,
+    /**
+     * D-376 batch 2 rework (M-2): the candidate ids whose DRAFT FIELDS the user actually edited.
+     *
+     * This is deliberately separate from [userTouchedCandidateIds], which also pins a mere
+     * selection toggle. Prefill must not overwrite a hand-edited field, but a checked row that the
+     * user never edited still receives the preview expansion — and only a hand-edited category may
+     * be remembered as a merchant memory. Default empty keeps every existing construction valid.
+     */
+    val userEditedDraftCandidateIds: Set<ImportCandidateId> = emptySet(),
 )
 
 /** The host's post-review re-read payload of [P503UiEvent.ImportDuplicateReviewResult]. */
@@ -1143,8 +1152,10 @@ private fun ImportCandidateRow(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // A routed repair row classifies through the decision matrix, so the same gate also
-            // renders its checkbox (and lets the seeded default be unchecked).
-            if (rowClass.selectable) {
+            // renders its checkbox (and lets the seeded default be unchecked). B-1: a row the
+            // batch can pre-append a route for is explicitly selectable even while the frozen
+            // matrix still calls it 来源事实不完整.
+            if (rowClass.selectable || importBatchCanPreAppendSelect(row)) {
                 Checkbox(
                     checked = selected,
                     onCheckedChange = { onToggleSelection(row.candidateId) },
@@ -1646,7 +1657,7 @@ private fun ImportDetailSelectionRow(
             ?.selectedCandidateIds
             ?.contains(row.candidateId) == true
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (rowClass.selectable) {
+        if (rowClass.selectable || importBatchCanPreAppendSelect(row)) {
             Checkbox(
                 checked = selected,
                 onCheckedChange = { onToggleSelection(row.candidateId) },

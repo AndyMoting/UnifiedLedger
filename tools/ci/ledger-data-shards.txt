@@ -1,5 +1,6 @@
 1	com.unifiedledger.data.D372ImportSessionProgressTest
 1	com.unifiedledger.data.D372RouteRepairMigrationV39ToV40Test
+1	com.unifiedledger.data.D376ImportAccountLinkStoreTest
 1	com.unifiedledger.data.EnumerationPerfV29ToV30MigrationTest
 1	com.unifiedledger.data.ImportReview61kReadAttributionTest
 1	com.unifiedledger.data.ImportSpineBankEndToEndTest

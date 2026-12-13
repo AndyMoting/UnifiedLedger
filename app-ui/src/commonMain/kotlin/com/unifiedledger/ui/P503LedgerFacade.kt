@@ -16,14 +16,19 @@ import com.unifiedledger.application.ExecuteManualIncomeSubmission
 import com.unifiedledger.application.ExecuteRestoreTransaction
 import com.unifiedledger.application.ExecuteTagMerchantCommand
 import com.unifiedledger.application.ExecuteVoidTransaction
+import com.unifiedledger.application.ImportAccountLinkReadPort
+import com.unifiedledger.application.ImportAccountLinkWritePort
 import com.unifiedledger.application.ImportDecisionDraftPort
+import com.unifiedledger.application.ImportFallbackCategoryPort
 import com.unifiedledger.application.ImportFileIntakePort
 import com.unifiedledger.application.ImportIntakeSessionIdentity
 import com.unifiedledger.application.ImportMappingPort
+import com.unifiedledger.application.ImportMerchantMemoryPort
 import com.unifiedledger.application.ImportPlatformKind
 import com.unifiedledger.application.ImportRouteReplacementIdSource
 import com.unifiedledger.application.ImportRouteReplacementPreviewReadPort
 import com.unifiedledger.application.ImportSessionManagementPort
+import com.unifiedledger.application.ImportSessionPrefillReadPort
 import com.unifiedledger.application.ImportSessionSelectionPort
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LendingPositionReadPort
@@ -383,6 +388,18 @@ class P503LedgerFacade(
     // and the host then renders no refund choice at all.
     val readManualRefundCandidates: ManualRefundCandidatesReadPort? = null,
     val resolveManualRefundCommitStatus: ResolveManualRefundReceiptCommitStatus? = null,
+    // D-376 batch 2: the import preview's bounded seams. All five are plain nullable defaults
+    // (the R-222-4 discipline) so every legacy construction — startup tests, the Android wiring
+    // fixture, the desktop pre-batch roots — keeps compiling with the surface simply absent. The
+    // two mapping halves are separate ports because the read feeds a preview and the write is the
+    // user's explicit "remember" action; the prefill read, the merchant memory and the lazy
+    // fallback creator each stay independent so an unwired root never pretends a read or a write
+    // landed.
+    val importAccountLinkRead: ImportAccountLinkReadPort? = null,
+    val importAccountLinkWrite: ImportAccountLinkWritePort? = null,
+    val importMerchantMemory: ImportMerchantMemoryPort? = null,
+    val importFallbackCategory: ImportFallbackCategoryPort? = null,
+    val importSessionPrefillRead: ImportSessionPrefillReadPort? = null,
 ) {
     private val session = catalogSession
     private val fallbackOptionsProvider = baseOptionsProvider
