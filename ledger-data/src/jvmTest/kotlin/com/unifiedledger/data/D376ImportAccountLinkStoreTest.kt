@@ -304,7 +304,12 @@ class D376ImportAccountLinkStoreTest {
             driver.execute(null, "BEGIN", 0)
             try {
                 for (ordinal in 0 until 5_001) {
-                    val key = if (ordinal % 3 == 0) "key-a" else if (ordinal % 3 == 1) "key-b" else "key-c"
+                    val key =
+                        when (ordinal % 3) {
+                            0 -> "key-a"
+                            1 -> "key-b"
+                            else -> "key-c"
+                        }
                     seedSourceRow(driver, ledgerId.value, inputRef, ordinal, "source-$ordinal", key)
                 }
                 driver.execute(null, "COMMIT", 0)
