@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -231,8 +232,15 @@ internal fun resolveCatalogCommandVersion(
     cachedVersion: Long?,
 ): Long? = stateVersion ?: cachedVersion
 
-/** The honest post-command read failure: the command landed, but the new catalog could not be read. */
-private const val CATALOG_COMMAND_SNAPSHOT_UNAVAILABLE_MESSAGE = "操作已提交，但目录读取失败，请返回或刷新后核对"
+/**
+ * One off-thread catalog display-pair read plus its diagnosed failure token (`null` = both halves
+ * complete). The token is what the landing hop stores for the retry copy and the trace.
+ */
+private data class CatalogSnapshotLoadRead(
+    val snapshot: CatalogSnapshotView?,
+    val catalog: LedgerCatalog?,
+    val failureReason: String?,
+)
 
 /**
  * P7-09 09.0 (spec sections 2.2/3; D-225 Q19): the visible Busy/待处理 strip for a held inbound
@@ -534,14 +542,21 @@ private fun P503AppContent(
     // 载入中 placeholder instead of presenting an empty set as the authoritative catalog (S2-2)
     // and the null-keyed option derivations stay empty until the first snapshot lands (提交入口
     // 以必填 null 不提交保持账务安全).
-    var cachedCatalogSnapshot by remember(ledger) { mutableStateOf<CatalogSnapshotView?>(null) }
+    val cachedCatalogSnapshotState = remember(ledger) { mutableStateOf<CatalogSnapshotView?>(null) }
+    var cachedCatalogSnapshot by cachedCatalogSnapshotState
     // D-369 B (spec section 7.1): the catalog the cached snapshot BELONGS to. The Android home row
     // needs account names/kinds for its per-leg amounts and category paths for its badges, and it
     // must never read the facade's construction-time catalog (stale after a rename or a new
     // account). This value lands in the SAME write as `cachedCatalogSnapshot`, from the same leased
     // read ([P503LedgerFacade.currentAuthoritativeCatalog] beside `catalogSnapshot()`), so the pair
     // can never mix two catalog versions; a failed catalog read keeps the previous pair.
-    var cachedAuthoritativeCatalog by remember(ledger) { mutableStateOf<LedgerCatalog?>(null) }
+    val cachedAuthoritativeCatalogState = remember(ledger) { mutableStateOf<LedgerCatalog?>(null) }
+    var cachedAuthoritativeCatalog by cachedAuthoritativeCatalogState
+    // The last diagnosed catalog-load failure (null = no failure / never failed). Set only while
+    // `cachedCatalogSnapshot == null`, so a retry failure can never replace a snapshot the user is
+    // already looking at with an error; cleared by the next successful load or an explicit retry.
+    val catalogLoadFailureState = remember(ledger) { mutableStateOf<String?>(null) }
+    var catalogLoadFailure by catalogLoadFailureState
     // The single-flight admission and the stale-merge decision live in the pure, JVM-tested
     // [P503CatalogSnapshotLoadCoordinator] (the P503HostCoordinator extraction precedent).
     val catalogSnapshotLoadCoordinator = remember(ledger) { P503CatalogSnapshotLoadCoordinator() }
@@ -551,33 +566,38 @@ private fun P503AppContent(
     // `cachedCatalogSnapshot`, so a rename/disable/delete is reflected without a second refresh
     // path. `null` is the honest "not yet loaded / not wired" window: the editor then presents no
     // selector rather than an empty picker that would read as an authoritative empty catalog.
-    var cachedTagMerchantSelection by
-        remember(ledger) { mutableStateOf<TagMerchantSelectionOptions?>(null) }
+    val cachedTagMerchantSelectionState = remember(ledger) { mutableStateOf<TagMerchantSelectionOptions?>(null) }
+    var cachedTagMerchantSelection by cachedTagMerchantSelectionState
     // P7-08 08.C (spec sections 5.1-5.5): the FULL tag/merchant authority (disabled and
     // tombstoned rows included — the audit surface) loaded in the SAME leased read as the
     // catalog snapshot. One authority load feeds the editor's selection options, the filter
     // surface's options (disabled included, tombstoned excluded — spec 5.1), the management
     // sections and the per-item CAS revisions. `null` = not yet loaded / unwired: consumers
     // present the honest 载入中 placeholder (S2-2), never a faked empty catalog.
-    var cachedTagMerchantAuthority by remember(ledger) { mutableStateOf<TagMerchantAuthority?>(null) }
+    val cachedTagMerchantAuthorityState = remember(ledger) { mutableStateOf<TagMerchantAuthority?>(null) }
+    var cachedTagMerchantAuthority by cachedTagMerchantAuthorityState
     // The 08.C catalog-management wiring probe, learned once off-thread (the 08.B-2
     // annotationEditWired precedent — no new LedgerSurfaces field, no main-thread facade read).
-    var tagMerchantCatalogWired by remember(ledger) { mutableStateOf(false) }
+    val tagMerchantCatalogWiredState = remember(ledger) { mutableStateOf(false) }
+    var tagMerchantCatalogWired by tagMerchantCatalogWiredState
     // S4-5b (spec §12.3; D-S4-5b-5): the merchant-accumulation wiring probe, learned once off-thread in
     // the SAME leased read as the two probes above (the tagMerchantCatalogWired precedent — no new
     // LedgerSurfaces field, no main-thread facade read). An unwired root leaves it false, so the
     // ANALYSIS page renders no dead 「商家」 row.
-    var merchantAccumulationWired by remember(ledger) { mutableStateOf(false) }
+    val merchantAccumulationWiredState = remember(ledger) { mutableStateOf(false) }
+    var merchantAccumulationWired by merchantAccumulationWiredState
     // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the browse-page wiring probe, learned once off-thread
     // in the SAME leased read as the probes above (the S4-5b precedent — no new LedgerSurfaces field, no
     // main-thread facade read). An unwired root leaves it false, so the HOME renders neither browse key.
-    var browseWired by remember(ledger) { mutableStateOf(false) }
+    val browseWiredState = remember(ledger) { mutableStateOf(false) }
+    var browseWired by browseWiredState
     // P7-08 08.B-2 (spec section 4.4): whether the annotation-edit entry can be offered. The
     // command, its id source and its read port live on the facade behind the lease, so the host
     // cannot test them on the main thread; the flag is learned once off-thread (the runtime is
     // built once per graph) and gates the detail's entry affordance. A null/unwired root leaves it
     // false, so the detail renders no dead button.
-    var annotationEditWired by remember(ledger) { mutableStateOf(false) }
+    val annotationEditWiredState = remember(ledger) { mutableStateOf(false) }
+    var annotationEditWired by annotationEditWiredState
     // A-PERF (rework path 1a): the single-flight coalescing admission of the authoritative
     // current-state read behind refresh() and the initial load (pure, JVM-tested the same way).
     val currentStateLoadCoordinator = remember(ledger) { P503CurrentStateLoadCoordinator() }
@@ -592,122 +612,20 @@ private fun P503AppContent(
      * loading window standing (an honest 载入中, never a faked empty catalog).
      */
     fun requestCatalogSnapshotLoad() {
-        catalogSnapshotLoadCoordinator.startLoadOnce {
-            // D-203 startup trace: the catalog snapshot read window begins (background).
-            StartupTrace.emit("read.catalogSnapshot begin")
-            scope.launch(Dispatchers.Default) {
-                // P7-06 06.1 (D-176; spec 4.3): the read runs under an operation lease, and the
-                // acquire-time generation travels to the landing hop (4.4) so a result captured
-                // under a superseded graph is discarded instead of polluting the new one.
-                val outcome =
-                    ledger.leased { facade, _ ->
-                        // D-369 B: the snapshot and the catalog it belongs to are ONE leased read,
-                        // so the display pair (snapshot + catalog) can never mix two catalog
-                        // versions. Both are current-session authorities, never the construction-time
-                        // catalog. Read off the main thread, exactly like the snapshot.
-                        val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
-                        val catalog =
-                            if (snapshot == null) {
-                                null
-                            } else {
-                                runCatching { facade.currentAuthoritativeCatalog() }.getOrNull()
-                            }
-                        snapshot to catalog
-                    }
-                // P7-08 08.B-2: the selectable tag/merchant projection loads in the SAME leased
-                // read as the catalog snapshot (one lease, one trigger — a rename/disable/delete
-                // that changes the catalog snapshot also refreshes the selector's options). A null
-                // read (unwired root, or a not-yet-created per-ledger authority) keeps the
-                // previous value standing, never a faked empty catalog.
-                val selectionOutcome =
-                    ledger.leased { facade, _ -> runCatching { facade.tagMerchantSelectionOptions() }.getOrNull() }
-                val annotationWiredOutcome =
-                    ledger.leased { facade, _ -> facade.updateTransactionAnnotation != null && facade.annotationRequestIdSource != null && facade.transactionAnnotationReader != null }
-                // P7-08 08.C: one lease covers the authority load and the catalog-management probe.
-                val tagMerchantOutcome =
-                    ledger.leased { facade, _ ->
-                        Pair(
-                            runCatching { facade.tagMerchantCatalogReader?.invoke()?.load(facade.ledgerId) }.getOrNull(),
-                            facade.executeTagMerchantCommand != null,
-                        )
-                    }
-                // S4-5b (spec §12.3; D-S4-5b-5): the merchant-accumulation wiring probe, learned once
-                // off-thread inside the SAME catalog-snapshot load as the probes above — a THIRD
-                // `ledger.leased` null check beside them (the tagMerchantCatalogWired precedent: no new
-                // LedgerSurfaces field, no main-thread facade read). Never an invocation, so no ledger read
-                // costs this probe.
-                val merchantAccumulationWiredOutcome =
-                    ledger.leased { facade, _ ->
-                        facade.queryMerchantAccumulation != null && facade.tagMerchantCatalogReader != null
-                    }
-                // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the browse-page wiring probe, learned once
-                // off-thread in the SAME catalog-snapshot load as the probes above — a FOURTH
-                // `ledger.leased` null check beside them (the S4-5b precedent: no new LedgerSurfaces
-                // field, no main-thread facade read). `tagMerchantCatalogReader` is the EXACT precondition
-                // of a non-null `tagMerchantSelectionOptions()` result, so an unwired root keeps the flag
-                // false and the home renders neither key (no dead key, no unreadable page).
-                val browseWiredOutcome =
-                    ledger.leased { facade, _ ->
-                        facade.tagMerchantCatalogReader != null
-                    }
-                scope.launch {
-                    when (outcome) {
-                        is LeaseOutcome.Completed ->
-                            if (ledger.isCurrentGeneration(outcome.generation)) {
-                                // D-369 B: one landing decision for every host path — an incomplete
-                                // fresh pair keeps BOTH current halves, so a snapshot is never
-                                // installed beside a stale catalog (never half-new).
-                                val landed =
-                                    landCatalogDisplayPair(
-                                        cachedCatalogSnapshot,
-                                        cachedAuthoritativeCatalog,
-                                        CatalogDisplayPair(outcome.value.first, outcome.value.second),
-                                    )
-                                cachedCatalogSnapshot =
-                                    catalogSnapshotLoadCoordinator.loadCompleted(
-                                        cachedCatalogSnapshot,
-                                        landed.snapshot,
-                                    )
-                                cachedAuthoritativeCatalog = landed.catalog
-                                // D-203 startup trace: the snapshot read landed.
-                                StartupTrace.emit("read.catalogSnapshot end kind=completed")
-                            } else {
-                                // Stale generation (P706-A07): discard the payload, release the
-                                // single-flight slot only.
-                                catalogSnapshotLoadCoordinator.loadCompleted(cachedCatalogSnapshot, null)
-                                // D-203 startup trace: the snapshot read landed on a stale generation.
-                                StartupTrace.emit("read.catalogSnapshot end kind=stale")
-                            }
-                        LeaseOutcome.NotReady -> {
-                            catalogSnapshotLoadCoordinator.loadCompleted(cachedCatalogSnapshot, null)
-                            // D-203 startup trace: the runtime was not Ready for the snapshot read.
-                            StartupTrace.emit("read.catalogSnapshot end kind=notReady")
-                        }
-                    }
-                    (selectionOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.let { if (it.value != null) cachedTagMerchantSelection = it.value }
-                    (annotationWiredOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.let { annotationEditWired = it.value }
-                    (tagMerchantOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.value
-                        ?.let { (authority, catalogWired) ->
-                            // A null authority (unwired reader, or no per-ledger catalog yet)
-                            // keeps the previous value standing (the selection-load discipline).
-                            if (authority != null) cachedTagMerchantAuthority = authority
-                            tagMerchantCatalogWired = catalogWired
-                        }
-                    (merchantAccumulationWiredOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.let { merchantAccumulationWired = it.value }
-                    (browseWiredOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.let { browseWired = it.value }
-                }
-            }
-        }
+        launchCatalogSnapshotLoad(
+            scope = scope,
+            ledger = ledger,
+            coordinator = catalogSnapshotLoadCoordinator,
+            cachedSnapshot = cachedCatalogSnapshotState,
+            cachedCatalog = cachedAuthoritativeCatalogState,
+            loadFailure = catalogLoadFailureState,
+            tagMerchantSelection = cachedTagMerchantSelectionState,
+            annotationEditWired = annotationEditWiredState,
+            tagMerchantAuthority = cachedTagMerchantAuthorityState,
+            tagMerchantCatalogWired = tagMerchantCatalogWiredState,
+            merchantAccumulationWired = merchantAccumulationWiredState,
+            browseWired = browseWiredState,
+        )
     }
 
     // Initial load: the first composition starts the single background load once.
@@ -948,6 +866,13 @@ private fun P503AppContent(
         // untouched). Nothing else about the state machine changes; a non-settings event costs one
         // predicate and is ignored.
         applyAppearanceSettingsEvent(appearancePreferences, event)
+        // Lazy catalog load: entering the accounts/directory surface or the import flow re-runs
+        // the single-flight load when the startup one never landed.
+        maybeRequestCatalogSnapshotLoadForEvent(
+            event = event,
+            cachedSnapshot = cachedCatalogSnapshot,
+            requestLoad = ::requestCatalogSnapshotLoad,
+        )
         // D-140 (spec 2.2): 全新草稿流事件重置 hoisted 文本（枚举表：#1 唯一）。P7-02.D E-2:
         // 再记一笔开启的新编辑流与 StartNewExpense 同列，同样必须重置，否则旧键入文本会覆盖
         // 新的时钟 instant。
@@ -6689,6 +6614,17 @@ private fun P503AppContent(
         )
     }
 
+    // The ACCOUNTS tab reads the reducer's `catalogSnapshot`; the cache can land AFTER the overview
+    // exists, so this extracts effect writes the loaded cache back once (the reducer only fills a
+    // still-null field and never clears the notice/dialog).
+    SyncCatalogSnapshotToOverview(
+        state = state,
+        cachedVersion = cachedCatalogSnapshot?.catalogVersion,
+        cachedSnapshot = cachedCatalogSnapshot,
+        pinnedSnapshot = ::pinnedCatalogSnapshot,
+        dispatch = ::dispatch,
+    )
+
     /**
      * P7-01.D: run one catalog command, then refresh the shared session and read the fresh
      * authoritative snapshot. `refreshCatalog()` reloads the catalog so options/reads/summaries
@@ -6711,98 +6647,32 @@ private fun P503AppContent(
      * pin-sorted copy into the cache.
      */
     fun dispatchCatalogCommandResult(result: CatalogCommandResult) {
-        // P7-06 06.1 (D-176; spec 4.3(b)): the refresh + snapshot pair runs under one operation
-        // lease (the synchronous main-thread pair).
-        val refreshReadModel = shouldRefreshReadModelAfterCatalogCommand(result)
-        val freshPair =
-            ledger.probe { facade ->
-                if (refreshReadModel) {
-                    facade.refreshCatalog()
-                }
-                // D-369 B: the display pair lands together — the refreshed snapshot and the catalog
-                // this refresh rebuilt, read in one probe (the current-session authority, never the
-                // construction-time catalog).
-                val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
-                val catalog =
-                    if (snapshot == null) {
-                        null
-                    } else {
-                        runCatching { facade.currentAuthoritativeCatalog() }.getOrNull()
-                    }
-                snapshot to catalog
-            }
-        val freshSnapshotRaw = freshPair?.first
-        val freshSnapshot = freshSnapshotRaw ?: (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot
-        val freshCatalog = freshPair?.second
-        if (refreshReadModel) {
-            // R1 (spec 6.2/7.3, D-027): HOME's balances/transaction lines come from the read
-            // model, which now reads through the refreshed session; re-query it via the existing
-            // refresh channel so a rename/deactivate shows new names on HOME without a restart.
-            // Fired BEFORE the degenerate-snapshot return below (the base order): an unavailable
-            // snapshot must not drop the read-model refresh chain.
-            refresh()
-        }
-        val snapshot =
-            freshSnapshot
-                ?: run {
-                    // The command may already have landed, but the list the user is looking at
-                    // cannot be updated without a snapshot — surface the reason instead of a
-                    // silent no-op (the same discipline as the missing-version path).
-                    dispatch(P503UiEvent.CatalogCommandUnavailable(CATALOG_COMMAND_SNAPSHOT_UNAVAILABLE_MESSAGE))
-                    return
-                }
-        // D-369 B: the ONE landing decision — judged on the RAW read halves (not on the payload's
-        // fallback snapshot). Both previous halves stand unless the read itself returned both; the
-        // management payload below still dispatches the fresh snapshot.
-        val landed =
-            landCatalogDisplayPair(
-                cachedCatalogSnapshot,
-                cachedAuthoritativeCatalog,
-                CatalogDisplayPair(freshSnapshotRaw, freshCatalog),
-            )
-        cachedCatalogSnapshot = landed.snapshot
-        cachedAuthoritativeCatalog = landed.catalog
-        val payload =
-            CatalogSnapshotView(
-                snapshot.catalogVersion,
-                EntryPinOrdering.sortAccounts(snapshot.manageableAccounts, pinnedTargets),
-                EntryPinOrdering.sortCategories(snapshot.categories, pinnedTargets),
-            )
-        // F1 (N-5): refresh() may have failed into InfrastructureFailure(READ), which has no
-        // transition for management events; publish the outcome only while still on the overview.
-        dispatchCatalogOutcomeIfOverview(latestState.value, P503UiEvent.CatalogCommandCompleted(result, payload), ::dispatch)
-        // D-376 batch 3A: a just-created local account resolves the pending HIG account-link key.
-        persistHigCreatedAccountMapping(result)
+        dispatchCatalogCommandResultCore(
+            ledger = ledger,
+            latestState = latestState,
+            cachedSnapshot = cachedCatalogSnapshotState,
+            cachedCatalog = cachedAuthoritativeCatalogState,
+            loadFailure = catalogLoadFailureState,
+            pinnedTargets = { pinnedTargets },
+            refresh = ::refresh,
+            dispatch = ::dispatch,
+            persistHigCreatedAccountMapping = ::persistHigCreatedAccountMapping,
+            result = result,
+        )
     }
 
     fun runCatalogToggle(event: P503UiEvent) {
-        if (!ledger.surfaces.catalogCommands) return
-        val version =
-            resolveCatalogCommandVersion(
-                stateVersion = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion,
-                cachedVersion = cachedCatalogSnapshot?.catalogVersion,
-            )
-        if (version == null || ledger.probe { facade -> facade.executeCatalogCommand != null } != true) {
-            dispatch(P503UiEvent.CatalogCommandUnavailable())
-            return
-        }
-        scope.launch {
-            // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
-            val result =
-                ledger.probe { facade ->
-                    val command = facade.executeCatalogCommand ?: return@probe null
-                    when (event) {
-                        is P503UiEvent.ManageAccountActive ->
-                            command.setAccountActive(ledger.ledgerId, event.accountId, event.active, version)
-                        is P503UiEvent.ManageCategoryActive ->
-                            command.setCategoryActive(ledger.ledgerId, event.categoryId, event.active, version)
-                        is P503UiEvent.EnableCategoryGroup ->
-                            command.enableCategoryGroup(ledger.ledgerId, event.parentId, version)
-                        else -> null
-                    }
-                } ?: return@launch
-            dispatchCatalogCommandResult(result)
-        }
+        launchCatalogToggleCommand(
+            scope = scope,
+            ledger = ledger,
+            latestState = latestState,
+            cachedSnapshot = cachedCatalogSnapshotState,
+            loadFailure = catalogLoadFailureState,
+            requestCatalogSnapshotLoad = ::requestCatalogSnapshotLoad,
+            dispatch = ::dispatch,
+            dispatchCatalogCommandResult = ::dispatchCatalogCommandResult,
+            event = event,
+        )
     }
 
     // P7-02.D E-4: persist the pin toggle first (typed zero-write rejection for a missing or
@@ -6826,48 +6696,17 @@ private fun P503AppContent(
     }
 
     fun runCatalogForm(dialog: CatalogDialog) {
-        if (!ledger.surfaces.catalogCommands) return
-        val version =
-            resolveCatalogCommandVersion(
-                stateVersion = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion,
-                cachedVersion = cachedCatalogSnapshot?.catalogVersion,
-            )
-        if (version == null || ledger.probe { facade -> facade.executeCatalogCommand != null } != true) {
-            dispatch(P503UiEvent.CatalogCommandUnavailable())
-            return
-        }
-        scope.launch {
-            // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
-            val result =
-                ledger.probe { facade ->
-                    val command = facade.executeCatalogCommand ?: return@probe null
-                    when (dialog) {
-                        is CatalogDialog.CreateAccount ->
-                            command.createAccount(ledger.ledgerId, dialog.nameText, dialog.kind, version)
-                        is CatalogDialog.RenameAccount ->
-                            command.renameAccount(ledger.ledgerId, dialog.accountId, dialog.nameText, version)
-                        is CatalogDialog.CreateCategoryGroup ->
-                            command.createCategoryGroup(ledger.ledgerId, dialog.kind, dialog.groupNameText, dialog.firstChildNameText, version)
-                        is CatalogDialog.AppendCategoryChild ->
-                            command.appendCategoryChild(ledger.ledgerId, dialog.parentId, dialog.nameText, version)
-                        is CatalogDialog.RenameCategory ->
-                            command.renameCategory(ledger.ledgerId, dialog.categoryId, dialog.nameText, version)
-                        is CatalogDialog.ConfirmCategoryDelete ->
-                            command.deleteCategory(ledger.ledgerId, dialog.categoryId, version)
-                        // P7-08 08.C: the tag/merchant dialogs route to runTagMerchantForm, so a
-                        // stray dispatch here performs nothing (null = no command result).
-                        is CatalogDialog.CreateTagItem,
-                        is CatalogDialog.RenameTagItem,
-                        is CatalogDialog.ConfirmTagItemDelete,
-                        is CatalogDialog.CreateMerchantItem,
-                        is CatalogDialog.RenameMerchantItem,
-                        is CatalogDialog.ConfirmMerchantItemDelete,
-                        -> null
-                        CatalogDialog.None -> null
-                    }
-                } ?: return@launch
-            dispatchCatalogCommandResult(result)
-        }
+        launchCatalogFormCommand(
+            scope = scope,
+            ledger = ledger,
+            latestState = latestState,
+            cachedSnapshot = cachedCatalogSnapshotState,
+            loadFailure = catalogLoadFailureState,
+            requestCatalogSnapshotLoad = ::requestCatalogSnapshotLoad,
+            dispatch = ::dispatch,
+            dispatchCatalogCommandResult = ::dispatchCatalogCommandResult,
+            dialog = dialog,
+        )
     }
 
     // Explicit refresh used by the management screen: reload the shared session and install the
@@ -6913,6 +6752,9 @@ private fun P503AppContent(
             )
         cachedCatalogSnapshot = landed.snapshot
         cachedAuthoritativeCatalog = landed.catalog
+        // A landed snapshot supersedes any stale first-load failure, so the retry copy cannot
+        // outlive the data it described.
+        if (landed.snapshot != null) catalogLoadFailure = null
         val payload =
             CatalogSnapshotView(
                 snapshot.catalogVersion,
@@ -6921,6 +6763,22 @@ private fun P503AppContent(
             )
         // F1 (N-5): same overview-only guard as the command success path.
         dispatchCatalogOutcomeIfOverview(latestState.value, P503UiEvent.CatalogSnapshotRefreshed(payload), ::dispatch)
+    }
+
+    /**
+     * The retry action of the accounts/import surfaces. With no cached snapshot the first load
+     * failed (or never landed), so re-run the diagnosed background load — the explicit retry clears
+     * the stored reason first, and the single-flight admission keeps a duplicate tap cheap. With a
+     * cached snapshot the ordinary explicit refresh is the right action (it reloads the session and
+     * installs the new display pair).
+     */
+    fun retryOrRefreshCatalogSnapshot() {
+        if (cachedCatalogSnapshot == null) {
+            catalogLoadFailure = null
+            requestCatalogSnapshotLoad()
+        } else {
+            refreshCatalogSnapshot()
+        }
     }
 
     // P702SPEC-03: run one counterparty directory command from the editor dialog. A successful
@@ -8546,774 +8404,785 @@ private fun P503AppContent(
             }
             Box(Modifier.weight(1f).then(miuixPushModifier(miuixIsPushedSurface(state)))) {
                 when (val current = state) {
-                    is P503AppState.Ready -> P503StartupScreen(P503StartupState.Starting, onRetry = {}, onExit = onExit)
-                    is P503AppState.OverviewEmpty -> {
-                        // P8-00 shell (D-301; spec sections 1.3/2.5): the shell wires the drawer and
-                        // the HOME header (the ☰ affordance plus the ledger picker title that routes
-                        // to the existing ACCOUNTS management surface — the minimal target-page
-                        // choice, the standalone picker page belongs to the ledger program batch).
-                        val homeTopBar: (@Composable () -> Unit)? =
-                            if (current.importSurface) {
-                                null
-                            } else {
-                                {
-                                    P8HomeTopBar(
-                                        ledgerName = current.state.ledgerId.value,
-                                        onOpenDrawer = drawerOpen,
-                                        onOpenLedgerPicker = {
-                                            drawerClose()
-                                            dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
-                                        },
-                                    )
-                                }
-                            }
-                        // D-S2-3 (spec §10.7): the two shell-page route intents, closed over the drawer so
-                        // the drawer is gone before the page pushes in (the §11.3 consume order: 抽屉 →
-                        // 页面). They are the same lambdas the HIG drawer's rows and the shell's argument
-                        // list use, so there is one wiring point for each page.
-                        val openSettings: () -> Unit = {
-                            drawerClose()
-                            dispatch(P503UiEvent.OpenShellPage(P503ShellPage.SETTINGS))
-                        }
-                        val openAbout: () -> Unit = {
-                            drawerClose()
-                            dispatch(P503UiEvent.OpenShellPage(P503ShellPage.ABOUT))
-                        }
-                        // D-S2-1/D-S2-3 (spec §10.7): the HIG shell's two push-in pages, built HERE because
-                        // the host owns the events. `null` (every P8 composition, which cannot open one)
-                        // renders the plain shell, so the P8 branch never sees a page slot. Each page reads
-                        // the appearance port itself (D-S2-4) and reports its three intents back as the
-                        // settings events, whose truth is that same port.
-                        // P2-5 (§9.1): the pushed page's back label is the shell tab it was pushed
-                        // from — `‹ 账户` when the accounts tab opened 外观与显示, `‹ 分析` from the
-                        // analysis tab — never a hard-coded `首页`. `higShellBackLabel` is the pure
-                        // projection of exactly that rule.
-                        val shellBackLabel = higShellBackLabel(current.selectedTab)
-                        val shellPageSlot: (@Composable () -> Unit)? =
-                            when (current.shellPage) {
-                                P503ShellPage.SETTINGS -> {
-                                    {
-                                        HigSettingsScreen(
-                                            onBack = { dispatch(P503UiEvent.CloseShellPage) },
-                                            backLabel = shellBackLabel,
-                                            onSelectAppearanceMode = { mode -> dispatch(P503UiEvent.SelectAppearanceMode(mode)) },
-                                            onToggleAmountMask = { dispatch(P503UiEvent.ToggleAmountMask) },
-                                        )
-                                    }
-                                }
-                                P503ShellPage.ABOUT -> {
-                                    {
-                                        HigAboutScreen(
-                                            onBack = { dispatch(P503UiEvent.CloseShellPage) },
-                                            // D-S5f-1 (spec §10.7): the one version fact the platform root
-                                            // publishes; a null (desktop, tests, or a missing package name)
-                                            // renders no version section at all, never a placeholder.
-                                            versionLabel = higAboutVersionLabel(LocalAppVersion.current),
-                                            backLabel = shellBackLabel,
-                                        )
-                                    }
-                                }
-                                null -> null
-                            }
-                        P503TabShell(
-                            selectedTab = if (current.importSurface) null else current.selectedTab,
-                            onSelectTab = { tab ->
-                                if (tab == P503Tab.ACCOUNTS) {
-                                    dispatch(P503UiEvent.SelectTab(tab, pinnedCatalogSnapshot()))
-                                } else {
-                                    dispatch(P503UiEvent.SelectTab(tab))
-                                }
-                                // F-Q1 fix round: the former first-load block here was dead (never
-                                // fired) and was removed; the first load is driven by the
-                                // import-surface LaunchedEffect above only.
-                            },
-                            onStartNewExpense = { dispatch(P503UiEvent.StartNewExpense) },
-                            // P7-02.D E-2: the "record again" affordance is available on the success home
-                            // page; the revalidation view is snapshotted from the current authoritative
-                            // options at click time.
-                            onSaveAndRecordAgain =
-                                if (current.selectedTab == P503Tab.HOME && current.retainedIntent != null && !current.importSurface) {
-                                    { dispatch(P503UiEvent.SaveAndRecordAgain(retainedIntentRevalidation())) }
-                                } else {
+                    is P503AppState.Ready -> P503SurfaceSlot { P503StartupScreen(P503StartupState.Starting, onRetry = {}, onExit = onExit) }
+                    is P503AppState.OverviewEmpty ->
+                        P503SurfaceSlot {
+                            // P8-00 shell (D-301; spec sections 1.3/2.5): the shell wires the drawer and
+                            // the HOME header (the ☰ affordance plus the ledger picker title that routes
+                            // to the existing ACCOUNTS management surface — the minimal target-page
+                            // choice, the standalone picker page belongs to the ledger program batch).
+                            val homeTopBar: (@Composable () -> Unit)? =
+                                if (current.importSurface) {
                                     null
+                                } else {
+                                    {
+                                        P8HomeTopBar(
+                                            ledgerName = current.state.ledgerId.value,
+                                            onOpenDrawer = drawerOpen,
+                                            onOpenLedgerPicker = {
+                                                drawerClose()
+                                                dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
+                                            },
+                                        )
+                                    }
+                                }
+                            // D-S2-3 (spec §10.7): the two shell-page route intents, closed over the drawer so
+                            // the drawer is gone before the page pushes in (the §11.3 consume order: 抽屉 →
+                            // 页面). They are the same lambdas the HIG drawer's rows and the shell's argument
+                            // list use, so there is one wiring point for each page.
+                            val openSettings: () -> Unit = {
+                                drawerClose()
+                                dispatch(P503UiEvent.OpenShellPage(P503ShellPage.SETTINGS))
+                            }
+                            val openAbout: () -> Unit = {
+                                drawerClose()
+                                dispatch(P503UiEvent.OpenShellPage(P503ShellPage.ABOUT))
+                            }
+                            // D-S2-1/D-S2-3 (spec §10.7): the HIG shell's two push-in pages, built HERE because
+                            // the host owns the events. `null` (every P8 composition, which cannot open one)
+                            // renders the plain shell, so the P8 branch never sees a page slot. Each page reads
+                            // the appearance port itself (D-S2-4) and reports its three intents back as the
+                            // settings events, whose truth is that same port.
+                            // P2-5 (§9.1): the pushed page's back label is the shell tab it was pushed
+                            // from — `‹ 账户` when the accounts tab opened 外观与显示, `‹ 分析` from the
+                            // analysis tab — never a hard-coded `首页`. `higShellBackLabel` is the pure
+                            // projection of exactly that rule.
+                            val shellBackLabel = higShellBackLabel(current.selectedTab)
+                            val shellPageSlot: (@Composable () -> Unit)? =
+                                when (current.shellPage) {
+                                    P503ShellPage.SETTINGS -> {
+                                        {
+                                            HigSettingsScreen(
+                                                onBack = { dispatch(P503UiEvent.CloseShellPage) },
+                                                backLabel = shellBackLabel,
+                                                onSelectAppearanceMode = { mode -> dispatch(P503UiEvent.SelectAppearanceMode(mode)) },
+                                                onToggleAmountMask = { dispatch(P503UiEvent.ToggleAmountMask) },
+                                            )
+                                        }
+                                    }
+                                    P503ShellPage.ABOUT -> {
+                                        {
+                                            HigAboutScreen(
+                                                onBack = { dispatch(P503UiEvent.CloseShellPage) },
+                                                // D-S5f-1 (spec §10.7): the one version fact the platform root
+                                                // publishes; a null (desktop, tests, or a missing package name)
+                                                // renders no version section at all, never a placeholder.
+                                                versionLabel = higAboutVersionLabel(LocalAppVersion.current),
+                                                backLabel = shellBackLabel,
+                                            )
+                                        }
+                                    }
+                                    null -> null
+                                }
+                            P503TabShell(
+                                selectedTab = if (current.importSurface) null else current.selectedTab,
+                                onSelectTab = { tab ->
+                                    if (tab == P503Tab.ACCOUNTS) {
+                                        dispatch(P503UiEvent.SelectTab(tab, pinnedCatalogSnapshot()))
+                                    } else {
+                                        dispatch(P503UiEvent.SelectTab(tab))
+                                    }
+                                    // F-Q1 fix round: the former first-load block here was dead (never
+                                    // fired) and was removed; the first load is driven by the
+                                    // import-surface LaunchedEffect above only.
                                 },
-                            topBar = homeTopBar,
-                            drawerState = drawerState,
-                            // D-S2-1/D-S2-3: the two shell-page route intents the HIG drawer's
-                            // 设置/关于 rows dispatch. The drawer content below is the host's, so it uses
-                            // these same lambdas; the shell keeps them on its signature for the hosts that
-                            // build their drawer elsewhere.
-                            onOpenSettings = openSettings,
-                            onOpenAbout = openAbout,
-                            // D-S2-3: the pushed page slot (null on P8, which cannot open one).
-                            shellPage = shellPageSlot,
-                            // D-S3-3-3: the accounts tab ＋ button. It
-                            // dispatches the EXISTING event (the reducer branch 1855 already opens the
-                            // create-account dialog with no route precondition and the shared dialog host
-                            // is mounted on both design-family branches), so this is one named argument on
-                            // one call site — no new event, no reducer branch, and no P8 argument moved.
-                            onAddAccount = { dispatch(P503UiEvent.OpenAccountCreateDialog()) },
-                            drawerContent = drawerContent@{
-                                // D-S2-3 (§9.5): the 设置/关于 rows exist only under the HIG family, so the
-                                // HIG drawer is a different composable. The P8 drawer below is untouched
-                                // (its bytes, its rows, its three-state wiring), which is what keeps the
-                                // P8 drawer's render and its 1,652 presentation assertions identical.
-                                if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
-                                    MiuixDrawer(
-                                        ledgerTitle = current.state.ledgerId.value,
-                                        // D-375 第 9 条：抽屉「账户与分类管理」关抽屉后直接到管理页，不再停在
-                                        // 账户列表。两个既有事件按序走：SelectTab 选中账户 Tab 并把管理路由清成
-                                        // 关闭态（reducer 的 tab 切换即离开该路由），紧随的 OpenCatalogManagement
-                                        // 再把路由置为打开，所以最终落点是管理页本身，而不是列表页再点一次。
+                                onStartNewExpense = { dispatch(P503UiEvent.StartNewExpense) },
+                                // P7-02.D E-2: the "record again" affordance is available on the success home
+                                // page; the revalidation view is snapshotted from the current authoritative
+                                // options at click time.
+                                onSaveAndRecordAgain =
+                                    if (current.selectedTab == P503Tab.HOME && current.retainedIntent != null && !current.importSurface) {
+                                        { dispatch(P503UiEvent.SaveAndRecordAgain(retainedIntentRevalidation())) }
+                                    } else {
+                                        null
+                                    },
+                                topBar = homeTopBar,
+                                drawerState = drawerState,
+                                // D-S2-1/D-S2-3: the two shell-page route intents the HIG drawer's
+                                // 设置/关于 rows dispatch. The drawer content below is the host's, so it uses
+                                // these same lambdas; the shell keeps them on its signature for the hosts that
+                                // build their drawer elsewhere.
+                                onOpenSettings = openSettings,
+                                onOpenAbout = openAbout,
+                                // D-S2-3: the pushed page slot (null on P8, which cannot open one).
+                                shellPage = shellPageSlot,
+                                // D-S3-3-3: the accounts tab ＋ button. It
+                                // dispatches the EXISTING event (the reducer branch 1855 already opens the
+                                // create-account dialog with no route precondition and the shared dialog host
+                                // is mounted on both design-family branches), so this is one named argument on
+                                // one call site — no new event, no reducer branch, and no P8 argument moved.
+                                onAddAccount = { dispatch(P503UiEvent.OpenAccountCreateDialog()) },
+                                drawerContent = drawerContent@{
+                                    // D-S2-3 (§9.5): the 设置/关于 rows exist only under the HIG family, so the
+                                    // HIG drawer is a different composable. The P8 drawer below is untouched
+                                    // (its bytes, its rows, its three-state wiring), which is what keeps the
+                                    // P8 drawer's render and its 1,652 presentation assertions identical.
+                                    if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
+                                        MiuixDrawer(
+                                            ledgerTitle = current.state.ledgerId.value,
+                                            // D-375 第 9 条：抽屉「账户与分类管理」关抽屉后直接到管理页，不再停在
+                                            // 账户列表。两个既有事件按序走：SelectTab 选中账户 Tab 并把管理路由清成
+                                            // 关闭态（reducer 的 tab 切换即离开该路由），紧随的 OpenCatalogManagement
+                                            // 再把路由置为打开，所以最终落点是管理页本身，而不是列表页再点一次。
+                                            onOpenLedgerManagement = {
+                                                drawerClose()
+                                                dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
+                                                dispatch(P503UiEvent.OpenCatalogManagement)
+                                            },
+                                            onOpenBackupRestore = {
+                                                drawerClose()
+                                                dispatch(P503UiEvent.OpenBackupExport)
+                                            },
+                                            backupRestoreWired = backupExportEntryVisible(ledger.surfaces.backupExport),
+                                            onOpenReadableExport = {
+                                                drawerClose()
+                                                dispatch(P503UiEvent.OpenReadableExport)
+                                            },
+                                            readableExportWired = readableExportEntryVisible(ledger.surfaces.readableExport),
+                                            onOpenRecycleBin = {
+                                                drawerClose()
+                                                requestRecycleBin()
+                                            },
+                                            recycleBinWired = ledger.surfaces.recycleBin,
+                                            onOpenImportBills = {
+                                                drawerClose()
+                                                dispatch(P503UiEvent.OpenImportSurface)
+                                            },
+                                            onOpenSettings = openSettings,
+                                            onOpenAbout = openAbout,
+                                            onClose = drawerClose,
+                                        )
+                                        return@drawerContent
+                                    }
+                                    P8LedgerDataDrawer(
+                                        ledgerTitle = "当前账本 · ${current.state.ledgerId.value}",
                                         onOpenLedgerManagement = {
                                             drawerClose()
                                             dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
-                                            dispatch(P503UiEvent.OpenCatalogManagement)
                                         },
+                                        ledgerManagementWired = true,
+                                        onOpenNewLedger = null,
                                         onOpenBackupRestore = {
                                             drawerClose()
                                             dispatch(P503UiEvent.OpenBackupExport)
                                         },
                                         backupRestoreWired = backupExportEntryVisible(ledger.surfaces.backupExport),
-                                        onOpenReadableExport = {
-                                            drawerClose()
-                                            dispatch(P503UiEvent.OpenReadableExport)
-                                        },
-                                        readableExportWired = readableExportEntryVisible(ledger.surfaces.readableExport),
+                                        // P8-00 b2 (2026-11-08 user ruling): the restore entry rides the
+                                        // 备份与恢复 carrier row — wired restore renders the 导出 · 恢复备份
+                                        // suffix and the carrier face offers the 恢复备份 affordance whose
+                                        // OpenBackupRestore route opens the restore surface. An unwired
+                                        // restore keeps the row clickable for export only (the suffix
+                                        // degrades to 导出) and the carrier face's restore affordance
+                                        // renders its disabled 暂未开放 shape; an unwired carrier stays the
+                                        // disabled 暂未开放 shape.
+                                        restoreWired = backupRestoreEntryVisible(ledger.surfaces.backupRestore),
                                         onOpenRecycleBin = {
                                             drawerClose()
                                             requestRecycleBin()
                                         },
                                         recycleBinWired = ledger.surfaces.recycleBin,
+                                        // P8-05 批 b (D-331 spec D-E8; U8): the 导出账目 row sits BETWEEN
+                                        // 备份与恢复 and 回收站 (the frozen position). Wired = clickable and
+                                        // dispatches OpenReadableExport; unwired = the honest disabled
+                                        // 暂未开放 shape (the shell batch's three-state wiring discipline).
+                                        onOpenReadableExport = {
+                                            drawerClose()
+                                            dispatch(P503UiEvent.OpenReadableExport)
+                                        },
+                                        readableExportWired = readableExportEntryVisible(ledger.surfaces.readableExport),
                                         onOpenImportBills = {
                                             drawerClose()
                                             dispatch(P503UiEvent.OpenImportSurface)
                                         },
-                                        onOpenSettings = openSettings,
-                                        onOpenAbout = openAbout,
                                         onClose = drawerClose,
                                     )
-                                    return@drawerContent
-                                }
-                                P8LedgerDataDrawer(
-                                    ledgerTitle = "当前账本 · ${current.state.ledgerId.value}",
-                                    onOpenLedgerManagement = {
-                                        drawerClose()
-                                        dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
-                                    },
-                                    ledgerManagementWired = true,
-                                    onOpenNewLedger = null,
-                                    onOpenBackupRestore = {
-                                        drawerClose()
-                                        dispatch(P503UiEvent.OpenBackupExport)
-                                    },
-                                    backupRestoreWired = backupExportEntryVisible(ledger.surfaces.backupExport),
-                                    // P8-00 b2 (2026-11-08 user ruling): the restore entry rides the
-                                    // 备份与恢复 carrier row — wired restore renders the 导出 · 恢复备份
-                                    // suffix and the carrier face offers the 恢复备份 affordance whose
-                                    // OpenBackupRestore route opens the restore surface. An unwired
-                                    // restore keeps the row clickable for export only (the suffix
-                                    // degrades to 导出) and the carrier face's restore affordance
-                                    // renders its disabled 暂未开放 shape; an unwired carrier stays the
-                                    // disabled 暂未开放 shape.
-                                    restoreWired = backupRestoreEntryVisible(ledger.surfaces.backupRestore),
-                                    onOpenRecycleBin = {
-                                        drawerClose()
-                                        requestRecycleBin()
-                                    },
-                                    recycleBinWired = ledger.surfaces.recycleBin,
-                                    // P8-05 批 b (D-331 spec D-E8; U8): the 导出账目 row sits BETWEEN
-                                    // 备份与恢复 and 回收站 (the frozen position). Wired = clickable and
-                                    // dispatches OpenReadableExport; unwired = the honest disabled
-                                    // 暂未开放 shape (the shell batch's three-state wiring discipline).
-                                    onOpenReadableExport = {
-                                        drawerClose()
-                                        dispatch(P503UiEvent.OpenReadableExport)
-                                    },
-                                    readableExportWired = readableExportEntryVisible(ledger.surfaces.readableExport),
-                                    onOpenImportBills = {
-                                        drawerClose()
-                                        dispatch(P503UiEvent.OpenImportSurface)
-                                    },
-                                    onClose = drawerClose,
-                                )
-                            },
-                        ) {
-                            // P8-00 shell (D-301; spec section 1.2): the import surface renders the
-                            // existing import projection in place of the tab content; the tab cursor
-                            // stays where it was, so a bottom-bar tap returns to it (V-1/V-2).
-                            if (current.importSurface) {
-                                P503ImportScreen(
-                                    view = current.importReview,
-                                    platform = ledger.importPlatformKind,
-                                    onRefresh = ::requestImportReview,
-                                    // A-PERF (D-293): the next-page read; a no-op once the
-                                    // cursor is null (the list is complete).
-                                    onLoadMore = ::requestMoreImportReview,
-                                    onStartFilePick = { format -> startImportFilePick(format) },
-                                    // P8-04 i1 (D-11): the 「获取导入模板」 entry. Wired only when
-                                    // the platform save port exists (the no-dead-affordance
-                                    // convention); the row's render gate mirrors this probe.
-                                    onRequestTemplateDownload =
-                                        if (ledger.importTemplateTargetPort != null) {
-                                            ({ startImportTemplateDownload() })
-                                        } else {
-                                            null
-                                        },
-                                    onSelectCandidate = ::selectImportCandidate,
-                                    onToggleSelection = { candidateId -> toggleImportCandidateSelection(candidateId) },
-                                    onGroupDisposition = ::startImportDuplicateGroupDisposition,
-                                    onGroupConfirm = ::confirmImportDuplicateGroupDisposition,
-                                    onGroupClose = { dispatch(P503UiEvent.CloseImportDuplicateGroupDisposition) },
-                                    // D-372 batch 5: 整组「仍然导入」 — wired only when the
-                                    // duplicate review surface exists, so an unwired composition renders
-                                    // no dead action (the null-wire convention).
-                                    onGroupKeepImport =
-                                        if (ledger.surfaces.importDuplicateReview) {
-                                            ::confirmImportGroupKeepImport
-                                        } else {
-                                            null
-                                        },
-                                    onRequestBatchConfirm = ::requestImportBatchConfirm,
-                                    onCheckUnknownItem = ::checkImportUnknownItem,
-                                    // P8-01a i3a (spec sections 2.2 entry B / 2.7): the derived
-                                    // 「已用于核对既有分录」 marker and the evidence-focused
-                                    // reconciliation entry. The entry needs the WHOLE detail surface
-                                    // (proposal, bind and confirm), so it is rendered only when all
-                                    // four ports are wired — never as a dead action.
-                                    onUseForReconciliation =
-                                        if (ledger.surfaces.accountReconciliationDetail) {
-                                            { evidenceId -> openReconciliationEvidence(evidenceId) }
-                                        } else {
-                                            null
-                                        },
-                                    // D-372 batch 5: the session-management entry that
-                                    // Android and desktop share. Null when the composition wired no
-                                    // session-management read, so the surface renders neither the
-                                    // entry nor a dead button (the no-dead-affordance convention).
-                                    sessions =
-                                        if (ledger.surfaces.importSessionManagement) {
-                                            ImportSessionManagementWiring(
-                                                open = ::openImportSessionManagement,
-                                                close = ::closeImportSessionManagement,
-                                                refresh = ::refreshImportSessions,
-                                                loadMore = ::requestMoreImportSessions,
-                                                openSession = ::openImportSession,
-                                                returnToAll = ::returnToAllImportSessions,
-                                                retryDetail = ::retryImportSessionDetail,
-                                                // D-372 batch 5: the opened session's whole-batch
-                                                // undo. Null unless preview + commit + id mint are
-                                                // all wired, so no dead undo button is rendered.
-                                                undo =
-                                                    if (ledger.surfaces.importSessionUndo) {
-                                                        ImportSessionUndoWiring(
-                                                            begin = ::beginImportSessionUndo,
-                                                            confirm = ::confirmImportSessionUndo,
-                                                            recheck = ::recheckImportSessionUndo,
+                                },
+                            ) {
+                                // P8-00 shell (D-301; spec section 1.2): the import surface renders the
+                                // existing import projection in place of the tab content; the tab cursor
+                                // stays where it was, so a bottom-bar tap returns to it (V-1/V-2).
+                                if (current.importSurface) {
+                                    P503ImportScreen(
+                                        view = current.importReview,
+                                        platform = ledger.importPlatformKind,
+                                        onRefresh = ::requestImportReview,
+                                        // A-PERF (D-293): the next-page read; a no-op once the
+                                        // cursor is null (the list is complete).
+                                        onLoadMore = ::requestMoreImportReview,
+                                        onStartFilePick = { format -> startImportFilePick(format) },
+                                        // P8-04 i1 (D-11): the 「获取导入模板」 entry. Wired only when
+                                        // the platform save port exists (the no-dead-affordance
+                                        // convention); the row's render gate mirrors this probe.
+                                        onRequestTemplateDownload =
+                                            if (ledger.importTemplateTargetPort != null) {
+                                                ({ startImportTemplateDownload() })
+                                            } else {
+                                                null
+                                            },
+                                        onSelectCandidate = ::selectImportCandidate,
+                                        onToggleSelection = { candidateId -> toggleImportCandidateSelection(candidateId) },
+                                        onGroupDisposition = ::startImportDuplicateGroupDisposition,
+                                        onGroupConfirm = ::confirmImportDuplicateGroupDisposition,
+                                        onGroupClose = { dispatch(P503UiEvent.CloseImportDuplicateGroupDisposition) },
+                                        // D-372 batch 5: 整组「仍然导入」 — wired only when the
+                                        // duplicate review surface exists, so an unwired composition renders
+                                        // no dead action (the null-wire convention).
+                                        onGroupKeepImport =
+                                            if (ledger.surfaces.importDuplicateReview) {
+                                                ::confirmImportGroupKeepImport
+                                            } else {
+                                                null
+                                            },
+                                        onRequestBatchConfirm = ::requestImportBatchConfirm,
+                                        onCheckUnknownItem = ::checkImportUnknownItem,
+                                        // P8-01a i3a (spec sections 2.2 entry B / 2.7): the derived
+                                        // 「已用于核对既有分录」 marker and the evidence-focused
+                                        // reconciliation entry. The entry needs the WHOLE detail surface
+                                        // (proposal, bind and confirm), so it is rendered only when all
+                                        // four ports are wired — never as a dead action.
+                                        onUseForReconciliation =
+                                            if (ledger.surfaces.accountReconciliationDetail) {
+                                                { evidenceId -> openReconciliationEvidence(evidenceId) }
+                                            } else {
+                                                null
+                                            },
+                                        // D-372 batch 5: the session-management entry that
+                                        // Android and desktop share. Null when the composition wired no
+                                        // session-management read, so the surface renders neither the
+                                        // entry nor a dead button (the no-dead-affordance convention).
+                                        sessions =
+                                            if (ledger.surfaces.importSessionManagement) {
+                                                ImportSessionManagementWiring(
+                                                    open = ::openImportSessionManagement,
+                                                    close = ::closeImportSessionManagement,
+                                                    refresh = ::refreshImportSessions,
+                                                    loadMore = ::requestMoreImportSessions,
+                                                    openSession = ::openImportSession,
+                                                    returnToAll = ::returnToAllImportSessions,
+                                                    retryDetail = ::retryImportSessionDetail,
+                                                    // D-372 batch 5: the opened session's whole-batch
+                                                    // undo. Null unless preview + commit + id mint are
+                                                    // all wired, so no dead undo button is rendered.
+                                                    undo =
+                                                        if (ledger.surfaces.importSessionUndo) {
+                                                            ImportSessionUndoWiring(
+                                                                begin = ::beginImportSessionUndo,
+                                                                confirm = ::confirmImportSessionUndo,
+                                                                recheck = ::recheckImportSessionUndo,
+                                                            )
+                                                        } else {
+                                                            null
+                                                        },
+                                                )
+                                            } else {
+                                                null
+                                            },
+                                        // D-376 batch 3B: the HIG three-step shell's state and
+                                        // callbacks. The P8 body never reads this argument.
+                                        higImportSteps =
+                                            HigImportStepsWiring(
+                                                stage = current.higImportStage,
+                                                importOnlyExpenseAndIncome = current.importOnlyExpenseAndIncome,
+                                                accountLinks = current.higAccountLinks,
+                                                accountLinkLoading = current.higAccountLinkLoading,
+                                                accountLinkLoadFailed = current.higAccountLinkLoadFailed,
+                                                completion = current.higImportCompletion,
+                                                selectableMonths = current.selectableMonths,
+                                                catalogDialog = current.catalogDialog,
+                                                catalogNotice = current.catalogNotice,
+                                                catalogAccounts = cachedCatalogSnapshot?.manageableAccounts.orEmpty(),
+                                                incomeCategories = incomeOptions.incomeCategories,
+                                                expenseCategories = options.expenseCategories,
+                                                catalogLoading = cachedCatalogSnapshot == null,
+                                                onSetOnlyExpenseAndIncome = ::setImportOnlyExpenseAndIncome,
+                                                onSetStage = ::setHigImportStage,
+                                                onContinueLastImport = ::continueHigImportSession,
+                                                onLinkAccountKey = ::linkHigAccountKeyToLocal,
+                                                onPrepareAccountCreate = ::prepareHigAccountCreateForLink,
+                                                onProceedFromAccountLinks = ::proceedFromHigAccountLinks,
+                                                onRetryAccountLinks = {
+                                                    val higView =
+                                                        (latestState.value as? P503AppState.OverviewEmpty)
+                                                            ?.importReview
+                                                    val inputRef = higView?.openSessionInputRef ?: higView?.lastIntakeSession?.inputRef
+                                                    if (inputRef != null) retryHigAccountLinks(inputRef)
+                                                },
+                                                onUpdateCategory = ::updateHigImportCategory,
+                                                onSelectAll = ::selectAllHigImportCandidates,
+                                                onViewImportedMonth = ::viewImportedMonth,
+                                                onDismissCompletion = ::dismissHigImportCompletion,
+                                                onCatalogEvent = ::dispatch,
+                                                onCatalogSubmit = ::runCatalogForm,
+                                                catalogLoadError = catalogLoadFailure,
+                                                onRetryCatalogLoad = { retryOrRefreshCatalogSnapshot() },
+                                            ),
+                                    )
+                                } else {
+                                    when (current.selectedTab) {
+                                        P503Tab.HOME ->
+                                            P503OverviewScreen(
+                                                state = current.state,
+                                                showMonthlyRegion = ledgerViewWired,
+                                                selectedMonth = current.selectedMonth,
+                                                resolvedCurrentMonth = resolvedCurrentMonth,
+                                                selectableMonths = current.selectableMonths,
+                                                monthlyActivity = current.monthlyActivity,
+                                                monthlyReloadRequired = current.monthlyReloadRequired,
+                                                flowRows = flowRows,
+                                                onLoadMore = ::requestNextFlowPage,
+                                                onRetryLoadMore = ::requestNextFlowPage,
+                                                // P8-00 b3 (V-5 返回保滚动位): the click samples the live
+                                                // position, the open-detail event carries it, and a return
+                                                // restores + consumes it (the one-shot consume).
+                                                onSelectTransaction = { transactionId ->
+                                                    selectTransaction(transactionId, homeFlowScrollSampler())
+                                                },
+                                                restoreScrollTo = (current as? P503AppState.OverviewEmpty)?.originListScroll,
+                                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                                                onSampleScroll = homeFlowScrollSampler,
+                                                onRegisterListState = { homeFlowListState = it },
+                                                // D-369 B: the cached display pair (authoritative
+                                                // snapshot + the catalog it was read with). Both are
+                                                // cache reads; no facade/database read happens during
+                                                // composition, and the LEGACY profile ignores them.
+                                                catalogSnapshot = cachedCatalogSnapshot,
+                                                ledgerCatalog = cachedAuthoritativeCatalog,
+                                                // D-S3-2-9 (§10.1 item 2): the HIG large title's 「账本 · 期间」
+                                                // line opens the ledger surface through the SAME lambda the P8
+                                                // ledger chip above dispatches (the P8 body never reads it).
+                                                onOpenLedgerPicker = {
+                                                    drawerClose()
+                                                    dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
+                                                },
+                                                // D-S3-2-3 / r1 P2-12: the ledger's configured currency is the
+                                                // preferred currency of the HIG day totals (no second read — the
+                                                // facade value is already a composition input).
+                                                targetCurrency = ledger.currency,
+                                                // D-376 batch 3B: the empty-month 「最近导入在 …」 hint.
+                                                latestImportMonth = current.latestImportMonth,
+                                                onSelectMonth = ::selectMonth,
+                                                // P8-06 batch 4 (D-362 1): 收支日历 renders the entry only
+                                                // when the graph wires its read AND the initial month
+                                                // resolves (the selected month first). The same predicate
+                                                // gates `openCalendar`, so no shown entry can be dead.
+                                                onOpenCalendar =
+                                                    if (p806CalendarEntryAvailable(calendarWired, current.selectedMonth, resolvedCurrentMonth)) {
+                                                        { openCalendar() }
+                                                    } else {
+                                                        null
+                                                    },
+                                                // P8-02 i2a (D7-4/D7-7; spec section 2.4): the search capsule
+                                                // is wired to the independent result surface only when this
+                                                // composition bound the search port; `openSearch` samples the list
+                                                // position first and dispatches, and the screen's
+                                                // `interactionsEnabled` gate keeps the capsule off the retained
+                                                // read-failure face (whose caller passes no callback at all).
+                                                onOpenSearch = if (ledger.surfaces.search) ({ openSearch() }) else null,
+                                                // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-3): the HOME's two small
+                                                // gray browse keys under the search field. Each is offered only when the
+                                                // graph bound the tag/merchant catalog reader the page reads through AND
+                                                // the search surface its rows filter — a page whose every row would be a
+                                                // dead tap is never opened. Null = no key (the no-dead-affordance rule).
+                                                onOpenTags = if (browseWired && ledger.surfaces.search) ({ openBrowse(com.unifiedledger.domain.CatalogItemKind.TAG) }) else null,
+                                                onOpenMerchants = if (browseWired && ledger.surfaces.search) ({ openBrowse(com.unifiedledger.domain.CatalogItemKind.MERCHANT) }) else null,
+                                                // P8-00 b4b (2026-11-06 hierarchy ruling): the ledger-wide
+                                                // 回收站 and 导出备份 entries LEFT the home body — the side
+                                                // drawer's 数据 group carries both (b1/b2), so no affordance
+                                                // was removed from the product, only from this surface.
+                                                // 收支日历 stays unwired here (P8-06), so the home renders no
+                                                // dead calendar entry.
+                                                // The per-day totals need a LedgerCatalog on the presentation
+                                                // state, which does not exist yet: day headers state the count
+                                                // only (registered residual, never an invented sum).
+                                            )
+                                        P503Tab.ACCOUNTS ->
+                                            P503CatalogManagementScreen(
+                                                state = current,
+                                                // P7-08 08.C: the same cached authority feeds the two new
+                                                // sections (null = loading/unwired: honest 载入中 placeholder).
+                                                tagMerchantAuthority = cachedTagMerchantAuthority,
+                                                // P8-06 batch b (D-343 section 3.2.2): the account-flow entry
+                                                // consumes the P806 account-postings read — the capability
+                                                // probe gates it, so an unwired graph renders no dead entry.
+                                                // The open dispatches, then reads the first page in the
+                                                // background; the scroll pair rides the seam (返回保滚动位).
+                                                onOpenAccountFlow =
+                                                    if (ledger.surfaces.p806AccountPostings) {
+                                                        { accountId -> selectAccountFlow(accountId, accountsScrollSampler()) }
+                                                    } else {
+                                                        null
+                                                    },
+                                                registerListScroll = { accountsListState = it },
+                                                sampleListScroll = accountsScrollSampler,
+                                                // S4-5a (spec §12.2; D-S4-5a-5): the 借贷 group row's entry —
+                                                // the HIG accounts page dispatches nothing itself, so the open
+                                                // (event + the ONE whole-ledger read) is host-owned here.
+                                                onOpenLendingPositions = { openLendingPositions() },
+                                                // P8-00 b3 (V-5 返回保滚动位): the restore + one-shot consume.
+                                                restoreScrollTo = (current as? P503AppState.OverviewEmpty)?.originListScroll,
+                                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                                                onEvent = { event ->
+                                                    when (event) {
+                                                        is P503UiEvent.ManageAccountActive,
+                                                        is P503UiEvent.ManageCategoryActive,
+                                                        is P503UiEvent.EnableCategoryGroup,
+                                                        -> runCatalogToggle(event)
+                                                        // P7-08 08.C: the tag/merchant toggles are host-handled
+                                                        // too (command + authority reload + filter re-request).
+                                                        is P503UiEvent.ManageTagActive ->
+                                                            runTagMerchantToggle(com.unifiedledger.domain.CatalogItemKind.TAG, event.itemId, event.active)
+                                                        is P503UiEvent.ManageMerchantActive ->
+                                                            runTagMerchantToggle(com.unifiedledger.domain.CatalogItemKind.MERCHANT, event.itemId, event.active)
+                                                        // P7-02.D E-4: persist the toggle first, then dispatch.
+                                                        is P503UiEvent.TogglePin -> runPinToggle(event.target)
+                                                        else -> dispatch(event)
+                                                    }
+                                                },
+                                                onSubmit = { dialog ->
+                                                    when (dialog) {
+                                                        is CatalogDialog.CreateTagItem,
+                                                        is CatalogDialog.RenameTagItem,
+                                                        is CatalogDialog.ConfirmTagItemDelete,
+                                                        is CatalogDialog.CreateMerchantItem,
+                                                        is CatalogDialog.RenameMerchantItem,
+                                                        is CatalogDialog.ConfirmMerchantItemDelete,
+                                                        -> runTagMerchantForm(dialog)
+                                                        else -> runCatalogForm(dialog)
+                                                    }
+                                                },
+                                                catalogLoadError = catalogLoadFailure,
+                                                onRefresh = { retryOrRefreshCatalogSnapshot() },
+                                            )
+                                        P503Tab.ANALYSIS -> {
+                                            // P7-07 07.D: the budget region slot — non-null exactly when the
+                                            // budget surface is wired (no dead region). It owns its own loading/
+                                            // failure copy and its config affordances; the retained read-failure
+                                            // render below deliberately passes none (read-only, the F1 rule).
+                                            // P8-02 i2a (D7-3; spec section 2.4): the tag/merchant filter entry
+                                            // that used to precede this region is RETIRED — its filter semantics
+                                            // moved into the search result surface's condition area (V-10), so the
+                                            // slot is now the budget region alone.
+                                            val budgetRegionSlot: (@Composable () -> Unit)? =
+                                                if (budgetWired) {
+                                                    {
+                                                        P503BudgetRegion(
+                                                            view = current.budgetView,
+                                                            categoryName = { id -> budgetCategoryNames[id] },
+                                                            parentIdOf = { id -> budgetCategoryParents[id] },
+                                                            pickerCategories = budgetPickerChoices,
+                                                            onOpenBudgetConfig = ::openBudgetConfig,
                                                         )
+                                                    }
+                                                } else {
+                                                    null
+                                                }
+                                            // P8-06 batch b (D-343 sections 3.1.3/3.7): the INDEPENDENT
+                                            // report region slot — non-null exactly when the graph wires
+                                            // the report read and this overview carries the slot (no dead
+                                            // region, and no region on an unwired graph). It owns its own
+                                            // period cursor and payload; nothing comes from the month card.
+                                            val reportSlot = current.reportRegion
+                                            val reportRegionSlot: (@Composable () -> Unit)? =
+                                                if (reportWired && reportSlot != null) {
+                                                    {
+                                                        P503ReportRegion(
+                                                            state = reportSlot,
+                                                            onSelectKind = ::selectReportKind,
+                                                            onOpenCustomInputs = { dispatch(P503UiEvent.OpenReportCustomInputs) },
+                                                            onShiftPeriod = ::shiftReportPeriod,
+                                                            onUpdateCustomRange = ::updateReportCustomRange,
+                                                            onCommitCustomRange = ::commitReportCustomRange,
+                                                            onRetry = ::retryReportPeriod,
+                                                            // P8-06 batch 3 (D-362 1): the drilldown entries,
+                                                            // rendered only with a wired read AND an eligible slot.
+                                                            drilldownWired = drilldownWired,
+                                                            onOpenPeriodDrilldown = ::openPeriodReportDrilldown,
+                                                            onOpenCategoryDrilldown = ::openCategoryReportDrilldown,
+                                                        )
+                                                    }
+                                                } else {
+                                                    null
+                                                }
+                                            P503AnalysisScreen(
+                                                state = current.state,
+                                                summarizeActivity = ledger.summarizeActivity,
+                                                showMonthlyRegion = ledgerViewWired,
+                                                selectedMonth = current.selectedMonth,
+                                                resolvedCurrentMonth = resolvedCurrentMonth,
+                                                selectableMonths = current.selectableMonths,
+                                                monthlyActivity = current.monthlyActivity,
+                                                monthlyReloadRequired = current.monthlyReloadRequired,
+                                                trend = monthlyTrend,
+                                                onSelectMonth = ::selectMonth,
+                                                onAnalysisMonthShift = ::analysisMonthShift,
+                                                budgetRegion = budgetRegionSlot,
+                                                reportRegion = reportRegionSlot,
+                                                // P8-06 batch 3: the same hoisted scroll state the retained
+                                                // READ-failure page uses; opening/closing the full-screen
+                                                // drilldown keeps the analysis position.
+                                                scrollState = analysisScrollState,
+                                                // D-S3-3-5 (spec §10.5 items 6/7): the two read-only inputs of
+                                                // the HIG analysis page's trend bars and budget progress card.
+                                                // Additive named arguments: the P8 body never reads them, so no
+                                                // P8 argument moved and no P8 output changes.
+                                                budgetView = current.budgetView,
+                                                targetCurrency = ledger.currency,
+                                                // r1 P1-3 (spec §10.5 item 8): the HIG page's 更多分析 rows.
+                                                // Each one is the SAME host route the P8 surfaces above open,
+                                                // gated by the same capability probes the P8 entries use, so a
+                                                // row exists only where its destination does (no dead row).
+                                                onOpenReportDrilldown =
+                                                    if (drilldownWired && p806DrilldownPeriodTarget(reportSlot) != null) {
+                                                        ({ openPeriodReportDrilldown() })
+                                                    } else {
+                                                        null
+                                                    },
+                                                onOpenCalendar =
+                                                    if (p806CalendarEntryAvailable(calendarWired, current.selectedMonth, resolvedCurrentMonth)) {
+                                                        { openCalendar() }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onOpenBudgetConfig = if (budgetWired) ({ openBudgetConfig(BudgetScope.Total) }) else null,
+                                                // S4-5b (spec §10.5 item 8/§12.3): the 更多分析 「商家」 row. It is
+                                                // offered only when the graph bound the accumulation read AND the
+                                                // page's initial month resolves (the same gate `openMerchantAccumulation`
+                                                // applies), so no row can open a page that cannot read, and no guessed
+                                                // month is ever opened.
+                                                onOpenMerchantAccumulation =
+                                                    if (merchantAccumulationWired && (current.selectedMonth ?: resolvedCurrentMonth) != null) {
+                                                        { openMerchantAccumulation() }
                                                     } else {
                                                         null
                                                     },
                                             )
-                                        } else {
-                                            null
-                                        },
-                                    // D-376 batch 3B: the HIG three-step shell's state and
-                                    // callbacks. The P8 body never reads this argument.
-                                    higImportSteps =
-                                        HigImportStepsWiring(
-                                            stage = current.higImportStage,
-                                            importOnlyExpenseAndIncome = current.importOnlyExpenseAndIncome,
-                                            accountLinks = current.higAccountLinks,
-                                            accountLinkLoading = current.higAccountLinkLoading,
-                                            accountLinkLoadFailed = current.higAccountLinkLoadFailed,
-                                            completion = current.higImportCompletion,
-                                            selectableMonths = current.selectableMonths,
-                                            catalogDialog = current.catalogDialog,
-                                            catalogNotice = current.catalogNotice,
-                                            catalogAccounts = cachedCatalogSnapshot?.manageableAccounts.orEmpty(),
-                                            incomeCategories = incomeOptions.incomeCategories,
-                                            expenseCategories = options.expenseCategories,
-                                            catalogLoading = cachedCatalogSnapshot == null,
-                                            onSetOnlyExpenseAndIncome = ::setImportOnlyExpenseAndIncome,
-                                            onSetStage = ::setHigImportStage,
-                                            onContinueLastImport = ::continueHigImportSession,
-                                            onLinkAccountKey = ::linkHigAccountKeyToLocal,
-                                            onPrepareAccountCreate = ::prepareHigAccountCreateForLink,
-                                            onProceedFromAccountLinks = ::proceedFromHigAccountLinks,
-                                            onRetryAccountLinks = {
-                                                val higView =
-                                                    (latestState.value as? P503AppState.OverviewEmpty)
-                                                        ?.importReview
-                                                val inputRef = higView?.openSessionInputRef ?: higView?.lastIntakeSession?.inputRef
-                                                if (inputRef != null) retryHigAccountLinks(inputRef)
-                                            },
-                                            onUpdateCategory = ::updateHigImportCategory,
-                                            onSelectAll = ::selectAllHigImportCandidates,
-                                            onViewImportedMonth = ::viewImportedMonth,
-                                            onDismissCompletion = ::dismissHigImportCompletion,
-                                            onCatalogEvent = ::dispatch,
-                                            onCatalogSubmit = ::runCatalogForm,
-                                        ),
-                                )
-                            } else {
-                                when (current.selectedTab) {
-                                    P503Tab.HOME ->
-                                        P503OverviewScreen(
-                                            state = current.state,
-                                            showMonthlyRegion = ledgerViewWired,
-                                            selectedMonth = current.selectedMonth,
-                                            resolvedCurrentMonth = resolvedCurrentMonth,
-                                            selectableMonths = current.selectableMonths,
-                                            monthlyActivity = current.monthlyActivity,
-                                            monthlyReloadRequired = current.monthlyReloadRequired,
-                                            flowRows = flowRows,
-                                            onLoadMore = ::requestNextFlowPage,
-                                            onRetryLoadMore = ::requestNextFlowPage,
-                                            // P8-00 b3 (V-5 返回保滚动位): the click samples the live
-                                            // position, the open-detail event carries it, and a return
-                                            // restores + consumes it (the one-shot consume).
-                                            onSelectTransaction = { transactionId ->
-                                                selectTransaction(transactionId, homeFlowScrollSampler())
-                                            },
-                                            restoreScrollTo = (current as? P503AppState.OverviewEmpty)?.originListScroll,
-                                            onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                                            onSampleScroll = homeFlowScrollSampler,
-                                            onRegisterListState = { homeFlowListState = it },
-                                            // D-369 B: the cached display pair (authoritative
-                                            // snapshot + the catalog it was read with). Both are
-                                            // cache reads; no facade/database read happens during
-                                            // composition, and the LEGACY profile ignores them.
-                                            catalogSnapshot = cachedCatalogSnapshot,
-                                            ledgerCatalog = cachedAuthoritativeCatalog,
-                                            // D-S3-2-9 (§10.1 item 2): the HIG large title's 「账本 · 期间」
-                                            // line opens the ledger surface through the SAME lambda the P8
-                                            // ledger chip above dispatches (the P8 body never reads it).
-                                            onOpenLedgerPicker = {
-                                                drawerClose()
-                                                dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
-                                            },
-                                            // D-S3-2-3 / r1 P2-12: the ledger's configured currency is the
-                                            // preferred currency of the HIG day totals (no second read — the
-                                            // facade value is already a composition input).
-                                            targetCurrency = ledger.currency,
-                                            // D-376 batch 3B: the empty-month 「最近导入在 …」 hint.
-                                            latestImportMonth = current.latestImportMonth,
-                                            onSelectMonth = ::selectMonth,
-                                            // P8-06 batch 4 (D-362 1): 收支日历 renders the entry only
-                                            // when the graph wires its read AND the initial month
-                                            // resolves (the selected month first). The same predicate
-                                            // gates `openCalendar`, so no shown entry can be dead.
-                                            onOpenCalendar =
-                                                if (p806CalendarEntryAvailable(calendarWired, current.selectedMonth, resolvedCurrentMonth)) {
-                                                    { openCalendar() }
-                                                } else {
-                                                    null
-                                                },
-                                            // P8-02 i2a (D7-4/D7-7; spec section 2.4): the search capsule
-                                            // is wired to the independent result surface only when this
-                                            // composition bound the search port; `openSearch` samples the list
-                                            // position first and dispatches, and the screen's
-                                            // `interactionsEnabled` gate keeps the capsule off the retained
-                                            // read-failure face (whose caller passes no callback at all).
-                                            onOpenSearch = if (ledger.surfaces.search) ({ openSearch() }) else null,
-                                            // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-3): the HOME's two small
-                                            // gray browse keys under the search field. Each is offered only when the
-                                            // graph bound the tag/merchant catalog reader the page reads through AND
-                                            // the search surface its rows filter — a page whose every row would be a
-                                            // dead tap is never opened. Null = no key (the no-dead-affordance rule).
-                                            onOpenTags = if (browseWired && ledger.surfaces.search) ({ openBrowse(com.unifiedledger.domain.CatalogItemKind.TAG) }) else null,
-                                            onOpenMerchants = if (browseWired && ledger.surfaces.search) ({ openBrowse(com.unifiedledger.domain.CatalogItemKind.MERCHANT) }) else null,
-                                            // P8-00 b4b (2026-11-06 hierarchy ruling): the ledger-wide
-                                            // 回收站 and 导出备份 entries LEFT the home body — the side
-                                            // drawer's 数据 group carries both (b1/b2), so no affordance
-                                            // was removed from the product, only from this surface.
-                                            // 收支日历 stays unwired here (P8-06), so the home renders no
-                                            // dead calendar entry.
-                                            // The per-day totals need a LedgerCatalog on the presentation
-                                            // state, which does not exist yet: day headers state the count
-                                            // only (registered residual, never an invented sum).
-                                        )
-                                    P503Tab.ACCOUNTS ->
-                                        P503CatalogManagementScreen(
-                                            state = current,
-                                            // P7-08 08.C: the same cached authority feeds the two new
-                                            // sections (null = loading/unwired: honest 载入中 placeholder).
-                                            tagMerchantAuthority = cachedTagMerchantAuthority,
-                                            // P8-06 batch b (D-343 section 3.2.2): the account-flow entry
-                                            // consumes the P806 account-postings read — the capability
-                                            // probe gates it, so an unwired graph renders no dead entry.
-                                            // The open dispatches, then reads the first page in the
-                                            // background; the scroll pair rides the seam (返回保滚动位).
-                                            onOpenAccountFlow =
-                                                if (ledger.surfaces.p806AccountPostings) {
-                                                    { accountId -> selectAccountFlow(accountId, accountsScrollSampler()) }
-                                                } else {
-                                                    null
-                                                },
-                                            registerListScroll = { accountsListState = it },
-                                            sampleListScroll = accountsScrollSampler,
-                                            // S4-5a (spec §12.2; D-S4-5a-5): the 借贷 group row's entry —
-                                            // the HIG accounts page dispatches nothing itself, so the open
-                                            // (event + the ONE whole-ledger read) is host-owned here.
-                                            onOpenLendingPositions = { openLendingPositions() },
-                                            // P8-00 b3 (V-5 返回保滚动位): the restore + one-shot consume.
-                                            restoreScrollTo = (current as? P503AppState.OverviewEmpty)?.originListScroll,
-                                            onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                                            onEvent = { event ->
-                                                when (event) {
-                                                    is P503UiEvent.ManageAccountActive,
-                                                    is P503UiEvent.ManageCategoryActive,
-                                                    is P503UiEvent.EnableCategoryGroup,
-                                                    -> runCatalogToggle(event)
-                                                    // P7-08 08.C: the tag/merchant toggles are host-handled
-                                                    // too (command + authority reload + filter re-request).
-                                                    is P503UiEvent.ManageTagActive ->
-                                                        runTagMerchantToggle(com.unifiedledger.domain.CatalogItemKind.TAG, event.itemId, event.active)
-                                                    is P503UiEvent.ManageMerchantActive ->
-                                                        runTagMerchantToggle(com.unifiedledger.domain.CatalogItemKind.MERCHANT, event.itemId, event.active)
-                                                    // P7-02.D E-4: persist the toggle first, then dispatch.
-                                                    is P503UiEvent.TogglePin -> runPinToggle(event.target)
-                                                    else -> dispatch(event)
-                                                }
-                                            },
-                                            onSubmit = { dialog ->
-                                                when (dialog) {
-                                                    is CatalogDialog.CreateTagItem,
-                                                    is CatalogDialog.RenameTagItem,
-                                                    is CatalogDialog.ConfirmTagItemDelete,
-                                                    is CatalogDialog.CreateMerchantItem,
-                                                    is CatalogDialog.RenameMerchantItem,
-                                                    is CatalogDialog.ConfirmMerchantItemDelete,
-                                                    -> runTagMerchantForm(dialog)
-                                                    else -> runCatalogForm(dialog)
-                                                }
-                                            },
-                                            onRefresh = { refreshCatalogSnapshot() },
-                                        )
-                                    P503Tab.ANALYSIS -> {
-                                        // P7-07 07.D: the budget region slot — non-null exactly when the
-                                        // budget surface is wired (no dead region). It owns its own loading/
-                                        // failure copy and its config affordances; the retained read-failure
-                                        // render below deliberately passes none (read-only, the F1 rule).
-                                        // P8-02 i2a (D7-3; spec section 2.4): the tag/merchant filter entry
-                                        // that used to precede this region is RETIRED — its filter semantics
-                                        // moved into the search result surface's condition area (V-10), so the
-                                        // slot is now the budget region alone.
-                                        val budgetRegionSlot: (@Composable () -> Unit)? =
-                                            if (budgetWired) {
-                                                {
-                                                    P503BudgetRegion(
-                                                        view = current.budgetView,
-                                                        categoryName = { id -> budgetCategoryNames[id] },
-                                                        parentIdOf = { id -> budgetCategoryParents[id] },
-                                                        pickerCategories = budgetPickerChoices,
-                                                        onOpenBudgetConfig = ::openBudgetConfig,
-                                                    )
-                                                }
-                                            } else {
-                                                null
-                                            }
-                                        // P8-06 batch b (D-343 sections 3.1.3/3.7): the INDEPENDENT
-                                        // report region slot — non-null exactly when the graph wires
-                                        // the report read and this overview carries the slot (no dead
-                                        // region, and no region on an unwired graph). It owns its own
-                                        // period cursor and payload; nothing comes from the month card.
-                                        val reportSlot = current.reportRegion
-                                        val reportRegionSlot: (@Composable () -> Unit)? =
-                                            if (reportWired && reportSlot != null) {
-                                                {
-                                                    P503ReportRegion(
-                                                        state = reportSlot,
-                                                        onSelectKind = ::selectReportKind,
-                                                        onOpenCustomInputs = { dispatch(P503UiEvent.OpenReportCustomInputs) },
-                                                        onShiftPeriod = ::shiftReportPeriod,
-                                                        onUpdateCustomRange = ::updateReportCustomRange,
-                                                        onCommitCustomRange = ::commitReportCustomRange,
-                                                        onRetry = ::retryReportPeriod,
-                                                        // P8-06 batch 3 (D-362 1): the drilldown entries,
-                                                        // rendered only with a wired read AND an eligible slot.
-                                                        drilldownWired = drilldownWired,
-                                                        onOpenPeriodDrilldown = ::openPeriodReportDrilldown,
-                                                        onOpenCategoryDrilldown = ::openCategoryReportDrilldown,
-                                                    )
-                                                }
-                                            } else {
-                                                null
-                                            }
-                                        P503AnalysisScreen(
-                                            state = current.state,
-                                            summarizeActivity = ledger.summarizeActivity,
-                                            showMonthlyRegion = ledgerViewWired,
-                                            selectedMonth = current.selectedMonth,
-                                            resolvedCurrentMonth = resolvedCurrentMonth,
-                                            selectableMonths = current.selectableMonths,
-                                            monthlyActivity = current.monthlyActivity,
-                                            monthlyReloadRequired = current.monthlyReloadRequired,
-                                            trend = monthlyTrend,
-                                            onSelectMonth = ::selectMonth,
-                                            onAnalysisMonthShift = ::analysisMonthShift,
-                                            budgetRegion = budgetRegionSlot,
-                                            reportRegion = reportRegionSlot,
-                                            // P8-06 batch 3: the same hoisted scroll state the retained
-                                            // READ-failure page uses; opening/closing the full-screen
-                                            // drilldown keeps the analysis position.
-                                            scrollState = analysisScrollState,
-                                            // D-S3-3-5 (spec §10.5 items 6/7): the two read-only inputs of
-                                            // the HIG analysis page's trend bars and budget progress card.
-                                            // Additive named arguments: the P8 body never reads them, so no
-                                            // P8 argument moved and no P8 output changes.
-                                            budgetView = current.budgetView,
-                                            targetCurrency = ledger.currency,
-                                            // r1 P1-3 (spec §10.5 item 8): the HIG page's 更多分析 rows.
-                                            // Each one is the SAME host route the P8 surfaces above open,
-                                            // gated by the same capability probes the P8 entries use, so a
-                                            // row exists only where its destination does (no dead row).
-                                            onOpenReportDrilldown =
-                                                if (drilldownWired && p806DrilldownPeriodTarget(reportSlot) != null) {
-                                                    ({ openPeriodReportDrilldown() })
-                                                } else {
-                                                    null
-                                                },
-                                            onOpenCalendar =
-                                                if (p806CalendarEntryAvailable(calendarWired, current.selectedMonth, resolvedCurrentMonth)) {
-                                                    { openCalendar() }
-                                                } else {
-                                                    null
-                                                },
-                                            onOpenBudgetConfig = if (budgetWired) ({ openBudgetConfig(BudgetScope.Total) }) else null,
-                                            // S4-5b (spec §10.5 item 8/§12.3): the 更多分析 「商家」 row. It is
-                                            // offered only when the graph bound the accumulation read AND the
-                                            // page's initial month resolves (the same gate `openMerchantAccumulation`
-                                            // applies), so no row can open a page that cannot read, and no guessed
-                                            // month is ever opened.
-                                            onOpenMerchantAccumulation =
-                                                if (merchantAccumulationWired && (current.selectedMonth ?: resolvedCurrentMonth) != null) {
-                                                    { openMerchantAccumulation() }
-                                                } else {
-                                                    null
-                                                },
-                                        )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    is P503AppState.TransactionDetail -> {
-                        val detail = current.detail
-                        // P8-06 typed returnTo 批 1 (D-360 Q3/D-361): the three sub-surface entries
-                        // exist only on a HOME-entered detail; an account-flow-entered detail is a
-                        // strictly read-only detour and passes `null` for all three callbacks (no
-                        // dead button, F1). The per-entry capability gates below AND with this
-                        // entry-gate — each callback survives only when BOTH halves pass.
-                        val subSurfaceEntries = detailSubSurfaceEntriesVisible(current.returnTo)
-                        val detailSurface: @Composable () -> Unit = {
-                            P503TransactionDetailScreen(
-                                detail = detail,
-                                // Back = CloseTransactionDetail semantics (tab/month preserved, C03).
-                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                                // P7-05 (D-156; spec section 3.5): the correction/void entries. The screen's
-                                // affordance gate treats a non-null callback as "the host resolved this entry",
-                                // so the host passes the callback ONLY when it can actually resolve the target
-                                // now — the detail is a Success AND the correction origin resolves against the
-                                // current catalog (an unwired facade, a still-loading catalog or an
-                                // unresolvable amount leg passes `null`, so the page renders no dead button,
-                                // the F1 precedent). The void entry needs only the wired use case.
-                                onEditTransaction =
-                                    if (subSurfaceEntries.edit && detail is TransactionDetailResult.Success && correctionOriginResolvable(detail.detail)) {
-                                        { target -> openTransactionEdit(target) }
-                                    } else {
-                                        null
+                    is P503AppState.TransactionDetail ->
+                        P503SurfaceSlot {
+                            val detail = current.detail
+                            // P8-06 typed returnTo 批 1 (D-360 Q3/D-361): the three sub-surface entries
+                            // exist only on a HOME-entered detail; an account-flow-entered detail is a
+                            // strictly read-only detour and passes `null` for all three callbacks (no
+                            // dead button, F1). The per-entry capability gates below AND with this
+                            // entry-gate — each callback survives only when BOTH halves pass.
+                            val subSurfaceEntries = detailSubSurfaceEntriesVisible(current.returnTo)
+                            val detailSurface: @Composable () -> Unit = {
+                                P503TransactionDetailScreen(
+                                    detail = detail,
+                                    // Back = CloseTransactionDetail semantics (tab/month preserved, C03).
+                                    onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                    // P7-05 (D-156; spec section 3.5): the correction/void entries. The screen's
+                                    // affordance gate treats a non-null callback as "the host resolved this entry",
+                                    // so the host passes the callback ONLY when it can actually resolve the target
+                                    // now — the detail is a Success AND the correction origin resolves against the
+                                    // current catalog (an unwired facade, a still-loading catalog or an
+                                    // unresolvable amount leg passes `null`, so the page renders no dead button,
+                                    // the F1 precedent). The void entry needs only the wired use case.
+                                    onEditTransaction =
+                                        if (subSurfaceEntries.edit && detail is TransactionDetailResult.Success && correctionOriginResolvable(detail.detail)) {
+                                            { target -> openTransactionEdit(target) }
+                                        } else {
+                                            null
+                                        },
+                                    onVoidTransaction =
+                                        if (subSurfaceEntries.void && ledger.surfaces.voidTransaction) ({ target -> openVoidConfirm(target) }) else null,
+                                    // P7-08 08.B-2 (spec section 4.4): the annotation-edit entry, passed only when
+                                    // the host can resolve the target's CAS tokens right now (wired command + id
+                                    // source + read port AND a readable transaction); otherwise `null` renders no
+                                    // button rather than a form with fabricated tokens.
+                                    onEditAnnotation =
+                                        if (subSurfaceEntries.annotationEdit && detail is TransactionDetailResult.Success && annotationEditResolvable(detail.detail)) {
+                                            { target -> openTransactionAnnotationEdit(target) }
+                                        } else {
+                                            null
+                                        },
+                                    // P7-08 08.D (spec section 3.5): the read-only annotation history read under the
+                                    // same lease as the detail, plus the current-name resolver for the stable tag ids
+                                    // (spec section 2.2: rename keeps the id and shows the current name).
+                                    annotationHistory = current.annotationHistory,
+                                    tagNameOf = { id ->
+                                        cachedTagMerchantAuthority?.tags?.firstOrNull { it.id == id }?.name ?: id
                                     },
-                                onVoidTransaction =
-                                    if (subSurfaceEntries.void && ledger.surfaces.voidTransaction) ({ target -> openVoidConfirm(target) }) else null,
-                                // P7-08 08.B-2 (spec section 4.4): the annotation-edit entry, passed only when
-                                // the host can resolve the target's CAS tokens right now (wired command + id
-                                // source + read port AND a readable transaction); otherwise `null` renders no
-                                // button rather than a form with fabricated tokens.
-                                onEditAnnotation =
-                                    if (subSurfaceEntries.annotationEdit && detail is TransactionDetailResult.Success && annotationEditResolvable(detail.detail)) {
-                                        { target -> openTransactionAnnotationEdit(target) }
-                                    } else {
-                                        null
+                                    // P8-00 b3 (V-6): the read-only version history read under the same lease
+                                    // (the annotation-history twin); null renders no block.
+                                    versionHistory = current.versionHistory,
+                                    // D-372 batch 4 (recovery §15): the route-replacement entry. It is
+                                    // rendered only when the HOME-only edit gate, the five wiring probes and
+                                    // an AVAILABLE preview all pass (the ONE predicate lives in the
+                                    // presentation layer), so a secondary read-only detail and an unproven
+                                    // preview both render no button; the host repeats the gate on click.
+                                    onReplaceRoute =
+                                        if (routeReplacementEntryVisible(
+                                                returnTo = current.returnTo,
+                                                wired = ledger.surfaces.routeReplacement,
+                                                preview = current.routeReplacementPreview,
+                                                graphGeneration = current.routeReplacementGraphGeneration,
+                                            )
+                                        ) {
+                                            { target -> openRouteReplacement(target) }
+                                        } else {
+                                            null
+                                        },
+                                    routeReplacementEntryLabel = current.routeReplacementPreview?.let(::routeReplacementOfferTitle),
+                                    // D-S3-2-5 / r1 P2-7: the HIG toolbar's back label names the surface this
+                                    // detail was opened from (首页 / 账户 / 分析), never a fixed 首页.
+                                    backLabel = higDetailBackLabel(current.returnTo),
+                                )
+                            }
+                            // D-S3-2-5 (spec §8.2/§11.2): a HOME-entered detail (`returnTo == null`) is a PUSHED
+                            // page over the REBUILT home parent, so the predictive-back gesture and the parent's
+                            // `-28%`/`.12` state are exactly §8.1/§8.2's. Every other entry (account flow,
+                            // search, report drilldown) keeps the whole-page surface: those are read-only
+                            // detours whose parent belongs to another state, so none is rebuilt for them. The
+                            // parent's payload is `current.overview` — no second read — and its scroll slot is the
+                            // one the open sampled (`originListScroll`).
+                            val higDetailPush =
+                                LocalUiDesignFamily.current == UiDesignFamily.HIG &&
+                                    detail is TransactionDetailResult.Success &&
+                                    current.returnTo == null
+                            if (higDetailPush) {
+                                HigDetailPush(
+                                    state = current.overview.state,
+                                    page = detailSurface,
+                                    showMonthlyRegion = ledgerViewWired,
+                                    selectedMonth = current.overview.selectedMonth,
+                                    resolvedCurrentMonth = resolvedCurrentMonth,
+                                    selectableMonths = current.overview.selectableMonths,
+                                    monthlyActivity = current.overview.monthlyActivity,
+                                    monthlyReloadRequired = current.overview.monthlyReloadRequired,
+                                    flowRows = flowRows,
+                                    onLoadMore = ::requestNextFlowPage,
+                                    onRetryLoadMore = ::requestNextFlowPage,
+                                    onSelectTransaction = { transactionId -> selectTransaction(transactionId, homeFlowScrollSampler()) },
+                                    onSelectMonth = ::selectMonth,
+                                    onOpenSearch = if (ledger.surfaces.search) ({ openSearch() }) else null,
+                                    onOpenCalendar =
+                                        if (p806CalendarEntryAvailable(calendarWired, current.overview.selectedMonth, resolvedCurrentMonth)) {
+                                            { openCalendar() }
+                                        } else {
+                                            null
+                                        },
+                                    restoreScrollTo = current.overview.originListScroll,
+                                    onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                                    onSampleScroll = homeFlowScrollSampler,
+                                    catalogSnapshot = cachedCatalogSnapshot,
+                                    ledgerCatalog = cachedAuthoritativeCatalog,
+                                    // The parent is the same home surface, so it offers the same ledger entry;
+                                    // the transition's dim layer is the hit-test barrier while it is pushed.
+                                    onOpenLedgerPicker = {
+                                        drawerClose()
+                                        dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
                                     },
-                                // P7-08 08.D (spec section 3.5): the read-only annotation history read under the
-                                // same lease as the detail, plus the current-name resolver for the stable tag ids
-                                // (spec section 2.2: rename keeps the id and shows the current name).
-                                annotationHistory = current.annotationHistory,
-                                tagNameOf = { id ->
-                                    cachedTagMerchantAuthority?.tags?.firstOrNull { it.id == id }?.name ?: id
-                                },
-                                // P8-00 b3 (V-6): the read-only version history read under the same lease
-                                // (the annotation-history twin); null renders no block.
-                                versionHistory = current.versionHistory,
-                                // D-372 batch 4 (recovery §15): the route-replacement entry. It is
-                                // rendered only when the HOME-only edit gate, the five wiring probes and
-                                // an AVAILABLE preview all pass (the ONE predicate lives in the
-                                // presentation layer), so a secondary read-only detail and an unproven
-                                // preview both render no button; the host repeats the gate on click.
-                                onReplaceRoute =
-                                    if (routeReplacementEntryVisible(
-                                            returnTo = current.returnTo,
-                                            wired = ledger.surfaces.routeReplacement,
-                                            preview = current.routeReplacementPreview,
-                                            graphGeneration = current.routeReplacementGraphGeneration,
-                                        )
-                                    ) {
-                                        { target -> openRouteReplacement(target) }
-                                    } else {
-                                        null
-                                    },
-                                routeReplacementEntryLabel = current.routeReplacementPreview?.let(::routeReplacementOfferTitle),
-                                // D-S3-2-5 / r1 P2-7: the HIG toolbar's back label names the surface this
-                                // detail was opened from (首页 / 账户 / 分析), never a fixed 首页.
-                                backLabel = higDetailBackLabel(current.returnTo),
-                            )
+                                    targetCurrency = ledger.currency,
+                                    // D-376 batch 3B: the rebuilt parent home keeps its hint.
+                                    latestImportMonth = current.overview.latestImportMonth,
+                                )
+                            } else {
+                                detailSurface()
+                            }
                         }
-                        // D-S3-2-5 (spec §8.2/§11.2): a HOME-entered detail (`returnTo == null`) is a PUSHED
-                        // page over the REBUILT home parent, so the predictive-back gesture and the parent's
-                        // `-28%`/`.12` state are exactly §8.1/§8.2's. Every other entry (account flow,
-                        // search, report drilldown) keeps the whole-page surface: those are read-only
-                        // detours whose parent belongs to another state, so none is rebuilt for them. The
-                        // parent's payload is `current.overview` — no second read — and its scroll slot is the
-                        // one the open sampled (`originListScroll`).
-                        val higDetailPush =
-                            LocalUiDesignFamily.current == UiDesignFamily.HIG &&
-                                detail is TransactionDetailResult.Success &&
-                                current.returnTo == null
-                        if (higDetailPush) {
-                            HigDetailPush(
-                                state = current.overview.state,
-                                page = detailSurface,
-                                showMonthlyRegion = ledgerViewWired,
-                                selectedMonth = current.overview.selectedMonth,
-                                resolvedCurrentMonth = resolvedCurrentMonth,
-                                selectableMonths = current.overview.selectableMonths,
-                                monthlyActivity = current.overview.monthlyActivity,
-                                monthlyReloadRequired = current.overview.monthlyReloadRequired,
-                                flowRows = flowRows,
-                                onLoadMore = ::requestNextFlowPage,
-                                onRetryLoadMore = ::requestNextFlowPage,
-                                onSelectTransaction = { transactionId -> selectTransaction(transactionId, homeFlowScrollSampler()) },
-                                onSelectMonth = ::selectMonth,
-                                onOpenSearch = if (ledger.surfaces.search) ({ openSearch() }) else null,
-                                onOpenCalendar =
-                                    if (p806CalendarEntryAvailable(calendarWired, current.overview.selectedMonth, resolvedCurrentMonth)) {
-                                        { openCalendar() }
-                                    } else {
-                                        null
-                                    },
-                                restoreScrollTo = current.overview.originListScroll,
-                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                                onSampleScroll = homeFlowScrollSampler,
-                                catalogSnapshot = cachedCatalogSnapshot,
-                                ledgerCatalog = cachedAuthoritativeCatalog,
-                                // The parent is the same home surface, so it offers the same ledger entry;
-                                // the transition's dim layer is the hit-test barrier while it is pushed.
-                                onOpenLedgerPicker = {
-                                    drawerClose()
-                                    dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
-                                },
-                                targetCurrency = ledger.currency,
-                                // D-376 batch 3B: the rebuilt parent home keeps its hint.
-                                latestImportMonth = current.overview.latestImportMonth,
-                            )
-                        } else {
-                            detailSurface()
-                        }
-                    }
                     // D-372 batch 4 (recovery §14-15): the route-replacement surface. Its own
                     // top-level state; every action is a host callback and the screen reads no
                     // ledger, so the account-name resolver is a value taken from the cached
                     // catalog projection (never a read during recomposition).
                     is P503AppState.RouteReplacement ->
-                        P503RouteReplacementScreen(
-                            state = current,
-                            accountNameOf = { id ->
-                                cachedCatalogSnapshot?.manageableAccounts?.firstOrNull { it.accountId == id }?.name ?: id.value
-                            },
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseRouteReplacement) },
-                            onSelectDestinationAccount = { accountId -> dispatch(P503UiEvent.SelectRouteReplacementDestinationAccount(accountId)) },
-                            onSelectOriginal = { original -> dispatch(P503UiEvent.SelectRouteReplacementOriginal(original)) },
-                            onLoadMoreCandidates = ::requestRouteReplacementRefundCandidatesMore,
-                            onConfirm = { confirmRouteReplacement(current) },
-                            onRefreshPreview = { refreshRouteReplacementPreview(current) },
-                            onRecheckStatus = ::recheckRouteReplacementStatus,
-                            onRetryReadback = ::retryRouteReplacementReadback,
-                        )
+                        P503SurfaceSlot {
+                            P503RouteReplacementScreen(
+                                state = current,
+                                accountNameOf = { id ->
+                                    cachedCatalogSnapshot?.manageableAccounts?.firstOrNull { it.accountId == id }?.name ?: id.value
+                                },
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseRouteReplacement) },
+                                onSelectDestinationAccount = { accountId -> dispatch(P503UiEvent.SelectRouteReplacementDestinationAccount(accountId)) },
+                                onSelectOriginal = { original -> dispatch(P503UiEvent.SelectRouteReplacementOriginal(original)) },
+                                onLoadMoreCandidates = ::requestRouteReplacementRefundCandidatesMore,
+                                onConfirm = { confirmRouteReplacement(current) },
+                                onRefreshPreview = { refreshRouteReplacementPreview(current) },
+                                onRecheckStatus = ::recheckRouteReplacementStatus,
+                                onRetryReadback = ::retryRouteReplacementReadback,
+                            )
+                        }
                     // P8-00 b3 (V-5): the read-only account-flow secondary surface (the asset row
                     // route). Zero write entries; the exits are the 返回 button, the footer's
                     // read-only page reads and — P8-06 typed returnTo 批 1 (D-360/D-361) — the
                     // posting row's read-only detail entry, wired only when the detail read face is
                     // probed (an unwired graph renders no dead row click).
                     is P503AppState.AccountFlow ->
-                        P503AccountFlowScreen(
-                            state = current,
-                            accountNames = current.overview.state.accountNames,
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onLoadMore = ::requestAccountFlowMorePage,
-                            onRetryLoadMore = ::requestAccountFlowMorePage,
-                            // P8-06 typed returnTo 批 1: the detail entry samples THIS surface's
-                            // scroll position synchronously at click time (the V-5 mechanism) and
-                            // dispatches with the whole flow as the typed return target — the close
-                            // returns that carried surface whole (rows/count/scroll preserved, no
-                            // re-read). The click re-reads the latest state (the
-                            // selectReconciliationQueue shape), so a page that landed since the last
-                            // recomposition is still carried whole.
-                            onSelectTransaction =
-                                if (ledger.surfaces.ledgerView) {
-                                    { transactionId ->
-                                        val flow = latestState.value as? P503AppState.AccountFlow
-                                        if (flow != null) {
-                                            selectTransaction(transactionId, accountFlowScrollSampler(), TransactionDetailReturnTo.AccountsFlow(flow))
+                        P503SurfaceSlot {
+                            P503AccountFlowScreen(
+                                state = current,
+                                accountNames = current.overview.state.accountNames,
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onLoadMore = ::requestAccountFlowMorePage,
+                                onRetryLoadMore = ::requestAccountFlowMorePage,
+                                // P8-06 typed returnTo 批 1: the detail entry samples THIS surface's
+                                // scroll position synchronously at click time (the V-5 mechanism) and
+                                // dispatches with the whole flow as the typed return target — the close
+                                // returns that carried surface whole (rows/count/scroll preserved, no
+                                // re-read). The click re-reads the latest state (the
+                                // selectReconciliationQueue shape), so a page that landed since the last
+                                // recomposition is still carried whole.
+                                onSelectTransaction =
+                                    if (ledger.surfaces.ledgerView) {
+                                        { transactionId ->
+                                            val flow = latestState.value as? P503AppState.AccountFlow
+                                            if (flow != null) {
+                                                selectTransaction(transactionId, accountFlowScrollSampler(), TransactionDetailReturnTo.AccountsFlow(flow))
+                                            }
                                         }
-                                    }
-                                } else {
-                                    null
-                                },
-                            // P8-01a i3a (spec section 2.2 entry A): the queue entry, rendered only
-                            // when the reconciliation read face and proposal use case are wired.
-                            onOpenReconciliation =
-                                if (ledger.surfaces.accountReconciliationQueue) {
-                                    { selectReconciliationQueue(current.accountId) }
-                                } else {
-                                    null
-                                },
-                            // F6/V-10: the same hoisted-scroll mechanism as the queue and the
-                            // accounts list, so 返回 from the queue restores this surface's position.
-                            registerListScroll = { accountFlowListState = it },
-                            restoreScrollTo = current.listScroll,
-                            onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                        )
+                                    } else {
+                                        null
+                                    },
+                                // P8-01a i3a (spec section 2.2 entry A): the queue entry, rendered only
+                                // when the reconciliation read face and proposal use case are wired.
+                                onOpenReconciliation =
+                                    if (ledger.surfaces.accountReconciliationQueue) {
+                                        { selectReconciliationQueue(current.accountId) }
+                                    } else {
+                                        null
+                                    },
+                                // F6/V-10: the same hoisted-scroll mechanism as the queue and the
+                                // accounts list, so 返回 from the queue restores this surface's position.
+                                registerListScroll = { accountFlowListState = it },
+                                restoreScrollTo = current.listScroll,
+                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                            )
+                        }
                     // P8-06 batch 3 (D-362 1/2; spec sections 3.7/3.9/3.10.4): the read-only report
                     // drilldown — ONE full-screen page for the period entry, a level-1 「全部明细」
                     // entry and a level-2 row. Zero write entries: 返回, the page reads and each row's
                     // read-only transaction detail (which carries this surface whole as the typed
                     // return target, so close restores the same page and scroll with no re-read).
                     is P503AppState.ReportDrilldown ->
-                        P503ReportDrilldownScreen(
-                            state = current,
-                            accountNames = current.overview.state.accountNames,
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onLoadMore = ::requestReportDrilldownPage,
-                            onRetryLoadMore = ::requestReportDrilldownPage,
-                            onSelectTransaction =
-                                if (ledgerViewWired) {
-                                    { transactionId, sampledScroll ->
-                                        // Re-read the latest state at click time (the account-flow
-                                        // shape), so a page landed since the last recomposition is
-                                        // carried whole.
-                                        val drilldown = latestState.value as? P503AppState.ReportDrilldown
-                                        if (drilldown != null) {
-                                            selectTransaction(transactionId, sampledScroll, TransactionDetailReturnTo.ReportDrilldown(drilldown))
+                        P503SurfaceSlot {
+                            P503ReportDrilldownScreen(
+                                state = current,
+                                accountNames = current.overview.state.accountNames,
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onLoadMore = ::requestReportDrilldownPage,
+                                onRetryLoadMore = ::requestReportDrilldownPage,
+                                onSelectTransaction =
+                                    if (ledgerViewWired) {
+                                        { transactionId, sampledScroll ->
+                                            // Re-read the latest state at click time (the account-flow
+                                            // shape), so a page landed since the last recomposition is
+                                            // carried whole.
+                                            val drilldown = latestState.value as? P503AppState.ReportDrilldown
+                                            if (drilldown != null) {
+                                                selectTransaction(transactionId, sampledScroll, TransactionDetailReturnTo.ReportDrilldown(drilldown))
+                                            }
                                         }
-                                    }
-                                } else {
-                                    null
-                                },
-                            restoreScrollTo = current.listScroll,
-                            onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                        )
+                                    } else {
+                                        null
+                                    },
+                                restoreScrollTo = current.listScroll,
+                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                            )
+                        }
                     // P8-06 batch 4 (D-362 1; spec sections 3.7/3.8/3.10): the monthly calendar — one
                     // read-only full-screen page. Zero write entries: 返回, the calendar's own month
                     // steps and a day cell's shared detail entry (which carries this surface whole
@@ -9322,190 +9191,208 @@ private fun P503AppContent(
                     // D-375 第 9 条: 收支日历是轻的一页，用底部 Sheet 起来，下面垫着上一页的只读快照；
                     // 往下拖或者返回都回到原来那页（状态里带的就是那页的投影）。
                     is P503AppState.Calendar ->
-                        MiuixSurfaceSheet(
-                            parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
-                            onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                        ) {
-                            P503CalendarScreen(
-                                state = current,
-                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                                onShiftMonth = ::shiftCalendarMonth,
-                                onRetry = ::startCalendarRead,
-                                onOpenDay =
-                                    if (drilldownWired) {
-                                        { day, sampledScroll -> openCalendarDay(day, sampledScroll) }
-                                    } else {
-                                        null
-                                    },
-                                restoreScrollTo = current.listScroll,
-                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                            )
+                        P503SurfaceSlot {
+                            MiuixSurfaceSheet(
+                                parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
+                                onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            ) {
+                                P503CalendarScreen(
+                                    state = current,
+                                    onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                    onShiftMonth = ::shiftCalendarMonth,
+                                    onRetry = ::startCalendarRead,
+                                    onOpenDay =
+                                        if (drilldownWired) {
+                                            { day, sampledScroll -> openCalendarDay(day, sampledScroll) }
+                                        } else {
+                                            null
+                                        },
+                                    restoreScrollTo = current.listScroll,
+                                    onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                                )
+                            }
                         }
                     // S4-5a (spec §12.2; D-S4-5a-1..4): the read-only lending-positions page — ONE
                     // whole-ledger read taken at the entry, zero writes; 返回 closes back to the
                     // preserved overview (tab/month/payload kept) with no re-read.
                     is P503AppState.LendingPositions ->
-                        HigLendingPositionsScreen(
-                            state = current,
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onRetry = ::startLendingPositionsRead,
-                        )
+                        P503SurfaceSlot {
+                            HigLendingPositionsScreen(
+                                state = current,
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onRetry = ::startLendingPositionsRead,
+                            )
+                        }
                     // S4-5b (spec §12.3; D-S4-5b-1..4): the read-only merchant-accumulation page — the N
                     // per-merchant reads of one month taken at the entry and on every period step, zero
                     // writes; 返回 closes back to the preserved overview (tab/month/payload kept) with no
                     // re-read.
                     is P503AppState.MerchantAccumulation ->
-                        HigMerchantAccumulationScreen(
-                            state = current,
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onShiftMonth = ::shiftMerchantAccumulationMonth,
-                            onRetry = ::startMerchantAccumulationRead,
-                        )
+                        P503SurfaceSlot {
+                            HigMerchantAccumulationScreen(
+                                state = current,
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onShiftMonth = ::shiftMerchantAccumulationMonth,
+                                onRetry = ::startMerchantAccumulationRead,
+                            )
+                        }
                     // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1..6): the read-only 标签 / 商家 browse page
                     // — ONE selection-options read taken at the entry, zero writes; 返回 closes back to the
                     // preserved overview with no re-read; a tap runs the frozen search sequence (D-S4-5c-2).
                     is P503AppState.Browse ->
-                        MiuixSurfaceSheet(
-                            parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
-                            onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                        ) {
-                            HigBrowseScreen(
-                                state = current,
-                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                                onRetry = ::startBrowseRead,
-                                onSelect = { itemId ->
-                                    val browse = latestState.value as? P503AppState.Browse
-                                    if (browse != null) openBrowseSelection(browse.kind, itemId)
-                                },
-                            )
+                        P503SurfaceSlot {
+                            MiuixSurfaceSheet(
+                                parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
+                                onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            ) {
+                                HigBrowseScreen(
+                                    state = current,
+                                    onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                    onRetry = ::startBrowseRead,
+                                    onSelect = { itemId ->
+                                        val browse = latestState.value as? P503AppState.Browse
+                                        if (browse != null) openBrowseSelection(browse.kind, itemId)
+                                    },
+                                )
+                            }
                         }
                     // P8-01a i3a (spec sections 2.2/2.3): the account reconciliation queue.
                     is P503AppState.ReconciliationQueue ->
-                        P503ReconciliationQueueScreen(
-                            state = current,
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onLoadMore = ::requestReconciliationQueueMorePage,
-                            onRetryLoadMore = ::requestReconciliationQueueMorePage,
-                            onToggleCheckedPartition = { dispatch(P503UiEvent.ToggleReconciliationCheckedPartition) },
-                            onOpenLeg =
-                                if (ledger.surfaces.accountReconciliationDetail) {
-                                    { leg -> openReconciliationLeg(leg) }
-                                } else {
-                                    null
-                                },
-                            registerListScroll = { reconciliationQueueListState = it },
-                            restoreScrollTo = current.listScroll,
-                            onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                        )
+                        P503SurfaceSlot {
+                            P503ReconciliationQueueScreen(
+                                state = current,
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onLoadMore = ::requestReconciliationQueueMorePage,
+                                onRetryLoadMore = ::requestReconciliationQueueMorePage,
+                                onToggleCheckedPartition = { dispatch(P503UiEvent.ToggleReconciliationCheckedPartition) },
+                                onOpenLeg =
+                                    if (ledger.surfaces.accountReconciliationDetail) {
+                                        { leg -> openReconciliationLeg(leg) }
+                                    } else {
+                                        null
+                                    },
+                                registerListScroll = { reconciliationQueueListState = it },
+                                restoreScrollTo = current.listScroll,
+                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                            )
+                        }
                     // P8-01a i3a (spec sections 2.4/2.5/2.6): the candidate, bind, confirm and audit
                     // surface of one anchor (entry A leg or entry B evidence).
                     is P503AppState.ReconciliationDetail ->
-                        P503ReconciliationDetailScreen(
-                            state = current,
-                            onClose = {
-                                if (isBackDispatchSafe(latestState.value)) {
-                                    // F10: entry B returns to the import-review list, whose derived
-                                    // 「已用于核对既有分录」 marker must be visible — so the list is
-                                    // re-read on the way back (a read; zero writes).
-                                    val returnsToImportReview = current.returnTo is ReconciliationBackTarget.Overview
-                                    dispatch(P503UiEvent.Back)
-                                    if (returnsToImportReview) requestImportReview()
-                                }
-                            },
-                            onSelectCandidate = { proposalIndex, candidateIndex ->
-                                dispatch(P503UiEvent.SelectReconciliationCandidate(proposalIndex, candidateIndex))
-                            },
-                            onSelectBindTarget = { accountId -> dispatch(P503UiEvent.SelectReconciliationBindTarget(accountId)) },
-                            onSelectBindEvidence = { evidenceId -> dispatch(P503UiEvent.SelectReconciliationBindEvidence(evidenceId)) },
-                            onBind = ::bindReconciliationEvidence,
-                            onConfirm = ::confirmReconciliationLink,
-                        )
+                        P503SurfaceSlot {
+                            P503ReconciliationDetailScreen(
+                                state = current,
+                                onClose = {
+                                    if (isBackDispatchSafe(latestState.value)) {
+                                        // F10: entry B returns to the import-review list, whose derived
+                                        // 「已用于核对既有分录」 marker must be visible — so the list is
+                                        // re-read on the way back (a read; zero writes).
+                                        val returnsToImportReview = current.returnTo is ReconciliationBackTarget.Overview
+                                        dispatch(P503UiEvent.Back)
+                                        if (returnsToImportReview) requestImportReview()
+                                    }
+                                },
+                                onSelectCandidate = { proposalIndex, candidateIndex ->
+                                    dispatch(P503UiEvent.SelectReconciliationCandidate(proposalIndex, candidateIndex))
+                                },
+                                onSelectBindTarget = { accountId -> dispatch(P503UiEvent.SelectReconciliationBindTarget(accountId)) },
+                                onSelectBindEvidence = { evidenceId -> dispatch(P503UiEvent.SelectReconciliationBindEvidence(evidenceId)) },
+                                onBind = ::bindReconciliationEvidence,
+                                onConfirm = ::confirmReconciliationLink,
+                            )
+                        }
                     // P7-04.C: the import candidate detail (spec sections 6.1/6.2). The catalog options
                     // are the same authoritative projections the entry flow consumes (D-143 同源).
                     is P503AppState.ImportCandidateDetail ->
-                        P503ImportCandidateDetailScreen(
-                            state = current,
-                            defaultCurrency = ledger.currency,
-                            validation = importDecisionValidation,
-                            // A-PERF (spec section 2.3): the detail screen's catalog accounts read the
-                            // CACHED snapshot (the previous direct facade read ran on the main thread
-                            // during every detail recomposition); `catalogLoading` carries the honest
-                            // null window so the decision form presents the placeholder instead of an
-                            // empty authoritative catalog (S2-2).
-                            catalogAccounts = cachedCatalogSnapshot?.manageableAccounts ?: emptyList(),
-                            catalogLoading = cachedCatalogSnapshot == null,
-                            expenseCategories = options.expenseCategories,
-                            // FIX-INCOME-FACE-1 (D-154): the income-side options for the decision face's
-                            // direction-matched 分类 block (in-direction candidates); same authoritative
-                            // projection the entry income flow consumes, pin-sorted like the expense list.
-                            // The direction itself lives on the candidate detail row the screen already
-                            // holds, so only the options cross this call site.
-                            incomeCategories = incomeOptions.incomeCategories,
-                            onUpdateDecisionField = { update -> updateImportDecisionField(update) },
-                            onToggleSelection = { candidateId -> toggleImportCandidateSelection(candidateId) },
-                            // D-372 batch 2c: the route repair action (explicit button inside the
-                            // detail; the host guards the wiring and re-checks the row).
-                            routeRepairWired = ledger.surfaces.importRouteRepair,
-                            onSubmitImportRoute = ::submitImportRoute,
-                            onReloadImportRouteDetail = ::reloadImportRouteDetail,
-                            onRememberImportMapping = ::rememberImportMapping,
-                            onReopenImportCandidate = { selectImportCandidate(current.candidateId) },
-                            onSubmitDuplicateReview = { decision ->
-                                // P704C-QUAL-04 call-site guard: the wiring/target precondition runs
-                                // BEFORE the reducer marks the detail reviewPending — with an unwired
-                                // facade the event must never be dispatched, or the page would be
-                                // stranded in 审核提交中 forever. The guard mints one id triple that is
-                                // then discarded (fresh per intent, nothing persisted); the submit path
-                                // mints its own.
-                                val current = latestState.value as? P503AppState.ImportCandidateDetail
-                                val reviewable = current != null && importDuplicateReviewTarget(current.duplicates) != null
-                                val wired = current != null && ledger.surfaces.importDuplicateReview && ledger.importDuplicateReviewIds() != null
-                                if (reviewable && wired) {
-                                    dispatchCurrentP503Action(
-                                        current,
-                                        latestState.value,
-                                        { P503UiEvent.SubmitImportDuplicateReview(decision, IMPORT_DUPLICATE_REVIEW_REASON_TOKEN) },
-                                        ::dispatch,
-                                    ) {
-                                        submitImportDuplicateReview(decision)
+                        P503SurfaceSlot {
+                            P503ImportCandidateDetailScreen(
+                                state = current,
+                                defaultCurrency = ledger.currency,
+                                validation = importDecisionValidation,
+                                // A-PERF (spec section 2.3): the detail screen's catalog accounts read the
+                                // CACHED snapshot (the previous direct facade read ran on the main thread
+                                // during every detail recomposition); `catalogLoading` carries the honest
+                                // null window so the decision form presents the placeholder instead of an
+                                // empty authoritative catalog (S2-2).
+                                catalogAccounts = cachedCatalogSnapshot?.manageableAccounts ?: emptyList(),
+                                catalogLoading = cachedCatalogSnapshot == null,
+                                expenseCategories = options.expenseCategories,
+                                // FIX-INCOME-FACE-1 (D-154): the income-side options for the decision face's
+                                // direction-matched 分类 block (in-direction candidates); same authoritative
+                                // projection the entry income flow consumes, pin-sorted like the expense list.
+                                // The direction itself lives on the candidate detail row the screen already
+                                // holds, so only the options cross this call site.
+                                incomeCategories = incomeOptions.incomeCategories,
+                                onUpdateDecisionField = { update -> updateImportDecisionField(update) },
+                                onToggleSelection = { candidateId -> toggleImportCandidateSelection(candidateId) },
+                                // D-372 batch 2c: the route repair action (explicit button inside the
+                                // detail; the host guards the wiring and re-checks the row).
+                                routeRepairWired = ledger.surfaces.importRouteRepair,
+                                onSubmitImportRoute = ::submitImportRoute,
+                                onReloadImportRouteDetail = ::reloadImportRouteDetail,
+                                onRememberImportMapping = ::rememberImportMapping,
+                                onReopenImportCandidate = { selectImportCandidate(current.candidateId) },
+                                onSubmitDuplicateReview = { decision ->
+                                    // P704C-QUAL-04 call-site guard: the wiring/target precondition runs
+                                    // BEFORE the reducer marks the detail reviewPending — with an unwired
+                                    // facade the event must never be dispatched, or the page would be
+                                    // stranded in 审核提交中 forever. The guard mints one id triple that is
+                                    // then discarded (fresh per intent, nothing persisted); the submit path
+                                    // mints its own.
+                                    val current = latestState.value as? P503AppState.ImportCandidateDetail
+                                    val reviewable = current != null && importDuplicateReviewTarget(current.duplicates) != null
+                                    val wired = current != null && ledger.surfaces.importDuplicateReview && ledger.importDuplicateReviewIds() != null
+                                    if (reviewable && wired) {
+                                        dispatchCurrentP503Action(
+                                            current,
+                                            latestState.value,
+                                            { P503UiEvent.SubmitImportDuplicateReview(decision, IMPORT_DUPLICATE_REVIEW_REASON_TOKEN) },
+                                            ::dispatch,
+                                        ) {
+                                            submitImportDuplicateReview(decision)
+                                        }
                                     }
-                                }
-                            },
-                            // P7-04.D: the detail's 批量确认 entry (afforded only for a non-empty
-                            // selection; the reducer effect carries the detail's draft into the page).
-                            onRequestBatchConfirm = ::requestImportBatchConfirm,
-                            // Back = close semantics (SPEC:281: 返回 OverviewEmpty(IMPORT) 保留清单/勾选集).
-                            onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                        )
+                                },
+                                // P7-04.D: the detail's 批量确认 entry (afforded only for a non-empty
+                                // selection; the reducer effect carries the detail's draft into the page).
+                                onRequestBatchConfirm = ::requestImportBatchConfirm,
+                                // Back = close semantics (SPEC:281: 返回 OverviewEmpty(IMPORT) 保留清单/勾选集).
+                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            )
+                        }
                     // P7-04.D: the 授权快照确认页. The wiring guard runs inside the authorize action, so
                     // an unwired surface never strands the page in a dispatch state it cannot leave.
                     is P503AppState.ImportBatchConfirm ->
-                        P503ImportBatchConfirmScreen(
-                            state = current,
-                            parseAmount = ledger.parseAmount,
-                            defaultCurrency = ledger.currency,
-                            onAuthorize = ::authorizeImportBatch,
-                            // D-372 / PRODUCT_REQUIREMENTS L103: exclude ONE item before the
-                            // authorization. It only removes from the selection; the authorization
-                            // snapshot is built afterwards from what remains.
-                            onExcludeItem = { candidateId ->
-                                dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
-                            },
-                            // Back = cancel semantics (→ 原 OverviewEmpty， 保留勾选集与清单).
-                            onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                        )
+                        P503SurfaceSlot {
+                            P503ImportBatchConfirmScreen(
+                                state = current,
+                                parseAmount = ledger.parseAmount,
+                                defaultCurrency = ledger.currency,
+                                onAuthorize = ::authorizeImportBatch,
+                                // D-372 / PRODUCT_REQUIREMENTS L103: exclude ONE item before the
+                                // authorization. It only removes from the selection; the authorization
+                                // snapshot is built afterwards from what remains.
+                                onExcludeItem = { candidateId ->
+                                    dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
+                                },
+                                // Back = cancel semantics (→ 原 OverviewEmpty， 保留勾选集与清单).
+                                onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            )
+                        }
                     // P7-04.D: the per-item dispatch state. System back is intercepted and swallowed
                     // (沿 Submitting 语义)； the only exits are the explicit Resume/Abandon affordances
                     // (rendered in the paused sub-state AND the residual stopped sub-state — a cleanly
                     // finished resumed run with an Unknown item remaining, [importBatchExitAvailable],
                     // P704D-SPEC-01), plus the Unknown items' check actions.
                     is P503AppState.ImportBatchSubmitting ->
-                        P503ImportBatchSubmittingScreen(
-                            state = current,
-                            onResume = ::resumeImportBatchDispatch,
-                            onAbandon = ::abandonImportBatch,
-                            onCheckUnknownItem = ::checkImportUnknownItem,
-                        )
+                        P503SurfaceSlot {
+                            P503ImportBatchSubmittingScreen(
+                                state = current,
+                                onResume = ::resumeImportBatchDispatch,
+                                onAbandon = ::abandonImportBatch,
+                                onCheckUnknownItem = ::checkImportUnknownItem,
+                            )
+                        }
                     // P7-05 (D-156; slice 1b Piece 3): the correction/void/recycle-bin screens. The screens take
                     // callbacks; this piece wires only the pure navigation/draft events the state machine
                     // already owns (form writes, the preview request, opening the nested restore page, the
@@ -9513,134 +9400,144 @@ private fun P503AppContent(
                     // commits and the recycle-bin read) are Piece 4, so the commit callbacks stay `null` and
                     // the confirm affordances render disabled rather than dead.
                     is P503AppState.TransactionEdit ->
-                        P503TransactionEditScreen(
-                            state = current,
-                            // P7-05.B (slice 1b Piece 4): the preview and the commit amount parse at the
-                            // transaction's OWN currency (the Piece 3 residual is retired); the ledger
-                            // default remains only the fallback for a legacy origin without one.
-                            currency = current.origin.currency ?: ledger.currency,
-                            categoryNames = cachedCatalogSnapshot?.correctionCategoryNames() ?: emptyMap(),
-                            accountNames = cachedCatalogSnapshot?.correctionAccountNames() ?: emptyMap(),
-                            categoryOptions =
-                                cachedCatalogSnapshot?.let { correctionCategoryOptions(it, current.origin.categoryId) } ?: emptyList(),
-                            accountOptions = cachedCatalogSnapshot?.let { correctionAccountOptions(it) } ?: emptyList(),
-                            onUpdateField = { update -> dispatch(P503UiEvent.UpdateTransactionCorrectionField(update)) },
-                            onPreview = { dispatch(P503UiEvent.PreviewTransactionEdit) },
-                            onConfirm = { confirmTransactionCorrection(current) },
-                            onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            // V-19 (D-173): the manual re-check is offered only while a commit is in flight
-                            // AND the host still holds the retained snapshot for this surface; a `null`
-                            // callback renders no button (the file's "no dead affordance" pattern).
-                            onRecheck =
-                                if (current.submitting && retainedP705Request is RetainedP705Request.Correction) {
-                                    { recheckCorrectionCommitStatus() }
-                                } else {
-                                    null
-                                },
-                        )
-                    // P7-05 (D-228; transfer spec section 3): the transfer correction surface. Its
-                    // preview is a render-time pure read over the catalog's display names (the reducer
-                    // holds no catalog), so the screen receives the same projections as the ordinary
-                    // one plus the fee-category options a positive fee requires.
-                    is P503AppState.TransferEdit ->
-                        P503TransferEditScreen(
-                            state = current,
-                            categoryNames = cachedCatalogSnapshot?.correctionCategoryNames() ?: emptyMap(),
-                            accountNames = cachedCatalogSnapshot?.correctionAccountNames() ?: emptyMap(),
-                            accountOptions = cachedCatalogSnapshot?.let { correctionAccountOptions(it) } ?: emptyList(),
-                            feeCategoryOptions = cachedCatalogSnapshot?.let { transferFeeCategoryOptions(it) } ?: emptyList(),
-                            onUpdateField = { update -> dispatch(P503UiEvent.UpdateTransferCorrectionField(update)) },
-                            onConfirm = { confirmTransferCorrection(current) },
-                            onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            onRecheck =
-                                if (current.submitting && retainedP705Request is RetainedP705Request.Correction) {
-                                    { recheckCorrectionCommitStatus() }
-                                } else {
-                                    null
-                                },
-                        )
-                    // P7-08 08.B-2 (spec section 4.4): the annotation-edit surface. The selectable options
-                    // come from the facade's already-filtered projection. A null projection (not yet loaded,
-                    // or an unwired root) is passed through as null so the screen presents an honest
-                    // 载入中 placeholder instead of an authoritative-looking empty catalog (the S2-2
-                    // discipline); the confirm callback is null until the command is wired.
-                    is P503AppState.TransactionAnnotationEdit -> {
-                        val selection = cachedTagMerchantSelection
-                        P503TransactionAnnotationEditScreen(
-                            state = current,
-                            tagOptions = selection?.tags,
-                            merchantOptions = selection?.merchants,
-                            onToggleTag = { tagId ->
-                                val next = current.intent.tagIds.toMutableSet()
-                                if (!next.add(tagId)) next.remove(tagId)
-                                dispatch(P503UiEvent.UpdateAnnotationTagSelection(next))
-                            },
-                            onSelectMerchant = { merchantId -> dispatch(P503UiEvent.UpdateAnnotationMerchant(merchantId)) },
-                            onConfirm =
-                                if (annotationEditWired) {
-                                    { confirmTransactionAnnotationEdit(current) }
-                                } else {
-                                    null
-                                },
-                            onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                        )
-                    }
-                    is P503AppState.VoidConfirm ->
-                        P503VoidConfirmScreen(
-                            state = current,
-                            onUpdateReason = { update -> dispatch(P503UiEvent.UpdateVoidReasonField(update)) },
-                            onConfirm = { confirmVoid(current) },
-                            onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            // V-19 (D-173): see the correction surface's re-check wiring.
-                            onRecheck =
-                                if (current.submitting && (retainedP705Request as? RetainedP705Request.VoidOrRestore)?.snapshot?.factKind == TransactionVoidFactKind.VOID) {
-                                    { recheckVoidCommitStatus() }
-                                } else {
-                                    null
-                                },
-                        )
-                    is P503AppState.RecycleBin -> {
-                        val restore = current.restore
-                        if (restore == null) {
-                            P503RecycleBinScreen(
+                        P503SurfaceSlot {
+                            P503TransactionEditScreen(
                                 state = current,
-                                onOpenRestore = { transactionId -> dispatch(P503UiEvent.OpenRestoreConfirm(transactionId)) },
-                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                            )
-                        } else {
-                            // The nested restore page shows the catalog revalidation result the bin row
-                            // already carries (spec section 4.4); the rows are the query's frozen order.
-                            val row = (current.rows as? RecycleBinResult.Success)?.rows?.firstOrNull { it.voided.transactionId == restore.transactionId }
-                            P503RestoreConfirmScreen(
-                                restore = restore,
-                                row = row,
-                                onUpdateReason = { update -> dispatch(P503UiEvent.UpdateRestoreReasonField(update)) },
-                                onConfirm = { confirmRestore(current) },
-                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseRestoreConfirm) },
-                                // V-19 (D-173): see the correction surface's re-check wiring.
+                                // P7-05.B (slice 1b Piece 4): the preview and the commit amount parse at the
+                                // transaction's OWN currency (the Piece 3 residual is retired); the ledger
+                                // default remains only the fallback for a legacy origin without one.
+                                currency = current.origin.currency ?: ledger.currency,
+                                categoryNames = cachedCatalogSnapshot?.correctionCategoryNames() ?: emptyMap(),
+                                accountNames = cachedCatalogSnapshot?.correctionAccountNames() ?: emptyMap(),
+                                categoryOptions =
+                                    cachedCatalogSnapshot?.let { correctionCategoryOptions(it, current.origin.categoryId) } ?: emptyList(),
+                                accountOptions = cachedCatalogSnapshot?.let { correctionAccountOptions(it) } ?: emptyList(),
+                                onUpdateField = { update -> dispatch(P503UiEvent.UpdateTransactionCorrectionField(update)) },
+                                onPreview = { dispatch(P503UiEvent.PreviewTransactionEdit) },
+                                onConfirm = { confirmTransactionCorrection(current) },
+                                onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                // V-19 (D-173): the manual re-check is offered only while a commit is in flight
+                                // AND the host still holds the retained snapshot for this surface; a `null`
+                                // callback renders no button (the file's "no dead affordance" pattern).
                                 onRecheck =
-                                    if (restore.submitting && (retainedP705Request as? RetainedP705Request.VoidOrRestore)?.snapshot?.factKind == TransactionVoidFactKind.RESTORE) {
-                                        { recheckRestoreCommitStatus() }
+                                    if (current.submitting && retainedP705Request is RetainedP705Request.Correction) {
+                                        { recheckCorrectionCommitStatus() }
                                     } else {
                                         null
                                     },
                             )
                         }
-                    }
-                    is P503AppState.BudgetConfig ->
-                        MiuixSurfaceSheet(
-                            parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
-                            onDismiss = { dispatch(P503UiEvent.CloseBudgetConfig) },
-                        ) {
-                            P503BudgetConfigScreen(
-                                current = current,
-                                categoryName = { id -> budgetCategoryNames[id] },
-                                currency = ledger.currency,
-                                onLimitTextChange = { text -> dispatch(P503UiEvent.UpdateBudgetLimitText(text)) },
-                                onConfirmLimit = { confirmBudgetLimit(current) },
-                                onCloseMonitoring = { confirmBudgetClose(current) },
-                                onDismiss = { dispatch(P503UiEvent.CloseBudgetConfig) },
+                    // P7-05 (D-228; transfer spec section 3): the transfer correction surface. Its
+                    // preview is a render-time pure read over the catalog's display names (the reducer
+                    // holds no catalog), so the screen receives the same projections as the ordinary
+                    // one plus the fee-category options a positive fee requires.
+                    is P503AppState.TransferEdit ->
+                        P503SurfaceSlot {
+                            P503TransferEditScreen(
+                                state = current,
+                                categoryNames = cachedCatalogSnapshot?.correctionCategoryNames() ?: emptyMap(),
+                                accountNames = cachedCatalogSnapshot?.correctionAccountNames() ?: emptyMap(),
+                                accountOptions = cachedCatalogSnapshot?.let { correctionAccountOptions(it) } ?: emptyList(),
+                                feeCategoryOptions = cachedCatalogSnapshot?.let { transferFeeCategoryOptions(it) } ?: emptyList(),
+                                onUpdateField = { update -> dispatch(P503UiEvent.UpdateTransferCorrectionField(update)) },
+                                onConfirm = { confirmTransferCorrection(current) },
+                                onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                onRecheck =
+                                    if (current.submitting && retainedP705Request is RetainedP705Request.Correction) {
+                                        { recheckCorrectionCommitStatus() }
+                                    } else {
+                                        null
+                                    },
                             )
+                        }
+                    // P7-08 08.B-2 (spec section 4.4): the annotation-edit surface. The selectable options
+                    // come from the facade's already-filtered projection. A null projection (not yet loaded,
+                    // or an unwired root) is passed through as null so the screen presents an honest
+                    // 载入中 placeholder instead of an authoritative-looking empty catalog (the S2-2
+                    // discipline); the confirm callback is null until the command is wired.
+                    is P503AppState.TransactionAnnotationEdit ->
+                        P503SurfaceSlot {
+                            val selection = cachedTagMerchantSelection
+                            P503TransactionAnnotationEditScreen(
+                                state = current,
+                                tagOptions = selection?.tags,
+                                merchantOptions = selection?.merchants,
+                                onToggleTag = { tagId ->
+                                    val next = current.intent.tagIds.toMutableSet()
+                                    if (!next.add(tagId)) next.remove(tagId)
+                                    dispatch(P503UiEvent.UpdateAnnotationTagSelection(next))
+                                },
+                                onSelectMerchant = { merchantId -> dispatch(P503UiEvent.UpdateAnnotationMerchant(merchantId)) },
+                                onConfirm =
+                                    if (annotationEditWired) {
+                                        { confirmTransactionAnnotationEdit(current) }
+                                    } else {
+                                        null
+                                    },
+                                onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            )
+                        }
+                    is P503AppState.VoidConfirm ->
+                        P503SurfaceSlot {
+                            P503VoidConfirmScreen(
+                                state = current,
+                                onUpdateReason = { update -> dispatch(P503UiEvent.UpdateVoidReasonField(update)) },
+                                onConfirm = { confirmVoid(current) },
+                                onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                // V-19 (D-173): see the correction surface's re-check wiring.
+                                onRecheck =
+                                    if (current.submitting && (retainedP705Request as? RetainedP705Request.VoidOrRestore)?.snapshot?.factKind == TransactionVoidFactKind.VOID) {
+                                        { recheckVoidCommitStatus() }
+                                    } else {
+                                        null
+                                    },
+                            )
+                        }
+                    is P503AppState.RecycleBin ->
+                        P503SurfaceSlot {
+                            val restore = current.restore
+                            if (restore == null) {
+                                P503RecycleBinScreen(
+                                    state = current,
+                                    onOpenRestore = { transactionId -> dispatch(P503UiEvent.OpenRestoreConfirm(transactionId)) },
+                                    onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                )
+                            } else {
+                                // The nested restore page shows the catalog revalidation result the bin row
+                                // already carries (spec section 4.4); the rows are the query's frozen order.
+                                val row = (current.rows as? RecycleBinResult.Success)?.rows?.firstOrNull { it.voided.transactionId == restore.transactionId }
+                                P503RestoreConfirmScreen(
+                                    restore = restore,
+                                    row = row,
+                                    onUpdateReason = { update -> dispatch(P503UiEvent.UpdateRestoreReasonField(update)) },
+                                    onConfirm = { confirmRestore(current) },
+                                    onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseRestoreConfirm) },
+                                    // V-19 (D-173): see the correction surface's re-check wiring.
+                                    onRecheck =
+                                        if (restore.submitting && (retainedP705Request as? RetainedP705Request.VoidOrRestore)?.snapshot?.factKind == TransactionVoidFactKind.RESTORE) {
+                                            { recheckRestoreCommitStatus() }
+                                        } else {
+                                            null
+                                        },
+                                )
+                            }
+                        }
+                    is P503AppState.BudgetConfig ->
+                        P503SurfaceSlot {
+                            MiuixSurfaceSheet(
+                                parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
+                                onDismiss = { dispatch(P503UiEvent.CloseBudgetConfig) },
+                            ) {
+                                P503BudgetConfigScreen(
+                                    current = current,
+                                    categoryName = { id -> budgetCategoryNames[id] },
+                                    currency = ledger.currency,
+                                    onLimitTextChange = { text -> dispatch(P503UiEvent.UpdateBudgetLimitText(text)) },
+                                    onConfirmLimit = { confirmBudgetLimit(current) },
+                                    onCloseMonitoring = { confirmBudgetClose(current) },
+                                    onDismiss = { dispatch(P503UiEvent.CloseBudgetConfig) },
+                                )
+                            }
                         }
                     // P8-02 i2a (D7-1..D7-7; spec sections 2.1/2.4/2.5): the independent search result
                     // surface. The condition area's option projections come from the SAME cached
@@ -9651,466 +9548,488 @@ private fun P503AppContent(
                     // row click). The click re-reads the latest state (the account-flow shape), so a
                     // page that landed since the last recomposition is still carried whole, and the
                     // scroll sampler runs synchronously at click time.
-                    is P503AppState.Search -> {
-                        val authority = cachedTagMerchantAuthority
-                        MiuixSurfaceSheet(
-                            parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
-                            onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                        ) {
-                            P503SearchScreen(
-                                state = current,
-                                accountNames = current.overview.state.accountNames,
-                                tagOptions = authority?.tags?.let(::searchTagConditionOptions),
-                                merchantOptions = authority?.merchants?.let(::searchMerchantConditionOptions),
-                                onKeywordChange = { text -> dispatch(P503UiEvent.UpdateSearchKeyword(text)) },
-                                onSelectWindow = { choice -> dispatch(P503UiEvent.SelectSearchWindow(choice)) },
-                                onUpdateCustomStart = { text -> dispatch(P503UiEvent.UpdateSearchCustomStart(text)) },
-                                onUpdateCustomEnd = { text -> dispatch(P503UiEvent.UpdateSearchCustomEnd(text)) },
-                                onToggleTag = { tagId -> dispatch(P503UiEvent.ToggleSearchTag(tagId)) },
-                                onSetTagMatch = { mode -> dispatch(P503UiEvent.SetSearchTagMatch(mode)) },
-                                onSelectMerchant = { merchantId -> dispatch(P503UiEvent.SelectSearchMerchant(merchantId)) },
-                                onSubmit = ::submitSearch,
-                                onLoadMore = ::requestSearchNextPage,
-                                onRetryLoadMore = ::requestSearchNextPage,
-                                onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
-                                onSelectTransaction =
-                                    if (ledger.surfaces.ledgerView) {
-                                        { transactionId ->
-                                            val search = latestState.value as? P503AppState.Search
-                                            if (search != null) {
-                                                selectTransaction(transactionId, searchScrollSampler(), TransactionDetailReturnTo.Search(search))
+                    is P503AppState.Search ->
+                        P503SurfaceSlot {
+                            val authority = cachedTagMerchantAuthority
+                            MiuixSurfaceSheet(
+                                parent = { miuixSheetParent(current.overview, cachedTagMerchantAuthority) },
+                                onDismiss = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                            ) {
+                                P503SearchScreen(
+                                    state = current,
+                                    accountNames = current.overview.state.accountNames,
+                                    tagOptions = authority?.tags?.let(::searchTagConditionOptions),
+                                    merchantOptions = authority?.merchants?.let(::searchMerchantConditionOptions),
+                                    onKeywordChange = { text -> dispatch(P503UiEvent.UpdateSearchKeyword(text)) },
+                                    onSelectWindow = { choice -> dispatch(P503UiEvent.SelectSearchWindow(choice)) },
+                                    onUpdateCustomStart = { text -> dispatch(P503UiEvent.UpdateSearchCustomStart(text)) },
+                                    onUpdateCustomEnd = { text -> dispatch(P503UiEvent.UpdateSearchCustomEnd(text)) },
+                                    onToggleTag = { tagId -> dispatch(P503UiEvent.ToggleSearchTag(tagId)) },
+                                    onSetTagMatch = { mode -> dispatch(P503UiEvent.SetSearchTagMatch(mode)) },
+                                    onSelectMerchant = { merchantId -> dispatch(P503UiEvent.SelectSearchMerchant(merchantId)) },
+                                    onSubmit = ::submitSearch,
+                                    onLoadMore = ::requestSearchNextPage,
+                                    onRetryLoadMore = ::requestSearchNextPage,
+                                    onClose = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                    onSelectTransaction =
+                                        if (ledger.surfaces.ledgerView) {
+                                            { transactionId ->
+                                                val search = latestState.value as? P503AppState.Search
+                                                if (search != null) {
+                                                    selectTransaction(transactionId, searchScrollSampler(), TransactionDetailReturnTo.Search(search))
+                                                }
                                             }
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                registerListState = { searchListState = it },
-                                restoreScrollTo = current.listScroll,
-                                onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
-                            )
-                        }
-                    }
-                    is P503AppState.BackupExport ->
-                        P503BackupExportScreen(
-                            state = current,
-                            onUpdatePassword = { dispatch(P503UiEvent.UpdateBackupPassword(it)) },
-                            // The host export call site is passed only when the use case is wired; an
-                            // unwired composition renders the disabled confirm, never a dead button.
-                            onConfirm = if (ledger.surfaces.backupExport) ({ confirmBackupExport(current) }) else null,
-                            // P8-00 b2 fix round (review F-Q1): the face IS the drawer's restore
-                            // CARRIER, so the restore leg is wired here — passed only when the
-                            // composition root bound the restore use cases; an unwired one renders
-                            // the honest disabled 恢复备份（暂未开放） affordance. The click issues
-                            // the typed OpenBackupRestore on the carrier (the reducer's designed
-                            // route opens the restore surface carrying this face's overview); the
-                            // restore flow semantics are untouched.
-                            onOpenRestore = if (ledger.surfaces.backupRestore) ({ dispatch(P503UiEvent.OpenBackupRestore) }) else null,
-                            onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseBackupExport) },
-                        )
-                    is P503AppState.ReadableExport ->
-                        P503ReadableExportScreen(
-                            state = current,
-                            // The host start call site is passed only when the surface is wired; an
-                            // unwired composition renders the disabled start, never a dead button.
-                            onStart = if (ledger.surfaces.readableExport) ({ confirmReadableExport(current) }) else null,
-                            // The cooperative cancel: reachable only while a run is in flight (the
-                            // affordance's own gate lives in the presentation layer); a wired-nothing
-                            // composition never renders a dead button.
-                            onRequestCancel = if (ledger.surfaces.readableExport) ({ requestReadableExportCancel() }) else null,
-                            onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseReadableExport) },
-                        )
-                    is P503AppState.BackupRestore ->
-                        P503RestoreScreen(
-                            state = current,
-                            onUpdatePassword = { dispatch(P503UiEvent.UpdateRestorePassword(it)) },
-                            // The host restore call sites are passed only when the use cases are wired; an
-                            // unwired composition renders disabled confirms, never dead buttons.
-                            onPreflight = if (ledger.surfaces.backupRestore) ({ confirmRestorePreflight(current) }) else null,
-                            onConfirmSwitch = if (ledger.surfaces.backupRestore) ({ confirmRestoreSwitch(current) }) else null,
-                            onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseBackupRestore) },
-                        )
-                    is P503AppState.RestoreSessionTerminal ->
-                        // P7-06 06.D: the session-terminal RecoveryRequired face - no business affordance,
-                        // only the typed cause and the platform exit (wired directly, outside the reducer).
-                        P503RestoreSessionTerminalScreen(current, onExit)
-                    is P503AppState.Editing -> {
-                        // P8-03 i2b (D-312; spec section 2.2): the ONE refund-candidate read. The
-                        // key is the refund-draft flag, the "not read yet" window and the retry
-                        // counter — deliberately NOT the amount/occurred-at text, so no keystroke
-                        // re-reads the page. The read runs off the UI thread under an operation
-                        // lease and lands back on the main dispatcher; a null (not-Ready) or failed
-                        // read lands the typed Unavailable, which the screen presents as a retryable
-                        // failure and never as an empty page (V-13).
-                        val refundDraft = current.draft is RefundReceiptDraft
-                        val refundEntryAvailable = ledger.surfaces.manualRefundEntry
-                        val refundCandidatesLoaded = current.refundCandidates
-                        val refundCandidatesAttempt = current.refundCandidatesAttempt
-                        LaunchedEffect(refundDraft, refundCandidatesLoaded == null, refundCandidatesAttempt) {
-                            if (!refundDraft || !refundEntryAvailable || refundCandidatesLoaded != null) return@LaunchedEffect
-                            scope.launch(Dispatchers.Default) {
-                                val result =
-                                    ledger.probe { facade ->
-                                        facade.readManualRefundCandidates?.readPage(ledger.ledgerId, REFUND_CANDIDATE_PAGE_SIZE, 0)
-                                    }
-                                scope.launch {
-                                    dispatch(
-                                        P503UiEvent.RefundCandidatesLoaded(
-                                            result ?: com.unifiedledger.application.ManualRefundCandidatesResult.Unavailable,
-                                        ),
-                                    )
-                                }
+                                        } else {
+                                            null
+                                        },
+                                    registerListState = { searchListState = it },
+                                    restoreScrollTo = current.listScroll,
+                                    onScrollRestored = { dispatch(P503UiEvent.ListScrollRestored) },
+                                )
                             }
                         }
-                        P503EditScreen(
-                            draft = current.draft,
-                            options = options,
-                            incomeOptions = incomeOptions,
-                            transferOptions = transferOptions,
-                            lendingOptions = lendingOptions,
-                            refundEntryAvailable = refundEntryAvailable,
-                            refundCandidates = current.refundCandidates,
-                            onSelectRefundOriginal = { dispatch(P503UiEvent.SelectRefundOriginal(it)) },
-                            onRetryRefundCandidates = { dispatch(P503UiEvent.RetryRefundCandidates) },
-                            onUpdateTransferSourceAccount = { dispatch(P503UiEvent.UpdateTransferSourceAccount(it)) },
-                            onUpdateTransferDestinationAccount = { dispatch(P503UiEvent.UpdateTransferDestinationAccount(it)) },
-                            onUpdateTransferDestinationCredit = { dispatch(P503UiEvent.UpdateTransferDestinationCredit(it)) },
-                            onUpdateTransferFee = { dispatch(P503UiEvent.UpdateTransferFee(it)) },
-                            onUpdateTransferFeeCategory = { dispatch(P503UiEvent.UpdateTransferFeeCategory(it)) },
-                            onUpdateLendCounterparty = { dispatch(P503UiEvent.UpdateLendCounterparty(it)) },
-                            onUpdateLendFundingAccount = { dispatch(P503UiEvent.UpdateLendFundingAccount(it)) },
-                            onUpdateLendAmount = { dispatch(P503UiEvent.UpdateLendAmount(it)) },
-                            onUpdateCollectCounterparty = { dispatch(P503UiEvent.UpdateCollectCounterparty(it)) },
-                            onUpdateCollectDestinationAccount = { dispatch(P503UiEvent.UpdateCollectDestinationAccount(it)) },
-                            onUpdateCollectTotal = { dispatch(P503UiEvent.UpdateCollectTotal(it)) },
-                            onUpdateCollectPrincipal = { dispatch(P503UiEvent.UpdateCollectPrincipal(it)) },
-                            onUpdateCollectInterest = { dispatch(P503UiEvent.UpdateCollectInterest(it)) },
-                            onUpdateCollectInterestCategory = { dispatch(P503UiEvent.UpdateCollectInterestCategory(it)) },
-                            validation = validation,
-                            currency = resolvedCurrency(current.draft),
-                            ledgerClock = ledger.ledgerClock,
-                            parseOccurredAt = ledger.parseOccurredAt,
-                            onUpdateAmount = { dispatch(P503UiEvent.UpdateAmount(it)) },
-                            onUpdatePaymentAccount = { dispatch(P503UiEvent.UpdatePaymentAccount(it)) },
-                            onUpdateCategory = { dispatch(P503UiEvent.UpdateCategory(it)) },
-                            onUpdateOccurredAt = { dispatch(P503UiEvent.UpdateOccurredAt(it)) },
-                            onSelectEntryType = { dispatch(P503UiEvent.SelectEntryType(it)) },
-                            onUpdateNote = { dispatch(P503UiEvent.UpdateNote(it)) },
-                            // P7-08 08.B-2 (spec section 4.1): the optional tag/merchant association.
-                            // The options come from the cached projection (never a main-thread facade read).
-                            tagMerchantOptions = cachedTagMerchantSelection,
-                            onToggleTag = { tagId ->
-                                val next = current.draft.tagIds.toMutableSet()
-                                if (!next.add(tagId)) next.remove(tagId)
-                                dispatch(P503UiEvent.UpdateTagSelection(next))
-                            },
-                            onSelectMerchant = { merchantId -> dispatch(P503UiEvent.UpdateMerchant(merchantId)) },
-                            onUpdateReceivingAccount = { dispatch(P503UiEvent.UpdateReceivingAccount(it)) },
-                            onUpdateIncomeCategory = { dispatch(P503UiEvent.UpdateIncomeCategory(it)) },
-                            // P7-02.D E-3: the calculator lives on the editable screen only.
-                            expressionPreview = current.expressionPreview,
-                            onEvaluateExpression = { dispatch(P503UiEvent.EvaluateEntryExpression(it)) },
-                            onApplyExpression = { dispatch(P503UiEvent.ApplyExpressionResult) },
-                            // P702SPEC-03: the counterparty create/rename affordance.
-                            counterpartyDialog = current.counterpartyDialog,
-                            onCounterpartyEvent = { dispatch(it) },
-                            onCounterpartyFormSubmit = { runCounterpartyForm(it) },
-                            occurredAtText = hoistedOccurredAtText ?: (current.draft.occurredAt?.toString() ?: ""),
-                            onOccurredAtTextChange = { hoistedOccurredAtText = it },
-                            onContinue = {
-                                dispatchCurrentP503Action(current, latestState.value, {
-                                    // requestId single rule (spec 7.4): allocate unconditionally when the
-                                    // draft has none, reuse it otherwise; never reallocate mid-intent.
-                                    val requestId = current.requestId ?: ledger.requestIdSource.next()
-                                    P503UiEvent.Continue(
-                                        requestId,
-                                        // P5-04.3: display labels resolved from the options; absent
-                                        // options fall back to the draft id values in the reducer.
-                                        paymentAccountLabel = accountLabel(current.draft),
-                                        categoryLabel = categoryLabel(current.draft),
-                                        // A-02 FIX-CONFIRM-1: the type-owned confirmation labels.
-                                        destinationAccountLabel = destinationAccountLabel(current.draft),
-                                        counterpartyLabel = counterpartyLabel(current.draft),
-                                    )
-                                }, ::dispatch)
-                            },
-                            // D-375 第 11 条: the sheet's 取消 asks first while the draft carries
-                            // content; the same predicate drives system back, so the two exits can
-                            // never disagree. The P8 editor keeps its direct-close path (第 17 条).
-                            onClose =
-                                when {
-                                    higEntryNeedsDiscardConfirm(designFamily, current.draft, resolvedCurrency(current.draft).precision) -> {
-                                        { entryDiscardConfirm = true }
+                    is P503AppState.BackupExport ->
+                        P503SurfaceSlot {
+                            P503BackupExportScreen(
+                                state = current,
+                                onUpdatePassword = { dispatch(P503UiEvent.UpdateBackupPassword(it)) },
+                                // The host export call site is passed only when the use case is wired; an
+                                // unwired composition renders the disabled confirm, never a dead button.
+                                onConfirm = if (ledger.surfaces.backupExport) ({ confirmBackupExport(current) }) else null,
+                                // P8-00 b2 fix round (review F-Q1): the face IS the drawer's restore
+                                // CARRIER, so the restore leg is wired here — passed only when the
+                                // composition root bound the restore use cases; an unwired one renders
+                                // the honest disabled 恢复备份（暂未开放） affordance. The click issues
+                                // the typed OpenBackupRestore on the carrier (the reducer's designed
+                                // route opens the restore surface carrying this face's overview); the
+                                // restore flow semantics are untouched.
+                                onOpenRestore = if (ledger.surfaces.backupRestore) ({ dispatch(P503UiEvent.OpenBackupRestore) }) else null,
+                                onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseBackupExport) },
+                            )
+                        }
+                    is P503AppState.ReadableExport ->
+                        P503SurfaceSlot {
+                            P503ReadableExportScreen(
+                                state = current,
+                                // The host start call site is passed only when the surface is wired; an
+                                // unwired composition renders the disabled start, never a dead button.
+                                onStart = if (ledger.surfaces.readableExport) ({ confirmReadableExport(current) }) else null,
+                                // The cooperative cancel: reachable only while a run is in flight (the
+                                // affordance's own gate lives in the presentation layer); a wired-nothing
+                                // composition never renders a dead button.
+                                onRequestCancel = if (ledger.surfaces.readableExport) ({ requestReadableExportCancel() }) else null,
+                                onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseReadableExport) },
+                            )
+                        }
+                    is P503AppState.BackupRestore ->
+                        P503SurfaceSlot {
+                            P503RestoreScreen(
+                                state = current,
+                                onUpdatePassword = { dispatch(P503UiEvent.UpdateRestorePassword(it)) },
+                                // The host restore call sites are passed only when the use cases are wired; an
+                                // unwired composition renders disabled confirms, never dead buttons.
+                                onPreflight = if (ledger.surfaces.backupRestore) ({ confirmRestorePreflight(current) }) else null,
+                                onConfirmSwitch = if (ledger.surfaces.backupRestore) ({ confirmRestoreSwitch(current) }) else null,
+                                onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.CloseBackupRestore) },
+                            )
+                        }
+                    is P503AppState.RestoreSessionTerminal ->
+                        P503SurfaceSlot {
+                            // P7-06 06.D: the session-terminal RecoveryRequired face - no business affordance,
+                            // only the typed cause and the platform exit (wired directly, outside the reducer).
+                            P503RestoreSessionTerminalScreen(current, onExit)
+                        }
+                    is P503AppState.Editing ->
+                        P503SurfaceSlot {
+                            // P8-03 i2b (D-312; spec section 2.2): the ONE refund-candidate read. The
+                            // key is the refund-draft flag, the "not read yet" window and the retry
+                            // counter — deliberately NOT the amount/occurred-at text, so no keystroke
+                            // re-reads the page. The read runs off the UI thread under an operation
+                            // lease and lands back on the main dispatcher; a null (not-Ready) or failed
+                            // read lands the typed Unavailable, which the screen presents as a retryable
+                            // failure and never as an empty page (V-13).
+                            val refundDraft = current.draft is RefundReceiptDraft
+                            val refundEntryAvailable = ledger.surfaces.manualRefundEntry
+                            val refundCandidatesLoaded = current.refundCandidates
+                            val refundCandidatesAttempt = current.refundCandidatesAttempt
+                            LaunchedEffect(refundDraft, refundCandidatesLoaded == null, refundCandidatesAttempt) {
+                                if (!refundDraft || !refundEntryAvailable || refundCandidatesLoaded != null) return@LaunchedEffect
+                                scope.launch(Dispatchers.Default) {
+                                    val result =
+                                        ledger.probe { facade ->
+                                            facade.readManualRefundCandidates?.readPage(ledger.ledgerId, REFUND_CANDIDATE_PAGE_SIZE, 0)
+                                        }
+                                    scope.launch {
+                                        dispatch(
+                                            P503UiEvent.RefundCandidatesLoaded(
+                                                result ?: com.unifiedledger.application.ManualRefundCandidatesResult.Unavailable,
+                                            ),
+                                        )
                                     }
-                                    current.overview != null -> {
-                                        { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
-                                    }
-                                    designFamily == UiDesignFamily.HIG -> {
-                                        // D-S4-1-3 (spec §12.1): a draft the HIG result face's 「再记一笔」
-                                        // started carries no overview (the transient result object holds
-                                        // none), so its close is the SAME completion leg 「完成」 uses —
-                                        // no dead key and no accidental process exit. Every other editor
-                                        // and the whole P8 family keep the arms above/below unchanged.
-                                        { completeResult() }
-                                    }
-                                    else -> null
-                                },
-                            onDialogVisibilityChanged = { editDialogOpen = it },
-                            // D-S3-2 (spec §9.14/§10.4; task book §0): the HIG entry sheet's parent view —
-                            // the carried overview snapshot rendered by the EXISTING overview screen (the
-                            // next batch swaps this slot for the HIG home). `null` snapshot = no parent, so
-                            // no invented surface. The P8 branch never reads it.
-                            higParentView = higEntryParentView(current.overview),
-                        )
-                    }
-                    is P503AppState.AwaitingConfirmation ->
-                        P503ConfirmationScreen(
-                            draft = current.draft,
-                            currencyCode = resolvedCurrency(current.draft).code,
-                            currencyPrecision = resolvedCurrency(current.draft).precision,
-                            labels =
-                                ConfirmationLabels(
-                                    paymentAccount = current.paymentAccountLabel,
-                                    category = current.categoryLabel,
-                                    destinationAccount = current.destinationAccountLabel,
-                                    counterparty = current.counterpartyLabel,
-                                    // P8-03 i2b (D-312; spec section 2.2): the refund's resolved
-                                    // original-transaction line; null for every other type.
-                                    originalTransaction = current.originalTransactionLabel,
-                                ),
-                            onCancel = { dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.Cancel }, ::dispatch) },
-                            confirmEnabled = latestState.value === current,
-                            cancelEnabled = latestState.value === current,
-                            onConfirm = {
-                                dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.Confirm }, ::dispatch) {
-                                    submit(current.draft, current.requestId)
                                 }
-                            },
-                        )
-                    is P503AppState.Submitting -> P503SubmittingScreen()
+                            }
+                            P503EditScreen(
+                                draft = current.draft,
+                                options = options,
+                                incomeOptions = incomeOptions,
+                                transferOptions = transferOptions,
+                                lendingOptions = lendingOptions,
+                                refundEntryAvailable = refundEntryAvailable,
+                                refundCandidates = current.refundCandidates,
+                                onSelectRefundOriginal = { dispatch(P503UiEvent.SelectRefundOriginal(it)) },
+                                onRetryRefundCandidates = { dispatch(P503UiEvent.RetryRefundCandidates) },
+                                onUpdateTransferSourceAccount = { dispatch(P503UiEvent.UpdateTransferSourceAccount(it)) },
+                                onUpdateTransferDestinationAccount = { dispatch(P503UiEvent.UpdateTransferDestinationAccount(it)) },
+                                onUpdateTransferDestinationCredit = { dispatch(P503UiEvent.UpdateTransferDestinationCredit(it)) },
+                                onUpdateTransferFee = { dispatch(P503UiEvent.UpdateTransferFee(it)) },
+                                onUpdateTransferFeeCategory = { dispatch(P503UiEvent.UpdateTransferFeeCategory(it)) },
+                                onUpdateLendCounterparty = { dispatch(P503UiEvent.UpdateLendCounterparty(it)) },
+                                onUpdateLendFundingAccount = { dispatch(P503UiEvent.UpdateLendFundingAccount(it)) },
+                                onUpdateLendAmount = { dispatch(P503UiEvent.UpdateLendAmount(it)) },
+                                onUpdateCollectCounterparty = { dispatch(P503UiEvent.UpdateCollectCounterparty(it)) },
+                                onUpdateCollectDestinationAccount = { dispatch(P503UiEvent.UpdateCollectDestinationAccount(it)) },
+                                onUpdateCollectTotal = { dispatch(P503UiEvent.UpdateCollectTotal(it)) },
+                                onUpdateCollectPrincipal = { dispatch(P503UiEvent.UpdateCollectPrincipal(it)) },
+                                onUpdateCollectInterest = { dispatch(P503UiEvent.UpdateCollectInterest(it)) },
+                                onUpdateCollectInterestCategory = { dispatch(P503UiEvent.UpdateCollectInterestCategory(it)) },
+                                validation = validation,
+                                currency = resolvedCurrency(current.draft),
+                                ledgerClock = ledger.ledgerClock,
+                                parseOccurredAt = ledger.parseOccurredAt,
+                                onUpdateAmount = { dispatch(P503UiEvent.UpdateAmount(it)) },
+                                onUpdatePaymentAccount = { dispatch(P503UiEvent.UpdatePaymentAccount(it)) },
+                                onUpdateCategory = { dispatch(P503UiEvent.UpdateCategory(it)) },
+                                onUpdateOccurredAt = { dispatch(P503UiEvent.UpdateOccurredAt(it)) },
+                                onSelectEntryType = { dispatch(P503UiEvent.SelectEntryType(it)) },
+                                onUpdateNote = { dispatch(P503UiEvent.UpdateNote(it)) },
+                                // P7-08 08.B-2 (spec section 4.1): the optional tag/merchant association.
+                                // The options come from the cached projection (never a main-thread facade read).
+                                tagMerchantOptions = cachedTagMerchantSelection,
+                                onToggleTag = { tagId ->
+                                    val next = current.draft.tagIds.toMutableSet()
+                                    if (!next.add(tagId)) next.remove(tagId)
+                                    dispatch(P503UiEvent.UpdateTagSelection(next))
+                                },
+                                onSelectMerchant = { merchantId -> dispatch(P503UiEvent.UpdateMerchant(merchantId)) },
+                                onUpdateReceivingAccount = { dispatch(P503UiEvent.UpdateReceivingAccount(it)) },
+                                onUpdateIncomeCategory = { dispatch(P503UiEvent.UpdateIncomeCategory(it)) },
+                                // P7-02.D E-3: the calculator lives on the editable screen only.
+                                expressionPreview = current.expressionPreview,
+                                onEvaluateExpression = { dispatch(P503UiEvent.EvaluateEntryExpression(it)) },
+                                onApplyExpression = { dispatch(P503UiEvent.ApplyExpressionResult) },
+                                // P702SPEC-03: the counterparty create/rename affordance.
+                                counterpartyDialog = current.counterpartyDialog,
+                                onCounterpartyEvent = { dispatch(it) },
+                                onCounterpartyFormSubmit = { runCounterpartyForm(it) },
+                                occurredAtText = hoistedOccurredAtText ?: (current.draft.occurredAt?.toString() ?: ""),
+                                onOccurredAtTextChange = { hoistedOccurredAtText = it },
+                                onContinue = {
+                                    dispatchCurrentP503Action(current, latestState.value, {
+                                        // requestId single rule (spec 7.4): allocate unconditionally when the
+                                        // draft has none, reuse it otherwise; never reallocate mid-intent.
+                                        val requestId = current.requestId ?: ledger.requestIdSource.next()
+                                        P503UiEvent.Continue(
+                                            requestId,
+                                            // P5-04.3: display labels resolved from the options; absent
+                                            // options fall back to the draft id values in the reducer.
+                                            paymentAccountLabel = accountLabel(current.draft),
+                                            categoryLabel = categoryLabel(current.draft),
+                                            // A-02 FIX-CONFIRM-1: the type-owned confirmation labels.
+                                            destinationAccountLabel = destinationAccountLabel(current.draft),
+                                            counterpartyLabel = counterpartyLabel(current.draft),
+                                        )
+                                    }, ::dispatch)
+                                },
+                                // D-375 第 11 条: the sheet's 取消 asks first while the draft carries
+                                // content; the same predicate drives system back, so the two exits can
+                                // never disagree. The P8 editor keeps its direct-close path (第 17 条).
+                                onClose =
+                                    when {
+                                        higEntryNeedsDiscardConfirm(designFamily, current.draft, resolvedCurrency(current.draft).precision) -> {
+                                            { entryDiscardConfirm = true }
+                                        }
+                                        current.overview != null -> {
+                                            { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
+                                        }
+                                        designFamily == UiDesignFamily.HIG -> {
+                                            // D-S4-1-3 (spec §12.1): a draft the HIG result face's 「再记一笔」
+                                            // started carries no overview (the transient result object holds
+                                            // none), so its close is the SAME completion leg 「完成」 uses —
+                                            // no dead key and no accidental process exit. Every other editor
+                                            // and the whole P8 family keep the arms above/below unchanged.
+                                            { completeResult() }
+                                        }
+                                        else -> null
+                                    },
+                                onDialogVisibilityChanged = { editDialogOpen = it },
+                                // D-S3-2 (spec §9.14/§10.4; task book §0): the HIG entry sheet's parent view —
+                                // the carried overview snapshot rendered by the EXISTING overview screen (the
+                                // next batch swaps this slot for the HIG home). `null` snapshot = no parent, so
+                                // no invented surface. The P8 branch never reads it.
+                                higParentView = higEntryParentView(current.overview),
+                            )
+                        }
+                    is P503AppState.AwaitingConfirmation ->
+                        P503SurfaceSlot {
+                            P503ConfirmationScreen(
+                                draft = current.draft,
+                                currencyCode = resolvedCurrency(current.draft).code,
+                                currencyPrecision = resolvedCurrency(current.draft).precision,
+                                labels =
+                                    ConfirmationLabels(
+                                        paymentAccount = current.paymentAccountLabel,
+                                        category = current.categoryLabel,
+                                        destinationAccount = current.destinationAccountLabel,
+                                        counterparty = current.counterpartyLabel,
+                                        // P8-03 i2b (D-312; spec section 2.2): the refund's resolved
+                                        // original-transaction line; null for every other type.
+                                        originalTransaction = current.originalTransactionLabel,
+                                    ),
+                                onCancel = { dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.Cancel }, ::dispatch) },
+                                confirmEnabled = latestState.value === current,
+                                cancelEnabled = latestState.value === current,
+                                onConfirm = {
+                                    dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.Confirm }, ::dispatch) {
+                                        submit(current.draft, current.requestId)
+                                    }
+                                },
+                            )
+                        }
+                    is P503AppState.Submitting -> P503SurfaceSlot { P503SubmittingScreen() }
                     P503AppState.Created,
                     P503AppState.NoChange,
                     P503AppState.Recovered,
                     ->
-                        P503ResultScreen(
-                            state = current,
-                            // D-S4-1-3 (spec §12.1): 「再记一笔」 hands the host's retained intent (the
-                            // same one the overview affordance uses) to the reducer, which starts the
-                            // same type/account draft and replaces this result face — no overview
-                            // entry is pushed. Without a retained intent the key is not drawn at all.
-                            onRecordAgain =
-                                retainedIntent?.let { intent ->
-                                    {
-                                        dispatch(
-                                            P503UiEvent.SaveAndRecordAgain(
-                                                revalidation = retainedIntentRevalidation(),
-                                                intent = intent,
-                                            ),
-                                        )
-                                    }
-                                },
-                            // 「完成」 asks for the §12.1 completion leg (the existing authoritative
-                            // refresh); it exists for the HIG family only.
-                            onDone = { completeResult() },
-                        )
-                    is P503AppState.UnknownCommit ->
-                        P503UnknownCommitScreen(
-                            current,
-                            {
-                                // P5-04.3: manual re-check mirrors the RetrySubmission pattern — dispatch
-                                // the state-preserving event and run the read-only check directly.
-                                dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.RetryCommitStatusCheck }, ::dispatch) {
-                                    coordinator.retryCommitStatusCheck(current)
-                                }
-                            },
-                            // P8-03 i2b (D-312; spec section 2.6): the refund's frozen sentence,
-                            // verbatim; no other type adds a line.
-                            typeNotice = if (current.draft is RefundReceiptDraft) REFUND_UNKNOWN_RESULT_TEXT else null,
-                        )
-                    is P503AppState.RequestIdentityConflict ->
-                        P503EditScreen(
-                            draft = current.draft,
-                            options = options,
-                            incomeOptions = incomeOptions,
-                            transferOptions = transferOptions,
-                            lendingOptions = lendingOptions,
-                            // P8-03 i2b (D-312; spec sections 2.2/2.3): the re-entry screen keeps
-                            // the refund surface wired and the candidate page the flow carried, so
-                            // the type stays selected and the picker never shows a fake loading
-                            // window (V-1/V-13).
-                            refundEntryAvailable = ledger.surfaces.manualRefundEntry,
-                            refundCandidates = current.refundCandidates,
-                            onSelectRefundOriginal = { dispatch(P503UiEvent.SelectRefundOriginal(it)) },
-                            onRetryRefundCandidates = { dispatch(P503UiEvent.RetryRefundCandidates) },
-                            onUpdateTransferSourceAccount = { dispatch(P503UiEvent.UpdateTransferSourceAccount(it)) },
-                            onUpdateTransferDestinationAccount = { dispatch(P503UiEvent.UpdateTransferDestinationAccount(it)) },
-                            onUpdateTransferDestinationCredit = { dispatch(P503UiEvent.UpdateTransferDestinationCredit(it)) },
-                            onUpdateTransferFee = { dispatch(P503UiEvent.UpdateTransferFee(it)) },
-                            onUpdateTransferFeeCategory = { dispatch(P503UiEvent.UpdateTransferFeeCategory(it)) },
-                            onUpdateLendCounterparty = { dispatch(P503UiEvent.UpdateLendCounterparty(it)) },
-                            onUpdateLendFundingAccount = { dispatch(P503UiEvent.UpdateLendFundingAccount(it)) },
-                            onUpdateLendAmount = { dispatch(P503UiEvent.UpdateLendAmount(it)) },
-                            onUpdateCollectCounterparty = { dispatch(P503UiEvent.UpdateCollectCounterparty(it)) },
-                            onUpdateCollectDestinationAccount = { dispatch(P503UiEvent.UpdateCollectDestinationAccount(it)) },
-                            onUpdateCollectTotal = { dispatch(P503UiEvent.UpdateCollectTotal(it)) },
-                            onUpdateCollectPrincipal = { dispatch(P503UiEvent.UpdateCollectPrincipal(it)) },
-                            onUpdateCollectInterest = { dispatch(P503UiEvent.UpdateCollectInterest(it)) },
-                            onUpdateCollectInterestCategory = { dispatch(P503UiEvent.UpdateCollectInterestCategory(it)) },
-                            validation = validation,
-                            currency = resolvedCurrency(current.draft),
-                            ledgerClock = ledger.ledgerClock,
-                            parseOccurredAt = ledger.parseOccurredAt,
-                            onUpdateAmount = { dispatch(P503UiEvent.UpdateAmount(it)) },
-                            onUpdatePaymentAccount = { dispatch(P503UiEvent.UpdatePaymentAccount(it)) },
-                            onUpdateCategory = { dispatch(P503UiEvent.UpdateCategory(it)) },
-                            onUpdateOccurredAt = { dispatch(P503UiEvent.UpdateOccurredAt(it)) },
-                            onSelectEntryType = { dispatch(P503UiEvent.SelectEntryType(it)) },
-                            onUpdateNote = { dispatch(P503UiEvent.UpdateNote(it)) },
-                            // P7-08 08.B-2 (spec section 4.1): the optional tag/merchant association.
-                            // The options come from the cached projection (never a main-thread facade read).
-                            tagMerchantOptions = cachedTagMerchantSelection,
-                            onToggleTag = { tagId ->
-                                val next = current.draft.tagIds.toMutableSet()
-                                if (!next.add(tagId)) next.remove(tagId)
-                                dispatch(P503UiEvent.UpdateTagSelection(next))
-                            },
-                            onSelectMerchant = { merchantId -> dispatch(P503UiEvent.UpdateMerchant(merchantId)) },
-                            onUpdateReceivingAccount = { dispatch(P503UiEvent.UpdateReceivingAccount(it)) },
-                            onUpdateIncomeCategory = { dispatch(P503UiEvent.UpdateIncomeCategory(it)) },
-                            occurredAtText = hoistedOccurredAtText ?: (current.draft.occurredAt?.toString() ?: ""),
-                            onOccurredAtTextChange = { hoistedOccurredAtText = it },
-                            onContinue = null,
-                            banner = {
-                                P503ConflictBanner(
-                                    onAbandonConflict = { dispatch(P503UiEvent.AbandonConflict) },
-                                )
-                            },
-                            onClose =
-                                if (current.overview != null) {
-                                    { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
-                                } else {
-                                    null
-                                },
-                            onDialogVisibilityChanged = { editDialogOpen = it },
-                            higParentView = higEntryParentView(current.overview),
-                        )
-                    is P503AppState.DomainRejected ->
-                        P503EditScreen(
-                            draft = current.draft,
-                            options = options,
-                            incomeOptions = incomeOptions,
-                            transferOptions = transferOptions,
-                            lendingOptions = lendingOptions,
-                            // P8-03 i2b (D-312; spec sections 2.2/2.3): the rejection re-entry keeps
-                            // the refund surface wired and the carried candidate page (V-1/V-13).
-                            refundEntryAvailable = ledger.surfaces.manualRefundEntry,
-                            refundCandidates = current.refundCandidates,
-                            onSelectRefundOriginal = { dispatch(P503UiEvent.SelectRefundOriginal(it)) },
-                            onRetryRefundCandidates = { dispatch(P503UiEvent.RetryRefundCandidates) },
-                            onUpdateTransferSourceAccount = { dispatch(P503UiEvent.UpdateTransferSourceAccount(it)) },
-                            onUpdateTransferDestinationAccount = { dispatch(P503UiEvent.UpdateTransferDestinationAccount(it)) },
-                            onUpdateTransferDestinationCredit = { dispatch(P503UiEvent.UpdateTransferDestinationCredit(it)) },
-                            onUpdateTransferFee = { dispatch(P503UiEvent.UpdateTransferFee(it)) },
-                            onUpdateTransferFeeCategory = { dispatch(P503UiEvent.UpdateTransferFeeCategory(it)) },
-                            onUpdateLendCounterparty = { dispatch(P503UiEvent.UpdateLendCounterparty(it)) },
-                            onUpdateLendFundingAccount = { dispatch(P503UiEvent.UpdateLendFundingAccount(it)) },
-                            onUpdateLendAmount = { dispatch(P503UiEvent.UpdateLendAmount(it)) },
-                            onUpdateCollectCounterparty = { dispatch(P503UiEvent.UpdateCollectCounterparty(it)) },
-                            onUpdateCollectDestinationAccount = { dispatch(P503UiEvent.UpdateCollectDestinationAccount(it)) },
-                            onUpdateCollectTotal = { dispatch(P503UiEvent.UpdateCollectTotal(it)) },
-                            onUpdateCollectPrincipal = { dispatch(P503UiEvent.UpdateCollectPrincipal(it)) },
-                            onUpdateCollectInterest = { dispatch(P503UiEvent.UpdateCollectInterest(it)) },
-                            onUpdateCollectInterestCategory = { dispatch(P503UiEvent.UpdateCollectInterestCategory(it)) },
-                            validation = validation,
-                            currency = resolvedCurrency(current.draft),
-                            ledgerClock = ledger.ledgerClock,
-                            parseOccurredAt = ledger.parseOccurredAt,
-                            onUpdateAmount = { dispatch(P503UiEvent.UpdateAmount(it)) },
-                            onUpdatePaymentAccount = { dispatch(P503UiEvent.UpdatePaymentAccount(it)) },
-                            onUpdateCategory = { dispatch(P503UiEvent.UpdateCategory(it)) },
-                            onUpdateOccurredAt = { dispatch(P503UiEvent.UpdateOccurredAt(it)) },
-                            onSelectEntryType = { dispatch(P503UiEvent.SelectEntryType(it)) },
-                            onUpdateNote = { dispatch(P503UiEvent.UpdateNote(it)) },
-                            // P7-08 08.B-2 (spec section 4.1): the optional tag/merchant association.
-                            // The options come from the cached projection (never a main-thread facade read).
-                            tagMerchantOptions = cachedTagMerchantSelection,
-                            onToggleTag = { tagId ->
-                                val next = current.draft.tagIds.toMutableSet()
-                                if (!next.add(tagId)) next.remove(tagId)
-                                dispatch(P503UiEvent.UpdateTagSelection(next))
-                            },
-                            onSelectMerchant = { merchantId -> dispatch(P503UiEvent.UpdateMerchant(merchantId)) },
-                            onUpdateReceivingAccount = { dispatch(P503UiEvent.UpdateReceivingAccount(it)) },
-                            onUpdateIncomeCategory = { dispatch(P503UiEvent.UpdateIncomeCategory(it)) },
-                            occurredAtText = hoistedOccurredAtText ?: (current.draft.occurredAt?.toString() ?: ""),
-                            onOccurredAtTextChange = { hoistedOccurredAtText = it },
-                            onContinue = null,
-                            // P8-03 i2b (D-312; spec section 2.6): a refund's typed rejection lands its frozen
-                            // per-code sentence; every other type keeps the shared banner.
-                            banner = {
-                                val code = current.refundRejectionCode
-                                if (code != null) P503RejectionNoticeBanner(refundRejectionText(code)) else P503RejectedBanner()
-                            },
-                            onClose =
-                                if (current.overview != null) {
-                                    { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
-                                } else {
-                                    null
-                                },
-                            onDialogVisibilityChanged = { editDialogOpen = it },
-                            higParentView = higEntryParentView(current.overview),
-                        )
-                    is P503AppState.InfrastructureFailure ->
-                        when (current.context) {
-                            InfrastructureFailureContext.READ -> {
-                                val retryRefresh = {
-                                    dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.RetryRefresh }, ::dispatch) {
-                                        coordinator.retryRefresh(current)
-                                    }
-                                }
-                                // F1 (spec 4.3/C04, table 6.2a): a monthly read failure keeps the already
-                                // rendered month visible next to the explicit failure banner instead of
-                                // replacing the whole HOME/ANALYSIS surface with the bare failure page.
-                                // The retained surface is deliberately read-only: while the READ failure
-                                // stands the reducer absorbs every interaction except the retry, so no
-                                // affordance is left dead. `monthlyOverview == null` (every pre-P7-03 READ
-                                // failure) keeps the bare recoverable page and its exact retry semantics.
-                                val retained = retainedReadFailureOverview(current)
-                                if (retained != null) {
-                                    P503RetainedOverviewFailureScreen(
-                                        overview = retained,
-                                        showMonthlyRegion = ledgerViewWired,
-                                        resolvedCurrentMonth = resolvedCurrentMonth,
-                                        monthlyTrend = monthlyTrend,
-                                        flowRows = flowRows,
-                                        summarizeActivity = ledger.summarizeActivity,
-                                        onRetryRefresh = retryRefresh,
-                                        // P8-06 batch 3: the SAME hoisted scroll state as the live
-                                        // analysis page, so the retained page keeps its position.
-                                        scrollState = analysisScrollState,
-                                        // D-369 B: the same cached display pair as the live page.
-                                        catalogSnapshot = cachedCatalogSnapshot,
-                                        ledgerCatalog = cachedAuthoritativeCatalog,
-                                    )
-                                } else {
-                                    P503InfrastructureReadScreen(onRetryRefresh = retryRefresh)
-                                }
-                            }
-                            InfrastructureFailureContext.SUBMISSION ->
-                                P503InfrastructureSubmissionScreen(
-                                    onRetry = {
-                                        // Defensive (P5-04.4 I-001): verify draft/requestId before
-                                        // dispatching RetrySubmission, matching the baseline guard.
-                                        // The reducer's SUBMISSION branch uses checkNotNull, so the
-                                        // retry entry must not dispatch a degraded event.
-                                        if (current.draft == null || current.requestId == null) {
-                                            return@P503InfrastructureSubmissionScreen
-                                        }
-                                        dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.RetrySubmission }, ::dispatch) {
-                                            coordinator.retrySubmission(current)
+                        P503SurfaceSlot {
+                            P503ResultScreen(
+                                state = current,
+                                // D-S4-1-3 (spec §12.1): 「再记一笔」 hands the host's retained intent (the
+                                // same one the overview affordance uses) to the reducer, which starts the
+                                // same type/account draft and replaces this result face — no overview
+                                // entry is pushed. Without a retained intent the key is not drawn at all.
+                                onRecordAgain =
+                                    retainedIntent?.let { intent ->
+                                        {
+                                            dispatch(
+                                                P503UiEvent.SaveAndRecordAgain(
+                                                    revalidation = retainedIntentRevalidation(),
+                                                    intent = intent,
+                                                ),
+                                            )
                                         }
                                     },
-                                    onCancel = { dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.Cancel }, ::dispatch) },
-                                )
+                                // 「完成」 asks for the §12.1 completion leg (the existing authoritative
+                                // refresh); it exists for the HIG family only.
+                                onDone = { completeResult() },
+                            )
+                        }
+                    is P503AppState.UnknownCommit ->
+                        P503SurfaceSlot {
+                            P503UnknownCommitScreen(
+                                current,
+                                {
+                                    // P5-04.3: manual re-check mirrors the RetrySubmission pattern — dispatch
+                                    // the state-preserving event and run the read-only check directly.
+                                    dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.RetryCommitStatusCheck }, ::dispatch) {
+                                        coordinator.retryCommitStatusCheck(current)
+                                    }
+                                },
+                                // P8-03 i2b (D-312; spec section 2.6): the refund's frozen sentence,
+                                // verbatim; no other type adds a line.
+                                typeNotice = if (current.draft is RefundReceiptDraft) REFUND_UNKNOWN_RESULT_TEXT else null,
+                            )
+                        }
+                    is P503AppState.RequestIdentityConflict ->
+                        P503SurfaceSlot {
+                            P503EditScreen(
+                                draft = current.draft,
+                                options = options,
+                                incomeOptions = incomeOptions,
+                                transferOptions = transferOptions,
+                                lendingOptions = lendingOptions,
+                                // P8-03 i2b (D-312; spec sections 2.2/2.3): the re-entry screen keeps
+                                // the refund surface wired and the candidate page the flow carried, so
+                                // the type stays selected and the picker never shows a fake loading
+                                // window (V-1/V-13).
+                                refundEntryAvailable = ledger.surfaces.manualRefundEntry,
+                                refundCandidates = current.refundCandidates,
+                                onSelectRefundOriginal = { dispatch(P503UiEvent.SelectRefundOriginal(it)) },
+                                onRetryRefundCandidates = { dispatch(P503UiEvent.RetryRefundCandidates) },
+                                onUpdateTransferSourceAccount = { dispatch(P503UiEvent.UpdateTransferSourceAccount(it)) },
+                                onUpdateTransferDestinationAccount = { dispatch(P503UiEvent.UpdateTransferDestinationAccount(it)) },
+                                onUpdateTransferDestinationCredit = { dispatch(P503UiEvent.UpdateTransferDestinationCredit(it)) },
+                                onUpdateTransferFee = { dispatch(P503UiEvent.UpdateTransferFee(it)) },
+                                onUpdateTransferFeeCategory = { dispatch(P503UiEvent.UpdateTransferFeeCategory(it)) },
+                                onUpdateLendCounterparty = { dispatch(P503UiEvent.UpdateLendCounterparty(it)) },
+                                onUpdateLendFundingAccount = { dispatch(P503UiEvent.UpdateLendFundingAccount(it)) },
+                                onUpdateLendAmount = { dispatch(P503UiEvent.UpdateLendAmount(it)) },
+                                onUpdateCollectCounterparty = { dispatch(P503UiEvent.UpdateCollectCounterparty(it)) },
+                                onUpdateCollectDestinationAccount = { dispatch(P503UiEvent.UpdateCollectDestinationAccount(it)) },
+                                onUpdateCollectTotal = { dispatch(P503UiEvent.UpdateCollectTotal(it)) },
+                                onUpdateCollectPrincipal = { dispatch(P503UiEvent.UpdateCollectPrincipal(it)) },
+                                onUpdateCollectInterest = { dispatch(P503UiEvent.UpdateCollectInterest(it)) },
+                                onUpdateCollectInterestCategory = { dispatch(P503UiEvent.UpdateCollectInterestCategory(it)) },
+                                validation = validation,
+                                currency = resolvedCurrency(current.draft),
+                                ledgerClock = ledger.ledgerClock,
+                                parseOccurredAt = ledger.parseOccurredAt,
+                                onUpdateAmount = { dispatch(P503UiEvent.UpdateAmount(it)) },
+                                onUpdatePaymentAccount = { dispatch(P503UiEvent.UpdatePaymentAccount(it)) },
+                                onUpdateCategory = { dispatch(P503UiEvent.UpdateCategory(it)) },
+                                onUpdateOccurredAt = { dispatch(P503UiEvent.UpdateOccurredAt(it)) },
+                                onSelectEntryType = { dispatch(P503UiEvent.SelectEntryType(it)) },
+                                onUpdateNote = { dispatch(P503UiEvent.UpdateNote(it)) },
+                                // P7-08 08.B-2 (spec section 4.1): the optional tag/merchant association.
+                                // The options come from the cached projection (never a main-thread facade read).
+                                tagMerchantOptions = cachedTagMerchantSelection,
+                                onToggleTag = { tagId ->
+                                    val next = current.draft.tagIds.toMutableSet()
+                                    if (!next.add(tagId)) next.remove(tagId)
+                                    dispatch(P503UiEvent.UpdateTagSelection(next))
+                                },
+                                onSelectMerchant = { merchantId -> dispatch(P503UiEvent.UpdateMerchant(merchantId)) },
+                                onUpdateReceivingAccount = { dispatch(P503UiEvent.UpdateReceivingAccount(it)) },
+                                onUpdateIncomeCategory = { dispatch(P503UiEvent.UpdateIncomeCategory(it)) },
+                                occurredAtText = hoistedOccurredAtText ?: (current.draft.occurredAt?.toString() ?: ""),
+                                onOccurredAtTextChange = { hoistedOccurredAtText = it },
+                                onContinue = null,
+                                banner = {
+                                    P503ConflictBanner(
+                                        onAbandonConflict = { dispatch(P503UiEvent.AbandonConflict) },
+                                    )
+                                },
+                                onClose =
+                                    if (current.overview != null) {
+                                        { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
+                                    } else {
+                                        null
+                                    },
+                                onDialogVisibilityChanged = { editDialogOpen = it },
+                                higParentView = higEntryParentView(current.overview),
+                            )
+                        }
+                    is P503AppState.DomainRejected ->
+                        P503SurfaceSlot {
+                            P503EditScreen(
+                                draft = current.draft,
+                                options = options,
+                                incomeOptions = incomeOptions,
+                                transferOptions = transferOptions,
+                                lendingOptions = lendingOptions,
+                                // P8-03 i2b (D-312; spec sections 2.2/2.3): the rejection re-entry keeps
+                                // the refund surface wired and the carried candidate page (V-1/V-13).
+                                refundEntryAvailable = ledger.surfaces.manualRefundEntry,
+                                refundCandidates = current.refundCandidates,
+                                onSelectRefundOriginal = { dispatch(P503UiEvent.SelectRefundOriginal(it)) },
+                                onRetryRefundCandidates = { dispatch(P503UiEvent.RetryRefundCandidates) },
+                                onUpdateTransferSourceAccount = { dispatch(P503UiEvent.UpdateTransferSourceAccount(it)) },
+                                onUpdateTransferDestinationAccount = { dispatch(P503UiEvent.UpdateTransferDestinationAccount(it)) },
+                                onUpdateTransferDestinationCredit = { dispatch(P503UiEvent.UpdateTransferDestinationCredit(it)) },
+                                onUpdateTransferFee = { dispatch(P503UiEvent.UpdateTransferFee(it)) },
+                                onUpdateTransferFeeCategory = { dispatch(P503UiEvent.UpdateTransferFeeCategory(it)) },
+                                onUpdateLendCounterparty = { dispatch(P503UiEvent.UpdateLendCounterparty(it)) },
+                                onUpdateLendFundingAccount = { dispatch(P503UiEvent.UpdateLendFundingAccount(it)) },
+                                onUpdateLendAmount = { dispatch(P503UiEvent.UpdateLendAmount(it)) },
+                                onUpdateCollectCounterparty = { dispatch(P503UiEvent.UpdateCollectCounterparty(it)) },
+                                onUpdateCollectDestinationAccount = { dispatch(P503UiEvent.UpdateCollectDestinationAccount(it)) },
+                                onUpdateCollectTotal = { dispatch(P503UiEvent.UpdateCollectTotal(it)) },
+                                onUpdateCollectPrincipal = { dispatch(P503UiEvent.UpdateCollectPrincipal(it)) },
+                                onUpdateCollectInterest = { dispatch(P503UiEvent.UpdateCollectInterest(it)) },
+                                onUpdateCollectInterestCategory = { dispatch(P503UiEvent.UpdateCollectInterestCategory(it)) },
+                                validation = validation,
+                                currency = resolvedCurrency(current.draft),
+                                ledgerClock = ledger.ledgerClock,
+                                parseOccurredAt = ledger.parseOccurredAt,
+                                onUpdateAmount = { dispatch(P503UiEvent.UpdateAmount(it)) },
+                                onUpdatePaymentAccount = { dispatch(P503UiEvent.UpdatePaymentAccount(it)) },
+                                onUpdateCategory = { dispatch(P503UiEvent.UpdateCategory(it)) },
+                                onUpdateOccurredAt = { dispatch(P503UiEvent.UpdateOccurredAt(it)) },
+                                onSelectEntryType = { dispatch(P503UiEvent.SelectEntryType(it)) },
+                                onUpdateNote = { dispatch(P503UiEvent.UpdateNote(it)) },
+                                // P7-08 08.B-2 (spec section 4.1): the optional tag/merchant association.
+                                // The options come from the cached projection (never a main-thread facade read).
+                                tagMerchantOptions = cachedTagMerchantSelection,
+                                onToggleTag = { tagId ->
+                                    val next = current.draft.tagIds.toMutableSet()
+                                    if (!next.add(tagId)) next.remove(tagId)
+                                    dispatch(P503UiEvent.UpdateTagSelection(next))
+                                },
+                                onSelectMerchant = { merchantId -> dispatch(P503UiEvent.UpdateMerchant(merchantId)) },
+                                onUpdateReceivingAccount = { dispatch(P503UiEvent.UpdateReceivingAccount(it)) },
+                                onUpdateIncomeCategory = { dispatch(P503UiEvent.UpdateIncomeCategory(it)) },
+                                occurredAtText = hoistedOccurredAtText ?: (current.draft.occurredAt?.toString() ?: ""),
+                                onOccurredAtTextChange = { hoistedOccurredAtText = it },
+                                onContinue = null,
+                                // P8-03 i2b (D-312; spec section 2.6): a refund's typed rejection lands its frozen
+                                // per-code sentence; every other type keeps the shared banner.
+                                banner = {
+                                    val code = current.refundRejectionCode
+                                    if (code != null) P503RejectionNoticeBanner(refundRejectionText(code)) else P503RejectedBanner()
+                                },
+                                onClose =
+                                    if (current.overview != null) {
+                                        { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) }
+                                    } else {
+                                        null
+                                    },
+                                onDialogVisibilityChanged = { editDialogOpen = it },
+                                higParentView = higEntryParentView(current.overview),
+                            )
+                        }
+                    is P503AppState.InfrastructureFailure ->
+                        P503SurfaceSlot {
+                            when (current.context) {
+                                InfrastructureFailureContext.READ -> {
+                                    val retryRefresh = {
+                                        dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.RetryRefresh }, ::dispatch) {
+                                            coordinator.retryRefresh(current)
+                                        }
+                                    }
+                                    // F1 (spec 4.3/C04, table 6.2a): a monthly read failure keeps the already
+                                    // rendered month visible next to the explicit failure banner instead of
+                                    // replacing the whole HOME/ANALYSIS surface with the bare failure page.
+                                    // The retained surface is deliberately read-only: while the READ failure
+                                    // stands the reducer absorbs every interaction except the retry, so no
+                                    // affordance is left dead. `monthlyOverview == null` (every pre-P7-03 READ
+                                    // failure) keeps the bare recoverable page and its exact retry semantics.
+                                    val retained = retainedReadFailureOverview(current)
+                                    if (retained != null) {
+                                        P503RetainedOverviewFailureScreen(
+                                            overview = retained,
+                                            showMonthlyRegion = ledgerViewWired,
+                                            resolvedCurrentMonth = resolvedCurrentMonth,
+                                            monthlyTrend = monthlyTrend,
+                                            flowRows = flowRows,
+                                            summarizeActivity = ledger.summarizeActivity,
+                                            onRetryRefresh = retryRefresh,
+                                            // P8-06 batch 3: the SAME hoisted scroll state as the live
+                                            // analysis page, so the retained page keeps its position.
+                                            scrollState = analysisScrollState,
+                                            // D-369 B: the same cached display pair as the live page.
+                                            catalogSnapshot = cachedCatalogSnapshot,
+                                            ledgerCatalog = cachedAuthoritativeCatalog,
+                                        )
+                                    } else {
+                                        P503InfrastructureReadScreen(onRetryRefresh = retryRefresh)
+                                    }
+                                }
+                                InfrastructureFailureContext.SUBMISSION ->
+                                    P503InfrastructureSubmissionScreen(
+                                        onRetry = {
+                                            // Defensive (P5-04.4 I-001): verify draft/requestId before
+                                            // dispatching RetrySubmission, matching the baseline guard.
+                                            // The reducer's SUBMISSION branch uses checkNotNull, so the
+                                            // retry entry must not dispatch a degraded event.
+                                            if (current.draft == null || current.requestId == null) {
+                                                return@P503InfrastructureSubmissionScreen
+                                            }
+                                            dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.RetrySubmission }, ::dispatch) {
+                                                coordinator.retrySubmission(current)
+                                            }
+                                        },
+                                        onCancel = { dispatchCurrentP503Action(current, latestState.value, { P503UiEvent.Cancel }, ::dispatch) },
+                                    )
+                            }
                         }
                 }
             }
@@ -10186,6 +10105,23 @@ private class BrowseRequestSequence {
         last += 1
         return last
     }
+}
+
+/**
+ * P503-COMPOSE-LIMIT: one surface of the state stack, rendered as its own JVM method.
+ *
+ * The composition root's dispatcher (`P503AppContent`) is one `when` over every [P503AppState]
+ * surface. The Compose compiler inlines `Column`/`Box`/`Row` content and every lambda creation
+ * site into the enclosing method, so all surfaces used to collapse into a single method that grew
+ * past the JVM's 64KB `code_length` limit (ASM `MethodTooLargeException`, a compile failure on
+ * both the Android and the desktop target). A surface is a self-contained rendering unit, so each
+ * one renders through this content slot: the slot keeps its body in its own method while leaving
+ * the composition tree (and therefore `remember`/`LaunchedEffect` identity) unchanged, and adding
+ * a surface can never push the dispatcher over the limit again.
+ */
+@Composable
+private fun P503SurfaceSlot(content: @Composable () -> Unit) {
+    content()
 }
 
 /** P5-04.2: the editor flow intercepts system back only with an overview to close back to. */
@@ -11244,5 +11180,439 @@ private fun preAppendImportBatchRoute(
 
         is ImportRouteRevisionResult.Rejected ->
             ImportBatchRoutePreAppendOutcome.Rejected(result.diagnostic.code)
+    }
+}
+
+/**
+ * The background catalog load's whole body. Extracted out of `P503AppContent` (bytecode-size
+ * pressure on the composition lambda): single-flight admission, the bounded `NotReady` retry, the
+ * five wiring probes, and the main-thread landing hop. Every state access goes through the passed
+ * [MutableState] objects, so behavior is identical to the former delegated properties.
+ */
+private fun launchCatalogSnapshotLoad(
+    scope: CoroutineScope,
+    ledger: LedgerLeaseScope,
+    coordinator: P503CatalogSnapshotLoadCoordinator,
+    cachedSnapshot: MutableState<CatalogSnapshotView?>,
+    cachedCatalog: MutableState<LedgerCatalog?>,
+    loadFailure: MutableState<String?>,
+    tagMerchantSelection: MutableState<TagMerchantSelectionOptions?>,
+    annotationEditWired: MutableState<Boolean>,
+    tagMerchantAuthority: MutableState<TagMerchantAuthority?>,
+    tagMerchantCatalogWired: MutableState<Boolean>,
+    merchantAccumulationWired: MutableState<Boolean>,
+    browseWired: MutableState<Boolean>,
+) {
+    coordinator.startLoadOnce {
+        // D-203 startup trace: the catalog snapshot read window begins (background).
+        StartupTrace.emit("read.catalogSnapshot begin")
+        scope.launch(Dispatchers.Default) {
+            // The landing hop owns the slot release on every normal/refused/exception outcome;
+            // these flags guarantee the slot is also released when cancellation (or an
+            // unexpected throw) leaves before that hop exists. `loadInFlight` is @Volatile.
+            var handedOff = false
+            try {
+                // D-215 reuse: a transient `LeaseOutcome.NotReady` is re-attempted under the
+                // shared bounded policy. Only the main display-pair read retries; the wiring
+                // probes below stay single-shot (their absence is not fatal).
+                var attemptsMade = 0
+                var outcome: LeaseOutcome<CatalogSnapshotLoadRead> = LeaseOutcome.NotReady
+                while (true) {
+                    attemptsMade += 1
+                    outcome =
+                        ledger.leased { facade, _ ->
+                            // D-369 B: the snapshot and the catalog it belongs to are ONE leased
+                            // read, so the display pair can never mix two catalog versions.
+                            var snapshot: CatalogSnapshotView? = null
+                            var catalog: LedgerCatalog? = null
+                            var failure: String? = null
+                            try {
+                                snapshot = facade.catalogSnapshot()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                // Never a silent `.getOrNull()`: the banner and the startup trace
+                                // both carry the exception's simple class name.
+                                failure = catalogSnapshotReadErrorReason(e)
+                            }
+                            if (failure == null) {
+                                if (snapshot == null) {
+                                    failure = CATALOG_LOAD_REASON_SNAPSHOT_NULL
+                                } else {
+                                    try {
+                                        // currentAuthoritativeCatalog() is declared non-null on
+                                        // the facade; a throw is the failure shape.
+                                        catalog = facade.currentAuthoritativeCatalog()
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Throwable) {
+                                        failure = catalogReadErrorReason(e)
+                                    }
+                                }
+                            }
+                            CatalogSnapshotLoadRead(snapshot, catalog, failure)
+                        }
+                    if (outcome is LeaseOutcome.Completed) break
+                    if (!catalogLoadShouldRetryNotReady(attemptsMade)) break
+                    delay(InitialReadLeaseRetry.RETRY_DELAY_MS)
+                }
+                // P7-08 08.B-2: the selectable tag/merchant projection loads in the SAME leased
+                // read as the catalog snapshot (one lease, one trigger).
+                val selectionOutcome =
+                    ledger.leased { facade, _ -> runCatching { facade.tagMerchantSelectionOptions() }.getOrNull() }
+                val annotationWiredOutcome =
+                    ledger.leased { facade, _ -> facade.updateTransactionAnnotation != null && facade.annotationRequestIdSource != null && facade.transactionAnnotationReader != null }
+                // P7-08 08.C: one lease covers the authority load and the catalog-management probe.
+                val tagMerchantOutcome =
+                    ledger.leased { facade, _ ->
+                        Pair(
+                            runCatching { facade.tagMerchantCatalogReader?.invoke()?.load(facade.ledgerId) }.getOrNull(),
+                            facade.executeTagMerchantCommand != null,
+                        )
+                    }
+                // S4-5b (spec §12.3; D-S4-5b-5): the merchant-accumulation wiring probe.
+                val merchantAccumulationWiredOutcome =
+                    ledger.leased { facade, _ ->
+                        facade.queryMerchantAccumulation != null && facade.tagMerchantCatalogReader != null
+                    }
+                // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the browse-page wiring probe.
+                val browseWiredOutcome =
+                    ledger.leased { facade, _ ->
+                        facade.tagMerchantCatalogReader != null
+                    }
+                scope.launch {
+                    when (outcome) {
+                        is LeaseOutcome.Completed ->
+                            if (ledger.isCurrentGeneration(outcome.generation)) {
+                                // D-369 B: an incomplete fresh pair keeps BOTH current halves.
+                                val landed =
+                                    landCatalogDisplayPair(
+                                        cachedSnapshot.value,
+                                        cachedCatalog.value,
+                                        CatalogDisplayPair(outcome.value.snapshot, outcome.value.catalog),
+                                    )
+                                cachedSnapshot.value =
+                                    coordinator.loadCompleted(
+                                        cachedSnapshot.value,
+                                        landed.snapshot,
+                                    )
+                                cachedCatalog.value = landed.catalog
+                                val failure = outcome.value.failureReason
+                                if (failure == null) {
+                                    loadFailure.value = null
+                                    // D-203 startup trace: the snapshot read landed.
+                                    StartupTrace.emit("read.catalogSnapshot end kind=completed")
+                                } else {
+                                    // Only the first-ever load has no snapshot to protect.
+                                    if (cachedSnapshot.value == null) loadFailure.value = failure
+                                    StartupTrace.emit("read.catalogSnapshot end kind=failed reason=$failure")
+                                }
+                            } else {
+                                // Stale generation (P706-A07): release the slot only.
+                                coordinator.loadCompleted(cachedSnapshot.value, null)
+                                StartupTrace.emit("read.catalogSnapshot end kind=stale")
+                            }
+                        LeaseOutcome.NotReady -> {
+                            coordinator.loadCompleted(cachedSnapshot.value, null)
+                            if (cachedSnapshot.value == null) loadFailure.value = CATALOG_LOAD_REASON_NOT_READY
+                            StartupTrace.emit("read.catalogSnapshot end kind=notReady")
+                        }
+                    }
+                    (selectionOutcome as? LeaseOutcome.Completed)
+                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                        ?.let { if (it.value != null) tagMerchantSelection.value = it.value }
+                    (annotationWiredOutcome as? LeaseOutcome.Completed)
+                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                        ?.let { annotationEditWired.value = it.value }
+                    (tagMerchantOutcome as? LeaseOutcome.Completed)
+                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                        ?.value
+                        ?.let { (authority, catalogWired) ->
+                            // A null authority keeps the previous value standing.
+                            if (authority != null) tagMerchantAuthority.value = authority
+                            tagMerchantCatalogWired.value = catalogWired
+                        }
+                    (merchantAccumulationWiredOutcome as? LeaseOutcome.Completed)
+                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                        ?.let { merchantAccumulationWired.value = it.value }
+                    (browseWiredOutcome as? LeaseOutcome.Completed)
+                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                        ?.let { browseWired.value = it.value }
+                }
+                handedOff = true
+            } catch (e: CancellationException) {
+                // Cancellation is never data: release the slot in `finally`, then rethrow.
+                throw e
+            } catch (e: Throwable) {
+                // An unexpected throw still gets a diagnosed landing instead of a stuck slot.
+                val reason = catalogLoadErrorReason(e)
+                scope.launch {
+                    coordinator.loadCompleted(cachedSnapshot.value, null)
+                    if (cachedSnapshot.value == null) loadFailure.value = reason
+                    StartupTrace.emit("read.catalogSnapshot end kind=failed reason=$reason")
+                }
+                handedOff = true
+            } finally {
+                if (!handedOff) {
+                    // Cancelled before the landing hop existed: release the @Volatile slot.
+                    coordinator.loadCompleted(null, null)
+                }
+            }
+        }
+    }
+}
+
+/** The catalog-command success/read-back path (R1/N1), extracted out of the composition lambda. */
+private fun dispatchCatalogCommandResultCore(
+    ledger: LedgerLeaseScope,
+    latestState: MutableState<P503AppState>,
+    cachedSnapshot: MutableState<CatalogSnapshotView?>,
+    cachedCatalog: MutableState<LedgerCatalog?>,
+    loadFailure: MutableState<String?>,
+    pinnedTargets: () -> Set<EntryPinTarget>,
+    refresh: () -> Unit,
+    dispatch: (P503UiEvent) -> Unit,
+    persistHigCreatedAccountMapping: (CatalogCommandResult) -> Unit,
+    result: CatalogCommandResult,
+) {
+    // P7-06 06.1 (D-176; spec 4.3(b)): the refresh + snapshot pair runs under one operation lease.
+    val refreshReadModel = shouldRefreshReadModelAfterCatalogCommand(result)
+    val freshPair =
+        ledger.probe { facade ->
+            if (refreshReadModel) {
+                facade.refreshCatalog()
+            }
+            // D-369 B: the display pair lands together.
+            val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
+            val catalog =
+                if (snapshot == null) {
+                    null
+                } else {
+                    runCatching { facade.currentAuthoritativeCatalog() }.getOrNull()
+                }
+            snapshot to catalog
+        }
+    val freshSnapshotRaw = freshPair?.first
+    val freshSnapshot = freshSnapshotRaw ?: (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot
+    val freshCatalog = freshPair?.second
+    if (refreshReadModel) {
+        // R1 (spec 6.2/7.3, D-027): re-query the read model BEFORE the degenerate-snapshot return.
+        refresh()
+    }
+    val snapshot = freshSnapshot
+    if (snapshot == null) {
+        // R1: a just-created account's HIG mapping must persist even without a readable snapshot.
+        persistHigCreatedAccountMapping(result)
+        // N1: never claim "操作已提交" for a Rejected/Conflict.
+        dispatch(
+            P503UiEvent.CatalogCommandUnavailable(
+                catalogSnapshotUnavailableNoticeFor(result, ::catalogNoticeFor).message,
+            ),
+        )
+        return
+    }
+    // D-369 B: the ONE landing decision — judged on the RAW read halves.
+    val landed =
+        landCatalogDisplayPair(
+            cachedSnapshot.value,
+            cachedCatalog.value,
+            CatalogDisplayPair(freshSnapshotRaw, freshCatalog),
+        )
+    cachedSnapshot.value = landed.snapshot
+    cachedCatalog.value = landed.catalog
+    // A landed snapshot supersedes any stale first-load failure.
+    if (landed.snapshot != null) loadFailure.value = null
+    val payload =
+        CatalogSnapshotView(
+            snapshot.catalogVersion,
+            EntryPinOrdering.sortAccounts(snapshot.manageableAccounts, pinnedTargets()),
+            EntryPinOrdering.sortCategories(snapshot.categories, pinnedTargets()),
+        )
+    // F1 (N-5): publish only while still on the overview.
+    dispatchCatalogOutcomeIfOverview(latestState.value, P503UiEvent.CatalogCommandCompleted(result, payload), dispatch)
+    // D-376 batch 3A: a just-created local account resolves the pending HIG account-link key.
+    persistHigCreatedAccountMapping(result)
+}
+
+/** The catalog toggle command's leased execution, extracted out of the composition lambda. */
+private fun launchCatalogToggleCommand(
+    scope: CoroutineScope,
+    ledger: LedgerLeaseScope,
+    latestState: MutableState<P503AppState>,
+    cachedSnapshot: MutableState<CatalogSnapshotView?>,
+    loadFailure: MutableState<String?>,
+    requestCatalogSnapshotLoad: () -> Unit,
+    dispatch: (P503UiEvent) -> Unit,
+    dispatchCatalogCommandResult: (CatalogCommandResult) -> Unit,
+    event: P503UiEvent,
+) {
+    if (!ledger.surfaces.catalogCommands) return
+    val version =
+        resolveCatalogCommandVersion(
+            stateVersion = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion,
+            cachedVersion = cachedSnapshot.value?.catalogVersion,
+        )
+    if (version == null) {
+        // Self-heal first, then report the diagnosed reason.
+        requestCatalogSnapshotLoad()
+        dispatch(
+            P503UiEvent.CatalogCommandUnavailable(
+                catalogUnavailableMessageForCommand(loadFailure.value),
+            ),
+        )
+        return
+    }
+    scope.launch {
+        // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
+        var commandSurfaceAbsent = false
+        val outcome =
+            ledger.leased { facade, _ ->
+                val command = facade.executeCatalogCommand
+                if (command == null) {
+                    commandSurfaceAbsent = true
+                    null
+                } else {
+                    when (event) {
+                        is P503UiEvent.ManageAccountActive ->
+                            command.setAccountActive(ledger.ledgerId, event.accountId, event.active, version)
+                        is P503UiEvent.ManageCategoryActive ->
+                            command.setCategoryActive(ledger.ledgerId, event.categoryId, event.active, version)
+                        is P503UiEvent.EnableCategoryGroup ->
+                            command.enableCategoryGroup(ledger.ledgerId, event.parentId, version)
+                        else -> null
+                    }
+                }
+            }
+        when (outcome) {
+            is LeaseOutcome.Completed -> {
+                val result = outcome.value
+                if (result != null) {
+                    dispatchCatalogCommandResult(result)
+                } else if (commandSurfaceAbsent) {
+                    dispatch(P503UiEvent.CatalogCommandUnavailable("当前账本暂不支持账户操作"))
+                }
+            }
+            // A lease refusal is a visible, retryable outcome — never a silent tap.
+            LeaseOutcome.NotReady ->
+                dispatch(P503UiEvent.CatalogCommandUnavailable("操作通道正忙，请稍后重试"))
+        }
+    }
+}
+
+/** The catalog form command's leased execution, extracted out of the composition lambda. */
+private fun launchCatalogFormCommand(
+    scope: CoroutineScope,
+    ledger: LedgerLeaseScope,
+    latestState: MutableState<P503AppState>,
+    cachedSnapshot: MutableState<CatalogSnapshotView?>,
+    loadFailure: MutableState<String?>,
+    requestCatalogSnapshotLoad: () -> Unit,
+    dispatch: (P503UiEvent) -> Unit,
+    dispatchCatalogCommandResult: (CatalogCommandResult) -> Unit,
+    dialog: CatalogDialog,
+) {
+    if (!ledger.surfaces.catalogCommands) return
+    val version =
+        resolveCatalogCommandVersion(
+            stateVersion = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion,
+            cachedVersion = cachedSnapshot.value?.catalogVersion,
+        )
+    if (version == null) {
+        // Self-heal first, then report the diagnosed reason (the same shape as the toggle).
+        requestCatalogSnapshotLoad()
+        dispatch(
+            P503UiEvent.CatalogCommandUnavailable(
+                catalogUnavailableMessageForCommand(loadFailure.value),
+            ),
+        )
+        return
+    }
+    scope.launch {
+        // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
+        var commandSurfaceAbsent = false
+        val outcome =
+            ledger.leased { facade, _ ->
+                val command = facade.executeCatalogCommand
+                if (command == null) {
+                    commandSurfaceAbsent = true
+                    null
+                } else {
+                    when (dialog) {
+                        is CatalogDialog.CreateAccount ->
+                            command.createAccount(ledger.ledgerId, dialog.nameText, dialog.kind, version)
+                        is CatalogDialog.RenameAccount ->
+                            command.renameAccount(ledger.ledgerId, dialog.accountId, dialog.nameText, version)
+                        is CatalogDialog.CreateCategoryGroup ->
+                            command.createCategoryGroup(ledger.ledgerId, dialog.kind, dialog.groupNameText, dialog.firstChildNameText, version)
+                        is CatalogDialog.AppendCategoryChild ->
+                            command.appendCategoryChild(ledger.ledgerId, dialog.parentId, dialog.nameText, version)
+                        is CatalogDialog.RenameCategory ->
+                            command.renameCategory(ledger.ledgerId, dialog.categoryId, dialog.nameText, version)
+                        is CatalogDialog.ConfirmCategoryDelete ->
+                            command.deleteCategory(ledger.ledgerId, dialog.categoryId, version)
+                        // P7-08 08.C: the tag/merchant dialogs route to runTagMerchantForm, so a
+                        // stray dispatch here performs nothing (null = no command).
+                        is CatalogDialog.CreateTagItem,
+                        is CatalogDialog.RenameTagItem,
+                        is CatalogDialog.ConfirmTagItemDelete,
+                        is CatalogDialog.CreateMerchantItem,
+                        is CatalogDialog.RenameMerchantItem,
+                        is CatalogDialog.ConfirmMerchantItemDelete,
+                        -> null
+                        CatalogDialog.None -> null
+                    }
+                }
+            }
+        when (outcome) {
+            is LeaseOutcome.Completed -> {
+                val result = outcome.value
+                if (result != null) {
+                    dispatchCatalogCommandResult(result)
+                } else if (commandSurfaceAbsent) {
+                    dispatch(P503UiEvent.CatalogCommandUnavailable("当前账本暂不支持账户操作"))
+                }
+            }
+            LeaseOutcome.NotReady ->
+                dispatch(P503UiEvent.CatalogCommandUnavailable("操作通道正忙，请稍后重试"))
+        }
+    }
+}
+
+/** The late cache→reducer write-back effect, extracted out of the composition lambda. */
+@Composable
+private fun SyncCatalogSnapshotToOverview(
+    state: P503AppState,
+    cachedVersion: Long?,
+    cachedSnapshot: CatalogSnapshotView?,
+    pinnedSnapshot: () -> CatalogSnapshotView?,
+    dispatch: (P503UiEvent) -> Unit,
+) {
+    val overview = state as? P503AppState.OverviewEmpty
+    LaunchedEffect(
+        cachedVersion,
+        overview?.catalogSnapshot == null,
+        overview != null,
+    ) {
+        if (cachedSnapshot == null) return@LaunchedEffect
+        val current = state as? P503AppState.OverviewEmpty ?: return@LaunchedEffect
+        if (current.catalogSnapshot != null) return@LaunchedEffect
+        val snapshot = pinnedSnapshot() ?: return@LaunchedEffect
+        dispatch(P503UiEvent.CatalogSnapshotLoaded(snapshot))
+    }
+}
+
+/** The one lazy catalog-load trigger for the ACCOUNTS / directory / import entries. */
+private fun maybeRequestCatalogSnapshotLoadForEvent(
+    event: P503UiEvent,
+    cachedSnapshot: CatalogSnapshotView?,
+    requestLoad: () -> Unit,
+) {
+    if (cachedSnapshot != null) return
+    when (event) {
+        is P503UiEvent.SelectTab -> if (event.tab == P503Tab.ACCOUNTS) requestLoad()
+        is P503UiEvent.OpenImportSurface,
+        is P503UiEvent.OpenCatalogManagement,
+        -> requestLoad()
+        else -> Unit
     }
 }

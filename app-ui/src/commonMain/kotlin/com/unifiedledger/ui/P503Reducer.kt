@@ -1063,6 +1063,9 @@ class P503ReducerImpl(
             is P503UiEvent.OpenCatalogManagement,
             is P503UiEvent.CloseCatalogManagement,
             is P503UiEvent.CatalogCommandUnavailable,
+            // A late background-load write-back has its one designed effect on the overview (fill
+            // a still-null snapshot); every other surface absorbs it unchanged (no ISE).
+            is P503UiEvent.CatalogSnapshotLoaded,
             -> state !is P503AppState.OverviewEmpty
             else -> false
         }
@@ -1941,6 +1944,11 @@ class P503ReducerImpl(
                 )
             is P503UiEvent.CatalogSnapshotRefreshed ->
                 state.copy(catalogSnapshot = event.snapshot, catalogNotice = null)
+            // The background load's late write-back fills only the still-null snapshot. An existing
+            // projection wins (the explicit refresh/command paths own it), and the notice, dialog,
+            // tab and route are deliberately untouched.
+            is P503UiEvent.CatalogSnapshotLoaded ->
+                if (state.catalogSnapshot == null) state.copy(catalogSnapshot = event.snapshot) else state
             is P503UiEvent.OpenAccountCreateDialog ->
                 state.copy(catalogDialog = CatalogDialog.CreateAccount(kind = AccountKind.ASSET), catalogNotice = null)
             is P503UiEvent.OpenAccountRenameDialog ->
