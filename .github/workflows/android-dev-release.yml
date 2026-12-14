@@ -1,0 +1,181 @@
+name: Android Dev Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "android-app/**"
+      - "app-ui/**"
+      - "ledger-application/**"
+      - "ledger-data/**"
+      - "ledger-domain/**"
+      - ".github/workflows/android-dev-release.yml"
+
+concurrency:
+  group: android-dev-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  GRADLE_OPTS: >-
+    -Dorg.gradle.jvmargs=-Xmx3g
+    -Dkotlin.daemon.jvmargs=-Xmx2g
+    -Dorg.gradle.workers.max=5
+
+jobs:
+  publish-dev-apk:
+    name: Publish dev APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check dev signing secrets
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEV_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEV_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_DEV_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_DEV_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          if [ -z "${KEYSTORE_B64}" ]; then
+            missing+=("ANDROID_DEV_KEYSTORE_B64")
+          fi
+          if [ -z "${KEYSTORE_PASSWORD}" ]; then
+            missing+=("ANDROID_DEV_KEYSTORE_PASSWORD")
+          fi
+          if [ -z "${KEY_ALIAS}" ]; then
+            missing+=("ANDROID_DEV_KEY_ALIAS")
+          fi
+          if [ -z "${KEY_PASSWORD}" ]; then
+            missing+=("ANDROID_DEV_KEY_PASSWORD")
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          required="ANDROID_DEV_KEYSTORE_B64, ANDROID_DEV_KEYSTORE_PASSWORD, ANDROID_DEV_KEY_ALIAS, ANDROID_DEV_KEY_PASSWORD"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "::notice::Dev APK release skipped: configure the repository secrets ${required} to enable it."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::error::Missing dev signing configuration. Required repository secrets: ${required}."
+          exit 1
+
+      - name: Check out the repository
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/setup-java@v5
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: Cache Gradle dependencies
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+
+      - name: Decode the dev keystore
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEV_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEV_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_DEV_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_DEV_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keystore="${RUNNER_TEMP}/dev-release.keystore"
+          printf '%s' "${KEYSTORE_B64}" | tr -d '\r\n ' | base64 --decode > "${keystore}"
+          chmod 600 "${keystore}"
+          {
+            echo "UL_DEV_KEYSTORE_PATH=${keystore}"
+            echo "UL_DEV_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}"
+            echo "UL_DEV_KEY_ALIAS=${KEY_ALIAS}"
+            echo "UL_DEV_KEY_PASSWORD=${KEY_PASSWORD}"
+          } >> "$GITHUB_ENV"
+
+      - name: Compute version metadata
+        id: version
+        if: steps.signing.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          version_code=$((10000 + GITHUB_RUN_NUMBER))
+          short_sha=$(git rev-parse --short=8 HEAD)
+          version_name="0.1.${GITHUB_RUN_NUMBER}-${short_sha}"
+          tag="dev-0.1.${GITHUB_RUN_NUMBER}"
+          {
+            echo "version_code=${version_code}"
+            echo "version_name=${version_name}"
+            echo "tag=${tag}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Assemble the signed debug APK
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --max-workers=4 --build-cache :android-app:assembleDebug \
+            "-PulVersionCode=${VERSION_CODE}" "-PulVersionName=${VERSION_NAME}"
+
+      - name: Collect the APK and its checksum
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          cp "android-app/build/outputs/apk/debug/android-app-debug.apk" \
+            "${RUNNER_TEMP}/UnifiedLedger-${VERSION_NAME}.apk"
+          (
+            cd "${RUNNER_TEMP}"
+            sha256sum "UnifiedLedger-${VERSION_NAME}.apk" > "UnifiedLedger-${VERSION_NAME}.apk.sha256"
+          )
+
+      - name: Publish the GitHub pre-release
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" \
+            "${RUNNER_TEMP}/UnifiedLedger-${VERSION_NAME}.apk" \
+            "${RUNNER_TEMP}/UnifiedLedger-${VERSION_NAME}.apk.sha256" \
+            --prerelease \
+            --title "Dev ${VERSION_NAME}" \
+            --notes "Automated development build for Obtainium remote installation. Version code ${VERSION_CODE}, commit ${GITHUB_SHA}."
+
+      - name: Prune older dev pre-releases
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tags=$(gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease and (.tagName | startswith("dev-0.1."))) | .tagName')
+          if [ -n "${tags}" ]; then
+            mapfile -t dev_tags <<< "${tags}"
+            if [ "${#dev_tags[@]}" -gt 5 ]; then
+              for tag in "${dev_tags[@]:5}"; do
+                gh release delete "${tag}" --yes --cleanup-tag
+              done
+            fi
+          fi
+
+      - name: Remove the decoded keystore
+        if: always() && steps.signing.outputs.configured == 'true'
+        run: rm -f "${RUNNER_TEMP}/dev-release.keystore"
