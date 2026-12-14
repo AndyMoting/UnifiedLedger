@@ -125,8 +125,9 @@ class P807Q2ImportSearchExportInstrumentedTest {
             "${P807Q2Flow1Facts.PREFIX} the wrong-header XLSX must be selectable in the real system picker",
             ui.pickImportFile(P807Q2Flow1Facts.WRONG_HEADER_FILE),
         )
-        ui.awaitAppText(P807Q2Flow1Facts.INTAKE_RECENT_PREFIX + P807Q2Flow1Facts.WRONG_HEADER_FILE)
+        // D-376 三步 HIG 入口页以 typed 失败提示呈现拒绝（不再渲染 P8 的「最近导入：…」会话日志行）。
         ui.awaitAppText(P807Q2Flow1Facts.INTAKE_BATCH_REJECTED)
+        ui.awaitAppText(P807Q2Flow1Facts.IMPORT_SCREEN_MARKER)
         val afterRejection = ledger.snapshot()
         assertEquals(
             "${P807Q2Flow1Facts.PREFIX} a batch-level rejection must leave the formal ledger unchanged",
@@ -142,8 +143,9 @@ class P807Q2ImportSearchExportInstrumentedTest {
             "${P807Q2Flow1Facts.PREFIX} the correct XLSX must be selectable in the real system picker",
             ui.pickImportFile(P807Q2Flow1Facts.CORRECT_FILE),
         )
-        ui.awaitAppText(P807Q2Flow1Facts.INTAKE_RECENT_PREFIX + P807Q2Flow1Facts.CORRECT_FILE)
-        ui.awaitAppText(P807Q2Flow1Facts.INTAKE_ACCEPTED_LINE)
+        // D-376 三步 HIG 导入：自填模板会话进入明细预览，会话范围只含本次导入的 1 条候选。
+        ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_SESSION_TITLE_ONE)
+        ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_SUMMARY_PREFIX)
         ui.seekApp(candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR))
         val candidateRow =
             ui.findAppNode { node -> ui.textOf(node) == candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR) }
@@ -195,6 +197,12 @@ class P807Q2ImportSearchExportInstrumentedTest {
             "${P807Q2Flow1Facts.PREFIX} the confirmation page must carry the selected candidate",
             !ui.hasAppText("尚未勾选任何候选。"),
         )
+        // HIG 确认页默认折叠「可直接入账」组；展开后才能看到选中项的行。
+        ui.seekApp(P807Q2Flow1Facts.BATCH_READY_EXPAND)
+        if (ui.findAppNode { node -> ui.textOf(node) == P807Q2Flow1Facts.BATCH_READY_EXPAND } != null) {
+            ui.clickApp(P807Q2Flow1Facts.BATCH_READY_EXPAND)
+            ui.settle()
+        }
         // The authorization page lists exactly the selected item: the imported row's amount, and
         // never the seed candidate's 12.34.
         assertNotNull(
@@ -244,51 +252,39 @@ class P807Q2ImportSearchExportInstrumentedTest {
             ),
             afterConfirmation.balances,
         )
-        // UI evidence for the SAME fact, recorded but not a render-position gate: the resolved
-        // group must carry the imported candidate — its unique 7.77 CNY row and the ordinary_flow
-        // kind (the seed candidate is a 12.34 transfer_flow). The authorize does not reliably
-        // return the client to the review surface (the failing run still showed the batch page
-        // after the ledger had committed), so the return is explicit. The return lands at the
-        // review surface's own TOP — the 导入 title and the format rows sit above the list —
-        // while the resolved group renders BELOW them: the upward scrollBackTo stopped at that
-        // top with marker=false stationary=true in the device run and never exposed the group,
-        // so the group is reached by seeking DOWN.
+        // UI evidence for the SAME fact: the HIG case lands back on the session's preview list
+        // (the completion sheet is acknowledged by 好的). The session scope holds exactly the one
+        // imported row, now carrying its confirmed badge and its unique 7.77 CNY amount.
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the batch surface must return to the import review surface",
+            "${P807Q2Flow1Facts.PREFIX} the batch surface must return to the import preview surface",
             ui.returnToReviewSurface(),
         )
-        ui.seekApp(P807Q2Flow1Facts.RESOLVED_GROUP_ONE)
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} exactly one candidate may sit in the resolved group",
-            ui.hasAppText(P807Q2Flow1Facts.RESOLVED_GROUP_ONE),
+            "${P807Q2Flow1Facts.PREFIX} the completed session preview must carry exactly its one row",
+            ui.hasAppText(P807Q2Flow1Facts.PREVIEW_SESSION_TITLE_ONE),
         )
         ui.seekApp(candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR))
         val resolvedRow =
             ui.findAppNode { node -> ui.textOf(node) == candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR) }
         assertNotNull(
-            "${P807Q2Flow1Facts.PREFIX} the resolved list must render the imported candidate's 7.77 CNY row",
+            "${P807Q2Flow1Facts.PREFIX} the preview list must render the imported candidate's 7.77 CNY row",
             resolvedRow,
         )
-        ui.seekApp(P807Q2Flow1Facts.CANDIDATE_IMPORTED_META_PREFIX)
+        ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_CONFIRMED_BADGE)
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the resolved row must carry the imported row's ordinary_flow kind",
-            ui.hasAppText(P807Q2Flow1Facts.CANDIDATE_IMPORTED_META_PREFIX),
+            "${P807Q2Flow1Facts.PREFIX} the confirmed preview row must carry its 已确认 badge",
+            ui.hasAppText(P807Q2Flow1Facts.PREVIEW_CONFIRMED_BADGE),
         )
         log(
             "${P807Q2Flow1Facts.PREFIX} resolved row text=${ui.textOf(resolvedRow!!)} " +
-                "kind=${P807Q2Flow1Facts.CANDIDATE_IMPORTED_META_PREFIX} group=${P807Q2Flow1Facts.RESOLVED_GROUP_ONE}",
+                "badge=${P807Q2Flow1Facts.PREVIEW_CONFIRMED_BADGE}",
         )
-        // The batch summary is OBSERVED, never asserted: find it when the surface shows it and log
-        // the whole line; a miss names the surface instead of failing the case.
-        val summary =
-            runCatching {
-                ui.seekApp(P807Q2Flow1Facts.BATCH_RESULT_PREFIX)
-                ui.findAppNode { node -> ui.textOf(node).startsWith(P807Q2Flow1Facts.BATCH_RESULT_PREFIX) }
-            }.getOrNull()
+        // The preview summary is OBSERVED, never asserted: log the header line when it is visible.
+        val summary = ui.findAppNode { node -> ui.textOf(node).startsWith(P807Q2Flow1Facts.PREVIEW_SUMMARY_PREFIX) }
         if (summary != null) {
-            log("${P807Q2Flow1Facts.PREFIX} batch summary=${ui.textOf(summary)}")
+            log("${P807Q2Flow1Facts.PREFIX} preview summary=${ui.textOf(summary)}")
         } else {
-            log("${P807Q2Flow1Facts.PREFIX} batch summary not on this surface; surface=${ui.surfaceTitle()}")
+            log("${P807Q2Flow1Facts.PREFIX} preview summary not on this surface; surface=${ui.surfaceTitle()}")
         }
         val detail =
             ledger.read { facade -> p807Q2Flow1AddedTransaction(facade, seeded.knownTransactionIds) }

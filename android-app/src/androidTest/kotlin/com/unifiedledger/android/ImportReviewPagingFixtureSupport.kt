@@ -45,7 +45,7 @@ internal const val IMPORT_REVIEW_PAGING_PAGE_SIZE = 50
 /** The fixture's first candidate amount in exact minor units (100.00 CNY); each row adds one. */
 private const val IMPORT_REVIEW_PAGING_FIRST_AMOUNT_MINOR = 10_000L
 
-private const val IMPORT_REVIEW_PAGING_INPUT_REF = "import-review-paging-v1"
+internal const val IMPORT_REVIEW_PAGING_INPUT_REF = "import-review-paging-v1"
 private const val IMPORT_REVIEW_PAGING_ID_PREFIX = "review-paging-"
 private const val IMPORT_REVIEW_PAGING_CURRENCY_CODE = "CNY"
 private const val IMPORT_REVIEW_PAGING_CURRENCY_PRECISION = 2

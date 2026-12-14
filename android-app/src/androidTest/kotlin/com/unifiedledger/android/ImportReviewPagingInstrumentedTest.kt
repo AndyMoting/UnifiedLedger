@@ -1,5 +1,6 @@
 package com.unifiedledger.android
 
+import android.graphics.Rect
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -12,83 +13,73 @@ import org.junit.runner.RunWith
 /** One logcat tag per case, so a shard's evidence can grep this case's readings out of the stream. */
 private const val TAG = "ULImportReviewPaging"
 
-/** The next-page affordance's own accessibility description (`P503ImportReview.kt:645`). */
-private const val LOAD_MORE_DESCRIPTION = "加载更多导入候选"
+/** D-376 三步 HIG 导入：入口页的格式区标记、已导入账单面板与自助会话行前缀。 */
+private const val IMPORT_ENTRY_MARKER = "选择账单文件"
+private const val IMPORTED_BILLS_PANEL = "已导入的账单"
+private const val SESSION_ROW_PREFIX = "会话 "
 
-/** The affordance's visible text (`P503ImportReview.kt:646`): absent too once the list is complete. */
-private const val LOAD_MORE_TEXT = "加载更多"
+/** HIG 明细预览页的下一页触发词（`HigImportPreviewScreen.kt` 的 `HIG_IMPORT_PREVIEW_LOAD_MORE`）。 */
+private const val LOAD_MORE_TEXT = "加载更多明细"
 
-/** The review list's first render item (`P503ImportReviewPresentation.kt:1016`), visible only at the top. */
-private const val LIST_TOP_MARKER = "刷新清单"
+/** HIG 明细预览页标题：「共 N 笔明细」。 */
+private val PREVIEW_TITLE_REGEX = Regex("^共 (\\d+) 笔明细$")
 
-/**
- * Bounded forward scrolls that bring the next-page affordance on screen for the completion click.
- * The walk parks on the last row of the page it just collected, and the affordance is the item after
- * it, so it can sit just below the fold; the list cannot scroll past its own end, so a bounded number
- * of steps always lands on it.
- */
-private const val AFFORDANCE_SEEK_SCROLLS = 6
+/** 一行候选金额的精确文本（`importCandidateAmountText`：整数部分 + 两位小数 + 币种代码）。 */
+private val AMOUNT_TEXT_REGEX = Regex("^[0-9]+\\.[0-9]{2} CNY$")
 
 /**
- * The bound on the completion read's visible effect. The click issues one asynchronous keyset read
- * (`requestMoreImportReview` → `queryPage(cursor)` → `AppendImportReviewPage`), so the affordance only
- * disappears once that result lands and the cursor is null; `settle()` settles the frame, not the
- * read. The bound matches the harness's own page-load wait (`AndroidScaleUi` `PAGE_LOAD_TIMEOUT_MS`,
- * 60s), so a legitimate page read on this 150-row library cannot outlast it.
+ * The bound on one page read's visible effect. The near-bottom footer issues one asynchronous
+ * keyset read (`requestMoreImportReview` → `querySessionPage(cursor)` → `AppendImportReviewPage`),
+ * so the next page is awaited instead of being asserted in the same frame. The bound matches the
+ * harness's own page-load wait (`AndroidScaleUi` `PAGE_LOAD_TIMEOUT_MS`, 60s), so a legitimate page
+ * read on this 150-row library cannot outlast it.
  */
 private const val COMPLETION_WAIT_MILLIS = 60_000L
 
-/**
- * The review list's read-failure banner (`P503ImportReviewPresentation.importReviewNoticeText`,
- * `ImportReviewNotice.ReviewReadFailed`). Diagnostic only, read when the completion read's affordance
- * lingers: a failed append keeps the cursor by design (`P503Reducer.reduceAppendImportReviewPage`'s
- * `Unavailable` arm), so this banner separates "the read failed" from "the read returned nothing and
- * the cursor was not cleared".
- */
+/** The review list's read-failure banner (`P503ImportReviewPresentation.importReviewNoticeText`). */
 private const val REVIEW_READ_FAILED_TEXT = "导入清单读取失败；以下保留上一次成功加载的清单，可重新刷新。"
 
+/** Bounded scroll budget for the backward trip to the list top and the stationary bottom verdicts. */
+private const val SCROLL_TO_TOP_ATTEMPTS = 400
+private const val PAGE_REVEAL_SCROLL_ATTEMPTS = 240
+private const val WALK_SCAN_LIMIT = 4000
+
 /**
- * The 加载更多 page-crossing contract of the import review list, measured on the rendered list at a
- * three-page size (150 candidates at `IMPORT_REVIEW_PAGE_SIZE = 50L`, `P503App.kt:5966`).
+ * The 加载更多 page-crossing contract of the HIG import preview list, measured on the rendered list
+ * at a three-page size (150 candidates at `IMPORT_REVIEW_PAGE_SIZE = 50L`, `P503App.kt`).
  *
  * WHY THIS CASE EXISTS. The list renders ONE page of candidates and reaches rows 51+ only through
- * the 加载更多导入候选 affordance (`P503ImportReview.kt:645`, wired `onLoadMore = ::requestMoreImportReview`,
- * `P503App.kt:2646`, which reads ONE keyset page at the stored cursor). The 61k device traversal
- * walked page 1 and parked at that affordance, and no case in the suite ever crossed the seam, so a
- * duplicated or dropped row at a page boundary could not have been caught. This case crosses two
- * page boundaries and then reads the completion state.
+ * the next-page read behind the 加载更多明细 footer (`HigImportPreviewScreen.kt`, wired
+ * `onLoadMore = ::requestMoreImportReview`, `P503App.kt`, which reads ONE keyset page at the stored
+ * cursor). This case crosses two page boundaries and then reads the completion state.
  *
- * HOW THE WALK READS THE SEAM (D-349, D-352). `AndroidScaleUi.collectTraversal` takes a whole-page
- * target, loads every page up front through the product's own affordance (`loadNextPage` →
- * `requestMoreImportReview` → one keyset page read per click), returns to the top once and then walks
- * the now-static list, proving the covered prefix against the caller's expected rows exactly once, at
- * the end. The test therefore does not click between walks: the walk owns the page transitions, and
- * [expectedWindow] is the fixture's own expected row signatures, so a duplicated or dropped row fails
- * loudly. The library is 150 rows — three whole pages — because a target that leaves a short last
- * page cannot be walked at all (`check(targetRows % IMPORT_REVIEW_PAGE_ROWS == 0)`), and a walked tail
- * must end on a page boundary to be provable. `traversalPages`/`traversalPageClicks` record the walk's
- * own page count and clicks.
+ * D-376 navigation (Android is always HIG): the drawer's 导入账单 opens the three-step entry page;
+ * the seeded session is reached through the collapsible 已导入的账单 panel's session-management row
+ * (`导入会话` → `会话 <inputRef>` → `打开该会话（清单按该会话筛选）`), which lands on step 2's preview
+ * list. The old P8 「刷新清单」 title bar and 「加载更多导入候选」 button were replaced by the HIG
+ * preview's near-bottom 「加载更多明细」 footer; the page-count title 「共 N 笔明细」 is the observable
+ * growth signal.
+ *
+ * HOW THE WALK READS THE SEAM. Page one is awaited at 50 rows; scrolling to the bottom brings the
+ * footer into composition and triggers the next-page read, and each growth is awaited until the
+ * loaded title reaches 150. A final parked footer read returns no rows and a null cursor, so the
+ * affordance disappears. The viewport then returns to the top once and walks the now-static list,
+ * proving the covered prefix against the expected rows exactly once, in order, at the end.
+ * [pageLoads] records how many next-page reads landed.
  *
  * WHAT IT PROVES, page by page, in the rendered list's own terms:
- *  - the walk covers exactly the seeded library: three pages, two next-page clicks, every row once
- *    and in review order;
+ *  - the walk covers exactly the seeded library: three pages, every row once and in review order;
  *  - page 1 holds exactly the ledger's first 50 candidates; page 2 exactly the next 50; page 3
  *    exactly the remaining 50, each asserted against the expected slice and set-disjoint from the
  *    pages already shown (no duplicate, no gap — not merely "more rows appeared");
  *  - the completion read appends nothing and reports completion honestly: after page 3 the cursor is
- *    still non-null (a full page was returned), so one more click is offered; that click's read
+ *    still non-null (a full page was returned), so one more near-bottom read is issued; that read
  *    returns no row and a null cursor (`SqlDelightImportReviewReadAdapter.loadImportReviewPage`), so
- *    the affordance disappears (`P503ImportReviewPresentation.kt:1484`) and no row was appended after
- *    the last expected one — there is no affordance left to duplicate rows with. The disappearance is
- *    AWAITED, not asserted inline: the click starts an asynchronous read, so the test waits up to
- *    [COMPLETION_WAIT_MILLIS] for the affordance and counts the polls, and its failure text reports
- *    whether the list grew (the read served another page — a pagination defect) or stayed the same
- *    (the affordance lingers with nothing left to serve — a product finding, not a race).
+ *    the affordance disappears and no row was appended after the last expected one. The
+ *    disappearance is AWAITED, not asserted inline.
  *
- * HOW ROWS ARE IDENTIFIED. Never by index: each row is the harness's own render signature —
- * `amount|kind-and-facts line` (`AndroidScaleUi.candidateNodes`/`signatureOrNull`), built here from
- * the fixture's expected amounts plus the one kind line the fixture's facts render
- * ([ImportReviewPagingFixture.kindLine]). Amounts are unique per candidate by fixture construction.
+ * HOW ROWS ARE IDENTIFIED. Never by index: each row's rendered amount text is unique by fixture
+ * construction (`fixture.amountsMinor`), so the collected amount sequence is compared row for row.
  *
  * SEEDING. [ImportReviewPagingFixtureSupport] (sibling of [ImportScaleDuplicateFixtureSupport],
  * whose layout resolver, catalog bootstrap, real [com.unifiedledger.application.ExecuteImportIntake]
@@ -113,31 +104,91 @@ class ImportReviewPagingInstrumentedTest {
         assertEquals("the seeded library must cross exactly three pages at the product page size", 3, pages)
         assertEquals("the prefix walk takes whole pages", candidates, pages * pageSize)
         val expectedAmounts = fixture.amountsMinor.map(::renderedAmount)
-        val expectedSignatures = expectedAmounts.map { amount -> "$amount|${fixture.kindLine}" }
         val ui = AndroidScaleUi(instrumentation) {}
 
         ui.launch()
         ui.openImportViaDrawer()
-        ui.await { ui.has(LIST_TOP_MARKER) }
+        ui.await { ui.has(IMPORT_ENTRY_MARKER) }
 
-        // ---- one prefix walk: it loads all three pages up front through the product's affordance,
-        // then walks the now-static list once and proves the covered prefix at the end (D-352).
-        val walked =
-            ui.collectTraversal(
-                targetRows = candidates,
-                // D-351: the window is the loaded candidate prefix; this fixture seeds one kind line, so
-                // seed order and that prefix coincide. The seam's own exception carries the counts and
-                // the first difference of each direction (also logged under ULScaleWalk), so this case
-                // keeps one failure report instead of re-reporting the seam payload.
-                expectedWindow = { rows -> expectedSignatures.take(rows) },
-                onSeamMismatch = {},
+        // ---- D-376: entry -> the imported-bills panel -> the seeded session -> step 2 preview
+        ui.seek(IMPORTED_BILLS_PANEL, forward = true, maxScrolls = 20)
+        ui.click(IMPORTED_BILLS_PANEL)
+        val sessionRow = SESSION_ROW_PREFIX + IMPORT_REVIEW_PAGING_INPUT_REF
+        ui.seek(sessionRow, forward = true, maxScrolls = 20)
+        ui.click(sessionRow)
+        ui.await(COMPLETION_WAIT_MILLIS) { loadedRowCount(ui) == pageSize }
+        log("preview first page rows=${loadedRowCount(ui)} pageSize=$pageSize")
+
+        // ---- load every page through the near-bottom footer read, observing each growth
+        var pageLoads = 1
+        var loaded = loadedRowCount(ui) ?: error("the preview title exposes no loaded row count")
+        var pageScrollScans = 0
+        while (loaded < candidates) {
+            check(pageScrollScans++ < PAGE_REVEAL_SCROLL_ATTEMPTS) {
+                "paging stalled with $loaded/$candidates rows loaded after $pageScrollScans scrolls"
+            }
+            if (!ui.has(LOAD_MORE_TEXT)) {
+                ui.scroll(forward = true, fraction = 0.6f)
+                continue
+            }
+            val before = loaded
+            val grew =
+                runCatching {
+                    ui.await(COMPLETION_WAIT_MILLIS) { (loadedRowCount(ui) ?: 0) > before }
+                }.isSuccess
+            check(grew) { "「$LOAD_MORE_TEXT」 did not append the next page (rows stayed $before)" }
+            val after = loadedRowCount(ui) ?: error("the preview title exposes no loaded row count")
+            check(after > before && after % pageSize == 0) {
+                "page growth must land whole pages, got $before -> $after at page size $pageSize"
+            }
+            loaded = after
+            pageLoads = after / pageSize
+            log("preview page loaded pages=$pageLoads rows=$after")
+        }
+        assertEquals("every seeded candidate page must have loaded", candidates, loaded)
+        assertEquals("the library must page in exactly three pages", pages, pageLoads)
+
+        // ---- the terminal state: the footer's completion read appends nothing and closes the cursor.
+        // Bring the bottom into view so the near-bottom trigger issues its final read; a parked
+        // viewport with the affordance already gone is the completed state.
+        var revealAttempts = 0
+        var stationary = 0
+        while (!ui.has(LOAD_MORE_TEXT) && revealAttempts++ < PAGE_REVEAL_SCROLL_ATTEMPTS && stationary < 4) {
+            val before = visibleFingerprint(ui)
+            ui.scroll(forward = true, fraction = 0.6f)
+            if (visibleFingerprint(ui) == before) stationary++ else stationary = 0
+        }
+        val affordanceGone =
+            if (!ui.has(LOAD_MORE_TEXT)) {
+                true
+            } else {
+                runCatching { ui.await(COMPLETION_WAIT_MILLIS) { !ui.has(LOAD_MORE_TEXT) } }.isSuccess
+            }
+        if (!affordanceGone) {
+            scrollToTop(ui)
+            val readFailureBanner = ui.has(REVIEW_READ_FAILED_TEXT)
+            error(
+                "the next-page affordance must disappear within $COMPLETION_WAIT_MILLIS ms of the completion read " +
+                    "(a null cursor is the completion state); observed affordancePresent=${ui.has(LOAD_MORE_TEXT)}, " +
+                    "rows=${loadedRowCount(ui)}, readFailureBanner=$readFailureBanner",
             )
+        }
+        assertEquals("the completion read must leave exactly the loaded library", candidates, loadedRowCount(ui))
+        log("preview completion affordancePresent=${ui.has(LOAD_MORE_TEXT)} rows=${loadedRowCount(ui)}")
+
+        // ---- one prefix walk over the now-static list: return to the top once, then record every
+        // rendered row occurrence in visual order and prove the covered prefix at the end.
+        scrollToTop(ui)
+        val walked = walkPreviewRows(ui, candidates)
         assertEquals("the walk must cover every seeded candidate", candidates, walked.size)
         assertEquals("no seeded candidate may render twice", candidates, walked.distinct().size)
-        assertEquals("the walk must return the review order's own row signatures", expectedSignatures, walked)
-        assertEquals("the walk must have covered three pages", 3, ui.traversalPages)
-        assertEquals("three pages take exactly two next-page clicks", 2, ui.traversalPageClicks)
-        assertOneKindLine(walked)
+        assertEquals("the walk must return the review order's own rows", expectedAmounts, walked)
+        assertEquals("the walk must have covered three pages", 3, pageLoads)
+        assertTrue(
+            "the tail row must remain rendered after the completion read",
+            ui.has(expectedAmounts.last()),
+        )
+        assertFalse("a complete list must not render the 加载更多明细 affordance", ui.has(LOAD_MORE_TEXT))
 
         // ---- the page boundaries, restated in this test's own terms
         val pageOne = walked.take(pageSize)
@@ -145,17 +196,17 @@ class ImportReviewPagingInstrumentedTest {
         val pageThree = walked.subList(2 * pageSize, candidates)
         assertEquals(
             "page 1 must be the ledger's first page in review order, row for row",
-            expectedSignatures.take(pageSize),
+            expectedAmounts.take(pageSize),
             pageOne,
         )
         assertEquals(
-            "the first click must append exactly the next page, in review order",
-            expectedSignatures.subList(pageSize, 2 * pageSize),
+            "the first load must append exactly the next page, in review order",
+            expectedAmounts.subList(pageSize, 2 * pageSize),
             pageTwo,
         )
         assertEquals(
             "the last page must hold exactly the remaining rows, in review order",
-            expectedSignatures.subList(2 * pageSize, candidates),
+            expectedAmounts.subList(2 * pageSize, candidates),
             pageThree,
         )
         assertTrue(
@@ -166,86 +217,120 @@ class ImportReviewPagingInstrumentedTest {
             "the last page must not repeat any row the first two pages already showed",
             pageThree.intersect(walked.take(2 * pageSize).toSet()).isEmpty(),
         )
-        log("pages=1..3 sizes=${pageOne.size}/${pageTwo.size}/${pageThree.size} clicks=${ui.traversalPageClicks} rows=${walked.size}")
-
-        // ---- the terminal state: one completion read appends nothing and closes the cursor.
-        // The click issues an asynchronous read, so its effect is awaited (bounded) instead of being
-        // asserted in the same breath; the failure text separates "the read served another page" from
-        // "the affordance lingers with nothing left to serve".
-        val itemsBeforeCompletion = renderedItemCount(ui)
-        ui.seek(LOAD_MORE_DESCRIPTION, maxScrolls = AFFORDANCE_SEEK_SCROLLS)
-        ui.click(LOAD_MORE_DESCRIPTION)
-        ui.settle()
-        assertTrue(
-            "the completion read must leave the tail row in place, got no ${expectedAmounts.last()}",
-            ui.has(expectedAmounts.last()),
-        )
-        var completionPolls = 0
-        val affordanceGone =
-            runCatching {
-                ui.await(COMPLETION_WAIT_MILLIS, onPoll = { completionPolls++ }) { !ui.has(LOAD_MORE_DESCRIPTION) }
-            }.isSuccess
-        val itemsAfterCompletion = renderedItemCount(ui)
-        val affordancePresent = ui.has(LOAD_MORE_DESCRIPTION)
-        // Diagnostic only, and only when the affordance lingers: the banner sits at the list top, so
-        // the parked viewport cannot see it without walking back.
-        val readFailureBanner =
-            if (affordanceGone && !affordancePresent) {
-                null
-            } else {
-                ui.seekBackToTop(LIST_TOP_MARKER)
-                ui.has(REVIEW_READ_FAILED_TEXT)
-            }
-        val completionVerdict =
-            when {
-                affordanceGone && !affordancePresent ->
-                    "the affordance disappeared within the wait after $completionPolls poll(s), so an inline assertion had raced the asynchronous read: no product finding"
-                readFailureBanner == true ->
-                    "the completion read raised the review read-failure banner, so the product kept the cursor by design: a read failure, not a pagination defect"
-                itemsBeforeCompletion == null || itemsAfterCompletion == null ->
-                    "the item count is not observable ($itemsBeforeCompletion -> $itemsAfterCompletion), so growth is undetermined"
-                itemsAfterCompletion > itemsBeforeCompletion ->
-                    "the list GREW across the completion read ($itemsBeforeCompletion -> $itemsAfterCompletion), so the read served another page: a pagination defect, not a race"
-                else ->
-                    "the list did not grow ($itemsBeforeCompletion -> $itemsAfterCompletion) and no failure banner is present, so the affordance lingers with nothing left to serve: a product finding, not a race"
-            }
-        log(
-            "terminal rows=${walked.size} affordancePresent=$affordancePresent affordanceGone=$affordanceGone " +
-                "items=$itemsBeforeCompletion..$itemsAfterCompletion polls=$completionPolls readFailureBanner=$readFailureBanner " +
-                "waitMillis=$COMPLETION_WAIT_MILLIS verdict=$completionVerdict",
-        )
-        assertTrue(
-            "the next-page affordance must disappear within $COMPLETION_WAIT_MILLIS ms of the completion read " +
-                "(a null cursor is the completion state); observed affordancePresent=$affordancePresent, " +
-                "affordanceGone=$affordanceGone, polls=$completionPolls (one poll is the immediate read, so " +
-                "polls > 1 means the disappearance lagged the frame), itemsBefore=$itemsBeforeCompletion, " +
-                "itemsAfter=$itemsAfterCompletion, readFailureBanner=$readFailureBanner, verdict=$completionVerdict",
-            affordanceGone && !affordancePresent,
-        )
-        assertFalse("a complete list must not render the page-1 加载更多 button either", ui.has(LOAD_MORE_TEXT))
+        log("pages=1..3 sizes=${pageOne.size}/${pageTwo.size}/${pageThree.size} loads=$pageLoads rows=${walked.size}")
     }
 }
 
-/** The review list's own item count, or null when the client tree does not expose it (evidence only). */
-private fun renderedItemCount(ui: AndroidScaleUi): Int? = runCatching { ui.scrollable().collectionInfo?.rowCount }.getOrNull()
+/** The preview list's loaded row count from its counted title, or null when it is not rendered. */
+private fun loadedRowCount(ui: AndroidScaleUi): Int? =
+    ui
+        .visibleTexts(ui.root())
+        .firstNotNullOfOrNull { text ->
+            PREVIEW_TITLE_REGEX
+                .matchEntire(text)
+                ?.groupValues
+                ?.get(1)
+                ?.toIntOrNull()
+        }
+
+/** Every visible candidate amount in visual top-to-bottom order. */
+private fun visibleAmounts(ui: AndroidScaleUi): List<String> {
+    val rect = Rect()
+    val ordered = ArrayList<Pair<Int, String>>()
+    for (node in ui.nodes(ui.root())) {
+        if (!node.isVisibleToUser) continue
+        val text = node.text?.toString() ?: continue
+        if (!AMOUNT_TEXT_REGEX.matches(text)) continue
+        node.getBoundsInScreen(rect)
+        if (rect.height() <= 0) continue
+        ordered += rect.top to text
+    }
+    return ordered.sortedWith(compareBy({ it.first }, { it.second })).map { it.second }
+}
+
+/** A stable viewport fingerprint: visible texts with their top offsets. */
+private fun visibleFingerprint(ui: AndroidScaleUi): String {
+    val rect = Rect()
+    return ui
+        .nodes(ui.root())
+        .filter { it.isVisibleToUser }
+        .joinToString("|") { node ->
+            node.getBoundsInScreen(rect)
+            "${node.text}:${rect.top}"
+        }
+}
+
+/** Scrolls the preview list back to its top (stationary for three samples). */
+private fun scrollToTop(ui: AndroidScaleUi) {
+    var previous = ""
+    var stationary = 0
+    repeat(SCROLL_TO_TOP_ATTEMPTS) {
+        val current = visibleFingerprint(ui)
+        if (current == previous) {
+            stationary++
+            if (stationary >= 3) return
+        } else {
+            stationary = 0
+        }
+        previous = current
+        ui.scroll(forward = false, fraction = 0.5f)
+    }
+    error("could not return the preview list to the top within $SCROLL_TO_TOP_ATTEMPTS scrolls")
+}
 
 /**
- * The rendered amount of one exact minor-unit value: `AndroidScaleUi.amountText`'s own shape (that
- * formatter is private to the harness), so the expected and observed sides are comparable strings.
- * Integer arithmetic only — an amount never passes through a floating-point type.
+ * Walks the static preview list top-down in small strides, merging each visible window into the
+ * collected sequence by its unique contiguous overlap (amounts are unique per fixture, so the
+ * overlap length is unambiguous).
+ */
+private fun walkPreviewRows(
+    ui: AndroidScaleUi,
+    targetRows: Int,
+): List<String> {
+    val collected = ArrayList<String>()
+    var previousWindow = emptyList<String>()
+    var stationary = 0
+    var retries = 0
+    var scans = 0
+    while (collected.size < targetRows && scans++ < WALK_SCAN_LIMIT) {
+        val window = visibleAmounts(ui)
+        if (window.isEmpty()) {
+            ui.scroll(forward = true, fraction = 0.12f)
+            continue
+        }
+        if (collected.isEmpty()) {
+            collected.addAll(window)
+        } else if (window != previousWindow) {
+            val maxK = minOf(window.size, collected.size)
+            val matches =
+                (1..maxK).filter { k ->
+                    collected.subList(collected.size - k, collected.size) == window.subList(0, k)
+                }
+            if (matches.size == 1) {
+                collected.addAll(window.drop(matches.single()))
+            } else {
+                val reason = if (matches.isEmpty()) "traversal window did not overlap" else "ambiguous traversal window"
+                check(++retries <= 8) {
+                    "$reason (collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
+                }
+                ui.scroll(forward = false, fraction = 0.05f)
+                continue
+            }
+        }
+        retries = 0
+        stationary = if (window == previousWindow) stationary + 1 else 0
+        previousWindow = window
+        if (collected.size >= targetRows) break
+        if (stationary >= 6) {
+            error("preview walk stalled at ${collected.size}/$targetRows rows without reaching the last expected row")
+        }
+        ui.scroll(forward = true, fraction = 0.12f)
+    }
+    return collected
+}
+
+/**
+ * The rendered amount of one exact minor-unit value: integer arithmetic only — an amount never
+ * passes through a floating-point type.
  */
 private fun renderedAmount(amountMinor: Long): String = (amountMinor / 100).toString() + "." + (amountMinor % 100).toString().padStart(2, '0') + " CNY"
-
-/**
- * The kind half of every collected signature, asserted to be ONE line carrying the ordinary-flow
- * kind and the no-duplicate marker: the rows this case pages through are all one class group, and a
- * row that stopped rendering its kind line would weaken the signature comparison.
- */
-private fun assertOneKindLine(signatures: List<String>) {
-    val kindLines = signatures.map { it.substringAfter('|') }.distinct()
-    assertEquals("every row must render one kind-and-facts line", 1, kindLines.size)
-    assertTrue(
-        "the row's kind line must name the ordinary-flow kind and the no-duplicate marker, got ${kindLines.single()}",
-        kindLines.single().startsWith("类型 普通收支") && kindLines.single().endsWith("重复 无"),
-    )
-}
