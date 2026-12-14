@@ -79,18 +79,23 @@ class P704B4SessionPagePlanTest {
         assertEquals(columnsOf(ledgerLines), columnsOf(sessionLines), "the column list must be byte-identical to the ledger page query")
         assertEquals(joinsOf(ledgerLines), joinsOf(sessionLines), "the FROM / JOIN block must be byte-identical to the ledger page query")
         assertEquals(orderByOf(ledgerLines), orderByOf(sessionLines), "the ORDER BY must be byte-identical to the ledger page query")
-        // Exactly one predicate is added, and the keyset shape around it is untouched: the session arm
-        // inside the candidate-boundary IN subquery plus the outer session filter that repeats it.
+        // The session page adds the outer session filter, the D-376 OnlyExpenseAndIncome filter
+        // inside the candidate boundary, and the session arm inside the boundary IN subquery —
+        // nothing else. (Both 6-space `)` closers are kept: the filter's and the IN's.)
         assertEquals(
             listOf(
                 "  AND source.input_ref = :session_input_ref",
+                "      AND (",
+                "        :filter_expense_income = 0",
+                "        OR candidate_kind IN ('ordinary_flow', 'credit_expense', 'transfer_flow_missing_leg')",
+                "      )",
                 "      AND source_id IN (",
                 "        SELECT source_id FROM import_source_record",
                 "        WHERE ledger_id = :page_ledger_id AND input_ref = :session_input_ref",
                 "      )",
             ),
             sessionLines.filterNot { line -> line in ledgerLines },
-            "the session page query may add the session predicate and nothing else",
+            "the session page query may add the session/filter predicates and nothing else",
         )
     }
 
@@ -181,6 +186,8 @@ class P704B4SessionPagePlanTest {
                 "session_input_ref" to "'session-p704-b4-plan'",
                 "after_candidate_id" to "''",
                 "page_size" to "200",
+                // D-376 batch 3A: the session page's OnlyExpenseAndIncome predicate (0 = all).
+                "filter_expense_income" to "0",
                 // D-8 second slice: the candidate-id-set read's IN-collection bind. The literal
                 // tuple is the statement's real parameter surface (the adapter passes the caller's
                 // id collection; a plan is a function of the statement text, and the expanded tuple

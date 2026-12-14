@@ -158,6 +158,7 @@ class ImportReview61kReadAttributionTest {
                             page_ledger_id = ledgerId.value,
                             after_candidate_id = "",
                             page_size = sessionPageSize,
+                            filter_expense_income = 0L,
                         ).executeAsList()
                         .size
                 assertTrue(

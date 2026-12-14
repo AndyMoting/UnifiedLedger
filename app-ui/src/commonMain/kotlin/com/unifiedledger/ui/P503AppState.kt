@@ -6,6 +6,7 @@ import com.unifiedledger.application.EntryExpressionCode
 import com.unifiedledger.application.EntryPinTarget
 import com.unifiedledger.application.EntryType
 import com.unifiedledger.application.ExpenseDraft
+import com.unifiedledger.application.ImportAccountLinkSummary
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRouteReplacementPreview
 import com.unifiedledger.application.ImportRouteReplacementReceipt
@@ -256,6 +257,53 @@ sealed interface P503AppState {
          * copy site keeps compiling.
          */
         val shellPage: P503ShellPage? = null,
+        /**
+         * D-376 batch 3A: the HIG import's current step. The three steps live INSIDE this overview
+         * (never a new top-level state), so every existing overview transition — Desktop P8
+         * included — keeps its behavior and no positional constructor site changes meaning. The
+         * default ENTRY keeps every pre-B3 construction and copy site compiling.
+         */
+        val higImportStage: HigImportStage = HigImportStage.ENTRY,
+        /**
+         * D-376 batch 3A: the HIG 「只看支出/收入」 toggle. True by default (the preview starts on
+         * the ordinary expense/income projection); it applies ONLY to the HIG session page read
+         * (`onlyExpenseAndIncome`), never to the P8 whole-list read. Pruning is pure state; the
+         * host re-reads the session page so the visible window matches the toggle.
+         */
+        val importOnlyExpenseAndIncome: Boolean = true,
+        /**
+         * D-376 batch 3A: the session's distinct account-link keys with their stored mapping
+         * targets (one bounded read). Empty while loading or when the session carries none.
+         */
+        val higAccountLinks: List<ImportAccountLinkSummary> = emptyList(),
+        /** True while the host is reading [higAccountLinks]; cleared by the landing event. */
+        val higAccountLinkLoading: Boolean = false,
+        /**
+         * D-376 batch 3A (review B1): true when the session's account-link read FAILED, so the
+         * ACCOUNT_LINK step can show an explicit failure banner + 重试 instead of the genuine
+         * "这份账单没有需要关联的账户。" empty state. Cleared by the next successful landing.
+         */
+        val higAccountLinkLoadFailed: Boolean = false,
+        /**
+         * D-376 batch 3A (review B2/B3): the intake session's REAL format id, threaded from
+         * `startHigImportSteps(inputRef, formatId)`. Account-link mappings persist under THIS id
+         * (never one derived from the loaded page-1 rows, which may not have landed yet), and it
+         * is cleared whenever the HIG session scope ends.
+         */
+        val higSessionFormatId: String? = null,
+        /**
+         * D-376 batch 3A: the account-link key whose 「新建账户」 form is open. A successful
+         * `CreateAccount` receipt is mapped to this key by the host and the field is cleared.
+         */
+        val higPendingAccountLinkKey: String? = null,
+        /** The last completed HIG batch's honest per-outcome summary, or null. */
+        val higImportCompletion: HigImportCompletionSummary? = null,
+        /**
+         * D-376 batch 3A: the latest effective import-created transaction's `YYYY-MM`, or null
+         * when none was read yet / the ledger has none. Published by the host's bounded
+         * [com.unifiedledger.application.ImportLatestMonthReadPort] read.
+         */
+        val latestImportMonth: String? = null,
     ) : P503AppState
 
     data class Editing(
@@ -1522,6 +1570,40 @@ sealed interface P503AppState {
 
     data object Recovered : P503AppState
 }
+
+/**
+ * D-376 batch 3A: the HIG import's three steps, carried INSIDE
+ * [P503AppState.OverviewEmpty] (never a new top-level state) so Desktop P8 and every existing
+ * overview transition keep working unchanged. ENTRY picks the file, ACCOUNT_LINK resolves the
+ * distinct source account keys, PREVIEW reviews the prefilled candidates.
+ */
+enum class HigImportStage {
+    ENTRY,
+    ACCOUNT_LINK,
+    PREVIEW,
+}
+
+/**
+ * D-376 batch 3A: the honest completion summary shown after a HIG batch run. Counts are the
+ * per-item outcomes the reducer actually received (confirmed / skipped / unknown / rejected /
+ * conflict). [importedMonth] is the LATEST `YYYY-MM` among the CONFIRMED rows' source time
+ * (Asia/Shanghai), or null when no confirmed row carried a parseable time — a skipped, rejected,
+ * conflicted or unknown item never contributes a month. [technicalLines] keeps the opaque
+ * request/candidate details inside a collapsible diagnostics block — never the primary user copy.
+ *
+ * The two additive counts default to `0` so every pre-review construction site keeps compiling.
+ */
+data class HigImportCompletionSummary(
+    val confirmedCount: Int,
+    val skippedCount: Int,
+    val unknownCount: Int,
+    val importedMonth: String?,
+    val technicalLines: List<String>,
+    /** B4: typed submit-time rejections (zero writes) — never silently dropped. */
+    val rejectedCount: Int = 0,
+    /** B4: replay check conflicts (zero writes for this attempt) — never silently dropped. */
+    val conflictCount: Int = 0,
+)
 
 /**
  * S4-5b (spec §12.3; D-S4-5b-2/D-S4-5b-4): ONE merchant's landed month of ordinary net expense —

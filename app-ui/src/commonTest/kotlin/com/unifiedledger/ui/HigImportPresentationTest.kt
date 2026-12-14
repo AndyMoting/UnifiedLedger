@@ -106,8 +106,8 @@ class HigImportPresentationTest {
     @Test
     fun batchItemTitleKeepsTheP8SentenceAndMaskIsIdentityWithoutAmount() {
         val entry = ImportBatchConfirmItem(candidateId = ImportCandidateId("c-1"), row = null, draft = ImportDecisionDraft())
-        assertEquals("候选 c-1（已不在当前清单）", higImportBatchConfirmTitle(entry, masked = false))
-        assertEquals("候选 c-1（已不在当前清单）", higImportBatchConfirmTitle(entry, masked = true))
+        assertEquals("该明细已不在当前清单", higImportBatchConfirmTitle(entry, masked = false))
+        assertEquals("该明细已不在当前清单", higImportBatchConfirmTitle(entry, masked = true))
     }
 
     @Test
@@ -253,12 +253,13 @@ class HigImportPresentationTest {
 
     @Test
     fun batchTitleMasksOnlyTheAmountSegment() {
+        // D-376 batch 3A: the raw candidate UUID is no longer user copy; a row without readable
+        // fields falls back to its amount alone, and the mask still replaces only the number run.
         val entry = ImportBatchConfirmItem(candidateId = ImportCandidateId("c-1"), row = pendingRow(), draft = ImportDecisionDraft())
-        assertEquals("候选 c-1：1234.56 CNY", higImportBatchConfirmTitle(entry, masked = false))
+        assertEquals("1234.56 CNY", higImportBatchConfirmTitle(entry, masked = false))
         val maskedTitle = higImportBatchConfirmTitle(entry, masked = true)
-        assertEquals("候选 c-1：$HIG_AMOUNT_MASK_TOKEN CNY", maskedTitle)
-        // The mask replaces the numeric run only: the candidate id keeps its own digits.
-        assertTrue(maskedTitle.contains("c-1"))
+        assertEquals("$HIG_AMOUNT_MASK_TOKEN CNY", maskedTitle)
+        assertFalse(maskedTitle.contains("c-1"))
     }
 
     @Test

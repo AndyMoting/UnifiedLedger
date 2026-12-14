@@ -241,7 +241,7 @@ private const val FULL_CHAIN_RADIO_MAX_ROUNDS = 12
 private const val FULL_CHAIN_RADIO_SETTLE_MILLIS = 300
 private const val FULL_CHAIN_KEY_TEXT_LIMIT = 40
 private const val BATCH_SCREEN_TITLE = "批量确认"
-private const val BATCH_ITEM_PREFIX = "候选 "
+private const val BATCH_ITEM_PREFIX = "第 "
 private const val BATCH_ITEM_LINE_LIMIT = 20
 private const val BATCH_COMMIT_LABEL_PREFIX = "确认入账（"
 private const val BATCH_COMMIT_LABEL_SUFFIX = "项）"
@@ -3316,9 +3316,10 @@ class ImportScaleTraversalInstrumentedTest {
 
     /**
      * The batch screen's item lines: the rows it lists for the selected candidates, taken by shape
-     * ([BATCH_ITEM_PREFIX] `候选 `, or an amount line ending with [CURRENCY_SUFFIX], or
+     * ([BATCH_ITEM_PREFIX] `第 `, or an amount line ending with [CURRENCY_SUFFIX], or
      * [B5_UNRESOLVED_AMOUNT]), deduplicated and capped at [BATCH_ITEM_LINE_LIMIT] for the evidence file.
-     * The device dump of this build renders one line per selected candidate as `候选 <id>：<amount> CNY`.
+     * D-376 batch 3A renders one line per selected candidate as `第 N 条明细`; the confirm page's
+     * readable title is caught by the amount shape.
      */
     private fun batchItemLines(root: AccessibilityNodeInfo?): String {
         val texts = collectNodes(root) { node -> isBatchItemLine(node) }.map { node -> nodeText(node) }.distinct()

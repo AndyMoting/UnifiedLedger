@@ -388,14 +388,30 @@ internal fun importRouteRepairReviewFlags(
         else -> null
     }
 
-/** User-facing business meaning of one route review flag (the raw token is never shown alone). */
-internal fun importRouteReviewFlagText(flags: String?): String? =
-    when {
-        flags == null -> null
-        flags.contains("refund-fallback-unlinked") -> "未唯一关联原支出，按普通收入「退款返款」入账，原交易未改写"
-        flags.contains("missing-leg-as-ordinary") -> "由缺腿转账修正为普通收支"
-        else -> flags
-    }
+/**
+ * User-facing business meaning of one route review flag (the raw token is never shown alone).
+ * D-376 batch 3A completes the badge vocabulary: `red-packet` is 红包 and the refund tokens
+ * (`refund-marker`, `refund-inbound`, a refund fallback/candidate) are 退款, so a persisted
+ * token can never leak into the row copy. A comma-joined flag string maps token by token.
+ */
+internal fun importRouteReviewFlagText(flags: String?): String? {
+    if (flags == null) return null
+    val meanings =
+        flags
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { token ->
+                when {
+                    token.contains("refund-fallback-unlinked") -> "未唯一关联原支出，按普通收入「退款返款」入账，原交易未改写"
+                    token.contains("missing-leg-as-ordinary") -> "由缺腿转账修正为普通收支"
+                    token.contains("red-packet") -> "红包"
+                    token.contains("refund") -> "退款"
+                    else -> token
+                }
+            }
+    return meanings.takeIf { it.isNotEmpty() }?.joinToString("；")
+}
 
 /** The frozen WeChat/Alipay session formats that may repair through a route. */
 private val IMPORT_ROUTE_REPAIR_FORMATS: Set<String> = setOf("wechat-xlsx", "alipay-csv")

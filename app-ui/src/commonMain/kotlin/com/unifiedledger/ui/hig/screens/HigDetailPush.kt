@@ -72,6 +72,7 @@ internal fun HigDetailPush(
     ledgerCatalog: LedgerCatalog? = null,
     onOpenLedgerPicker: (() -> Unit)? = null,
     targetCurrency: CurrencyUnit? = null,
+    latestImportMonth: String? = null,
 ) {
     HigTransitionHost(
         pushed = true,
@@ -102,6 +103,7 @@ internal fun HigDetailPush(
                     ledgerCatalog = ledgerCatalog,
                     onOpenLedgerPicker = onOpenLedgerPicker,
                     targetCurrency = targetCurrency,
+                    latestImportMonth = latestImportMonth,
                 )
             }
         },

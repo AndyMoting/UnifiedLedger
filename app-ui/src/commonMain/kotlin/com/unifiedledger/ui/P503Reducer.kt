@@ -136,6 +136,10 @@ class P503ReducerImpl(
         if (importSessionEventAbsorbed(effective, event)) return effective
         // D-376 batch 2: the preview prefill family's central guard (the same shape).
         if (importPreviewPrefillEventAbsorbed(effective, event)) return effective
+        // D-376 batch 3A: the HIG three-step family. Its only designed effects are the
+        // OverviewEmpty transitions below; every other state absorbs it here, so a late landing
+        // can never reach `unhandled` and become an ISE.
+        if (higImportEventAbsorbed(effective, event)) return effective
         // D-372 batch 5: the 整组「仍然导入」 intent. Its one designed effect is the
         // open group card on the IMPORT overview; every other surface absorbs it here (the same
         // central-guard shape), so the new event adds no `unhandled` combination.
@@ -1147,6 +1151,34 @@ class P503ReducerImpl(
         }
 
     /**
+     * D-376 batch 3A: the HIG three-step family's central guard. The steps live inside
+     * [P503AppState.OverviewEmpty]; every other surface absorbs the family here (the
+     * importPreviewPrefill shape), so no new event can reach `unhandled`.
+     */
+    private fun higImportEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean {
+        if (state is P503AppState.OverviewEmpty) return false
+        return when (event) {
+            is P503UiEvent.ToggleImportOnlyExpenseAndIncome,
+            is P503UiEvent.HigBeginImportSession,
+            is P503UiEvent.SetHigImportStage,
+            is P503UiEvent.HigAccountLinksLoaded,
+            is P503UiEvent.HigLinkAccountKeyToLocal,
+            is P503UiEvent.HigPrepareAccountCreateForLink,
+            P503UiEvent.HigProceedFromAccountLinks,
+            is P503UiEvent.HigInlineUpdateCategory,
+            is P503UiEvent.HigSelectAllImportCandidates,
+            is P503UiEvent.HigViewImportedMonthFromCompletion,
+            P503UiEvent.DismissHigImportCompletion,
+            is P503UiEvent.ImportLatestMonthLanded,
+            -> true
+            else -> false
+        }
+    }
+
+    /**
      * D-372 batch 5: the 整组「仍然导入」 family's central guard. Only the IMPORT overview
      * carries the group card, so every other surface absorbs the intent instead of reaching
      * `unhandled`.
@@ -1802,7 +1834,17 @@ class P503ReducerImpl(
             // OpenImportTab route) opens the state-internal import surface. The tab cursor is
             // untouched, so the bottom bar keeps showing the origin tab and a later tap returns to
             // it; the projection load stays the host's state-driven effect (zero formal write).
-            P503UiEvent.OpenImportSurface -> state.copy(importSurface = true)
+            P503UiEvent.OpenImportSurface ->
+                state.copy(
+                    importSurface = true,
+                    higImportStage = HigImportStage.ENTRY,
+                    higImportCompletion = null,
+                    higAccountLinks = emptyList(),
+                    higAccountLinkLoading = false,
+                    higAccountLinkLoadFailed = false,
+                    higPendingAccountLinkKey = null,
+                    higSessionFormatId = null,
+                )
             // D-369 B (spec section 7.1): the ACCOUNTS first screen's 「账户与分类管理」 entry opens
             // the management route. The tab cursor, the month, every payload and the origin scroll
             // position are untouched, and the management surface keeps its own forms/commands — the
@@ -2014,6 +2056,28 @@ class P503ReducerImpl(
             // D-376 batch 2: the preview prefill lands on the list's drafts only. A candidate the
             // user explicitly touched is never overwritten (the frozen edit wins).
             is P503UiEvent.ApplyImportPreviewPrefill -> reduceApplyImportPreviewPrefill(state, event)
+            // ---- D-376 batch 3A: the HIG three-step transitions (pure) ----
+            is P503UiEvent.ToggleImportOnlyExpenseAndIncome -> reduceToggleImportOnlyExpenseAndIncome(state, event.enabled)
+            // Review B2: a new intake replaces the previous HIG session scope BEFORE any of its
+            // reads land, so the second import in one process is never absorbed as stale scope.
+            is P503UiEvent.HigBeginImportSession -> reduceHigBeginImportSession(state, event)
+            is P503UiEvent.SetHigImportStage -> reduceSetHigImportStage(state, event.stage)
+            is P503UiEvent.HigAccountLinksLoaded -> reduceHigAccountLinksLoaded(state, event)
+            is P503UiEvent.HigLinkAccountKeyToLocal -> reduceHigLinkAccountKeyToLocal(state, event)
+            is P503UiEvent.HigPrepareAccountCreateForLink ->
+                state.copy(
+                    catalogDialog = CatalogDialog.CreateAccount(kind = AccountKind.ASSET),
+                    catalogNotice = null,
+                    higPendingAccountLinkKey = event.accountLinkKey,
+                )
+            P503UiEvent.HigProceedFromAccountLinks ->
+                state.copy(higImportStage = HigImportStage.PREVIEW, higAccountLinkLoading = false)
+            is P503UiEvent.HigInlineUpdateCategory -> reduceHigInlineUpdateCategory(state, event)
+            is P503UiEvent.HigSelectAllImportCandidates -> reduceHigSelectAllImportCandidates(state, event.selectAll)
+            is P503UiEvent.HigViewImportedMonthFromCompletion -> reduceHigViewImportedMonthFromCompletion(state, event.month)
+            P503UiEvent.DismissHigImportCompletion ->
+                state.copy(higImportCompletion = null, higImportStage = HigImportStage.PREVIEW)
+            is P503UiEvent.ImportLatestMonthLanded -> state.copy(latestImportMonth = event.month)
             // D-372 batch 5: the import-session management entry and the session-scoped
             // list. All seven events are pure state transitions here; the reads are the host's.
             P503UiEvent.OpenImportSessionManagement -> openSessionManagement(state)
@@ -2368,6 +2432,10 @@ class P503ReducerImpl(
             // tab it leaves for HOME (the overview root stays the back floor).
             P503UiEvent.Back ->
                 when {
+                    // D-376 batch 3A: a completion summary sits inside the HIG import surface and
+                    // Back dismisses it first, returning to PREVIEW.
+                    state.higImportCompletion != null && state.higImportStage != HigImportStage.ENTRY ->
+                        state.copy(higImportCompletion = null, higImportStage = HigImportStage.PREVIEW)
                     // D-S2-3: a pushed HIG shell page sits above everything else in this state, so
                     // Back closes it first (spec §11.3's consume order).
                     state.shellPage != null -> state.copy(shellPage = null)
@@ -2375,6 +2443,20 @@ class P503ReducerImpl(
                     // D-369 B: the management route closes before the tab rule, so Back on the route
                     // returns to the ACCOUNTS first screen instead of leaving for HOME.
                     state.catalogManagementSurface -> state.copy(catalogManagementSurface = false)
+                    // D-376 batch 3A: the HIG steps unwind PREVIEW -> ACCOUNT_LINK (only when the
+                    // session actually carried link keys) -> ENTRY -> close the surface. The P8
+                    // surface stays on ENTRY, so this block never changes its close behavior.
+                    // Review B2: returning to ENTRY ENDS the session scope — the tracked ref and
+                    // its epoch are cleared so the next intake starts clean instead of inheriting
+                    // the expired one.
+                    state.importSurface && state.higImportStage == HigImportStage.PREVIEW ->
+                        if (state.higAccountLinks.isNotEmpty()) {
+                            state.copy(higImportStage = HigImportStage.ACCOUNT_LINK)
+                        } else {
+                            clearHigImportSessionScope(state.copy(higImportStage = HigImportStage.ENTRY))
+                        }
+                    state.importSurface && state.higImportStage == HigImportStage.ACCOUNT_LINK ->
+                        clearHigImportSessionScope(state.copy(higImportStage = HigImportStage.ENTRY))
                     state.importSurface -> state.copy(importSurface = false)
                     state.selectedTab == P503Tab.ACCOUNTS -> state.copy(selectedTab = P503Tab.HOME)
                     else -> unhandled(state, event)
@@ -3816,7 +3898,7 @@ class P503ReducerImpl(
             }
         val retainedSelection =
             if (!filteredToOpenSession && rowsResult is com.unifiedledger.application.ImportReviewRowsResult.Rows) {
-                reseedImportReviewSelection(view, nextRows, event.session.inputRef)
+                reseedImportReviewSelection(view, nextRows, event.session.inputRef, onlyExpenseAndIncome = state.higImportFilterActive())
             } else {
                 view.selectedCandidateIds
             }
@@ -3868,6 +3950,16 @@ class P503ReducerImpl(
                 .mapNotNull { (candidateId, record) -> record.noteText?.let { note -> candidateId to note } }
                 .toMap()
         return state.copy(
+            // D-376 batch 3A: a fresh intake supersedes any prior completion summary; the host
+            // starts the new session's steps from scratch. Review B2: the per-session HIG facts
+            // are cleared here too, so a landing that precedes the host's begin event can never
+            // leave the previous session's links/format behind.
+            higImportCompletion = null,
+            higAccountLinks = emptyList(),
+            higAccountLinkLoading = false,
+            higAccountLinkLoadFailed = false,
+            higPendingAccountLinkKey = null,
+            higSessionFormatId = null,
             importReview =
                 view.copy(
                     rows = nextRows,
@@ -3899,6 +3991,241 @@ class P503ReducerImpl(
     }
 
     /**
+     * D-376 batch 3A: true only inside the HIG steps (never on the P8 import surface, whose stage
+     * stays ENTRY). This is what keeps the HIG-only hidden-row projection from touching P8's
+     * ordinary list or its selection seeding.
+     */
+    private fun P503AppState.OverviewEmpty.higImportFilterActive(): Boolean = importOnlyExpenseAndIncome && higImportStage != HigImportStage.ENTRY
+
+    /**
+     * D-376 batch 3A: the toggle updates the flag and prunes only the loaded, excluded selection.
+     * Review M4: it also advances the session scope epoch, so a filtered page read already in
+     * flight under the previous projection is dropped instead of landing its stale window on the
+     * newly toggled list (the host re-reads the first page right after the dispatch).
+     */
+    private fun reduceToggleImportOnlyExpenseAndIncome(
+        state: P503AppState.OverviewEmpty,
+        enabled: Boolean,
+    ): P503AppState {
+        val view = state.importReview ?: return state.copy(importOnlyExpenseAndIncome = enabled)
+        val bumpedEpoch = view.sessionScopeEpoch + 1L
+        if (!enabled) {
+            return state.copy(
+                importOnlyExpenseAndIncome = false,
+                importReview = view.copy(sessionScopeEpoch = bumpedEpoch),
+            )
+        }
+        val loadedById = view.rows.associateBy { it.candidateId }
+        // A candidate not on screen cannot be judged; its selection survives (a later page's
+        // reseed applies the exact rule). The touched-id memory is deliberately preserved so a
+        // later unfilter/re-filter cycle never reclassifies the user's own toggles.
+        val retained =
+            view.selectedCandidateIds.filterTo(mutableSetOf()) { candidateId ->
+                loadedById[candidateId]?.let(::importExpenseAndIncomeFilterIncludes) ?: true
+            }
+        return state.copy(
+            importOnlyExpenseAndIncome = true,
+            importReview =
+                view.copy(
+                    selectedCandidateIds = retained,
+                    sessionScopeEpoch = bumpedEpoch,
+                ),
+        )
+    }
+
+    /**
+     * Review B2: starts a new HIG intake session. Dispatched by the host BEFORE it reads the
+     * session's account links, so this is the one transition that makes "tracked scope" equal to
+     * the new `inputRef` and advances the epoch. A second import in one process therefore replaces
+     * (never inherits) the first one's scope, and its `HigAccountLinksLoaded(newRef)` and
+     * session-page landings are always accepted.
+     */
+    private fun reduceHigBeginImportSession(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.HigBeginImportSession,
+    ): P503AppState {
+        if (event.inputRef.isEmpty()) return state
+        val view = state.importReview ?: ImportReviewView()
+        // The landed rows belong to this session when the intake landing already seeded them (or
+        // when the user resumes the last intake from ENTRY); otherwise they are the PREVIOUS
+        // session's page and must be dropped. This keeps the one-tap 继续上次导入 view intact while
+        // still guaranteeing a second import never sees the first session's rows.
+        val rowsBelongToSession = view.seedingSessionInputRef == event.inputRef
+        return state.copy(
+            higSessionFormatId = event.formatId,
+            higImportCompletion = null,
+            higAccountLinks = emptyList(),
+            higAccountLinkLoading = false,
+            higAccountLinkLoadFailed = false,
+            higPendingAccountLinkKey = null,
+            importReview =
+                view.copy(
+                    rows = if (rowsBelongToSession) view.rows else emptyList(),
+                    nextAfterCandidateId = if (rowsBelongToSession) view.nextAfterCandidateId else null,
+                    selectedCandidateIds = if (rowsBelongToSession) view.selectedCandidateIds else emptySet(),
+                    userTouchedCandidateIds = if (rowsBelongToSession) view.userTouchedCandidateIds else emptySet(),
+                    seedingSessionInputRef = if (rowsBelongToSession) view.seedingSessionInputRef else null,
+                    notice = if (rowsBelongToSession) view.notice else null,
+                    groupDisposition = if (rowsBelongToSession) view.groupDisposition else null,
+                    openSessionInputRef = event.inputRef,
+                    // Every scope entry advances the epoch (the A→B→A rule).
+                    sessionScopeEpoch = view.sessionScopeEpoch + 1L,
+                ),
+        )
+    }
+
+    /**
+     * Review B2: ends the HIG session scope at the ENTRY boundary (Back out of PREVIEW /
+     * ACCOUNT_LINK, or opening the surface fresh). The tracked ref is cleared and the epoch
+     * advanced, so an abandoned session's in-flight page cannot land on the next intake; the
+     * HIG-only per-session fields go with it.
+     */
+    private fun clearHigImportSessionScope(state: P503AppState.OverviewEmpty): P503AppState {
+        val view = state.importReview
+        val clearedView =
+            view?.copy(
+                // The rows/cursor/selection stay so 继续上次导入 can re-enter the same page, but the
+                // tracked ref is dropped and the epoch advanced: the next intake is a fresh scope.
+                // A transient banner belongs to the ended scope and never survives ENTRY.
+                notice = null,
+                openSessionInputRef = null,
+                sessionScopeEpoch =
+                    if (view.openSessionInputRef == null) view.sessionScopeEpoch else view.sessionScopeEpoch + 1L,
+            )
+        return state.copy(
+            higImportCompletion = null,
+            higAccountLinks = emptyList(),
+            higAccountLinkLoading = false,
+            higAccountLinkLoadFailed = false,
+            higPendingAccountLinkKey = null,
+            higSessionFormatId = null,
+            importReview = clearedView,
+        )
+    }
+
+    /** D-376 batch 3A: one step transition; entering ACCOUNT_LINK starts the loading marker. */
+    private fun reduceSetHigImportStage(
+        state: P503AppState.OverviewEmpty,
+        stage: HigImportStage,
+    ): P503AppState =
+        if (stage == HigImportStage.ENTRY) {
+            clearHigImportSessionScope(state.copy(higImportStage = HigImportStage.ENTRY))
+        } else {
+            state.copy(
+                higImportStage = stage,
+                higAccountLinkLoading = stage == HigImportStage.ACCOUNT_LINK,
+                // A fresh ACCOUNT_LINK read clears the previous failure until it lands again.
+                higAccountLinkLoadFailed = false,
+            )
+        }
+
+    /**
+     * D-376 batch 3A: the account-link landing, absorbed when it names another session.
+     * Review B1/B3: it carries the real session [formatId] and the read's failure flag, so the
+     * step can distinguish "failed" from "genuinely empty" and the mapping writes never derive a
+     * format from page-1 rows.
+     */
+    private fun reduceHigAccountLinksLoaded(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.HigAccountLinksLoaded,
+    ): P503AppState {
+        // Review B2: an abandoned landing must not resurrect the scope after the user returned to
+        // ENTRY (the step that owns the read is no longer on screen).
+        if (state.higImportStage == HigImportStage.ENTRY) return state
+        val view = state.importReview
+        val trackedRef = view?.openSessionInputRef ?: view?.lastIntakeSession?.inputRef
+        if (trackedRef != null && trackedRef != event.inputRef) return state
+        return state.copy(
+            higAccountLinks = if (event.loadFailed) emptyList() else event.links,
+            higAccountLinkLoading = false,
+            higAccountLinkLoadFailed = event.loadFailed,
+            higSessionFormatId = event.formatId ?: state.higSessionFormatId,
+            // D-376 batch 3A: the HIG list reads THE session's page, so the view must name it as
+            // the tracked scope or its landing would be absorbed as another scope's read. P8
+            // never runs these steps, so its whole-ledger view is untouched.
+            importReview = view?.copy(openSessionInputRef = event.inputRef) ?: view,
+        )
+    }
+
+    /** D-376 batch 3A: one in-memory key -> account choice. */
+    private fun reduceHigLinkAccountKeyToLocal(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.HigLinkAccountKeyToLocal,
+    ): P503AppState =
+        state.copy(
+            higAccountLinks =
+                state.higAccountLinks.map { link ->
+                    if (link.accountLinkKey == event.accountLinkKey) link.copy(mappedAccountId = event.accountId) else link
+                },
+            // A mapping landing for the pending 「新建账户」 key resolves that intent.
+            higPendingAccountLinkKey = state.higPendingAccountLinkKey?.takeIf { it != event.accountLinkKey },
+        )
+
+    /** D-376 batch 3A: one inline category edit on the preview. */
+    private fun reduceHigInlineUpdateCategory(
+        state: P503AppState.OverviewEmpty,
+        event: P503UiEvent.HigInlineUpdateCategory,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val draft = (view.decisionDrafts[event.candidateId] ?: ImportDecisionDraft()).copy(categoryId = event.categoryId)
+        return state.copy(
+            importReview =
+                view.copy(
+                    decisionDrafts = view.decisionDrafts + (event.candidateId to draft),
+                    userEditedDraftCandidateIds = view.userEditedDraftCandidateIds + event.candidateId,
+                    userTouchedCandidateIds = view.userTouchedCandidateIds + event.candidateId,
+                ),
+        )
+    }
+
+    /** D-376 batch 3A: select-all only over the loaded, currently selectable rows. */
+    private fun reduceHigSelectAllImportCandidates(
+        state: P503AppState.OverviewEmpty,
+        selectAll: Boolean,
+    ): P503AppState {
+        val view = state.importReview ?: return state
+        val eligible =
+            view.rows
+                .filter { row ->
+                    (classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row)) &&
+                        (!state.higImportFilterActive() || importExpenseAndIncomeFilterIncludes(row))
+                }.map { it.candidateId }
+                .toSet()
+        val selected =
+            if (selectAll) {
+                view.selectedCandidateIds + eligible
+            } else {
+                view.selectedCandidateIds - eligible
+            }
+        return state.copy(
+            importReview =
+                view.copy(
+                    selectedCandidateIds = selected,
+                    userTouchedCandidateIds = view.userTouchedCandidateIds + eligible,
+                ),
+        )
+    }
+
+    /** D-376 batch 3A: 「查看已导入月份」 moves the shared cursor inside the selectable domain. */
+    private fun reduceHigViewImportedMonthFromCompletion(
+        state: P503AppState.OverviewEmpty,
+        month: String,
+    ): P503AppState {
+        val parts = month.split('-')
+        val year = parts.getOrNull(0)?.toIntOrNull()
+        val monthNumber = parts.getOrNull(1)?.toIntOrNull()
+        if (parts.size != 2 || year == null || monthNumber == null || monthNumber !in 1..12) return state
+        val target = kotlinx.datetime.YearMonth(year, monthNumber)
+        if (target !in state.selectableMonths) return state
+        return state.copy(
+            selectedMonth = target,
+            selectedTab = P503Tab.HOME,
+            importSurface = false,
+            higImportCompletion = null,
+        )
+    }
+
+    /**
      * D-376 batch 2: the host's prefill landing. It only reaches the IMPORT list's drafts; a
      * landing computed for another session is absorbed (both null = the whole-ledger view, which
      * matches only a whole-ledger view), and a candidate the user already touched is skipped so the
@@ -3909,7 +4236,13 @@ class P503ReducerImpl(
         event: P503UiEvent.ApplyImportPreviewPrefill,
     ): P503AppState {
         val view = state.importReview ?: return state
-        if (event.inputRef != view.openSessionInputRef) return state
+        // D-376 batch 3A: the HIG steps read the session by its intake handle without switching
+        // the list into the management filter, so a null [ImportReviewView.openSessionInputRef]
+        // also matches the LAST intake. A filtered view still matches only its exact session.
+        val tracksSession =
+            event.inputRef == view.openSessionInputRef ||
+                (view.openSessionInputRef == null && event.inputRef == view.lastIntakeSession?.inputRef)
+        if (!tracksSession) return state
         val merged = LinkedHashMap(view.decisionDrafts)
         var changed = false
         for ((candidateId, incoming) in event.drafts) {
@@ -3958,7 +4291,7 @@ class P503ReducerImpl(
                             // re-applies the authoritative default only to untouched rows of the
                             // current session; an explicit deselection is never re-selected.
                             selectedCandidateIds =
-                                reseedImportReviewSelection(view, result.rows, view.seedingSessionInputRef),
+                                reseedImportReviewSelection(view, result.rows, view.seedingSessionInputRef, onlyExpenseAndIncome = state.higImportFilterActive()),
                         ),
                 )
             com.unifiedledger.application.ImportReviewRowsResult.Unavailable -> {
@@ -3995,7 +4328,12 @@ class P503ReducerImpl(
                             // D-372 batch 2c: candidates that first arrive on an appended page are
                             // seeded exactly like the first page's, under the same user overrides.
                             selectedCandidateIds =
-                                reseedImportReviewSelection(view.copy(rows = view.rows + result.rows), view.rows + result.rows, view.seedingSessionInputRef),
+                                reseedImportReviewSelection(
+                                    view.copy(rows = view.rows + result.rows),
+                                    view.rows + result.rows,
+                                    view.seedingSessionInputRef,
+                                    onlyExpenseAndIncome = state.higImportFilterActive(),
+                                ),
                         ),
                 )
             com.unifiedledger.application.ImportReviewRowsPageResult.Unavailable ->
@@ -5643,8 +5981,51 @@ class P503ReducerImpl(
                 items = completed.map { ImportBatchResultItem(it.item, it.outcome!!) },
             )
         val view = state.overview.importReview ?: ImportReviewView()
-        return state.overview.copy(importReview = view.copy(batchResult = summary))
+        // D-376 batch 3A: the HIG completion is built from the SAME per-item outcomes the summary
+        // carries (no optimistic "success"). Review B4: rejected and conflict items get their own
+        // honest counts instead of silently vanishing from the summary.
+        // Review B5: the imported month is the LATEST parseable time among CONFIRMED rows only —
+        // a skipped/rejected/conflicted/unknown item must never move the visible month.
+        val rowsById = view.rows.associateBy { it.candidateId }
+        val months =
+            completed
+                .filter { entry -> entry.outcome is ImportBatchItemOutcome.Confirmed }
+                .mapNotNull { entry -> rowsById[entry.item.candidateId]?.occurredAt?.let(::importCompletionMonth) }
+                .sorted()
+        val completion =
+            HigImportCompletionSummary(
+                confirmedCount = completed.count { it.outcome is ImportBatchItemOutcome.Confirmed },
+                skippedCount = completed.count { it.outcome is ImportBatchItemOutcome.Skipped },
+                unknownCount = completed.count { it.outcome is ImportBatchItemOutcome.Unknown },
+                importedMonth = months.lastOrNull(),
+                technicalLines =
+                    completed.map { entry ->
+                        "请求 ${entry.item.requestId.value}，候选 ${entry.item.candidateId.value}"
+                    },
+                rejectedCount = completed.count { it.outcome is ImportBatchItemOutcome.Rejected },
+                conflictCount = completed.count { it.outcome is ImportBatchItemOutcome.CheckConflict },
+            )
+        return state.overview.copy(
+            importReview = view.copy(batchResult = summary),
+            // Only the HIG steps (stage != ENTRY) show the completion summary; the P8 batch
+            // keeps its existing per-item result summary alone.
+            higImportCompletion =
+                if (state.overview.higImportStage != HigImportStage.ENTRY) {
+                    completion
+                } else {
+                    state.overview.higImportCompletion
+                },
+            latestImportMonth = completion.importedMonth ?: state.overview.latestImportMonth,
+            higAccountLinkLoading = false,
+            higPendingAccountLinkKey = null,
+        )
     }
+
+    /** D-376 batch 3A: one source time's `YYYY-MM` in Asia/Shanghai; null when unparseable. */
+    private fun importCompletionMonth(occurredAt: String): String? =
+        runCatching { kotlin.time.Instant.parse(occurredAt) }
+            .getOrNull()
+            ?.let { instant -> com.unifiedledger.application.budgetMonthKey(MonthlyBuckets.bucketKey(instant)) }
 
     /**
      * P7-04.D: one Unknown item's replay verdict lands on the overview (the batch already left

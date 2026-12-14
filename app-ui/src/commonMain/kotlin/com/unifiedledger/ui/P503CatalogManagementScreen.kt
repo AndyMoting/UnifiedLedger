@@ -625,8 +625,13 @@ private fun CatalogItemsSection(
     }
 }
 
+/**
+ * D-376 batch 3A: the SHARED catalog form host, `internal` so the HIG account-link step renders
+ * the exact same CreateAccount dialog (the `HigPrepareAccountCreateForLink` outcome). It owns no
+ * state: every field edit is forwarded as an event and every submit as the dialog payload.
+ */
 @Composable
-private fun CatalogDialogHost(
+internal fun CatalogDialogHost(
     dialog: CatalogDialog,
     onEvent: (P503UiEvent) -> Unit,
     onSubmit: (CatalogDialog) -> Unit,

@@ -48,6 +48,15 @@ internal const val IMPORT_REVIEW_ROWS_PAGE_SIZE = 10_000L
 internal const val IMPORT_DUPLICATE_GROUP_PAGE_SIZE = 200L
 
 /**
+ * D-376 batch 3A: the candidate-id-set read's chunk bound. SQLite's bound-parameter ceiling is
+ * platform/build dependent (999 on the oldest supported builds, 32,766 on newer ones), so a
+ * 10,000-row import's id set must never reach one `IN (...)` expansion. 500 keeps every chunk far
+ * below either ceiling while still reading a 10,000-id set in 20 statements. `internal` so a test
+ * pins the value rather than silently retuning it.
+ */
+internal const val IMPORT_REVIEW_CANDIDATE_CHUNK_SIZE = 500
+
+/**
  * The session record ordinal is a physical row index the parsers produced (bounded by their own
  * physical-row limit), so it belongs in an `Int`; the stored column is an `INTEGER` that a
  * hand-edited or external database could hold anything in. `null` stays `null` (no selection row
@@ -233,6 +242,28 @@ class SqlDelightImportReviewReadAdapter(
         sessionInputRef: String,
         pageSize: Long,
         afterCandidateId: String?,
+    ): ImportReviewRowsPage =
+        loadImportReviewRowsForSessionPageByFilter(
+            ledgerId,
+            sessionInputRef,
+            pageSize,
+            afterCandidateId,
+            onlyExpenseAndIncome = false,
+        )
+
+    /**
+     * D-376 batch 3A: the session page with the HIG OnlyExpenseAndIncome projection. The filter is
+     * a bind parameter INSIDE the query's candidate-boundary subquery (before `LIMIT`), so the
+     * page's candidate count is exact and a below-`pageSize` page really is the keyset's end. The
+     * fold, cursor choice and transaction discipline are otherwise byte-identical to the
+     * unfiltered page read.
+     */
+    override fun loadImportReviewRowsForSessionPageByFilter(
+        ledgerId: LedgerId,
+        sessionInputRef: String,
+        pageSize: Long,
+        afterCandidateId: String?,
+        onlyExpenseAndIncome: Boolean,
     ): ImportReviewRowsPage {
         require(pageSize >= 1) { "import review page size must be >= 1, was $pageSize" }
         return database.transactionWithResult(noEnclosing = true) {
@@ -258,6 +289,7 @@ class SqlDelightImportReviewReadAdapter(
                         page_ledger_id = ledgerId.value,
                         after_candidate_id = afterCandidateId ?: "",
                         page_size = pageSize,
+                        filter_expense_income = if (onlyExpenseAndIncome) 1L else 0L,
                     ).executeAsList()
             // One folded row per candidate, so `rows.size` IS this page's CANDIDATE count — the only
             // dimension `pageSize` bounds.
@@ -306,14 +338,24 @@ class SqlDelightImportReviewReadAdapter(
         candidateIds: Collection<String>,
     ): List<ImportReviewRow> {
         if (candidateIds.isEmpty()) return emptyList()
+        // D-376 batch 3A: chunk the distinct id set so a 10,000-row import can never expand one
+        // SQLite `IN (...)` past the build's bind-parameter ceiling. `sorted()` first keeps the
+        // globally candidate-major order the single query returns (`ORDER BY candidate_id`) even
+        // across chunk boundaries (Kotlin UTF-16 order is the same order the fold uses elsewhere).
+        // The whole walk stays inside ONE read transaction, so every chunk sees the same snapshot.
+        val chunks = candidateIds.distinct().sorted().chunked(IMPORT_REVIEW_CANDIDATE_CHUNK_SIZE)
         return database.transactionWithResult(noEnclosing = true) {
-            val batch =
-                database.ledgerQueries
-                    .importReviewRowsForCandidates(
-                        ledger_id = ledgerId.value,
-                        candidate_ids = candidateIds,
-                    ).executeAsList()
-            foldCandidateRuns(batch) { row -> row.toColumns() }
+            val result = mutableListOf<ImportReviewRow>()
+            for (chunk in chunks) {
+                val batch =
+                    database.ledgerQueries
+                        .importReviewRowsForCandidates(
+                            ledger_id = ledgerId.value,
+                            candidate_ids = chunk,
+                        ).executeAsList()
+                result += foldCandidateRuns(batch) { row -> row.toColumns() }
+            }
+            result
         }
     }
 

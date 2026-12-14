@@ -124,6 +124,9 @@ fun P503OverviewScreen(
     // currency (the "优先账本配置币种" half of the multi-currency rule). Null keeps the frozen fallback —
     // one currency as-is, several joined by ` · `. The P8 body never reads this parameter.
     targetCurrency: CurrencyUnit? = null,
+    // D-376 batch 3B: the empty-month import hint's source month (the HIG home only). Null keeps the
+    // P8 body and every pre-batch call site byte-identical.
+    latestImportMonth: String? = null,
 ) {
     // D-S3-2-1 (spec §3.2): the design family dispatches INSIDE this screen, and the P8 body below is the
     // untouched original — the guard only wraps it (the `P503TabShell` guard's shape), so every P8 size,
@@ -156,6 +159,7 @@ fun P503OverviewScreen(
             ledgerCatalog = ledgerCatalog,
             onOpenLedgerPicker = onOpenLedgerPicker,
             targetCurrency = targetCurrency,
+            latestImportMonth = latestImportMonth,
         )
         return
     }

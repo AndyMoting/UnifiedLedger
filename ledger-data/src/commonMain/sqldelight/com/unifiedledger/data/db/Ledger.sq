@@ -10727,6 +10727,16 @@ WHERE candidate.ledger_id = :ledger_id
   AND candidate.candidate_id IN (
     SELECT candidate_id FROM import_candidate
     WHERE ledger_id = :page_ledger_id AND candidate_id > :after_candidate_id
+      -- D-376 batch 3A: the HIG OnlyExpenseAndIncome filter sits INSIDE the candidate-boundary
+      -- subquery, BEFORE LIMIT, exactly like the session predicate above. Filtering after the
+      -- LIMIT would return a short page whenever excluded kinds interleave with included ones,
+      -- and the host's length-based exhaustion check would then silently stop paging
+      -- (ACC-COUNT-01). :filter_expense_income is 0 (all rows) or 1 (only the three ordinary
+      -- expense/income kinds; settled refunds keep ordinary_flow). Zero DDL.
+      AND (
+        :filter_expense_income = 0
+        OR candidate_kind IN ('ordinary_flow', 'credit_expense', 'transfer_flow_missing_leg')
+      )
       AND source_id IN (
         SELECT source_id FROM import_source_record
         WHERE ledger_id = :page_ledger_id AND input_ref = :session_input_ref
@@ -15118,3 +15128,32 @@ selectAllImportMappingsForLedger:
 SELECT dimension, semantic_key, account_id, category_id, updated_at
 FROM import_mapping
 WHERE ledger_id = ?;
+
+-- D-376 batch 3A: the latest imported transaction's statistics month source. The join through
+-- import_confirmation (operation_class = 'creation' is its only legal value, kept explicit) proves
+-- the transaction was CREATED by an import, so a manual transaction with a newer statistics_at can
+-- never win. The current-version join reads the authoritative latest version, and the
+-- transaction_effective_state join (the single effective-set definition point) skips a voided
+-- transaction, including a voided latest import. ORDER BY the comparable epoch projection first,
+-- then the raw text as the documented tie-break; LIMIT 1 gives one bounded row. Zero DDL: every
+-- join is a primary-key / existing-index equality (no new column, no new index, no schema bump).
+latestImportStatistics:
+SELECT
+  version.statistics_at AS statistics_at,
+  version.statistics_at_epoch_nanos AS statistics_at_epoch_nanos
+FROM import_confirmation AS confirmation
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = confirmation.ledger_id
+ AND current_version.transaction_id = confirmation.transaction_id
+JOIN transaction_version AS version
+  ON version.ledger_id = current_version.ledger_id
+ AND version.transaction_id = current_version.transaction_id
+ AND version.version_id = current_version.current_version_id
+JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = confirmation.ledger_id
+ AND effective.transaction_id = confirmation.transaction_id
+WHERE confirmation.ledger_id = ?
+  AND confirmation.operation_class = 'creation'
+  AND effective.is_effective = 1
+ORDER BY version.statistics_at_epoch_nanos DESC, version.statistics_at DESC
+LIMIT 1;

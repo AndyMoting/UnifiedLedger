@@ -689,7 +689,7 @@ internal class AndroidScaleUi(
             } catch (failure: IllegalStateException) {
                 if (attempt == 2) throw failure
                 runCatching { automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
-                await(20000) { has("选择文件") }
+                await(20000) { has("导入支付宝账单") }
             }
         }
     }
@@ -705,8 +705,13 @@ internal class AndroidScaleUi(
         await { has("支付宝账单（CSV）") }
         seek("支付宝账单（CSV）", forward = false)
         val format = findNode { it.text?.toString() == "支付宝账单（CSV）" } ?: error("Alipay format entry absent")
-        val picks = nodes(root()).filter { it.text?.toString() == "选择文件" && it.isVisibleToUser }
-        clickNode(picks.minByOrNull { kotlin.math.abs(bounds(it).centerY() - bounds(format).centerY()) } ?: error("Alipay picker absent"))
+        // D-376 batch 3B: step 0 selects one of the five bill channels; the single full-width action
+        // then names the selected channel. Select Alipay first, then tap ITS action label.
+        clickNode(format)
+        // The full-width action follows the channel list; seek it forward when it starts below the fold.
+        seek("导入支付宝账单", forward = true)
+        val action = findNode { it.text?.toString() == "导入支付宝账单" && it.isVisibleToUser } ?: error("Alipay channel action absent")
+        clickNode(action)
         await {
             automation.windows.mapNotNull { it.root }.any { it.packageName?.toString()?.contains("documentsui") == true }
         }

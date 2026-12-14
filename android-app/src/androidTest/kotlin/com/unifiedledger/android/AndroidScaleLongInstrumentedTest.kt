@@ -745,7 +745,7 @@ class AndroidScaleLongInstrumentedTest {
         stage("saf_import", 1800000) {
             ui.openImportViaDrawer()
             ui.selectSafFixture(spec.mainSessionFileName)
-            ui.await(1800000) { ui.has("接治完成：新增 " + spec.mainSessionRows + "，等价重放 0，解析拒绝 0，接治拒绝 0。") }
+            ui.await(1800000) { ui.has("读取完成：新增 " + spec.mainSessionRows + " 条，与上次相同 0 条，格式未识别 0 条，提交前校验未通过 0 条。") }
             ui.click("刷新清单")
             ui.settle()
             // D-217 review fix: this stage performs NO oracle read (D-212 wall),

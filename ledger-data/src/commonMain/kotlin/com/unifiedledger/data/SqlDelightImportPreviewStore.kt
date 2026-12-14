@@ -6,15 +6,19 @@ import com.unifiedledger.application.ImportAccountLinkWritePort
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportDecisionDraftInput
 import com.unifiedledger.application.ImportDecisionDraftShape
+import com.unifiedledger.application.ImportLatestMonthReadPort
 import com.unifiedledger.application.ImportMappingDimension
 import com.unifiedledger.application.ImportMappingRecord
 import com.unifiedledger.application.ImportMerchantMemoryPort
 import com.unifiedledger.application.ImportSessionPrefillReadPort
+import com.unifiedledger.application.MonthlyBuckets
+import com.unifiedledger.application.budgetMonthKey
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
+import kotlin.time.Instant
 
 /**
  * D-376 batch 2: the data-layer owner of the import preview's read/write seams.
@@ -36,7 +40,28 @@ class SqlDelightImportPreviewStore(
 ) : ImportAccountLinkReadPort,
     ImportAccountLinkWritePort,
     ImportMerchantMemoryPort,
-    ImportSessionPrefillReadPort {
+    ImportSessionPrefillReadPort,
+    ImportLatestMonthReadPort {
+    /**
+     * D-376 batch 3A: the latest imported transaction's `YYYY-MM` month, or null when this ledger
+     * has no EFFECTIVE import-created transaction. The pure conversion follows the ONE frozen
+     * reporting rule (`MonthlyBuckets.bucketKey` in Asia/Shanghai → `budgetMonthKey`); the
+     * projection is used when present and the raw ISO text is the declared fallback for a legacy
+     * row whose `statistics_at_epoch_nanos` backfill never ran. Neither fallback invents a month.
+     */
+    override fun latestImportedStatisticsMonth(ledgerId: LedgerId): String? {
+        val row =
+            database.ledgerQueries
+                .latestImportStatistics(ledgerId.value)
+                .executeAsOneOrNull()
+                ?: return null
+        val instant =
+            StatisticsAtProjection.toInstant(row.statistics_at_epoch_nanos)
+                ?: runCatching { Instant.parse(row.statistics_at) }.getOrNull()
+                ?: return null
+        return budgetMonthKey(MonthlyBuckets.bucketKey(instant))
+    }
+
     override fun loadSessionAccountLinks(
         ledgerId: LedgerId,
         inputRef: String,

@@ -35,6 +35,8 @@ import com.unifiedledger.application.ImportCandidateDetailResult
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportDecisionDraftField
 import com.unifiedledger.application.ImportDuplicateReviewsResult
+import com.unifiedledger.application.ImportDuplicateStatus
+import com.unifiedledger.application.ImportRefundRouting
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.IncomeCategoryOption
@@ -64,6 +66,7 @@ import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.importBatchCanPreAppendSelect
 import com.unifiedledger.ui.importCandidateAmountText
 import com.unifiedledger.ui.importCandidateClassLabel
+import com.unifiedledger.ui.importCandidateClassUsesErrorTone
 import com.unifiedledger.ui.importCandidateMetaText
 import com.unifiedledger.ui.importComparisonSnapshotText
 import com.unifiedledger.ui.importDecisionCatalogPlaceholder
@@ -79,7 +82,6 @@ import com.unifiedledger.ui.importDuplicateReviewTarget
 import com.unifiedledger.ui.importIncompleteSourceFactsExplanation
 import com.unifiedledger.ui.importMatchBasisLines
 import com.unifiedledger.ui.importPossibleExistingSourceText
-import com.unifiedledger.ui.importRefundInheritedCategoryLabel
 import com.unifiedledger.ui.importRefundOfferKind
 import com.unifiedledger.ui.importRefundOfferText
 import com.unifiedledger.ui.importRefundRouteOffer
@@ -172,6 +174,7 @@ internal const val HIG_IMPORT_REFUND_FALLBACK_TITLE: String = "退款返款（�
 internal const val HIG_IMPORT_REFUND_RESAVE_NOTE: String =
     "已存路线保留在历史，不会被改写；下面的决定将作为一条新修订追加，确认时以最新修订为准。"
 internal const val HIG_IMPORT_REFUND_ORIGINAL_PREFIX: String = "原交易 "
+internal const val HIG_IMPORT_REFUND_ORIGINAL_LINKED: String = "已关联原支出"
 internal const val HIG_IMPORT_REFUND_INHERITED_PREFIX: String = "继承分类 "
 internal const val HIG_IMPORT_REFUND_INHERITED_SUFFIX: String = "（只读，随原支出）"
 internal const val HIG_IMPORT_REFUND_CATEGORY: String = "收款分类（普通收入）"
@@ -207,6 +210,11 @@ internal const val HIG_IMPORT_BATCH_ENTRY: String = "进入批量确认"
 
 /** The P8 body's own selection-box announcement. */
 internal const val HIG_IMPORT_CANDIDATE_SELECT_DESCRIPTION: String = "勾选候选"
+
+/** D-376 batch 3B: the collapsible technical block (raw ids, rule tokens, diagnostic tokens). */
+internal const val HIG_IMPORT_TECHNICAL_TITLE: String = "技术详情"
+internal const val HIG_IMPORT_TECHNICAL_EXPAND: String = "查看技术详情"
+internal const val HIG_IMPORT_TECHNICAL_COLLAPSE: String = "收起技术详情"
 
 /**
  * The P8 body's mapping-notice sentence (one per enum value), verbatim; the ink split (the remembered
@@ -256,6 +264,97 @@ internal fun higImportStoredRouteLegs(
                 "继承分类 $inheritedCategoryLabel（随原支出，不记普通收入）；" +
                 "到账账户 ${fundingAccountId ?: HIG_IMPORT_UNRESOLVED}"
         else -> "分类 ${categoryId ?: HIG_IMPORT_UNRESOLVED}；资金账户 ${fundingAccountId ?: HIG_IMPORT_UNRESOLVED}"
+    }
+
+/**
+ * D-376 batch 3B: the stored route's READABLE legs. The raw account/category/transaction ids the
+ * P8 template prints stay in the collapsible 技术详情 block; the main card resolves the catalog
+ * names so a consumer never reads a UUID as a business value.
+ */
+internal fun higImportStoredRouteLegsReadable(
+    kind: ImportRouteKind,
+    fromAccountName: String?,
+    toAccountName: String?,
+    inheritedCategoryLabel: String,
+    categoryName: String?,
+    fundingAccountName: String?,
+): String =
+    when (kind) {
+        ImportRouteKind.ACCOUNT_TRANSFER ->
+            "转出账户 ${fromAccountName ?: HIG_IMPORT_UNRESOLVED}；转入账户 ${toAccountName ?: HIG_IMPORT_UNRESOLVED}"
+        ImportRouteKind.REFUND_RECEIPT ->
+            "已关联原支出；继承分类 $inheritedCategoryLabel（随原支出，不记普通收入）；" +
+                "到账账户 ${fundingAccountName ?: HIG_IMPORT_UNRESOLVED}"
+        else -> "分类 ${categoryName ?: HIG_IMPORT_UNRESOLVED}；资金账户 ${fundingAccountName ?: HIG_IMPORT_UNRESOLVED}"
+    }
+
+/** One stored-route account id resolved to its catalog display name, or null when absent. */
+internal fun higImportAccountName(
+    accountId: String?,
+    catalogAccounts: List<ManageableAccountView>,
+): String? = accountId?.let { id -> catalogAccounts.firstOrNull { account -> account.accountId.value == id }?.name }
+
+/** One stored-route category id resolved to its catalog display label, or null when absent. */
+internal fun higImportCategoryName(
+    categoryId: String?,
+    expenseCategories: List<ExpenseCategoryOption>,
+    incomeCategories: List<IncomeCategoryOption>,
+): String? {
+    if (categoryId == null) return null
+    return expenseCategories.firstOrNull { option -> option.categoryId.value == categoryId }?.label ?: incomeCategories.firstOrNull { option -> option.categoryId.value == categoryId }?.label
+}
+
+/** D-376 batch 3B: the duplicate candidate's readable kind word. */
+internal fun higImportDuplicateKindLabel(kind: String): String =
+    when (kind) {
+        "EXACT_BUSINESS_TUPLE" -> "同笔交易重复"
+        "CLOSED_OR_FAILED_NO_FUNDS" -> "已关闭或失败的记录"
+        else -> kind
+    }
+
+/** D-376 batch 3B: the duplicate review's readable status word. */
+internal fun higImportDuplicateStatusLabel(status: ImportDuplicateStatus): String =
+    when (status) {
+        ImportDuplicateStatus.DEFERRED -> "待审核"
+        ImportDuplicateStatus.CONFIRMED_DUPLICATE -> "已确认重复"
+        ImportDuplicateStatus.CONFIRMED_DISTINCT -> "不是重复"
+        ImportDuplicateStatus.DISMISSED_LOOKALIKE -> "已略过相似"
+        ImportDuplicateStatus.REJECTED -> "已拒绝"
+    }
+
+/**
+ * D-376 batch 3B: every technical identity the detail holds — the candidate/session ids, the rule
+ * and format tokens, the stored route's raw ids and the duplicate candidates with their raw review
+ * reason. This is the ONE place those values render, inside the collapsed disclosure.
+ */
+internal fun higImportCandidateTechnicalLines(
+    row: ImportReviewRow,
+    duplicates: ImportDuplicateReviewsResult,
+    refundRouting: ImportRefundRouting? = null,
+): List<String> =
+    buildList {
+        add("候选 ${row.candidateId.value}")
+        add("来源会话 ${row.sourceInputRef}")
+        row.candidateRule?.let { rule -> add("规则 $rule") }
+        row.sessionFormatId?.let { format -> add("格式 $format") }
+        row.route?.let { route ->
+            add("路线 #${route.sequence} ${route.kind.name}")
+            route.categoryId?.let { id -> add("路线分类 $id") }
+            route.fundingAccountId?.let { id -> add("资金账户 $id") }
+            route.fromAccountId?.let { id -> add("转出账户 $id") }
+            route.toAccountId?.let { id -> add("转入账户 $id") }
+            route.originalTransactionId?.let { id -> add("原交易 $id") }
+        }
+        if (refundRouting is ImportRefundRouting.Linked) {
+            add("退款原交易 ${refundRouting.originalTransactionId}")
+            add("退款继承分类 ${refundRouting.categoryId}")
+        }
+        if (duplicates is ImportDuplicateReviewsResult.Reviews) {
+            duplicates.reviews.forEach { review ->
+                val reason = review.reviewReasonToken?.let { token -> "，理由 $token" }.orEmpty()
+                add("重复候选 ${review.duplicateCandidateId.value}（${review.kind} / ${review.latestStatus.name}$reason）")
+            }
+        }
     }
 
 /** The P8 body's one error sentence: the missing-field summary with its conditional time suffix. */
@@ -427,7 +526,15 @@ internal fun HigImportCandidateScreen(
                                 Text(
                                     text = importCandidateClassLabel(rowClass),
                                     style = MiuixTheme.textStyles.title3,
-                                    color = if (rowClass.selectable) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
+                                    color =
+                                        when {
+                                            // D-376 batch 3A: a historical RESOLVED row is neutral,
+                                            // never the red line of a genuine block.
+                                            rowClass == ImportCandidateClass.RESOLVED -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                            rowClass.selectable -> MiuixTheme.colorScheme.primary
+                                            importCandidateClassUsesErrorTone(rowClass) -> MiuixTheme.colorScheme.error
+                                            else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                        },
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
@@ -546,23 +653,21 @@ internal fun HigImportCandidateScreen(
                         val refundOffer = importRefundRouteOffer(row, detailRow?.refundRouting)
                         row.route?.let { storedRoute ->
                             val inherited =
-                                storedRoute.inheritedCategoryId?.let { inheritedId ->
-                                    importRefundInheritedCategoryLabel(inheritedId, expenseCategories)
-                                } ?: HIG_IMPORT_UNRESOLVED
+                                higImportCategoryName(storedRoute.inheritedCategoryId, expenseCategories, incomeCategories)
+                                    ?: HIG_IMPORT_UNRESOLVED
                             MiuixGroupHeader(HIG_IMPORT_STORED_ROUTE_PREFIX + storedRoute.sequence)
                             HigImportCardBlock {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
                                 ) {
                                     val legs =
-                                        higImportStoredRouteLegs(
+                                        higImportStoredRouteLegsReadable(
                                             kind = storedRoute.kind,
-                                            fromAccountId = storedRoute.fromAccountId,
-                                            toAccountId = storedRoute.toAccountId,
-                                            originalTransactionId = storedRoute.originalTransactionId,
+                                            fromAccountName = higImportAccountName(storedRoute.fromAccountId, catalogAccounts),
+                                            toAccountName = higImportAccountName(storedRoute.toAccountId, catalogAccounts),
                                             inheritedCategoryLabel = inherited,
-                                            categoryId = storedRoute.categoryId,
-                                            fundingAccountId = storedRoute.fundingAccountId,
+                                            categoryName = higImportCategoryName(storedRoute.categoryId, expenseCategories, incomeCategories),
+                                            fundingAccountName = higImportAccountName(storedRoute.fundingAccountId, catalogAccounts),
                                         )
                                     Text(
                                         text = higImportRouteKindText(storedRoute.kind) + "；" + legs,
@@ -656,6 +761,10 @@ internal fun HigImportCandidateScreen(
                             }
                         }
                         HigImportDuplicateReviewSection(state = state, onSubmitDuplicateReview = onSubmitDuplicateReview)
+                        // The raw ids / rule tokens live HERE, collapsed, never on the main card.
+                        HigImportTechnicalDetails(
+                            lines = higImportCandidateTechnicalLines(row, state.duplicates, detailRow?.refundRouting),
+                        )
                     }
                 }
             }
@@ -1000,13 +1109,13 @@ private fun HigImportRefundRouteSection(
             if (offer is ImportRefundRouteOffer.Linked) {
                 // The original and the inherited category are FACTS of the link: display-only.
                 Text(
-                    HIG_IMPORT_REFUND_ORIGINAL_PREFIX + offer.originalTransactionId,
+                    HIG_IMPORT_REFUND_ORIGINAL_LINKED,
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
                 Text(
                     HIG_IMPORT_REFUND_INHERITED_PREFIX +
-                        importRefundInheritedCategoryLabel(offer.inheritedCategoryId, expenseCategories) +
+                        (higImportCategoryName(offer.inheritedCategoryId, expenseCategories, incomeCategories) ?: HIG_IMPORT_UNRESOLVED) +
                         HIG_IMPORT_REFUND_INHERITED_SUFFIX,
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -1190,12 +1299,12 @@ private fun HigImportDuplicateReviewSection(
                                 .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
                     ) {
                         Text(
-                            HIG_IMPORT_DUP_TYPE_PREFIX + reviewRow.kind,
+                            HIG_IMPORT_DUP_TYPE_PREFIX + higImportDuplicateKindLabel(reviewRow.kind),
                             style = MiuixTheme.textStyles.body2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         Text(
-                            HIG_IMPORT_DUP_STATUS_PREFIX + reviewRow.latestStatus.name,
+                            HIG_IMPORT_DUP_STATUS_PREFIX + higImportDuplicateStatusLabel(reviewRow.latestStatus),
                             style = MiuixTheme.textStyles.body2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
@@ -1232,12 +1341,9 @@ private fun HigImportDuplicateReviewSection(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         reviewRow.reviewDecision?.let { decision ->
+                            // The raw reason token stays in 技术详情; the row states the decision.
                             Text(
-                                HIG_IMPORT_DUP_REVIEWED_PREFIX +
-                                    decision +
-                                    HIG_IMPORT_DUP_REVIEWED_MIDDLE +
-                                    reviewRow.reviewReasonToken.orEmpty() +
-                                    HIG_IMPORT_DUP_REVIEWED_SUFFIX,
+                                HIG_IMPORT_DUP_REVIEWED_PREFIX + decision,
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
@@ -1271,6 +1377,33 @@ private fun HigImportDuplicateReviewSection(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * D-376 batch 3B: the collapsed technical block. The ids and tokens it lists are diagnostic data,
+ * not business copy, so they never paint on the candidate's main card.
+ */
+@Composable
+private fun HigImportTechnicalDetails(lines: List<String>) {
+    if (lines.isEmpty()) return
+    var expanded by remember(lines) { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        MiuixGroupHeader(HIG_IMPORT_TECHNICAL_TITLE)
+        HigImportTextKey(
+            text = if (expanded) HIG_IMPORT_TECHNICAL_COLLAPSE else HIG_IMPORT_TECHNICAL_EXPAND,
+            onClick = { expanded = !expanded },
+        )
+        if (expanded) {
+            lines.forEach { line ->
+                Text(
+                    text = line,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL),
+                )
             }
         }
     }

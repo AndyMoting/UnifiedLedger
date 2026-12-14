@@ -658,9 +658,11 @@ class P503ImportBatchPresentationTest {
         val lines = importBatchResultLines(summary)
         // The counts line discloses every bucket; per-item lines present the typed results.
         assertTrue(lines.any { it.contains("已入账 1 项") && it.contains("拒绝 1 项") && it.contains("核对冲突 1 项") && it.contains("跳过 1 项") && it.contains("未知 1 项") })
-        assertTrue(lines.any { it.contains("c-ok") && it.contains("已入账") })
-        assertTrue(lines.any { it.contains("c-rej") && it.contains("SPINE_DUPLICATE_NOT_CONFIRMABLE") })
-        assertTrue(lines.any { it.contains("c-unknown") && it.contains("可核对") })
+        // D-376 batch 3A: the per-item lines name the 1-based ordinal, never the raw candidate UUID.
+        assertTrue(lines.any { it.contains("第 1 条明细") && it.contains("已入账") })
+        assertTrue(lines.any { it.contains("第 2 条明细") && it.contains("SPINE_DUPLICATE_NOT_CONFIRMABLE") })
+        assertTrue(lines.any { it.contains("第 5 条明细") && it.contains("可核对") })
+        assertFalse(lines.any { it.contains("c-ok") || it.contains("c-rej") || it.contains("c-unknown") })
         // 半提交不误报: a half-completed batch is NEVER presented as 整批成功 or 整批失败.
         assertFalse(lines.any { it.contains("整批成功") || it.contains("全部成功") || it.contains("整批失败") || it.contains("全部失败") })
         // An abandoned batch with nothing submitted says so honestly.

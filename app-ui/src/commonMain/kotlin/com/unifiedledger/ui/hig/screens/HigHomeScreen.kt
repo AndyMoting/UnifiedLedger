@@ -50,6 +50,7 @@ import com.unifiedledger.ui.LedgerEntryFlowRow
 import com.unifiedledger.ui.ListScrollPosition
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalUiPresentationProfile
+import com.unifiedledger.ui.MonthlyRegionState
 import com.unifiedledger.ui.components.hig.HigDayHeader
 import com.unifiedledger.ui.components.hig.HigEntryRow
 import com.unifiedledger.ui.components.hig.HigLargeTitle
@@ -70,6 +71,7 @@ import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.monthStepEdges
+import com.unifiedledger.ui.monthlyRegionState
 import com.unifiedledger.ui.p8GroupByDay
 import com.unifiedledger.ui.p8SearchCapsuleVisible
 import com.unifiedledger.ui.p8ShowsEmptyLedger
@@ -91,6 +93,38 @@ internal const val HIG_FLOW_RETRY_TEXT: String = "加载失败"
 /** The existing empty-ledger copy of the home surface (P8's two lines, byte for byte). */
 internal const val HIG_EMPTY_LEDGER_TITLE: String = "账本为空，还没有任何交易。"
 internal const val HIG_EMPTY_LEDGER_BODY: String = "点右下角 ＋ 记第一笔"
+
+/** D-376 batch 3B: the empty-month import hint's one line. */
+internal fun higLatestImportHintText(month: YearMonth): String = "最近导入在 $month"
+
+/**
+ * D-376 batch 3B: the clickable hint month, or null when the hint must not render. The hint only
+ * exists on an EMPTY monthly region, only when the latest import month is a real member of the
+ * selectable domain, and never when that month IS the current month (the period switch already
+ * points there).
+ */
+internal fun higLatestImportHintMonth(
+    latestImportMonth: String?,
+    selectableMonths: List<YearMonth>,
+    currentMonth: YearMonth?,
+    monthlyRegionEmpty: Boolean,
+): YearMonth? {
+    if (!monthlyRegionEmpty) return null
+    val parsed = higYearMonthKeyOrNull(latestImportMonth) ?: return null
+    if (parsed !in selectableMonths) return null
+    if (parsed == currentMonth) return null
+    return parsed
+}
+
+/** The `YYYY-MM` key as a [YearMonth]; null for a missing or malformed key (never a guess). */
+internal fun higYearMonthKeyOrNull(value: String?): YearMonth? {
+    val parts = value?.trim()?.split('-') ?: return null
+    if (parts.size != 2) return null
+    val year = parts[0].toIntOrNull() ?: return null
+    val monthNumber = parts[1].toIntOrNull() ?: return null
+    if (monthNumber !in 1..12) return null
+    return YearMonth(year, monthNumber)
+}
 
 /** §9.22 空态：padding `36 24`、图标 56 圆角 28 `fill3` 底 `label2` 图标. */
 private val HIG_EMPTY_STATE_VERTICAL_PADDING = 36.dp
@@ -275,6 +309,12 @@ internal fun HigHomeScreen(
      * composition) falls back to the frozen rule — one currency as-is, several joined by ` · `.
      */
     targetCurrency: CurrencyUnit? = null,
+    /**
+     * D-376 batch 3B: the latest import-created transaction's `YYYY-MM`. When the current month is
+     * empty and this month is selectable (and not the current month), a subtle clickable hint next
+     * to the summary card offers the jump. Null renders nothing.
+     */
+    latestImportMonth: String? = null,
 ) {
     val tokens = LocalUiTokens.current
     val masked = LocalAmountMask.current
@@ -296,6 +336,18 @@ internal fun HigHomeScreen(
     // r1 P2-5: the reload affordance and its copy are decided from ONE fact — a resolvable month cursor —
     // so the card never instructs a re-selection the screen does not offer.
     val reloadMonth = selectedMonth ?: resolvedCurrentMonth
+    // D-376 batch 3B: the hint is conditioned on the SAME empty-month projection the summary card
+    // reads, and only exists inside the monthly region the card occupies.
+    val latestImportHintMonth =
+        higLatestImportHintMonth(
+            latestImportMonth = latestImportMonth,
+            selectableMonths = selectableMonths,
+            currentMonth = resolvedCurrentMonth,
+            monthlyRegionEmpty =
+                showMonthlyRegion &&
+                    !emptyLedger &&
+                    monthlyRegionState(monthlyActivity, reloadRequired = monthlyReloadRequired) == MonthlyRegionState.EMPTY_MONTH,
+        )
     val navigationBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         state = listState,
@@ -335,6 +387,16 @@ internal fun HigHomeScreen(
                             reloadPossible = reloadMonth != null,
                         ),
                     onReloadMonth = if (monthlyReloadRequired) reloadMonth?.let { month -> { onSelectMonth(month) } } else null,
+                )
+            }
+        }
+        val hintMonth = latestImportHintMonth
+        if (hintMonth != null && interactionsEnabled) {
+            item(key = "latest-import-hint") {
+                MiuixTextKey(
+                    text = higLatestImportHintText(hintMonth),
+                    onClick = { onSelectMonth(hintMonth) },
+                    modifier = Modifier.padding(horizontal = tokens.spacing.s16),
                 )
             }
         }

@@ -106,9 +106,10 @@ internal fun importBatchSnapshotCandidateIds(view: ImportReviewView): List<Impor
 /** The title line of one confirm-page item. */
 internal fun importBatchConfirmItemTitle(entry: ImportBatchConfirmItem): String =
     if (entry.row == null) {
-        "候选 ${entry.candidateId.value}（已不在当前清单）"
+        "该明细已不在当前清单"
     } else {
-        "候选 ${entry.candidateId.value}：${importCandidateAmountText(entry.row)}"
+        // D-376 batch 3A: the readable source text replaces the raw candidate UUID in user copy.
+        importCandidateReadableTitle(entry.row)
     }
 
 /**
@@ -121,7 +122,7 @@ internal fun importBatchConfirmItemSummary(
     parseAmount: ParseManualExpenseAmount,
     defaultCurrency: CurrencyUnit,
 ): String {
-    val row = entry.row ?: return "该项已不在当前清单，派发时将以类型化结果跳过，不会提交。"
+    val row = entry.row ?: return "该项已不在当前清单，提交前校验未通过，已自动跳过，不会提交。"
     val route = entry.route
     if (route != null) {
         // D-372 batch 2c: the confirmation preview presents the STORED route (its kind, category,
@@ -168,11 +169,11 @@ internal fun importBatchConfirmItemSummary(
                 ""
             }
         return "已存路线 #${route.sequence}：$kindLabel；$legs$review$sessionReview$shapeNote" +
-            if (complete) "路线已完整。" else "路线字段未补全，派发时将以类型化结果跳过。"
+            if (complete) "路线已完整。" else "路线字段未补全，提交前校验未通过，已自动跳过。"
     }
     val face =
         importDecisionFormFace(row)
-            ?: return "该候选无决策表单（来源事实不完整或不可确认），派发时将以类型化结果跳过。"
+            ?: return "该候选无决策表单（来源事实不完整或不可确认），提交前校验未通过，已自动跳过。"
     val required =
         listOfNotNull(
             "分类".takeIf { face.requiresCategory },
@@ -190,7 +191,7 @@ internal fun importBatchConfirmItemSummary(
     return if (isImportBatchDecisionComplete(row, entry.draft, parseAmount, rowCurrency(row) ?: defaultCurrency)) {
         "需补决策：${required.joinToString("、")}；当前已补全$sessionReview。"
     } else {
-        "需补决策：${required.joinToString("、")}；当前未补全，派发时将以类型化结果跳过$sessionReview。"
+        "需补决策：${required.joinToString("、")}；当前未补全，提交前校验未通过，已自动跳过$sessionReview。"
     }
 }
 
@@ -953,19 +954,19 @@ internal fun importBatchResultLines(summary: ImportBatchResultSummary): List<Str
     }
     lines +=
         "最近批量结果（授权时间 ${summary.confirmedAt}）：已入账 $confirmed 项，拒绝 $rejected 项，核对冲突 $conflicts 项，跳过 $skipped 项，未知 $unknown 项。"
-    summary.items.forEach { entry ->
+    summary.items.forEachIndexed { index, entry ->
         lines +=
             when (val outcome = entry.outcome) {
                 is ImportBatchItemOutcome.Confirmed ->
-                    "候选 ${entry.item.candidateId.value}：已入账。"
+                    "第 ${index + 1} 条明细：已入账。"
                 is ImportBatchItemOutcome.Rejected ->
-                    "候选 ${entry.item.candidateId.value}：拒绝（诊断码 ${outcome.code}），未写入。"
+                    "第 ${index + 1} 条明细：拒绝（诊断码 ${outcome.code}），未写入。"
                 is ImportBatchItemOutcome.CheckConflict ->
-                    "候选 ${entry.item.candidateId.value}：核对冲突（诊断码 ${outcome.code}），未写入。"
+                    "第 ${index + 1} 条明细：核对冲突（诊断码 ${outcome.code}），未写入。"
                 is ImportBatchItemOutcome.Skipped ->
-                    "候选 ${entry.item.candidateId.value}：已跳过，未提交（原因码 ${outcome.code}）。"
+                    "第 ${index + 1} 条明细：已跳过，未提交（原因码 ${outcome.code}）。"
                 ImportBatchItemOutcome.Unknown ->
-                    "候选 ${entry.item.candidateId.value}：结果未知，可核对。"
+                    "第 ${index + 1} 条明细：结果未知，可核对。"
             }
     }
     return lines

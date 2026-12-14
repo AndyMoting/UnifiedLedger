@@ -308,9 +308,9 @@ internal object P807Q2Flow2Facts {
      */
     fun auditStatusHeadline(status: P408ReconciliationStatus): String = "对账状态：" + status.label
 
-    /** The per-item refusal line for the seeded candidate (`P503ImportBatchPresentation.kt:616`). */
+    /** The per-item refusal line for the seeded candidate (D-376 batch 3A names the ordinal, never the id). */
     val BATCH_REJECTED_LINE: String =
-        "候选 " + SEEDED_CANDIDATE_ID + "：拒绝（诊断码 " + IMPORT_EVIDENCE_ALREADY_RECONCILED + "），未写入。"
+        "第 1 条明细：拒绝（诊断码 " + IMPORT_EVIDENCE_ALREADY_RECONCILED + "），未写入。"
 
     /**
      * The audit's basis line for a persisted field list, mirroring

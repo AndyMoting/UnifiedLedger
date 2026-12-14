@@ -409,9 +409,9 @@ internal fun P503ImportBatchSubmittingScreen(
         Spacer(Modifier.height(8.dp))
         Text("每项独立成功或失败；某项结果未知时暂停后续各项，请核对后再继续或放弃。", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
-        state.items.forEach { itemState ->
+        state.items.forEachIndexed { index, itemState ->
             Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                Text("候选 ${itemState.item.candidateId.value}", style = MaterialTheme.typography.bodyMedium)
+                Text("第 ${index + 1} 条明细", style = MaterialTheme.typography.bodyMedium)
                 Text(importBatchItemProgressText(itemState), style = MaterialTheme.typography.bodySmall)
                 if (itemState.outcome is ImportBatchItemOutcome.Unknown) {
                     Button(
