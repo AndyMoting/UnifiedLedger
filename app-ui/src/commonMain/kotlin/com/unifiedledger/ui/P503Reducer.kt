@@ -1059,10 +1059,13 @@ class P503ReducerImpl(
         state: P503AppState,
         event: P503UiEvent,
     ): Boolean =
-        (event is P503UiEvent.OpenCatalogManagement ||
-            event is P503UiEvent.CloseCatalogManagement ||
-            event is P503UiEvent.CatalogCommandUnavailable) &&
-            state !is P503AppState.OverviewEmpty
+        when (event) {
+            is P503UiEvent.OpenCatalogManagement,
+            is P503UiEvent.CloseCatalogManagement,
+            is P503UiEvent.CatalogCommandUnavailable,
+            -> state !is P503AppState.OverviewEmpty
+            else -> false
+        }
 
     /**
      * D-S2-3 (spec §10.7): the HIG shell-page family is state-preserving outside the overview —
