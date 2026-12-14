@@ -226,6 +226,7 @@ internal object P807Q2Flow1Facts {
     const val COMPLETION_OK = "好的"
     const val COMPLETION_BODY_PREFIX = "成功导入 "
     const val BATCH_READY_EXPAND = "展开"
+    const val BATCH_READY_EXPAND_DESCRIPTION = "展开可直接入账"
     const val CANDIDATE_DETAIL_TITLE = "候选详情"
     const val CANDIDATE_DECISION_COMPLETE = "决策已补全。"
     const val CANDIDATE_CHECKBOX_DESCRIPTION = "勾选候选"

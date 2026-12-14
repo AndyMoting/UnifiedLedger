@@ -111,10 +111,10 @@ class ImportReviewPagingInstrumentedTest {
         ui.await { ui.has(IMPORT_ENTRY_MARKER) }
 
         // ---- D-376: entry -> the imported-bills panel -> the seeded session -> step 2 preview
-        ui.seek(IMPORTED_BILLS_PANEL, forward = true, maxScrolls = 20)
+        revealTarget(ui, IMPORTED_BILLS_PANEL)
         ui.click(IMPORTED_BILLS_PANEL)
         val sessionRow = SESSION_ROW_PREFIX + IMPORT_REVIEW_PAGING_INPUT_REF
-        ui.seek(sessionRow, forward = true, maxScrolls = 20)
+        revealTarget(ui, sessionRow)
         ui.click(sessionRow)
         ui.await(COMPLETION_WAIT_MILLIS) { loadedRowCount(ui) == pageSize }
         log("preview first page rows=${loadedRowCount(ui)} pageSize=$pageSize")
@@ -219,6 +219,32 @@ class ImportReviewPagingInstrumentedTest {
         )
         log("pages=1..3 sizes=${pageOne.size}/${pageTwo.size}/${pageThree.size} loads=$pageLoads rows=${walked.size}")
     }
+}
+
+/**
+ * Brings [text] on screen without assuming a scrollable viewport exists: the entry page can fit
+ * entirely on screen (or still be recomposing/loading its async session list), in which case
+ * [AndroidScaleUi.seek] would fail with `scroll container absent`. Direct visibility returns at
+ * once; otherwise scroll only while a scrollable container exists, observing briefly while the
+ * viewport is unscrollable.
+ */
+private fun revealTarget(
+    ui: AndroidScaleUi,
+    text: String,
+    maxScrolls: Int = 20,
+) {
+    repeat(maxScrolls) {
+        if (ui.has(text, prefix = true)) return
+        val scrolled =
+            runCatching {
+                ui.scroll(forward = true, fraction = 0.6f)
+                true
+            }.getOrDefault(false)
+        if (!scrolled) {
+            if (runCatching { ui.await(1_000) { ui.has(text, prefix = true) } }.isSuccess) return
+        }
+    }
+    ui.await(30_000) { ui.has(text, prefix = true) }
 }
 
 /** The preview list's loaded row count from its counted title, or null when it is not rendered. */

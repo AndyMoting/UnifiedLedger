@@ -197,12 +197,20 @@ class P807Q2ImportSearchExportInstrumentedTest {
             "${P807Q2Flow1Facts.PREFIX} the confirmation page must carry the selected candidate",
             !ui.hasAppText("尚未勾选任何候选。"),
         )
-        // HIG 确认页默认折叠「可直接入账」组；展开后才能看到选中项的行。
-        ui.seekApp(P807Q2Flow1Facts.BATCH_READY_EXPAND)
-        if (ui.findAppNode { node -> ui.textOf(node) == P807Q2Flow1Facts.BATCH_READY_EXPAND } != null) {
-            ui.clickApp(P807Q2Flow1Facts.BATCH_READY_EXPAND)
-            ui.settle()
-        }
+        // HIG 确认页默认折叠「可直接入账」组。展开按钮的语义是「展开可直接入账」，文本是
+        // 「展开」；在设备无障碍树上两者可能落在不同节点，按文本或内容描述任一命中并等待展开后的行渲染。
+        val expandReady =
+            ui.findAppNode { node ->
+                ui.textOf(node) == P807Q2Flow1Facts.BATCH_READY_EXPAND ||
+                    ui.descriptionOf(node) == P807Q2Flow1Facts.BATCH_READY_EXPAND_DESCRIPTION
+            }
+        assertNotNull(
+            "${P807Q2Flow1Facts.PREFIX} the ready group must expose its expand key",
+            expandReady,
+        )
+        ui.tap(expandReady!!)
+        ui.settle()
+        ui.awaitAppText(candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR))
         // The authorization page lists exactly the selected item: the imported row's amount, and
         // never the seed candidate's 12.34.
         assertNotNull(
