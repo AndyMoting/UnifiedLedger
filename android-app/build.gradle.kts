@@ -19,6 +19,15 @@ ktlint {
     }
 }
 
+// Optional CI dev-release signing inputs. All four must be present (and the decoded keystore must
+// exist) before the debug build is re-signed; otherwise the default debug signing config is kept.
+val devKeystorePath =
+    providers.environmentVariable("UL_DEV_KEYSTORE_PATH").orNull?.takeIf { path -> path.isNotBlank() }
+val devKeystoreFile = devKeystorePath?.let { path -> file(path) }
+val devKeystorePassword = providers.environmentVariable("UL_DEV_KEYSTORE_PASSWORD").orNull
+val devKeyAlias = providers.environmentVariable("UL_DEV_KEY_ALIAS").orNull
+val devKeyPassword = providers.environmentVariable("UL_DEV_KEY_PASSWORD").orNull
+
 android {
     namespace = "com.unifiedledger.android"
     compileSdk = 37
@@ -30,6 +39,10 @@ android {
         // P5-04.5-FOUND-001 T-C: instrumented fail-closed evidence runs as a manual gate on the
         // managed emulator (CI keeps zero connectedAndroidTest); test-only configuration.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Optional CI dev-release overrides; local builds keep the defaults when the properties
+        // are absent. The workflow passes both through `-PulVersionCode` / `-PulVersionName`.
+        versionCode = providers.gradleProperty("ulVersionCode").map(String::toInt).getOrElse(1)
+        versionName = providers.gradleProperty("ulVersionName").getOrElse("0.1.0-dev")
     }
 
     // Shared pure test helpers are exercised by JVM negatives and the device chain.
@@ -41,6 +54,25 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    // CI dev releases only: when all four signing values are present and the decoded keystore
+    // exists, sign the debug APK with it. Local builds and standard CI leave `debug.signingConfig`
+    // untouched, so the ordinary debug signing behaviour stays exactly as before.
+    if (
+        devKeystoreFile != null &&
+        devKeystoreFile.exists() &&
+        !devKeystorePassword.isNullOrBlank() &&
+        !devKeyAlias.isNullOrBlank() &&
+        !devKeyPassword.isNullOrBlank()
+    ) {
+        signingConfigs.create("devRelease") {
+            storeFile = devKeystoreFile
+            storePassword = devKeystorePassword
+            keyAlias = devKeyAlias
+            keyPassword = devKeyPassword
+        }
+        buildTypes.getByName("debug").signingConfig = signingConfigs.getByName("devRelease")
     }
 }
 
@@ -59,6 +91,11 @@ dependencies {
     implementation(compose.runtime)
     // D-128: compose.foundation supplies Box/fillMaxSize/statusBarsPadding for the root status bar padding.
     implementation(compose.foundation)
+
+    // Debug-only Compose preview tooling for the core-screen gallery
+    // (`app-ui`'s `HigScreenPreviewGallery` and the `@Preview` entry points in `src/debug`).
+    debugImplementation(compose.uiTooling)
+    debugImplementation(compose.preview)
 
     // P5-04.4 S2/S3: JVM unit tests for AndroidStartupController (no Robolectric; the
     // controller's ledger-open lambda and log channel are injected, so no Android framework
