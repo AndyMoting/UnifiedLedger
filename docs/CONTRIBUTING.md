@@ -118,6 +118,8 @@ PR 范围（`D-302`，T2）：PR 上设置 `TRACE_BASE_SHA`，三类历史扫描
 
 本地诊断通道（`D-216`）必须显式 opt-in，且不放宽设备所有权检查：仍要求恰好一个 `emulator-` 行且 `state=device`，并核实 AVD 名。使用隔离端口 `5038` 的 adb，绝不对默认端口执行 `adb kill-server` / `start-server`；只操作本会话自己启动的模拟器，绝不操作用户 MuMu 的设备。
 
+系统「应用无响应」框（D-369，run 46182410748 的 light-1.0 `wait.xml`、`scroll-probe.xml` 与 light-1.3 `talkback-prefs-before.xml` 就是它）的清除位置是启动帧、每步、每屏标记与每次滑动前，加上 `wait_for`/`wait_for_change` 的轮询帧、TalkBack 偏好页的每次读取与就绪门之后那个 settle 的每轮读面板之前（启用绑定期那一次不在其列：它只清通知弹窗，只尽力而为）：只认包 `android` 与 `android:id/aerr_close`、`android:id/aerr_wait`、`android:id/alertTitle` 三者同时具备的那棵树，只点 Wait（绝不点 Close app），回读证明已关闭才继续，每次按下连同结果记一行到 `system-anr.txt`（`gate` 不读该文件）；标题点名本应用时判红，不当作瞬态；该守卫没有档位开关（`notification_dialog_guard` 只属于通知弹窗守卫），`run()` 的同一套调用也服务 `empty`/`seeded`/`refund`/`p806` 四档。wait 的预算不含清框本身花掉的时间（每次 wait 按清框耗时回补、上限 60 秒，即 `SYSTEM_ANR_WAIT_EXTENSION_S`），累计超过上限即判红并写明这次 wait 清了几次；一步自己的 wait 至少清掉一个系统框而画面始终未变时，该步整步重发一次（`SYSTEM_STEP_REISSUE_BUDGET`，`system-anr.txt` 记一行 `# reissue=…`），再吞即判红，但输入文本与收键盘两步（`InputTextStep`/`DismissImeStep`）从不重发——重发 `input text` 会重复输入，它们第一次被吞即判红。
+
 ## Kotlin 验证
 
 确认 Gradle 使用 JDK 21：
