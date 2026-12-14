@@ -3995,8 +3995,7 @@ class P503ReducerImpl(
      * stays ENTRY). This is what keeps the HIG-only hidden-row projection from touching P8's
      * ordinary list or its selection seeding.
      */
-    private fun P503AppState.OverviewEmpty.higImportFilterActive(): Boolean =
-        importOnlyExpenseAndIncome && higImportStage != HigImportStage.ENTRY
+    private fun P503AppState.OverviewEmpty.higImportFilterActive(): Boolean = importOnlyExpenseAndIncome && higImportStage != HigImportStage.ENTRY
 
     /**
      * D-376 batch 3A: the toggle updates the flag and prunes only the loaded, excluded selection.

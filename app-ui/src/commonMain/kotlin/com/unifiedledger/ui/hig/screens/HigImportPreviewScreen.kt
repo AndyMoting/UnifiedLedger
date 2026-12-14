@@ -65,6 +65,7 @@ import com.unifiedledger.ui.miuix.MiuixNoticeTone
 import com.unifiedledger.ui.miuix.MiuixPageLine
 import com.unifiedledger.ui.miuix.MiuixPrimaryButton
 import com.unifiedledger.ui.miuix.MiuixTextKey
+import com.unifiedledger.ui.selectable
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -75,6 +76,7 @@ internal const val HIG_IMPORT_PREVIEW_LOADING: String = "正在读取明细…�
 internal const val HIG_IMPORT_PREVIEW_RETRY: String = "重试"
 internal const val HIG_IMPORT_PREVIEW_EMPTY: String = "还没有可导入的明细。"
 internal const val HIG_IMPORT_PREVIEW_SELECT_ALL: String = "全选"
+
 /** Review: the per-row selection checkbox's accessibility description. */
 internal const val HIG_IMPORT_PREVIEW_SELECT_ROW: String = "选择这笔明细"
 internal const val HIG_IMPORT_PREVIEW_CANCEL: String = "取消"
@@ -101,8 +103,7 @@ internal fun higImportPreviewCounts(rows: List<ImportReviewRow>): HigImportPrevi
     )
 
 /** The summary strip's one sentence. */
-internal fun higImportPreviewSummaryText(counts: HigImportPreviewCounts): String =
-    "可导入 ${counts.importable} · 退款 ${counts.refund} · 疑似重复 ${counts.suspectedDuplicate}"
+internal fun higImportPreviewSummaryText(counts: HigImportPreviewCounts): String = "可导入 ${counts.importable} · 退款 ${counts.refund} · 疑似重复 ${counts.suspectedDuplicate}"
 
 /** The header's exact loaded count. */
 internal fun higImportPreviewTitle(loaded: Int): String = "共 $loaded 笔明细"

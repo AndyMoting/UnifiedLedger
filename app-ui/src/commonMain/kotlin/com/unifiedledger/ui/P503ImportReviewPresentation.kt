@@ -483,8 +483,7 @@ internal fun importCandidateReadableTitle(row: ImportReviewRow): String {
  * error EXCEPT [ImportCandidateClass.RESOLVED]: an already confirmed/rejected historical row is a
  * neutral outcome, never an error. Pure, so both the P8 and HIG row renderers agree.
  */
-internal fun importCandidateClassUsesErrorTone(rowClass: ImportCandidateClass): Boolean =
-    rowClass != ImportCandidateClass.RESOLVED && !rowClass.selectable
+internal fun importCandidateClassUsesErrorTone(rowClass: ImportCandidateClass): Boolean = rowClass != ImportCandidateClass.RESOLVED && !rowClass.selectable
 
 /**
  * The metadata line of one candidate row under a presentation profile.

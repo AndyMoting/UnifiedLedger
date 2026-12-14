@@ -161,12 +161,10 @@ internal fun higImportChannelAvailable(
         descriptor.availabilityOn(platform) == ImportFormatAvailability.AVAILABLE
 
 /** The selected channel's full-width action label. */
-internal fun higImportChannelActionLabel(formatId: ImportFormatId): String =
-    HIG_IMPORT_CHANNELS.firstOrNull { channel -> channel.descriptor.identifier == formatId }?.actionLabel ?: "导入账单"
+internal fun higImportChannelActionLabel(formatId: ImportFormatId): String = HIG_IMPORT_CHANNELS.firstOrNull { channel -> channel.descriptor.identifier == formatId }?.actionLabel ?: "导入账单"
 
 /** The selected channel's one-line export tip. */
-internal fun higImportChannelTip(formatId: ImportFormatId): String =
-    HIG_IMPORT_CHANNELS.firstOrNull { channel -> channel.descriptor.identifier == formatId }?.tip.orEmpty()
+internal fun higImportChannelTip(formatId: ImportFormatId): String = HIG_IMPORT_CHANNELS.firstOrNull { channel -> channel.descriptor.identifier == formatId }?.tip.orEmpty()
 
 /**
  * The P8 group header's own counted sentence, kept as a projection so the count is never re-worded.

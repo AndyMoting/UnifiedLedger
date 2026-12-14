@@ -57,8 +57,10 @@ internal const val HIG_IMPORT_ACCOUNT_LINK_UNMAPPED: String = "首次导入需�
 internal const val HIG_IMPORT_ACCOUNT_LINK_CREATE: String = "＋ 新建账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_LOADING: String = "正在识别账户……"
 internal const val HIG_IMPORT_ACCOUNT_LINK_EMPTY: String = "这份账单没有需要关联的账户。"
+
 /** Review B1: a FAILED account-link read is not the genuine empty state. */
 internal const val HIG_IMPORT_ACCOUNT_LINK_LOAD_FAILED: String = "账户识别失败，请重试。"
+
 /** Review M2: no local account can be picked here — point at the create action instead. */
 internal const val HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS: String = "本机还没有可选账户，请点右上角「＋ 新建账户」。"
 internal const val HIG_IMPORT_ACCOUNT_LINK_RETRY: String = "重试"

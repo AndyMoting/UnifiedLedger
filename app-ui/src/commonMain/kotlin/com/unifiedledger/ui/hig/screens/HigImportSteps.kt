@@ -32,10 +32,10 @@ import com.unifiedledger.ui.HigImportStage
 import com.unifiedledger.ui.ImportReviewView
 import com.unifiedledger.ui.ImportSessionManagementWiring
 import com.unifiedledger.ui.P503UiEvent
-import com.unifiedledger.ui.importReviewNoticeText
 import com.unifiedledger.ui.components.hig.HigSheet
 import com.unifiedledger.ui.components.hig.HigSheetScrim
 import com.unifiedledger.ui.components.hig.HigSheetVariant
+import com.unifiedledger.ui.importReviewNoticeText
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
 import com.unifiedledger.ui.miuix.MiuixPrimaryButton
 import com.unifiedledger.ui.miuix.MiuixTextKey
@@ -116,8 +116,7 @@ internal fun higImportCompletionMonthIsSelectable(
 ): Boolean = higYearMonthKeyOrNull(month)?.let { parsed -> parsed in selectableMonths } == true
 
 /** The technical disclosure's toggle word. */
-internal fun higImportCompletionTechnicalToggle(expanded: Boolean): String =
-    if (expanded) HIG_IMPORT_COMPLETION_TECHNICAL_COLLAPSE else HIG_IMPORT_COMPLETION_TECHNICAL
+internal fun higImportCompletionTechnicalToggle(expanded: Boolean): String = if (expanded) HIG_IMPORT_COMPLETION_TECHNICAL_COLLAPSE else HIG_IMPORT_COMPLETION_TECHNICAL
 
 /**
  * D-376 batch 3B: the 3-step HIG import shell. ENTRY picks the channel, ACCOUNT_LINK maps the
