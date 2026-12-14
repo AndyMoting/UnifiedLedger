@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  * today (a registered residual — it stays as the reserved member and is mapped, so the mapping stays
  * total, but no Intent reaches it).
  */
-class ShareRejectionNoticeTest {
+class AndroidShareRejectionNoticeTest {
     private var minted = 0
 
     private fun intake() = ProcessInboundNavigationIntake { "delivery-${++minted}" }

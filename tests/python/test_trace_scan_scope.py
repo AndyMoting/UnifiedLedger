@@ -199,6 +199,27 @@ class MessageExemptionManifest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertNotIn(self.TRAILER, completed.stderr)
 
+    def test_empty_revision_range_with_manifest_succeeds(self):
+        # An empty `HEAD..HEAD` log leaves the message input empty; the filter
+        # must still produce (and install) an empty result instead of failing
+        # because awk never opened its redirect.
+        sha = self.exempted_sha()
+        self.write_manifest(f"{sha} parallel-session trailer\n")
+        completed = run_scan(self.repo, "HEAD")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_all_scoped_commits_exempted_succeeds(self):
+        # The only commit in `clean..HEAD` carries a hit and is exempted, so
+        # the filtered message file is legitimately empty and must still be
+        # installed; the drop count is still reported for the reviewer.
+        sha = self.exempted_sha()
+        self.write_manifest(f"{sha} parallel-session trailer\n")
+        completed = run_scan(self.repo, self.clean)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn(
+            "exempted 1 historical message hit(s)", completed.stderr
+        )
+
     def test_malformed_manifest_entry_is_fatal(self):
         self.write_manifest("not-a-sha sloppy reason\n")
         completed = run_scan(self.repo, None)
