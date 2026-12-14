@@ -124,6 +124,16 @@ class ImportReviewPagingInstrumentedTest {
         var loaded = loadedRowCount(ui) ?: error("the preview title exposes no loaded row count")
         var pageScrollScans = 0
         while (loaded < candidates) {
+            val observed = loadedRowCount(ui)
+            if (observed != null && observed > loaded) {
+                check(observed % pageSize == 0) {
+                    "page growth must land whole pages, got $loaded -> $observed at page size $pageSize"
+                }
+                loaded = observed
+                pageLoads = observed / pageSize
+                log("preview page loaded pages=$pageLoads rows=$observed")
+                continue
+            }
             check(pageScrollScans++ < PAGE_REVEAL_SCROLL_ATTEMPTS) {
                 "paging stalled with $loaded/$candidates rows loaded after $pageScrollScans scrolls"
             }
