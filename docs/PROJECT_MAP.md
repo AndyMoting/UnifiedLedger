@@ -14,20 +14,11 @@
 
 材料互相矛盾时，暂停相关结论，回到对应 owner 和决定核验，并在同一工作项中修正文档、测试或实现。本地状态、临时计划和外部参考不构成产品规则。
 
-## 当前模块
+## 模块与依赖
 
-| 模块 | 职责 | 入口 | 验证 |
-| --- | --- | --- | --- |
-| `ledger-domain` | 精确金额、账户、交易、分录、版本和纯领域不变量 | [`src/commonMain`](../ledger-domain/src/commonMain) | [`src/commonTest`](../ledger-domain/src/commonTest) |
-| `ledger-application` | 用例、确认、候选、幂等和外部能力端口 | [`src/commonMain`](../ledger-application/src/commonMain) | [`src/commonTest`](../ledger-application/src/commonTest)、[`src/jvmTest`](../ledger-application/src/jvmTest) |
-| `ledger-data` | SQLDelight、原子存储、迁移、重读和数据库装配 | [`src/commonMain`](../ledger-data/src/commonMain) | [`src/jvmTest`](../ledger-data/src/jvmTest) |
-| `app-ui` | 共享界面、纯 UI 状态机、无障碍呈现和导入三步流程 | [`src/commonMain`](../app-ui/src/commonMain) | [`src/commonTest`](../app-ui/src/commonTest) |
-| `desktop-app` | Desktop 组合根、P8 呈现和数据库装配 | [`src/jvmMain`](../desktop-app/src/jvmMain) | `:desktop-app:build`、`:desktop-app:run` |
-| `android-app` | Android 组合根、HIG 呈现和数据库装配 | [`src/main`](../android-app/src/main) | `:android-app:compileDebugKotlin`、`:android-app:assembleDebug` |
+当前可构建模块、职责和依赖方向的单点权威是[系统架构](ARCHITECTURE.md)。模块依赖方向、生产源码 import 边界、SQLDelight schema 版本和分片清单由 `PYTHONPATH=tools/python python -m source_rules .` 自动检查；本文件不再复制模块表或依赖图。
 
-`import-core`、`reconcile-core`、`reporting-core`、`platform-android` 和 `platform-desktop` 仍是[系统架构](ARCHITECTURE.md)中的目标职责，不是当前可构建模块。不存在的模块不得被文档或代码当作已实现。
-
-当前 SQLite schema 为 `v43`，迁移文件 `1.sqm`～`42.sqm`。Android 与 Desktop 共用 `app-ui`；Android 使用 HIG 设计族，Desktop 保持 P8 呈现（`D-375`）。详细边界见[系统架构](ARCHITECTURE.md)。
+`import-core`、`reconcile-core`、`reporting-core`、`platform-android` 和 `platform-desktop` 仍是架构中的目标职责，不是当前可构建模块。不存在的模块不得被文档或代码当作已实现。
 
 ## 文档地图
 
@@ -47,21 +38,6 @@
 | 开发和发布验证 | [开发规范](CONTRIBUTING.md) | Gradle Wrapper、Python validator、CI |
 
 `golden/rules/` 保存冻结输入或答案，`golden/rules-v2/` 只保存已进入正式 v2 发布边界的机器工件。`docs/migrations/golden-v2/` 保存迁移和审查材料；expected 只有在明确批准后才能成为发布工件。
-
-## 依赖方向
-
-```text
-android-app ----+                 +--> ledger-application --> ledger-domain
-desktop-app ----+--> app-ui -----+                 ^
-ledger-data --------------------------------------+
-```
-
-- `ledger-domain` 不依赖平台、持久化、网络或外部参考树。
-- `ledger-application` 依赖领域类型并定义端口，不拥有数据库 schema。
-- `ledger-data` 实现应用端口并持久化领域状态，不重新定义账务规则。
-- `app-ui` 只消费 application 层类型（facade、use case、read projection），永不依赖 `ledger-data`、SQLDelight 或 database handle。
-- `android-app` / `desktop-app` 只做组合根，装配端口实现、持久化与应用用例后调用共享 `P503App`，不复制共享核心逻辑。
-- Python 工具用于迁移、验证和 Golden 基线，不是生产运行依赖。
 
 ## 按任务加载
 

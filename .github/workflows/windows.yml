@@ -7,7 +7,7 @@
 #   migration verifier are platform-neutral and already covered by the ubuntu
 #   CI workflow. The Windows-specific risk surface is xerial SQLite file
 #   locking, temp-directory cleanup and ATOMIC_MOVE semantics, distributed
-#   across ledger-data (94 classes) and desktop-app (14 classes), which maps
+#   across the ledger-data and desktop-app suites, which maps
 #   exactly to the JVM test tasks below.
 # - Triggers: a nightly schedule (UTC 18:00 = Beijing 02:00, which runs the
 #   default branch) and workflow_dispatch. Pull requests are deliberately not a

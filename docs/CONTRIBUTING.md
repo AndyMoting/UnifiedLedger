@@ -11,11 +11,9 @@
 - Compose Multiplatform 1.12.0
 - Android Gradle Plugin 9.3.1
 
-所有命令从仓库根目录使用 PowerShell 7 执行。Gradle 命令统一使用仓库内的 Wrapper；首次联网运行会下载固定版本的 Gradle 分发包和依赖，缓存完备时可以追加 `--offline`。当前有 `ledger-domain`、`ledger-application`、`ledger-data` 与 `app-ui` 四个 library 模块，以及 `desktop-app` 与 `android-app` 两个组合根应用模块；`ledger-data` 与 `app-ui` 带 Android 编译目标。
+所有命令从仓库根目录使用 PowerShell 7 执行。Gradle 命令统一使用仓库内的 Wrapper；首次联网运行会下载固定版本的 Gradle 分发包和依赖，缓存完备时可以追加 `--offline`。
 
 ## PowerShell 执行规范
-
-编写或运行任何脚本、命令与幂等环境交互时遵守以下五条。
 
 - **解释器**：PowerShell 命令用 `pwsh`（PowerShell 7），不用旧版 `powershell.exe`，也不用 `cmd.exe`。由脚本自身解释器决定的命令按其解释器原样调用——`bash tools/ci/trace-scan.sh` 以及 `bash` 围栏内的 `git`/`gh` 命令不受本条限制。
 - **不混 shell 语法**：bash 与 PowerShell 的转义、引号、变量规则不同；跨平台脚本里按调用解释器一种语法写到底。
@@ -49,7 +47,7 @@ $env:GRADLE_OPTS='-Xmx1024m'
 
 `ci.yml` 只在 `pull_request` 上触发（另留 `workflow_dispatch` 供人工重跑）；合并推送 `main` 后由 `Merge tree guard` 兜底：merge commit 按第二父树比较，squash 提交按 squash 证据比较，证据完整即零动作（只扫描落地提交），无法判定或证据不全时触发一次全量 CI。
 
-本机只保留快速反馈：`project_docs`，以及可选的 `bash tools/ci/trace-scan.sh` 本地预检；受影响模块的聚焦定向测试归 CI。完整 `check`、ktlint、Android/KMP 编译、Debug APK、完整 Python 测试、Desktop build、迁移校验与 Windows JVM 测试由 CI 执行。
+本机只保留快速反馈：`project_docs`、`source_rules`，以及可选的 `bash tools/ci/trace-scan.sh` 本地预检；受影响模块的聚焦定向测试归 CI。完整 `check`、ktlint、Android/KMP 编译、Debug APK、完整 Python 测试、Desktop build、迁移校验与 Windows JVM 测试由 CI 执行。
 
 PR run 检出并验证的是该 PR 的预览合并树（`Merge <head> into <base>`），因此发布证据是「合并树与该 PR tip 树逐字节相同」：
 
@@ -79,46 +77,39 @@ bash tools/ci/trace-scan.sh
 
 PR 范围（`D-302`，T2）：PR 上设置 `TRACE_BASE_SHA`，三类历史扫描收窄到 `<base>..HEAD`，tracked 文件内容扫描仍覆盖全树；`main` 侧与手动 dispatch 未设置该变量时保持全历史四类扫描。base 无法解析时脚本以退出码 2 失败，隐私门只允许红，不允许自行改变覆盖面。
 
+## 静态源规则检查
+
+```powershell
+$env:PYTHONPATH="tools\python"
+python -m source_rules .
+```
+
+该命令是 `Python tests` 必需检查的一部分，必须 exit 0。它自动检查：
+
+- `commonMain`/`commonTest` 不得使用 JVM 专属 API；
+- `Ledger.sq`/`*.sqm` 的 `CREATE TABLE (...)` 括号内不得写 SQL 注释；
+- SQLDelight 迁移链连续（`1.sqm`～当前版本）、android-app 与 desktop-app 两处 `RESTORE_SUPPORTED_SOURCE_VERSIONS` 同步，以及正式文档（`docs/ARCHITECTURE.md`、`docs/CURRENT_STATE.md`、`docs/ROADMAP.md`）中的 schema 版本声明一致；
+- 账务核心 `commonMain` 不得使用 `Double`/`Float`，包括 `DoubleArray`/`FloatArray`、`doubleArrayOf`/`floatArrayOf`、`toDouble`/`toFloat` 及其 `OrNull` 变体；
+- Gradle 模块依赖方向与生产源码 import 边界；
+- tracked 代码、构建和脚本不得出现 `.external/` 与本机绝对路径；
+- `ledger-data-shards.txt` 与 `python-shards.txt` 的静态覆盖一致；
+- 全仓测试类顶层类名唯一。
+
+能用静态规则表达的检查不再写入手工清单；新增此类约束时先加规则再改文档。
+
 ## Windows JVM tests
 
-`.github/workflows/windows.yml` 在 `windows-latest` 上运行全部 JVM 测试任务（`:ledger-data:jvmTest`、`:desktop-app:jvmTest`、`:app-ui:jvmTest`、`:ledger-application:jvmTest`、`:ledger-domain:jvmTest`、`:android-app:testDebugUnitTest`）。该 workflow 不进入 required checks，属于非阻塞平台信号；每日 UTC 18:00 对默认分支运行，也可手动触发，PR 不触发（`D-302`）。
+`.github/workflows/windows.yml` 在 `windows-latest` 上运行全部 JVM 测试任务。该 workflow 不进入 required checks，属于非阻塞平台信号；每日 UTC 18:00 对默认分支运行，也可手动触发，PR 不触发（`D-302`）。
 
 ## Android instrumented tests
 
-`.github/workflows/android-instrumented.yml` 在 `ubuntu-latest` 上以硬件加速模拟器执行设备专属的普通 instrumented 回归：63 个用例、19 个测试类，由 `tools/ci/android-instrumented-inventory.txt` 显式列出。该 workflow 不进入 required checks，属于非阻塞设备信号（`D-197`）。
+`.github/workflows/android-instrumented.yml` 在 `ubuntu-latest` 上以硬件加速模拟器执行设备专属的普通 instrumented 回归。用例清单与分片分别以 `tools/ci/android-instrumented-inventory.txt` 和 `tools/ci/android-instrumented-shards.txt` 为准；两片并集等于清单、互不重叠，执行结果由 `tools/ci/android-instrumented-cloud.py validate` 按实际 `class#method` 集合核对。该 workflow 不进入 required checks，属于非阻塞设备信号（`D-197`）。
 
-作业分两条路径，汇总 job 都叫 `Android instrumented tests`：
+同仓 PR 与手动触发复用同树历史双 APK 工件；fork PR 在单个 runner 内自行构建。模拟器配置、APK 构建位置、重试和分片细节以 workflow 与 `tools/ci/` 脚本为准。
 
-- 同仓 PR 与手动触发走可信路径：`Android instrumented APKs` 先用 `tools/ci/android-apks.py reuse` 查找并校验同树历史双 APK 工件，命中即复用、未命中才构建，然后打包本次 run 的工件；两个 `Android instrumented shard 1/2` 各自下载并用 `android-apks.py verify` 复核，各自启动 AVD，直接 `adb install` 两个 APK 后以 `am instrument -w -r -e class <class#method,...>` 执行分片清单；模拟器会话内不运行 Gradle。
-- fork PR 走 `Android instrumented fork fallback`：在单个 runner 内自行构建两个 APK，并用同一 direct-instrumentation 驱动器在一个 AVD 上执行全部 63 例；它不共享可信工件。
+本地诊断通道（`D-216`）必须显式 opt-in，且不放宽设备所有权检查：仍要求恰好一个 `emulator-` 行且 `state=device`，并核实 AVD 名。使用隔离端口 `5038` 的 adb（`ANDROID_ADB_SERVER_PORT=5038`），绝不对默认端口执行 `adb kill-server` / `start-server`；只操作本会话自己启动的模拟器，绝不操作用户 MuMu 的设备。
 
-模拟器配置：`profile pixel_6`（1080×2400 / density 420）、`api-level 36`、`target google_apis`、`arch x86_64`、`cores 2`、`ram-size 2048M`、`emulator-boot-timeout 300`。两个 APK 在模拟器会话之外构建。模拟器步骤失败自动重试一次，判定仍由独立校验器在 `always()` 下做。
-
-触发路径覆盖 Android 相关模块、根 Gradle 构建/settings/properties、wrapper、`gradle/**`、两个 Android workflow、测试清单和分片清单；无关文档变动不启动设备。
-
-### 清单与分片
-
-`tools/ci/android-instrumented-inventory.txt` 是显式用例清单（当前 63 例 / 19 类），`tools/ci/android-instrumented-shards.txt` 是权威分片清单（每行 `shard<TAB>完整类名`；两片并集等于清单、互不重叠）。
-
-- producer 在构建前核对源码中的类/方法集合与清单一致，并静态证明分片划分。
-- 每片跑完后 `tools/ci/android-instrumented-cloud.py validate` 重新解析原始转录、JUnit XML、设备配置和 logcat，要求实际执行的 `class#method` 集合精确等于该片清单子集，且无 failure/error/skip/缺失。
-- 缺报告、零执行、重复、遗漏、多余用例、失败或跳过均失败。
-- 新增、删除或改名用例必须同步清单与分片文件。
-- 普通回归排除 `ImportScaleTraversalInstrumentedTest`、`AndroidScaleLongInstrumentedTest`、专用 `AndroidScalePreflightInstrumentedTest` 和 `P807Q2Flow2ReconciliationInstrumentedTest`；后者走专用 Q2 rig。
-- 手动运行的 `instrumentation_extra_args` 是按需读数通道：只有已登记宿主类所在分片把参数作为单个 `-e KEY VALUE` 传给 `am instrument`。已登记项包括 `ul.p802.timing=1`、`ul.p804.v7=1`、`ul.p806.timing=1`。`android-instrumented-cloud.py validate` 是唯一按需证据门，要求宿主分片的每条预期读数恰好出现一次。
-
-### 专用 rig
-
-- `android-scale.yml`：手动、非阻塞的最大规模长测。必填 `expected_sha`；云端生成 61,000 候选 / 150,000 重复关系夹具，按 `prepare → chain → reopen → replay → final-reopen → traversal` 六相执行。判据由 `tools/python/android_scale/result.py` 唯一实现，运行后另有独立校验步骤。该链仍是规模验收的唯一权威。
-- `android-b6-card.yml`：手动、非阻塞的 B6 组卡开卡门。必填 `expected_sha`，可选 `rounds`（默认 3）与 `limit_ms`（默认 3000）；按 N 轮最差一轮判定。产品 APK 与测试 APK 在模拟器会话之外构建。
-- `android-p807-q2.yml`：手动、非阻塞的 P8-07 Q2 单流程 rig。必填 `expected_sha` 和可选 `flow`（默认 2，支持 2/3）；独占 AVD `ul-p807-q2`，只跑一条用例。
-- `android-p802-v8.yml`：手动、非阻塞的 P8-02 V-8 首屏渲染终点读数。独占 AVD `ul-p802-v8`，按像素稳定态计时，结果按上界表述。
-- `android-fontscale-sample.yml`：手动、非阻塞的字号机截图与 TalkBack 读数入口。必填 `expected_sha`，可选 `profile`（`empty`/`seeded`/`refund`/`p806`/`presentation`）、`font_scale`（默认 1.3）和 `ui_mode`（`light`/`dark`）。`android-presentation-evidence.yml` 是同一 rig 的四组合 sweep，产物按 `light/dark × 1.0/1.3` 分目录。设备结论只认云端四组合在固定 SHA 上产出的原始工件与逐图复核；本地 `local-diagnostic` 永远不是验收证据。
-- `android-preflight.yml`：合并后、每夜与手动 dispatch 的非阻塞设施预检；复用长测驱动器的设备配置和安装/启动路径，只执行匿名小探针。
-
-本地诊断通道（`D-216`）必须显式 opt-in，且不放宽设备所有权检查：仍要求恰好一个 `emulator-` 行且 `state=device`，并核实 AVD 名。使用隔离端口 `5038` 的 adb，绝不对默认端口执行 `adb kill-server` / `start-server`；只操作本会话自己启动的模拟器，绝不操作用户 MuMu 的设备。
-
-系统「应用无响应」框（D-369，run 46182410748 的 light-1.0 `wait.xml`、`scroll-probe.xml` 与 light-1.3 `talkback-prefs-before.xml` 就是它）的清除位置是启动帧、每步、每屏标记与每次滑动前，加上 `wait_for`/`wait_for_change` 的轮询帧、TalkBack 偏好页的每次读取与就绪门之后那个 settle 的每轮读面板之前（启用绑定期那一次不在其列：它只清通知弹窗，只尽力而为）：只认包 `android` 与 `android:id/aerr_close`、`android:id/aerr_wait`、`android:id/alertTitle` 三者同时具备的那棵树，只点 Wait（绝不点 Close app），回读证明已关闭才继续，每次按下连同结果记一行到 `system-anr.txt`（`gate` 不读该文件）；标题点名本应用时判红，不当作瞬态；该守卫没有档位开关（`notification_dialog_guard` 只属于通知弹窗守卫），`run()` 的同一套调用也服务 `empty`/`seeded`/`refund`/`p806` 四档。wait 的预算不含清框本身花掉的时间（每次 wait 按清框耗时回补、上限 60 秒，即 `SYSTEM_ANR_WAIT_EXTENSION_S`），累计超过上限即判红并写明这次 wait 清了几次；一步自己的 wait 至少清掉一个系统框而画面始终未变时，该步整步重发一次（`SYSTEM_STEP_REISSUE_BUDGET`，`system-anr.txt` 记一行 `# reissue=…`），再吞即判红，但输入文本与收键盘两步（`InputTextStep`/`DismissImeStep`）从不重发——重发 `input text` 会重复输入，它们第一次被吞即判红。
+系统「应用无响应」框（`android:id/aerr_wait`）的清除覆盖启动帧、每步、每屏标记、每次滑动前、`wait_for`/`wait_for_change` 轮询帧、TalkBack 偏好页的每次读取与 settle 的每轮读面板之前（启用绑定期那一次不在其列：它只清通知弹窗）；该守卫没有档位开关，同一套 `run()` 调用服务 `empty`/`seeded`/`refund`/`p806` 四档，其余重试预算与按需读数细节以 workflow 与 `tools/ci/` 脚本为准。验收结论只认云端在固定 SHA 上产出的原始工件与逐图复核，本地诊断不是验收证据。
 
 ## Kotlin 验证
 
@@ -154,18 +145,13 @@ Android host 单元测试与 androidTest 源编译：
 .\gradlew.bat :android-app:assembleDebug --stacktrace --rerun-tasks --warning-mode all
 ```
 
-迁移校验、Android driver 编译与全量检查：
+迁移校验、Android driver 编译、ktlint 与全量检查：
 
 ```powershell
 .\gradlew.bat :ledger-data:verifyCommonMainLedgerDatabaseMigration --stacktrace --rerun-tasks --warning-mode all
 .\gradlew.bat :ledger-data:compileAndroidMain --stacktrace --rerun-tasks --warning-mode all
-.\gradlew.bat check --rerun-tasks --warning-mode all
-```
-
-ktlint 对全部模块的跟踪 Kotlin 源（`.kt`）与模块构建脚本检查：
-
-```powershell
 .\gradlew.bat ktlintCheck --stacktrace --rerun-tasks --warning-mode all
+.\gradlew.bat check --rerun-tasks --warning-mode all
 ```
 
 ### Android APK 下载与人工安装
@@ -179,22 +165,21 @@ adb install -r apk-download\android-app-debug.apk
 adb shell am start -n com.unifiedledger.android/.MainActivity
 ```
 
-## Schema 迁移批次清单
+## Schema 迁移语义
 
-升版本号（N→N+1）或扩展被广泛引用的表/类型时，实施批必须穷尽下列落点，并把每个落点纳入写范围。
+升版本号（N→N+1）或扩展被广泛引用的表/类型时，以下语义无法完全静态化，必须在同一实施批内逐项处理：
 
-1. **穷尽枚举三族版本字面量**，逐处标注语义：是「当前版本 → 升」还是「历史边 → 保持」。
-   - `assertEquals(N, LedgerDatabase.Schema.version)` 族；
-   - `Schema.migrate(driver, …, N)` / `migrate(driver, oldVersion = …, newVersion = N)` 族；
-   - `assertEquals(NL, <派生表达式>)` 族，例如 `verification.schemaVersion`、`queryUserVersion(url)`、`currentSupportedSchemaVersion()`。这一族最易漏：命名式 grep 捕不到它，自证时用可执行的宽 grep（`grep -rniE 'user_?version|schema_?version' --include='*.kt' .`，并另搜当前版本字面量）。
-2. **fresh-vs-migrated 比较必须比到当前版本的全链**：只迁到某个中间版本再与 fresh（当前版本）比较 schema 文本，升版本后必然不一致；迁移目标用 `LedgerDatabase.Schema.version` 派生，不要硬编码当前版本号。
-3. **加列批次沿 `columnInfo` 契约验证**：`ALTER TABLE ADD COLUMN` 无法与 fresh 一行一列 DDL 逐字节相等；仓库冻结的契约是比较 `columnInfo`（列名/类型/非空/主键：`name|type|notnull|pk`，按声明行序；新列位于表尾），禁止要求 `sqlite_master` 文本逐字节一致。
-4. **同步改写位置式 INSERT**：`INSERT INTO <table> VALUES (…)` 不给列名时，加列后 SQLite 报 `has N columns but M values were supplied`；加列批必须以受影响表为范围重新 grep 盘点位置式 INSERT 落点，不得复用旧清单的数字。
-5. **给被广泛构造的类型加必填字段会打断所有构造点**：新字段一律带 Kotlin 默认值，或把全部构造点纳入写范围（生产代码与测试都要数）。
-6. **同步恢复白名单与组合根**：`RESTORE_SUPPORTED_SOURCE_VERSIONS` 在 `android-app/src/main/kotlin/com/unifiedledger/android/App.kt` 与 `desktop-app/src/jvmMain/kotlin/com/unifiedledger/desktop/Main.kt` 两处必须同步扩展；新版本沿 `D-185` 先例为有条件准入。
-7. **重生成 ledger-data 分片名单**：新增/重命名 ledger-data 测试类必须重生成 `tools/ci/ledger-data-shards.txt`（覆盖校验逐类比对，漏登会让测试永不执行），并同步 `.github/workflows/ci.yml` 头注释的类数。
-8. **登记正式状态文档变化**：`docs/CURRENT_STATE.md`、`docs/ARCHITECTURE.md`、`README.md`、`docs/ROADMAP.md` 中的 schema 版本与迁移文件数属独立文档同步批，不在实施批内改，但必须登记。
-9. **新增或重建 DDL 对象时，扫「先 create 当前版再反向降级」的夹具**：这类夹具用 `LedgerDatabase.Schema.create`（当前版本）建库，再逐段反向撤掉新对象来伪造历史版本；新增迁移对象后，它们必须在降级块里把它一并撤掉，否则新增边会在新库上 `CREATE` 撞已存在的对象、整链失败。**该表的探针查询若被产品代码读取，降级只能发生在快照副本上**。
+- fresh 与迁移结果必须比较到当前版本全链；只迁移到中间版本再与 fresh（当前版本）比较必然不一致。迁移目标用 `LedgerDatabase.Schema.version` 派生，不硬编码当前版本号。
+- 加列批次按 `columnInfo` 契约验证（列名、类型、非空、主键，按声明行序；新列位于表尾）。不要要求 `sqlite_master` 文本逐字节相等。
+- 同步改写受影响表的位置式 INSERT；加列后 `INSERT INTO <table> VALUES (…)` 会因列数不匹配失败。
+- 给被广泛构造的类型加必填字段会打断所有构造点：新字段一律带 Kotlin 默认值，或把全部构造点纳入写范围。
+- append-only 表和冻结的来源事实不得靠整表重建或回填改写；新语义用加性迁移和后续经济事件表达。
+- 新增或重建 DDL 对象时，扫「先 create 当前版再反向降级」的夹具；降级块必须一并撤掉新对象。若降级表的探针查询会被产品代码读取，降级只能发生在快照副本上。
+- 备份与恢复路径必须在同一批次内验证：旧版本容器可恢复，新版本进入 `RESTORE_SUPPORTED_SOURCE_VERSIONS`，并有跨端往返测试。
+- 新增或改名测试类后重新生成 `tools/ci/ledger-data-shards.txt`；清单覆盖一致由 `source_rules` 检查。
+- `docs/CURRENT_STATE.md`、`docs/ARCHITECTURE.md` 和 `docs/ROADMAP.md` 中的 schema 版本与迁移文件数必须同步登记。
+
+迁移链连续性、两处 `RESTORE_SUPPORTED_SOURCE_VERSIONS` 同步、正式文档中的 schema 版本声明、`CREATE TABLE` 注释、分片清单静态覆盖和测试类重名由 `source_rules` 自动检查。迁移批次仍须人工核对 `LedgerDatabase.Schema.version`、`Schema.migrate`、`queryUserVersion` 等测试中的字面量断言。
 
 ## 完整 Python 测试
 
@@ -212,20 +197,13 @@ python -m project_docs .
 
 ## CI 配置
 
-以上验证命令与 `.github/workflows/ci.yml` 的 CI 步骤保持一致。修改本地验证步骤时需同步更新 CI 配置；修改 CI 步骤时需同步更新本文档。
+以上验证命令与 `.github/workflows/ci.yml` 的 CI 步骤保持一致。修改本地验证步骤时需同步更新 CI 配置；修改 CI 步骤时需同步更新本文档。各 job 的 `timeout-minutes`、分片和缓存策略以 `.github/workflows/ci.yml` 与 `tools/ci/` 为准。
 
-每个 job 落一条 `timeout-minutes`：`ledger-data` 分片 60、Python 分片 30、`kotlin-core` 45、`kotlin-migration-verify` 30、`android` 30、`android-unit-tests` 20、`trace` 20、`changes` 5、两个汇总 gate 5。设备侧 workflow 各有自己的预算：preflight 的 apks 30 与 preflight 45，instrumented 的 apks 30 与 shard/fork 60。失控的运行在 5 到 60 分钟内被截断。
+**文档快路径（`D-302`）**：PR 的改动全部落在 `docs/**/*.md` 与仓库根 `*.md` 时，`changes` job 判为 `docs`，Kotlin 与 Android 编译类 job 不执行（job 级跳过在 GitHub 记为 success，四个必过检查名因此仍被满足）；Python 两片、`Trace scan` 与两个汇总 gate 照常执行。分类器是 `tools/ci/classify-changes.py`，无法判定一律判 `code`。汇总 job **`Kotlin tests` 会用同一提交独立重算分类**，与 `changes` 声明不一致即红。
 
-**文档快路径（`D-302`）**：PR 的改动全部落在 `docs/**/*.md` 与仓库根 `*.md` 时，`changes` job 判为 `docs`，`Kotlin tests core`、`Kotlin migration verify`、`ledger-data shard N`、`Android compile`、`Android unit tests` 五个 job 不执行（job 级跳过在 GitHub 记为 success，四个必过检查名因此仍被满足）；Python 两片、`Trace scan` 与两个汇总 gate 照常执行。`docs/` 下的非 Markdown 文件（golden 夹具等测试输入）判 `code`。分类器是 `tools/ci/classify-changes.py`，无法判定一律判 `code`。汇总 job **`Kotlin tests` 会用同一提交独立重算分类**，与 `changes` 声明不一致即红。
+CI 专属并行与分片：`ci.yml` 把 Kotlin 验证拆成多个 job，`ledger-data` 测试按 `tools/ci/ledger-data-shards.txt` 分片执行；汇总 job **`Kotlin tests`** 等全部 Kotlin 与 Android 单元测试 job 结束后按结果放行。分支保护要求 `Kotlin tests` 这个名字，因此该汇总 job 不得改名、不得被跳过。重新生成分片名单的命令见 `tools/ci/make-ledger-data-shards.py` 文件头。
 
-CI 专属并行与分片：`ci.yml` 把 Kotlin 验证拆成九个 job——`Kotlin tests core` 承担除 `:ledger-data:jvmTest` 与迁移校验之外的全部检查，`Kotlin migration verify` 单独跑迁移校验，`ledger-data shard 1/2/3/4/5` 各承担五分之一，`Android compile` 承担 Android 编译与 APK 生产，`Android unit tests` 并行承担 Android 主机单元测试任务，汇总 job **`Kotlin tests`** 等上述 Kotlin job 与 `Android unit tests` 全部结束（`if: always()`）后按结果放行。分支保护要求 `Kotlin tests` 这个名字，因此**汇总 job 不得改名、不得被跳过**。分片名单见 `tools/ci/ledger-data-shards.txt`；重新生成有两种输入：
-
-- 本机：`python tools/ci/make-ledger-data-shards.py --results ledger-data/build/test-results/jvmTest --out tools/ci/ledger-data-shards.txt --shards 5`；
-- 托管 runner 实测：下载该次 run 的 `timing-shard-1`…`timing-shard-5` 工件，拼成 TSV，再 `python tools/ci/make-ledger-data-shards.py --times <tsv> --out tools/ci/ledger-data-shards.txt --shards 5`。
-
-两种输入都按 5 片装箱；测试类增删或改名必须重新生成。两道覆盖校验保证名单不脱节：主 job 以 `--classes` 核对「编译出的测试类 == 名单」，每个分片以 `--shard/--results` 核对「实际执行出结果的类 == 该片名单」（`tools/ci/verify-shard-coverage.py`，任一不符即失败）。
-
-**Python 分片**：`python-shards` 矩阵 1/2 按 `tools/ci/python-shards.txt` 各自运行一组测试模块，`Project docs` 固定由 shard 1 承担；汇总 job **`Python tests`** 等两片全部结束（`if: always()`）后按结果放行。测试模块增删或改名必须用 `python tools/ci/make-python-shards.py` 重新生成，静态校验断言 `tests/python/test_*.py` 的模块集合等于名单且无重复。
+**Python 分片**：`python-shards` 矩阵按 `tools/ci/python-shards.txt` 各自运行一组测试模块，`Project docs` 固定由 shard 1 承担；汇总 job **`Python tests`** 等两片全部结束后按结果放行。测试模块增删或改名必须用 `python tools/ci/make-python-shards.py` 重新生成。
 
 **缓存纪律**：`Test` 任务显式排除在构建缓存之外（`outputs.cacheIf { false }`）；缓存只允许服务编译与分析任务，必过检查必须意味着「测试本次真的执行并通过」。
 
@@ -234,7 +212,7 @@ CI 专属并行与分片：`ci.yml` 把 Kotlin 验证拆成九个 job——`Kotl
 - 正式文档以中文为主，代码类型、文件名、命令和 API 名称保留英文。
 - `PROJECT_MAP.md` 只维护模块、文档、机器工件和验证入口之间的导航关系，不复制业务规则。
 - `docs/modules/` 是 `ARCHITECTURE.md` 和当前源码/测试的导航投影，不独立拥有模块边界或业务规则；源码路径只作导航，不把易变类名和函数名写成长期契约。
-- `docs/specs/` 下的设计已归档到 `docs/specs/archive/`；新建或实质修改的设计在人工审查时必须标记为 `approved`、`proposal`、`superseded` 或 `historical`。尚未标记的既有设计保留其已在正式文档、决定或 Golden 登记中确认的 authority，并在下次实质修改时分类。
+- `docs/specs/` 下的设计已归档到 `docs/specs/archive/`；新建或实质修改的设计在人工审查时必须标记为 `approved`、`proposal`、`superseded` 或 `historical`。
 - 确认后的产品行为、账务规则和架构变化必须同步更新对应文档。
 - `CURRENT_STATE.md` 只保留当前检查点、阻塞和唯一下一步。
 - `docs/ARCHIVE_*.md` 保存历史摘要，不参与正式文档检查；当前事实只写正式文档。
@@ -283,11 +261,10 @@ CI 专属并行与分片：`ci.yml` 把 Kotlin 验证拆成九个 job——`Kotl
 ## 提交前检查
 
 1. 本机不跑测试：受影响模块的聚焦测试、聚合检查、ktlint、迁移校验与 Windows JVM 测试全部由 CI 承担。
-2. 运行正式文档验证。
+2. 运行 `project_docs` 与 `source_rules`，两者都必须 exit 0。
 3. 使用 `git diff --check` 检查空白错误，并复核暂存 diff 和工作树状态。
 4. 复核提交信息和跟踪文件没有个人数据、本机信息、外部实现、临时计划、会话内容或开发过程署名；可用 `bash tools/ci/trace-scan.sh` 做本地预检。
-5. 静态读先行——不启动 JVM、不启动 Gradle，零内存：新增或改名的测试类先扫全包重名，同一包内的私有顶层 `class`/`object` 与公开类一样算重名；ktlint 报错按原文逐条对照实际形态，不凭判断。
-6. 推送任务分支并创建 Pull Request；修复轮在每轮修改完成后一次推送，以末次推送的 run 作为 required checks 证据。
+5. 推送任务分支并创建 Pull Request；修复轮在每轮修改完成后一次推送，以末次推送的 run 作为 required checks 证据。
 
 ## 隐私与测试数据
 
