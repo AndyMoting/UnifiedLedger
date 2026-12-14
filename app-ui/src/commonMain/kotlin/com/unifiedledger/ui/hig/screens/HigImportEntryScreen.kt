@@ -407,6 +407,7 @@ internal fun HigImportEntryScreen(
                     expanded = sessionsExpanded,
                     onExpandedChange = onSessionsExpandedChange,
                     onOpenSessionInPreview = onOpenSessionInPreview,
+                    onContinueLastImport = onContinueLastImport,
                 )
             }
         }
@@ -468,6 +469,7 @@ private fun HigImportImportedBillsPanel(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onOpenSessionInPreview: () -> Unit,
+    onContinueLastImport: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
         Row(
