@@ -61,6 +61,7 @@ class SqlDelightImportPreviewStore(
                 ?: return null
         return budgetMonthKey(MonthlyBuckets.bucketKey(instant))
     }
+
     override fun loadSessionAccountLinks(
         ledgerId: LedgerId,
         inputRef: String,
