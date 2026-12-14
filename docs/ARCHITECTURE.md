@@ -4,7 +4,7 @@
 
 仓库包含四个可构建的 Kotlin Multiplatform 共享库模块：`ledger-domain`、`ledger-application`、`ledger-data` 和 `app-ui`。另有 `android-app` 与 `desktop-app` 两个只做平台装配的组合根。12 个 RG 场景的领域、应用和持久化运行时均已进入共享库，`golden/rules-v2/` 已发布全部 12 个 case。
 
-`ledger-data` 使用 SQLDelight `2.3.2`，当前 schema 为 `v43`，迁移文件 `1.sqm`～`42.sqm`（`v1 -> v43`）。`42.sqm` 是 `D-376` 的加性边：为 `import_source_record` 增加可空展示列 `counterparty_text`、`item_text`、`payment_method_text`、`remark_text`、`account_link_key`，并新建 `import_payment_account_mapping` 与 `import_merchant_category_memory`。迁移链包含 `ALTER TABLE DROP COLUMN`（SQLite ≥ 3.35.0），Android system SQLite 自 API 34（Android 14）满足；`ledger-data` 声明 minSdk 34。
+`ledger-data` 使用 SQLDelight `2.3.2`，当前 schema 为 `v43`，迁移文件 `1.sqm`～`42.sqm`（`v1 -> v43`）。`42.sqm` 是 `D-376` 的加性边：为 `import_source_record` 增加可空展示列，并新建 `import_payment_account_mapping` 与 `import_merchant_category_memory`。迁移链包含 `ALTER TABLE DROP COLUMN`（SQLite ≥ 3.35.0），Android system SQLite 自 API 34 满足；`ledger-data` 声明 minSdk 34。
 
 技术基线：Kotlin Multiplatform `2.4.20`、Gradle Wrapper `9.5.0`、JDK 21、Compose Multiplatform `1.12.0`、Material3 `1.9.0`、Android Gradle Plugin `9.3.1`、min/compile/target SDK `34/37/37`。Android 只使用 system SQLite driver；Desktop 使用 `app.cash.sqldelight:sqlite-driver:2.3.2`（JDBC，传递 xerial `sqlite-jdbc` 3.51.3.0）。
 
@@ -38,6 +38,8 @@
 
 ## 依赖方向
 
+以下依赖方向和源码 import 边界由 `PYTHONPATH=tools/python python -m source_rules .` 自动检查。
+
 ```text
 android-app  -> platform-android  --+
                                      |
@@ -53,7 +55,7 @@ reporting-core --+
 
 - `ledger-domain` 位于最内层，不依赖其他目标模块。
 - `ledger-application` 依赖领域类型，并定义外部能力端口。
-- 数据、导入、对账和报表模块依赖领域或应用契约，不能反向成为核心依赖。
+- `ledger-data`、导入、对账和报表模块依赖领域或应用契约，不反向成为核心依赖。
 - `app-ui` 只消费 application 层类型（facade、use case、read projection），不依赖 `ledger-data`、SQLDelight 或 database handle；两端组合根把装配好的 `P503LedgerFacade` 交给它。
 - 平台模块实现系统能力端口，应用组合根负责装配。
 - ID、时钟等运行时能力由应用用例通过端口消费；持久化适配器不拥有生成策略。
@@ -62,7 +64,7 @@ reporting-core --+
 
 ## 运行时能力与时间
 
-ID 与 Clock 都是应用能力。当前源码在持久化 `commitOnce` 的原子首请求 callback 内惰性物化 ID：适配器先 claim 请求并判断 replay/conflict，只有赢得首请求的路径调用应用提供的 factory；精确 replay、identity conflict 和并发失败方不消耗 ID。应用层已有产品 Clock 端口（`LedgerClock`），只供应处理、创建、确认和审计时间；具体用例的接入点由各用例签名决定。
+ID 与 Clock 都是应用能力。当前源码在持久化 `commitOnce` 的原子首请求 callback 内惰性物化 ID：适配器先 claim 请求并判断 replay/conflict，只有赢得首请求的路径调用应用提供的 factory；精确 replay、identity conflict 和并发失败方不消耗 ID。应用层已有产品 Clock 端口（`LedgerClock`），只供应处理、创建、确认和审计时间。
 
 数据适配器负责原子写入、请求幂等、冲突检测、唯一性和事务恢复；它不能选择生成策略、读取系统时间补写来源事实，也不能把 database handle 提升为应用组合根。Android 与 Desktop 的端口实现由两个组合根装配；组合根只经应用用例调用共享核心。
 
@@ -70,51 +72,16 @@ ID 与 Clock 都是应用能力。当前源码在持久化 `commitOnce` 的原�
 
 ## 已实现的关键边界
 
-### P5-03 双端演示面（`D-120`）
+每项只保留结论和契约链接，实现细节以归档规格和源码为准。
 
-`ledger-application` 按 ledger 隔离并只投影当前交易版本：`ledger-data` adapter 只返回 ledger-signed current rows 与 request/snapshot/receipt 关系；application 以组合根注入的同一 `LedgerCatalog` snapshot 校验账户归属、kind 和币种，投影可用付款账户/叶子分类选项，并派生正常余额展示符号。UI 只调用 read/options/write 用例。精确金额由共享 application wrapper 复用 domain `parseExactDecimal`，两端不复制 parser；每个 draft/save intent 使用独立平台 UUIDv7 request ID。commit handoff 后的异常采用 snapshot-aware resolution：只有逐值匹配的 receipt 可恢复成功，snapshot conflict 映射稳定冲突，absent/unavailable 保持 unknown 且不得自动重试。装配失败时 fail-closed，只提供 Retry/Exit。契约见 `docs/specs/archive/2026-08-30-p5-03-demo-surface-b-implementation-design.md`。
-
-### P7-01 目录管理（`D-143`）
-
-产品账户/分类目录由 `ledger-data` 持久化（非 `rgXX_` 前缀的 `catalog_*` 表，加性迁移、纯建结构零回填，旧库由幂等 bootstrap 承接）。`ledger-application` 拥有管理用例、目录投影与每账本单调递增的目录版本（`expectedCatalogVersion` 乐观并发）。两端组合根装载同一权威目录，统一供应选项、写入、读取与汇总，管理成功后无需重启刷新。引用未知或已停用对象的提交在写入事务内校验并类型化拒绝。契约见 `docs/specs/archive/2026-09-11-p7-01-catalog-management-design.md`。
-
-### P7-02 统一录入（`D-144`）
-
-`app-ui` 的编辑流以类型化草稿（`EXPENSE/INCOME/TRANSFER/LEND/COLLECT`，默认 `EXPENSE`）承载类型判别，只消费 `ledger-application` 类型。数据流固定为「校验 → 明确确认快照 → 应用用例 → claim-first 原子提交 → 权威回读」；每个新意图分配新 requestId，等价 replay 幂等、同 id 不同内容冲突、Unknown 不自动重试。手工转账复用领域 `createOwnAssetAccountTransfer` / `createOwnAssetPrincipalTransfer`，手工借贷复用 `LendingPosition` / `LendingSettlement` 并增加产品侧往来对象目录、对象级本金查询和按对象时间单调校验；不复用 RG-08 回放来源编排，不生成银行证据。P7-01 的目录准入扩展到全部新类型，在写入事务内重校验。契约见 `docs/specs/archive/2026-09-12-p7-02-entry-foundation-design.md`。
-
-### P7-03 看账（`D-145`）
-
-看账只读边界以新增命名查询和端口方法扩展：有效 kind 读 `COALESCE(canonical_kind, kind)`，双时间与当前版本备注进入投影；月度桶、普通收支分类和对账资格投影是 application 纯函数与只读查询，零 DDL、零账务写入路径改动。有效统计时间取当前版本 `transaction_version.statistics_at`，不读 `formal_transaction_metadata`。月度投影逐币种携带普通收入、净支出和结余；流水按统计时间倒序稳定排序。契约见 `docs/specs/archive/2026-09-13-p7-03-ledger-view-design.md`。
-
-### P7-04 导入与草稿确认（`D-146`、`D-376`）
-
-导入的文件访问、解析和确认分离。`app-ui` 定义文件选择与有界读取端口；平台组合根实现系统文件选择（Android SAF、Desktop 文件对话框），不保存文件副本，也不长期保留系统引用。文件身份是每次选择生成的不透明随机句柄；文件名只作当次显示，不进入身份、持久化或去重。内容诊断哈希只作交叉校验，不构成身份。单文件最多接收 10,000 条候选，超限类型化失败并给出实际数，绝不静默截断。
-
-`ledger-application` 持有格式能力矩阵和解析器：微信 XLSX、支付宝 CSV、招商银行 CSV、建设银行 XLS、自填资料模板 XLSX。微信生产读取使用 jvmMain 的有界最小 XLSX 读取器（`java.util.zip` + `javax.xml.parsers`）；Apache POI XSSF 只保留 jvmTest 造数；`poi` HSSF 留给建行 XLS。支付宝与招行使用自研 CSV 解析器。
-
-`D-376` 增加导入预览的应用端口：`ImportPreviewPorts`、`ImportAccountLinkReadPort` / `WritePort`、`ImportMerchantMemoryPort`、`ImportSessionPrefillReadPort`、`ImportLatestMonthReadPort` 和 `ImportFallbackCategoryPort`。展示字段只用于阅读和预填，不进入 `ImportSourceFacts`、`ImportContentFingerprint`、去重或日志。`import_payment_account_mapping` 保存格式级账户绑定，`import_merchant_category_memory` 保存格式级商家/分类记忆。`EnsureImportFallbackCategory` 按当前目录规则惰性创建「其他支出」「其他收入」「微信红包」，已有可用分类时零写入复用。
-
-预览分页读使用候选连续段单遍折叠。候选 id 集合按 `500` 条分片读取，因为 SQLite 的绑定参数上限随平台/构建而异（最旧支持构建 `999`，较新构建 `32,766`）；`500` 让 10,000 条候选保持 20 条查询，且整次遍历在同一个读事务内。`onlyExpenseAndIncome` 过滤下沉到候选边界子查询并在 `LIMIT` 之前执行，页面不会因排除项与包含项交错而变短。完成对话框的「已导入月份」由 `latestImportStatistics` 查询只取当前有效、由导入创建的最新交易统计月；无导入返回 `null`。
-
-路线修订采用「先追加、确认后批量提交」两步：路由决定先追加保存，只有用户确认后才按路线批量创建正式账目。Android 使用三步 HIG 流程（入口 → 账户绑定 → 预览）；Desktop 的 `P8` 继续使用既有导入流程。契约见 `docs/specs/archive/2026-09-14-p7-04-import-draft-confirmation-design.md`。
-
-### P7-06 稳定存储、备份与恢复（`D-176`、`D-177`、`D-179`、`D-183`）
-
-组合根不直接持有裸 facade，而是经 `LedgerRuntimeOwner`（`app-ui` commonMain）取得活动账本图。owner 以单活动图、generation 和 operation lease 承载 `quiesce()` / `closeActiveGraph()` / `reopen()`；全部业务工作必须在 lease 内执行，落地点按 generation 丢弃陈旧结果；`LedgerLeaseScope` 使裸 facade 在结构上不可达。存储侧由两端组合根提供稳定存储：Android 使用应用私有代际目录，Desktop 运行期解析用户数据目录；旧路径以「复制 → fsync → 打开读回 → 发布原子指针 → 后删旧」非破坏式升级，并禁止静默空库。
-
-备份导出在 operation lease 内执行：受控连接上 `VACUUM INTO` 取一致快照，第二次只读打开对快照文件执行 `PRAGMA integrity_check`，再以两遍有界（64 KiB）hash-then-encrypt 写认证加密容器，并流式投递到用户所选目标。快照、KDF、加解密和投递全部在 UI 线程外执行。Android 侧按绝对路径只读打开快照，不经 helper/schema/version 逻辑；损坏快照以类型化 fail-closed 浮出且文件原样未动。
-
-恢复预检在 `ledger-application` 做认证前容器解析与流式认证解密，在 `ledger-data` 做隔离严格迁移，在共享 `app-ui` 做有界来源、格式/大小检查、磁盘前置检查、私有暂存、认证后摘要、`user_version` 和多 owner 身份清扫。恢复确认按冻结顺序执行：四项重校验任一失败即拒绝零切换，`quiesce`/`close` 被阻即推迟拒绝零切换，指针发布前失败则指针字节不变，发布后失败按持久 switch journal 回滚，回滚也失败报 `RecoveryRequired` 且不循环初始化。原子活动指针切换经 `LedgerRuntimeOwner` 的 `GenerationSelection.Explicit` 与 `openGenerationForSelection` 分派；`POINTER_MISSING` 恢复由 `PointerMissingRecoveryUseCase` 承载。契约见 `docs/specs/archive/2026-09-24-p7-06-stable-storage-runtime-owner-design.md`、`docs/specs/archive/2026-09-24-p7-06-backup-export-design.md`、`docs/specs/archive/2026-09-25-p7-06-restore-preflight-design.md` 和 `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md`。
-
-### P8-06 报表与下钻（`D-343`）
-
-读取经既有 `LedgerCurrentStateReadPort` 上的复合 typed 快照方法（默认 fail-loud、每请求一次读事务、带 `expectedCatalogVersion`），不新增公开端口，也不把账户读挂到对账端口。普通收支判定、日均和当地时间日桶换算留在 `ledger-application`（唯一判定点 + 纯函数）；`ledger-data` 只新增 SELECT-only 命名查询，不承载 kind 白名单或符号折叠。`app-ui` 只消费 application 层类型与只读载荷状态（显式六态，缺载荷不渲染成零）。账户资金流水主行按批准的局部显示例外显示「资金发生日期」，其他面仍显示账目统计时间。契约见 `docs/specs/archive/2026-11-16-p8-06-report-drilldown-design.md`。
-
-### 呈现：Desktop P8 与 Android HIG（`D-369`、`D-374`、`D-375`）
-
-`ledger-application` 的纯显示投影输出中文业务类型、`Asia/Shanghai` 业务时间、精确金额与币种代码、分类稳定 ID/当前名/层级路径、首页标题与角标决策、真实分录汇总和有理数占比；投影不读 SQL、不写账本、不改 schema。`app-ui` 以 `LocalUiPresentationProfile` 下传呈现 profile，`P503App` 默认 `LEGACY`，Android 组合根显式传 `ANDROID`，桌面组合根不传。
-
-Android 的视觉外壳使用 HIG 设计族：无顶栏、悬浮 dock、悬浮圆钮、抽屉、底部 Sheet、推入宿主和结果页；Desktop 保持 P8 呈现。两端共享屏幕内容与状态机，只切换纯显示决策。`D-375` 取代了早先 HIG 规格中外壳、材质、图标和导航的部分；账务呈现与显示契约继续生效。契约见 `docs/specs/archive/2026-11-27-android-presentation-cleanup-design.md` 和 `docs/specs/archive/2026-12-11-android-visual-shell-revision-design.md`。
+- 演示面（P5-03，`D-120`）：两端只调用应用层读、选项和写用例；精确金额解析在共享应用层复用；commit 后只有逐值匹配的 receipt 可恢复成功，装配失败 fail-closed。契约见[设计](specs/archive/2026-08-30-p5-03-demo-surface-b-implementation-design.md)。
+- 目录管理（P7-01，`D-143`）：`catalog_*` 表加性迁移、零回填；应用层持有管理用例、目录投影和每账本单调递增的目录版本；未知或停用引用在写入事务内拒绝。契约见[设计](specs/archive/2026-09-11-p7-01-catalog-management-design.md)。
+- 统一录入（P7-02，`D-144`）：类型化草稿经「校验 → 确认快照 → 应用用例 → claim-first 原子提交 → 权威回读」；新意图新 requestId，等价 replay 幂等、同 id 不同内容冲突、Unknown 不自动重试。契约见[设计](specs/archive/2026-09-12-p7-02-entry-foundation-design.md)。
+- 看账（P7-03，`D-145`）：有效 kind 读 `COALESCE(canonical_kind, kind)`，统计时间取当前版本 `transaction_version.statistics_at`；月度桶和收支投影是应用层纯函数与只读查询，零 DDL、零写入路径改动。契约见[设计](specs/archive/2026-09-13-p7-03-ledger-view-design.md)。
+- 导入与草稿确认（P7-04，`D-146`、`D-376`）：文件访问、解析和确认分离；单文件最多 10,000 条候选，超限类型化失败；展示字段只用于阅读和预填；Android 使用三步 HIG 流程，Desktop 保持 P8。契约见[设计](specs/archive/2026-09-14-p7-04-import-draft-confirmation-design.md)。
+- 稳定存储、备份与恢复（P7-06，`D-176`、`D-177`、`D-179`、`D-183`）：组合根经 `LedgerRuntimeOwner` 取得活动账本图，全部业务工作在 lease 内执行；备份在 lease 内取一致快照并认证加密；恢复按冻结顺序预检和切换，任一失败零切换。契约见[运行时归属](specs/archive/2026-09-24-p7-06-stable-storage-runtime-owner-design.md)、[备份导出](specs/archive/2026-09-24-p7-06-backup-export-design.md)、[恢复预检](specs/archive/2026-09-25-p7-06-restore-preflight-design.md)、[恢复切换](specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md)。
+- 报表与下钻（P8-06，`D-343`）：复用 `LedgerCurrentStateReadPort` 上的复合 typed 快照；收支判定、日均和日桶换算留在应用层，数据层只加 SELECT-only 命名查询。契约见[设计](specs/archive/2026-11-16-p8-06-report-drilldown-design.md)。
+- 呈现（`D-369`、`D-374`、`D-375`）：应用层输出纯显示投影；`app-ui` 以 `LocalUiPresentationProfile` 下传，Android 使用 HIG 设计族，Desktop 保持 P8。契约见[呈现清理](specs/archive/2026-11-27-android-presentation-cleanup-design.md)、[界面修订](specs/archive/2026-12-11-android-visual-shell-revision-design.md)。
 
 ## 正式数据流
 
@@ -147,17 +114,13 @@ Android 的视觉外壳使用 HIG 设计族：无顶栏、悬浮 dock、悬浮�
 
 ### 导入逻辑职责
 
-`import-core` 当前是目标逻辑职责，不是已存在的构建模块。该职责拥有产品定义的 normalized source contract、可移植格式解析、raw/source facts 与派生字段分层、类型化解析诊断、来源身份、重复候选和导入候选生成；应用层拥有批次/命令幂等、确认用例和外部能力端口；`ledger-data` 只实现这些端口的原子持久化、唯一性、查询和审计历史。平台模块负责文件访问、权限和系统集成；平台路径或文件 API 不泄漏为产品 schema。
+`import-core` 是目标逻辑职责，不是已存在的构建模块。该职责拥有 normalized source contract、可移植格式解析、source/derived facts 分层、类型化诊断、来源身份和导入候选；应用层拥有批次幂等、确认用例和外部能力端口；`ledger-data` 只实现这些端口的原子持久化、唯一性、查询和审计历史。平台模块负责文件访问、权限和系统集成；平台路径或文件 API 不泄漏为产品 schema。
 
-格式解析与平台文件访问分离。input/container fatal failure fail-closed；record 级错误隔离，可靠记录保留，混合批次显式 partial；无效行只产生脱敏 typed diagnostic，不生成 normalized record；只有可靠来源事实已经形成但后续必要事实不足时才是 `valid_incomplete`。
+格式解析与平台文件访问分离。容器致命失败 fail-closed；记录级错误隔离，可靠记录保留，混合批次显式 partial；无效行只产生脱敏类型化诊断，不生成 normalized record。source facts 与 derived facts 分层：方向推断、默认币种、符号翻转、账户映射、分类、交易类型和去重判断属于 derived；金额保持精确十进制和 source scale，来源时间不得由 Clock 补齐。source location 只用于诊断和溯源，不是身份，且不得包含绝对路径、原文件名、原始行、个人标识或底层库异常。
 
-normalized source 中 source facts 与 derived facts 分层。机械可复核 decode 可以是 source fact；方向推断、默认币种、符号翻转、账户映射、分类、交易类型、duplicate 和 mirror 判断均属于 derived 或后续职责。unknown direction/status token 保留 raw/source token，normalized 语义 unresolved。金额保持 exact decimal 与 source scale，禁止 binary float；来源时间保留 temporal kind、components 与 offset presence，缺 offset 不得由 Clock 补写。
+批次 `request_id`、raw source record identity、重复候选和镜像匹配是四个独立关注点。业务指纹只提供重复候选信号，不能静默删除来源或直接复用正式交易。
 
-source location 只用于 diagnostic/provenance，不是 identity，只能由有界 opaque synthetic input ref、record ordinal 与 field role 组成；绝对路径、原文件名、worksheet 名、原始 header、raw value、整行、个人标识和底层库 exception 不得进入 diagnostic、日志、异常或测试失败。semantic records 按 multiset 比较并保留 multiplicity。
-
-批次 `request_id`、raw source record identity、duplicate candidate detection 和 mirror/evidence matching 是四个独立关注点。分类、账户映射、用户配置映射、对方归一化等可变结果不能决定权威 raw identity。业务指纹只提供重复候选信号，不能静默删除来源或直接复用正式交易。
-
-`reconcile-core` 的状态变化必须先解析到精确且具备资格的真实账户 posting，并通过应用确认/对账用例遵守证据职责和场景契约。精确请求 replay 不追加新状态；同一经济事件的后到补充证据只追加已批准的 lineage，不创建第二笔正式交易或重复既有 link/reconciliation effect；排他性冲突类型化拒绝且零写入。通道级总额比较只生成诊断差额，不能链接证据、改变对账、抑制交易或代替逐 posting 验收。
+`reconcile-core` 的状态变化必须先解析到精确且具备资格的真实账户 posting，并通过应用确认/对账用例遵守证据职责。精确 replay 不追加新状态；后到补充证据只追加已批准的 lineage；排他性冲突类型化拒绝且零写入。通道总额比较只生成诊断差额，不能链接证据或代替逐 posting 验收。
 
 ## 候选与确认边界
 
