@@ -744,6 +744,147 @@ class UniqueTestClassTests(unittest.TestCase):
         self.assertEqual([], issues)
 
 
+def _block_function(name: str, span: int, signature: str | None = None) -> str:
+    """Build a block-body function whose declaration occupies exactly *span* lines."""
+    header = signature if signature is not None else f"fun {name}()"
+    header_lines = header.count("\n") + 1
+    body_lines = span - header_lines - 1
+    if body_lines < 0:
+        raise ValueError("a block-body function needs at least one body line")
+    return "\n".join(
+        [f"{header} {{"] + ["    val value = 1"] * body_lines + ["}"]
+    ) + "\n"
+
+
+class FunctionSizeBudgetTests(unittest.TestCase):
+    """Rule 9 keeps production functions inside their frozen size budget."""
+
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def test_accepts_a_production_function_at_the_default_budget(self):
+        write_file(
+            self.root,
+            "app-ui/src/commonMain/kotlin/com/example/A.kt",
+            _block_function("fitsTheBudget", 500),
+        )
+        self.assertEqual([], run_rule("function-size-budget", self.root))
+
+    def test_reports_a_production_function_over_the_default_budget(self):
+        write_file(
+            self.root,
+            "ledger-application/src/commonMain/kotlin/com/example/A.kt",
+            _block_function("tooLong", 501),
+        )
+        issues = run_rule("function-size-budget", self.root)
+        self.assertEqual(1, len(issues))
+        self.assertEqual("function-size-budget", issues[0].rule_id)
+        self.assertIn("tooLong", issues[0].message)
+        self.assertIn("501", issues[0].message)
+        self.assertIn("500", issues[0].message)
+
+    def test_ignores_test_source_sets(self):
+        for source_set in ("commonTest", "jvmTest", "androidTest"):
+            write_file(
+                self.root,
+                f"app-ui/src/{source_set}/kotlin/com/example/A.kt",
+                _block_function(f"big{source_set}", 900),
+            )
+        write_file(
+            self.root,
+            "android-app/src/test/kotlin/com/example/B.kt",
+            _block_function("bigTest", 900),
+        )
+        self.assertEqual([], run_rule("function-size-budget", self.root))
+
+    def test_bodyless_declarations_do_not_swallow_a_later_body(self):
+        # If a declaration without a body attached the next class body, its
+        # reported span would exceed the budget.
+        declarations = (
+            "interface Contract {\n"
+            "    fun first(): String\n"
+            "\n"
+            "    fun second(\n"
+            "        value: Int,\n"
+            "    ): String\n"
+            "}\n"
+            "\n"
+            "abstract class AbstractContract {\n"
+            "    abstract fun third(): String\n"
+            "}\n"
+            "\n"
+            "expect fun fourth(): String\n"
+        )
+        large_class = "class Large {\n" + "    val value = 1\n" * 600 + "}\n"
+        write_file(
+            self.root,
+            "app-ui/src/commonMain/kotlin/com/example/A.kt",
+            declarations + "\n" + large_class,
+        )
+        self.assertEqual([], run_rule("function-size-budget", self.root))
+
+    def test_parses_lambda_parameter_types_and_default_blocks(self):
+        signature = (
+            "fun render(\n"
+            "    content: (@Composable (a: Int) -> Unit)? = null,\n"
+            '    callback: () -> Unit = { println("noop") },\n'
+            ")"
+        )
+        write_file(
+            self.root,
+            "app-ui/src/commonMain/kotlin/com/example/A.kt",
+            _block_function("render", 501, signature),
+        )
+        issues = run_rule("function-size-budget", self.root)
+        self.assertEqual(1, len(issues))
+        self.assertIn("render", issues[0].message)
+        self.assertIn("501", issues[0].message)
+        self.assertIn("500", issues[0].message)
+
+    def test_ignores_fun_interface_declarations(self):
+        source = (
+            "fun interface Callback {\n"
+            "    fun invoke(value: Int)\n"
+            "}\n"
+            "\n"
+            "class Large {\n"
+            + "    val value = 1\n" * 600
+            + "}\n"
+        )
+        write_file(
+            self.root,
+            "app-ui/src/commonMain/kotlin/com/example/A.kt",
+            source,
+        )
+        self.assertEqual([], run_rule("function-size-budget", self.root))
+
+    def test_enforces_the_legacy_allowlist_cap(self):
+        relative = (
+            "ledger-data/src/commonMain/kotlin/com/unifiedledger/data/"
+            "SqlDelightImportRouteReplacementStore.kt"
+        )
+        write_file(self.root, relative, _block_function("commitClaimed", 530))
+        self.assertEqual([], run_rule("function-size-budget", self.root))
+
+        write_file(self.root, relative, _block_function("commitClaimed", 531))
+        issues = run_rule("function-size-budget", self.root)
+        self.assertEqual(1, len(issues))
+        self.assertIn("531", issues[0].message)
+        self.assertIn("530", issues[0].message)
+
+    def test_legacy_cap_is_keyed_by_path_and_name(self):
+        write_file(
+            self.root,
+            "app-ui/src/commonMain/kotlin/com/example/Other.kt",
+            _block_function("commitClaimed", 501),
+        )
+        issues = run_rule("function-size-budget", self.root)
+        self.assertEqual(1, len(issues))
+        self.assertIn("500", issues[0].message)
+
+
 class RepositoryIntegrationTests(unittest.TestCase):
     """The checked-in repository must satisfy every rule."""
 
@@ -778,6 +919,9 @@ class RepositoryIntegrationTests(unittest.TestCase):
 
     def test_unique_test_class_names_is_clean(self):
         self.assertEqual([], run_rule("unique-test-class-names", REPO_ROOT))
+
+    def test_function_size_budget_is_clean(self):
+        self.assertEqual([], run_rule("function-size-budget", REPO_ROOT))
 
     def test_the_whole_repository_is_clean(self):
         self.assertEqual([], check_repository(REPO_ROOT))
