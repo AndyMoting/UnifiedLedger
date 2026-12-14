@@ -360,7 +360,8 @@ private fun walkPreviewRows(
         if (stationary >= 6) {
             error("preview walk stalled at ${collected.size}/$targetRows rows without reaching the last expected row")
         }
-        ui.scroll(forward = true, fraction = 0.12f)
+        val stride = if (stationary >= 2) 0.35f else 0.25f
+        ui.scroll(forward = true, fraction = stride)
     }
     return collected
 }
