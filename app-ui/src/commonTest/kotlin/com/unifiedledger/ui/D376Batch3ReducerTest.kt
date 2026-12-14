@@ -248,7 +248,7 @@ class D376Batch3ReducerTest {
             assertIs<P503AppState.OverviewEmpty>(
                 reducer.reduce(selected, P503UiEvent.HigSelectAllImportCandidates(selectAll = false)),
             )
-        assertTrue(cleared.importReview?.selectedCandidateIds.orEmpty().isEmpty())
+        assertTrue(checkNotNull(cleared.importReview).selectedCandidateIds.isEmpty())
     }
 
     @Test
@@ -367,7 +367,7 @@ class D376Batch3ReducerTest {
         assertEquals(5L, begun.importReview?.sessionScopeEpoch)
         assertEquals("wechat-xlsx", begun.higSessionFormatId)
         assertTrue(begun.higAccountLinks.isEmpty())
-        assertTrue(begun.importReview?.rows.orEmpty().isEmpty())
+        assertTrue(checkNotNull(begun.importReview).rows.isEmpty())
         // The second import's landing is therefore ACCEPTED, never absorbed as the old scope.
         val second = listOf(ImportAccountLinkSummary("alipay-balance", rowCount = 1, mappedAccountId = null))
         val landed =
