@@ -109,7 +109,7 @@ python -m source_rules .
 
 本地诊断通道（`D-216`）必须显式 opt-in，且不放宽设备所有权检查：仍要求恰好一个 `emulator-` 行且 `state=device`，并核实 AVD 名。使用隔离端口 `5038` 的 adb（`ANDROID_ADB_SERVER_PORT=5038`），绝不对默认端口执行 `adb kill-server` / `start-server`；只操作本会话自己启动的模拟器，绝不操作用户 MuMu 的设备。
 
-设备 rig 的系统无响应框处理、重试预算和按需读数通道由 workflow 与 `tools/ci/` 脚本实现；验收结论只认云端在固定 SHA 上产出的原始工件与逐图复核，本地诊断不是验收证据。
+系统「应用无响应」框（`android:id/aerr_wait`）的清除覆盖启动帧、每步、每屏标记、每次滑动前、`wait_for`/`wait_for_change` 轮询帧、TalkBack 偏好页的每次读取与 settle 的每轮读面板之前（启用绑定期那一次不在其列：它只清通知弹窗）；该守卫没有档位开关，同一套 `run()` 调用服务 `empty`/`seeded`/`refund`/`p806` 四档，其余重试预算与按需读数细节以 workflow 与 `tools/ci/` 脚本为准。验收结论只认云端在固定 SHA 上产出的原始工件与逐图复核，本地诊断不是验收证据。
 
 ## Kotlin 验证
 
