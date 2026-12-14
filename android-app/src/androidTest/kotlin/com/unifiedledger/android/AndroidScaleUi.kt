@@ -550,7 +550,16 @@ internal class AndroidScaleUi(
                         it == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP
                 }
             }
-        return (if (vertical.isNotEmpty()) vertical else visible).maxByOrNull { bounds(it).height() }
+        return (if (vertical.isNotEmpty()) vertical else visible).maxWithOrNull(
+            compareBy<AccessibilityNodeInfo> { node ->
+                if (!rootHasBounds) {
+                    bounds(node).width()
+                } else {
+                    val b = bounds(node)
+                    minOf(b.right, rootBounds.right) - maxOf(b.left, rootBounds.left)
+                }
+            }.thenBy { bounds(it).height() },
+        )
     }
 
     private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)
