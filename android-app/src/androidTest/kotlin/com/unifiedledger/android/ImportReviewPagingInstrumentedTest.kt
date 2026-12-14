@@ -1,7 +1,9 @@
 package com.unifiedledger.android
 
 import android.graphics.Rect
+import android.os.Bundle
 import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -296,20 +298,29 @@ private fun visibleFingerprint(ui: AndroidScaleUi): String {
         }
 }
 
-/** Scrolls the preview list back to its top (stationary for three samples). */
+/** Scrolls the preview list back to its top, preferring semantic scroll-to-position. */
 private fun scrollToTop(ui: AndroidScaleUi) {
+    val container = ui.scrollable()
+    if (container.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id }) {
+        val args = Bundle().apply { putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_ROW_INT, 0) }
+        if (container.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id, args)) {
+            ui.settle()
+            return
+        }
+    }
     var previous = ""
     var stationary = 0
     repeat(SCROLL_TO_TOP_ATTEMPTS) {
         val current = visibleFingerprint(ui)
         if (current == previous) {
             stationary++
-            if (stationary >= 3) return
+            runCatching { ui.resetAutomationCache() }
+            if (stationary >= 8) return
         } else {
             stationary = 0
         }
         previous = current
-        ui.scroll(forward = false, fraction = 0.5f)
+        ui.scroll(forward = false, fraction = 0.25f)
     }
     error("could not return the preview list to the top within $SCROLL_TO_TOP_ATTEMPTS scrolls")
 }
@@ -357,10 +368,13 @@ private fun walkPreviewRows(
         stationary = if (window == previousWindow) stationary + 1 else 0
         previousWindow = window
         if (collected.size >= targetRows) break
-        if (stationary >= 6) {
+        if (stationary >= 1) {
+            runCatching { ui.resetAutomationCache() }
+        }
+        if (stationary >= 10) {
             error("preview walk stalled at ${collected.size}/$targetRows rows without reaching the last expected row")
         }
-        val stride = if (stationary >= 2) 0.35f else 0.25f
+        val stride = if (stationary >= 3) 0.35f else 0.25f
         ui.scroll(forward = true, fraction = stride)
     }
     return collected

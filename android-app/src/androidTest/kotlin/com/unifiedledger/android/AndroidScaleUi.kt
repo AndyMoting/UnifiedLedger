@@ -396,7 +396,7 @@ internal class AndroidScaleUi(
      * miss-triggered resets in [findNode] and [scrollable] under the shared
      * limiter.
      */
-    private fun resetAutomationCache() {
+    internal fun resetAutomationCache() {
         setServiceInfo()
     }
 
