@@ -34,6 +34,9 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import kotlin.time.Instant
 
+/** The default reason a catalog command cannot start because no catalog version is available. */
+internal const val DEFAULT_CATALOG_UNAVAILABLE_MESSAGE: String = "账户目录尚未就绪，请稍后重试"
+
 /**
  * P5-03 UI events (spec section 7.1). User-initiated events plus the seven async result
  * events. The UI host executes all asynchronous work and dispatches result events; the
@@ -399,6 +402,17 @@ sealed interface P503UiEvent {
     data object DismissCatalogDialog : P503UiEvent
 
     data object DismissCatalogNotice : P503UiEvent
+
+    /**
+     * The host could not run the catalog command: neither the reducer's snapshot nor the cached
+     * display snapshot has a catalog version yet (the cold-start read has not landed), or the
+     * command/snapshot surface is unavailable. Unlike the previous silent return, the reducer
+     * closes the form and writes an error banner so tapping 「创建」 always produces a visible
+     * outcome. [message] carries the honest cause when the command itself already landed.
+     */
+    data class CatalogCommandUnavailable(
+        val message: String = DEFAULT_CATALOG_UNAVAILABLE_MESSAGE,
+    ) : P503UiEvent
 
     /**
      * Async completion of one catalog command. The host ran the command, then (on success)

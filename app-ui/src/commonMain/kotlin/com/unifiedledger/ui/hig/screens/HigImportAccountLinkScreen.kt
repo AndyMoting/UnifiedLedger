@@ -20,6 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.ImportAccountLinkSummary
 import com.unifiedledger.application.ManageableAccountView
@@ -35,7 +37,7 @@ import com.unifiedledger.ui.components.hig.HigPickerAction
 import com.unifiedledger.ui.components.hig.HigPickerOption
 import com.unifiedledger.ui.components.hig.HigPickerSpec
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
-import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_DRAWER_BUTTON_TOP_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MiuixBackLink
 import com.unifiedledger.ui.miuix.MiuixCardGroup
@@ -130,7 +132,7 @@ internal fun HigImportAccountLinkScreen(
             Modifier
                 .fillMaxSize()
                 .background(MiuixTheme.colorScheme.surface)
-                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .padding(top = MIUIX_DRAWER_BUTTON_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             MiuixBackLink(label = HIG_IMPORT_ACCOUNT_LINK_BACK, onClick = onBack)
@@ -245,6 +247,7 @@ internal fun HigImportAccountLinkScreen(
             dialog = catalogDialog,
             onEvent = onCatalogEvent,
             onSubmit = onCatalogSubmit,
+            useMiuixStyle = true,
         )
     }
 }
@@ -269,6 +272,8 @@ private fun HigImportAccountLinkRow(
                 text = higAccountLinkKeyLabel(link.accountLinkKey),
                 style = MiuixTheme.textStyles.body1,
                 color = MiuixTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "${link.rowCount} 笔",
@@ -280,18 +285,16 @@ private fun HigImportAccountLinkRow(
             text = "→",
             style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp),
         )
         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
             Text(
                 text = mappedName ?: HIG_IMPORT_ACCOUNT_LINK_UNMAPPED,
                 style = MiuixTheme.textStyles.body1,
                 color = if (mappedName != null) MiuixTheme.colorScheme.onBackground else MiuixTheme.colorScheme.primary,
-            )
-            Text(
-                text = HIG_IMPORT_ACCOUNT_LINK_LOCAL_HEADER,
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

@@ -40,7 +40,7 @@ import com.unifiedledger.ui.ImportSessionManagementWiring
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.importCandidateClassLabel
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
-import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_DRAWER_BUTTON_TOP_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixGroupHeader
@@ -50,6 +50,8 @@ import com.unifiedledger.ui.miuix.MiuixPageLine
 import com.unifiedledger.ui.miuix.MiuixPrimaryButton
 import com.unifiedledger.ui.miuix.MiuixRowDivider
 import com.unifiedledger.ui.miuix.MiuixTextKey
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -319,7 +321,7 @@ internal fun HigImportEntryScreen(
             Modifier
                 .fillMaxSize()
                 .background(MiuixTheme.colorScheme.surface)
-                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .padding(top = MIUIX_DRAWER_BUTTON_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -351,7 +353,8 @@ internal fun HigImportEntryScreen(
                 }
             }
             item(key = "import-channel-tip") {
-                HigImportStandaloneLine(text = selectedChannel.tip)
+                // The selected row already paints the export tip and the unavailable notice, so
+                // this item keeps only the template entry (both duplicate lines were removed).
                 if (selectedChannel.descriptor.identifier == ImportFormatCapabilities.SELF_ENTRY_XLSX.identifier && onRequestTemplateDownload != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
@@ -360,12 +363,8 @@ internal fun HigImportEntryScreen(
                         MiuixTextKey(text = HIG_IMPORT_TEMPLATE_TITLE, onClick = onRequestTemplateDownload)
                     }
                 }
-                if (!selectedAvailable) {
-                    HigImportStandaloneLine(
-                        text = HIG_IMPORT_FORMAT_UNAVAILABLE,
-                        color = MiuixTheme.colorScheme.error,
-                    )
-                }
+                // The selected channel row already renders HIG_IMPORT_FORMAT_UNAVAILABLE when the
+                // platform cannot read it, so this item keeps only the template entry.
             }
             item(key = "import-only-expense-income") {
                 MiuixCardGroup {
@@ -470,26 +469,24 @@ private fun HigImportImportedBillsPanel(
     onContinueLastImport: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
-        Row(
+        val toggleLabel = if (expanded) "收起" else "展开"
+        BasicComponent(
+            title = HIG_IMPORT_IMPORTED_BILLS,
+            titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
+            onClick = { onExpandedChange(!expanded) },
             modifier =
                 Modifier
-                    .fillMaxWidth()
-                    .clickable { onExpandedChange(!expanded) }
-                    .padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = HIG_IMPORT_IMPORTED_BILLS,
-                style = MiuixTheme.textStyles.title3,
-                color = MiuixTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = if (expanded) "▾" else "▸",
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
+                    .padding(horizontal = MIUIX_CARD_INSET)
+                    .semantics { contentDescription = "$HIG_IMPORT_IMPORTED_BILLS，$toggleLabel" },
+            endActions = {
+                Text(
+                    text = toggleLabel,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+            },
+        )
         if (!expanded) return@Column
         // A clean way back into the last intake even when the session list is unwired or empty:
         // the rows of the just-finished intake are already loaded, so one tap re-enters PREVIEW.

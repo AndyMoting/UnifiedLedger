@@ -1052,13 +1052,16 @@ class P503ReducerImpl(
      * overview — [P503UiEvent.OpenCatalogManagement] and [P503UiEvent.CloseCatalogManagement] have
      * their one effect on [P503AppState.OverviewEmpty] (the `reduceOverviewEmpty` transitions) and
      * are absorbed on every other surface here, so a late dispatch can never reach `unhandled`
-     * (the backup-export family's central-guard shape).
+     * (the backup-export family's central-guard shape). [P503UiEvent.CatalogCommandUnavailable]
+     * rides the same guard: its one designed effect is the overview's error banner.
      */
     private fun catalogManagementEventAbsorbed(
         state: P503AppState,
         event: P503UiEvent,
     ): Boolean =
-        (event is P503UiEvent.OpenCatalogManagement || event is P503UiEvent.CloseCatalogManagement) &&
+        (event is P503UiEvent.OpenCatalogManagement ||
+            event is P503UiEvent.CloseCatalogManagement ||
+            event is P503UiEvent.CatalogCommandUnavailable) &&
             state !is P503AppState.OverviewEmpty
 
     /**
@@ -1957,6 +1960,14 @@ class P503ReducerImpl(
                 state.copy(catalogDialog = CatalogDialog.None)
             P503UiEvent.DismissCatalogNotice ->
                 state.copy(catalogNotice = null)
+            // The command could not run because no catalog version is available yet (or the
+            // command/snapshot surface is unavailable). Close the form like a completed command
+            // and show the reason on the page — a dialog left open would hide the banner.
+            is P503UiEvent.CatalogCommandUnavailable ->
+                state.copy(
+                    catalogDialog = CatalogDialog.None,
+                    catalogNotice = CatalogNotice(event.message, error = true),
+                )
             // ---- P7-08 08.C tag/merchant catalog management (R-222-11; open item 11) ----
             P503UiEvent.OpenTagCreateDialog ->
                 state.copy(catalogDialog = CatalogDialog.CreateTagItem(), catalogNotice = null)

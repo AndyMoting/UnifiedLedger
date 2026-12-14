@@ -220,6 +220,21 @@ import top.yukonga.miuix.kmp.theme.ThemeController
 import com.unifiedledger.application.MonthlyActivityResult as ApplicationMonthlyActivityResult
 
 /**
+ * The catalog version a form/toggle command must carry. The reducer's overview snapshot is the
+ * first authority; the composition cache is the fallback. The import surface is opened from the
+ * drawer without a `SelectTab`, so `overview.catalogSnapshot` can still be null while the cached
+ * snapshot (the list the user is looking at) already has a version — without this fallback the
+ * command returned silently and tapping 「创建」 did nothing.
+ */
+internal fun resolveCatalogCommandVersion(
+    stateVersion: Long?,
+    cachedVersion: Long?,
+): Long? = stateVersion ?: cachedVersion
+
+/** The honest post-command read failure: the command landed, but the new catalog could not be read. */
+private const val CATALOG_COMMAND_SNAPSHOT_UNAVAILABLE_MESSAGE = "操作已提交，但目录读取失败，请返回或刷新后核对"
+
+/**
  * P7-09 09.0 (spec sections 2.2/3; D-225 Q19): the visible Busy/待处理 strip for a held inbound
  * navigation request or a blocked host operation. The copy names the routing-table row that held
  * the request; it NEVER carries an amount, a URI, a file name or any inbound payload (spec section
@@ -6727,7 +6742,15 @@ private fun P503AppContent(
             // snapshot must not drop the read-model refresh chain.
             refresh()
         }
-        val snapshot = freshSnapshot ?: return
+        val snapshot =
+            freshSnapshot
+                ?: run {
+                    // The command may already have landed, but the list the user is looking at
+                    // cannot be updated without a snapshot — surface the reason instead of a
+                    // silent no-op (the same discipline as the missing-version path).
+                    dispatch(P503UiEvent.CatalogCommandUnavailable(CATALOG_COMMAND_SNAPSHOT_UNAVAILABLE_MESSAGE))
+                    return
+                }
         // D-369 B: the ONE landing decision — judged on the RAW read halves (not on the payload's
         // fallback snapshot). Both previous halves stand unless the read itself returned both; the
         // management payload below still dispatches the fresh snapshot.
@@ -6754,7 +6777,15 @@ private fun P503AppContent(
 
     fun runCatalogToggle(event: P503UiEvent) {
         if (!ledger.surfaces.catalogCommands) return
-        val version = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion ?: return
+        val version =
+            resolveCatalogCommandVersion(
+                stateVersion = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion,
+                cachedVersion = cachedCatalogSnapshot?.catalogVersion,
+            )
+        if (version == null || ledger.probe { facade -> facade.executeCatalogCommand != null } != true) {
+            dispatch(P503UiEvent.CatalogCommandUnavailable())
+            return
+        }
         scope.launch {
             // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
             val result =
@@ -6796,7 +6827,15 @@ private fun P503AppContent(
 
     fun runCatalogForm(dialog: CatalogDialog) {
         if (!ledger.surfaces.catalogCommands) return
-        val version = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion ?: return
+        val version =
+            resolveCatalogCommandVersion(
+                stateVersion = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion,
+                cachedVersion = cachedCatalogSnapshot?.catalogVersion,
+            )
+        if (version == null || ledger.probe { facade -> facade.executeCatalogCommand != null } != true) {
+            dispatch(P503UiEvent.CatalogCommandUnavailable())
+            return
+        }
         scope.launch {
             // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
             val result =
