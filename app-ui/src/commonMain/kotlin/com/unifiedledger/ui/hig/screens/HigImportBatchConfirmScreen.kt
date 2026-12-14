@@ -52,7 +52,8 @@ internal const val HIG_IMPORT_BATCH_EMPTY: String = "尚未勾选任何候选。
 internal const val HIG_IMPORT_BATCH_AUTHORIZE_DESCRIPTION: String = "授权逐项入账"
 internal const val HIG_IMPORT_SUBMITTING_TITLE: String = "逐项入账中"
 internal const val HIG_IMPORT_SUBMITTING_NOTE: String = "每项独立成功或失败；某项结果未知时暂停后续各项，请核对后再继续或放弃。"
-internal const val HIG_IMPORT_SUBMITTING_CANDIDATE_PREFIX: String = "候选 "
+internal const val HIG_IMPORT_SUBMITTING_ORDINAL_PREFIX: String = "第 "
+internal const val HIG_IMPORT_SUBMITTING_ORDINAL_SUFFIX: String = " 条明细"
 internal const val HIG_IMPORT_SUBMITTING_CHECK: String = "核对该项"
 internal const val HIG_IMPORT_SUBMITTING_CHECK_DESCRIPTION: String = "核对未知项"
 internal const val HIG_IMPORT_SUBMITTING_ABANDON: String = "放弃本次批量"
@@ -227,6 +228,7 @@ internal fun HigImportBatchSubmittingScreen(
                 state.items.forEachIndexed { index, itemState ->
                     HigImportSubmittingItemRow(
                         itemState = itemState,
+                        ordinal = index + 1,
                         onCheckUnknownItem = onCheckUnknownItem,
                         showDivider = index < state.items.lastIndex,
                     )
@@ -266,6 +268,7 @@ internal fun HigImportBatchSubmittingScreen(
 @Composable
 private fun HigImportSubmittingItemRow(
     itemState: ImportBatchSubmittingItem,
+    ordinal: Int,
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
     showDivider: Boolean,
 ) {
@@ -277,7 +280,7 @@ private fun HigImportSubmittingItemRow(
                     .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
         ) {
             Text(
-                text = HIG_IMPORT_SUBMITTING_CANDIDATE_PREFIX + itemState.item.candidateId.value,
+                text = HIG_IMPORT_SUBMITTING_ORDINAL_PREFIX + ordinal + HIG_IMPORT_SUBMITTING_ORDINAL_SUFFIX,
                 style = MiuixTheme.textStyles.body1,
                 color = MiuixTheme.colorScheme.onBackground,
             )

@@ -416,6 +416,7 @@ class P704B4SessionPageReadEquivalenceTest {
                         page_ledger_id = ledgerId.value,
                         after_candidate_id = afterCandidateId,
                         page_size = 2,
+                        filter_expense_income = 0L,
                     ).executeAsList()
             assertTrue(
                 projectionRows.size >= 2,

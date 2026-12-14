@@ -70,6 +70,7 @@
 3	com.unifiedledger.data.B6PagedSessionReadEquivalenceTest
 3	com.unifiedledger.data.BackupSnapshotDriverTest
 3	com.unifiedledger.data.D372ImportSessionUndoRefundDependencyTest
+3	com.unifiedledger.data.D376Batch3StoreTest
 3	com.unifiedledger.data.DefBFlowPageReadTest
 3	com.unifiedledger.data.ImportReviewPagedReadEquivalenceTest
 3	com.unifiedledger.data.LedgerMigrationV11ToV19Test

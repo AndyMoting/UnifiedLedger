@@ -6,6 +6,8 @@ import com.unifiedledger.application.CatalogCommandResult
 import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.EntryPinTarget
 import com.unifiedledger.application.EntryType
+import com.unifiedledger.application.ImportAccountLinkSummary
+import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.LendingPositionView
@@ -1594,6 +1596,117 @@ sealed interface P503UiEvent {
     data class ApplyImportPreviewPrefill(
         val inputRef: String?,
         val drafts: Map<com.unifiedledger.application.ImportCandidateId, ImportDecisionDraft>,
+    ) : P503UiEvent
+
+    // ---- D-376 batch 3A: the HIG three-step import events ----
+    // Every event below is a pure OverviewEmpty transition; the central guard in P503Reducer
+    // absorbs the whole family in every other state, so no pre-existing combination becomes an
+    // ISE. Host effects (session page re-read, mapping writes, prefill, month read) stay in
+    // P503App.
+
+    /**
+     * The HIG 「只看支出/收入」 toggle. Updates the flag, prunes
+     * [P503AppState.OverviewEmpty.importReview] selection to the included kinds (the user's
+     * touched-id memory is preserved) and lets the host re-read the session page with the same
+     * projection. Absorbed outside OverviewEmpty.
+     */
+    data class ToggleImportOnlyExpenseAndIncome(
+        val enabled: Boolean,
+    ) : P503UiEvent
+
+    /** The HIG step transition (ENTRY -> ACCOUNT_LINK -> PREVIEW and the Back edges). */
+    data class SetHigImportStage(
+        val stage: HigImportStage,
+    ) : P503UiEvent
+
+    /**
+     * D-376 batch 3A (review B3): starts a NEW HIG intake session. The host dispatches it at the
+     * top of `startHigImportSteps(inputRef, formatId)` BEFORE loading the account links, so the
+     * second import in one process replaces — never inherits — the first one's session scope:
+     * [inputRef] becomes the tracked scope, the scope epoch advances (stale pages are dropped)
+     * and every per-session HIG field is cleared. [formatId] is the session's REAL format used by
+     * all account-mapping writes.
+     */
+    data class HigBeginImportSession(
+        val inputRef: String,
+        val formatId: String,
+    ) : P503UiEvent
+
+    /**
+     * The session's account-link summaries landed. [inputRef] identifies the read session; a
+     * landing for a different session is absorbed. Clears the loading marker.
+     *
+     * Review B1/B3: [loadFailed] distinguishes a failed read from a genuine empty session (so the
+     * step can show 重试), and [formatId] threads the session's real format so it never has to be
+     * derived from the page-1 rows.
+     */
+    data class HigAccountLinksLoaded(
+        val inputRef: String,
+        val links: List<ImportAccountLinkSummary>,
+        val formatId: String? = null,
+        val loadFailed: Boolean = false,
+    ) : P503UiEvent
+
+    /**
+     * Maps one source account-link key to a local account in the in-memory step. The host
+     * persists the mapping for the session format; the reducer never writes.
+     */
+    data class HigLinkAccountKeyToLocal(
+        val accountLinkKey: String,
+        val accountId: AccountId,
+    ) : P503UiEvent
+
+    /**
+     * Opens the shared `CreateAccount` catalog form for [accountLinkKey] and remembers the key
+     * so the accepted receipt can map the created account back (the same dialog reducer outcome
+     * as `OpenAccountCreateDialog`).
+     */
+    data class HigPrepareAccountCreateForLink(
+        val accountLinkKey: String,
+    ) : P503UiEvent
+
+    /**
+     * 下一步 from the account-link step: the host saves the mapping batch and runs the bounded
+     * preview prefill; the reducer advances to PREVIEW.
+     */
+    data object HigProceedFromAccountLinks : P503UiEvent
+
+    /**
+     * One inline category decision on the HIG preview. The reducer updates the in-session draft
+     * (so the row selection and summary stay coherent); the host persists the draft and the
+     * merchant/category memory for this explicit user choice.
+     */
+    data class HigInlineUpdateCategory(
+        val candidateId: ImportCandidateId,
+        val categoryId: CategoryId,
+    ) : P503UiEvent
+
+    /**
+     * Selects (or deselects) every currently loaded selectable/pre-appendable candidate. Only
+     * the rows already on screen are affected; hidden pages are never assumed selected.
+     */
+    data class HigSelectAllImportCandidates(
+        val selectAll: Boolean,
+    ) : P503UiEvent
+
+    /**
+     * 「查看已导入月份」 from the completion summary: moves the shared month cursor to [month]
+     * (`YYYY-MM`) when it is inside the selectable domain and leaves the import surface. The
+     * reducer clears the completion; the host re-requests the monthly payload.
+     */
+    data class HigViewImportedMonthFromCompletion(
+        val month: String,
+    ) : P503UiEvent
+
+    /** Dismisses the completion summary and returns to the PREVIEW step. */
+    data object DismissHigImportCompletion : P503UiEvent
+
+    /**
+     * D-376 batch 3A: the latest import month's bounded read landed. Null is a genuine "no
+     * imported transaction"; the host dispatches this only for a wired port on a current graph.
+     */
+    data class ImportLatestMonthLanded(
+        val month: String?,
     ) : P503UiEvent
 
     // ---- P7-05 correction/void/recycle-bin events (D-156; spec sections 3.5/4.4) ----

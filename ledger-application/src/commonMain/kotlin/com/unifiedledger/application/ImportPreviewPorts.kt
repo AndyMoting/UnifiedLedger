@@ -149,6 +149,19 @@ interface ImportSessionPrefillReadPort {
 }
 
 /**
+ * D-376 batch 3A: the bounded read behind the HIG completion's 「查看已导入月份」 entry.
+ *
+ * Returns the `YYYY-MM` bucket (Asia/Shanghai, [MonthlyBuckets.bucketKey] / `budgetMonthKey`) of
+ * the LATEST EFFECTIVE transaction CREATED BY AN IMPORT, or null when this ledger has no imported
+ * transaction at all. "Latest" is the comparable `statistics_at_epoch_nanos` projection (text
+ * tie-break), and manual, voided and superseded-version rows never qualify: the read joins
+ * `import_confirmation` and `transaction_effective_state`. One statement, no per-row probe.
+ */
+interface ImportLatestMonthReadPort {
+    fun latestImportedStatisticsMonth(ledgerId: LedgerId): String?
+}
+
+/**
  * Lazily finds or creates one standard fallback category. Implementations must read before they
  * write: a fallback that already exists (even after a concurrent writer created it) is reused
  * with zero writes, and only the requested fallbacks are ever created.

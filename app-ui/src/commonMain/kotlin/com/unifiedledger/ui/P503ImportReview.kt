@@ -54,7 +54,8 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.hig.screens.HigImportCandidateScreen
-import com.unifiedledger.ui.hig.screens.HigImportEntryScreen
+import com.unifiedledger.ui.hig.screens.HigImportStepsScreen
+import com.unifiedledger.ui.hig.screens.HigImportStepsWiring
 import com.unifiedledger.ui.theme.LocalUiDesignFamily
 import com.unifiedledger.ui.theme.UiDesignFamily
 
@@ -660,6 +661,12 @@ internal fun P503ImportScreen(
      */
     sessions: ImportSessionManagementWiring? = null,
     /**
+     * D-376 batch 3B: the HIG three-step import shell's state and callbacks. Required because the
+     * composition root is the only caller; the P8 body below never reads it, so the desktop surface
+     * stays byte-identical.
+     */
+    higImportSteps: HigImportStepsWiring,
+    /**
      * D-372 batch 5: the 整组「仍然导入」 intent — the explicit keep-all action on the
      * OPEN group card. Null when the composition wired no duplicate review, and the card then
      * renders only the frozen 整组标记 action (never a dead button).
@@ -669,23 +676,18 @@ internal fun P503ImportScreen(
     // D-S4-4-1 (spec §10.7): the family dispatches inside the screen, so the P8 body below stays
     // byte-identical and the desktop root and every existing test keep their current output.
     if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
-        HigImportEntryScreen(
+        HigImportStepsScreen(
+            wiring = higImportSteps,
             view = view,
             platform = platform,
+            sessions = sessions,
             onRefresh = onRefresh,
             onLoadMore = onLoadMore,
-            onStartFilePick = onStartFilePick,
             onRequestTemplateDownload = onRequestTemplateDownload,
+            onStartFilePick = onStartFilePick,
             onSelectCandidate = onSelectCandidate,
             onToggleSelection = onToggleSelection,
-            onGroupDisposition = onGroupDisposition,
-            onGroupConfirm = onGroupConfirm,
-            onGroupClose = onGroupClose,
             onRequestBatchConfirm = onRequestBatchConfirm,
-            onCheckUnknownItem = onCheckUnknownItem,
-            onUseForReconciliation = onUseForReconciliation,
-            sessions = sessions,
-            onGroupKeepImport = onGroupKeepImport,
         )
         return
     }
@@ -1128,7 +1130,7 @@ private fun ImportReviewOverviewItem(
                 onClick = { onCheckUnknownItem(item.candidateId) },
                 modifier = Modifier.semantics { contentDescription = "核对未知项" },
             ) {
-                Text("核对候选 ${item.candidateId.value}")
+                Text("核对该项")
             }
     }
 }
@@ -1353,7 +1355,15 @@ internal fun P503ImportCandidateDetailScreen(
                 Text(
                     importCandidateClassLabel(rowClass),
                     style = MaterialTheme.typography.titleMedium,
-                    color = if (rowClass.selectable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    color =
+                        when {
+                            // D-376 batch 3A: RESOLVED (confirmed/rejected) is a neutral historical
+                            // outcome, never the error red the other non-selectable red lines use.
+                            rowClass == ImportCandidateClass.RESOLVED -> MaterialTheme.colorScheme.onSurfaceVariant
+                            rowClass.selectable -> MaterialTheme.colorScheme.primary
+                            importCandidateClassUsesErrorTone(rowClass) -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(importCandidateAmountText(row), style = MaterialTheme.typography.bodyMedium)

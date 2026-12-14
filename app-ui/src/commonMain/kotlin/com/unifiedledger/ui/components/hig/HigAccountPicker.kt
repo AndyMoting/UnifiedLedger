@@ -64,6 +64,12 @@ internal data class HigPickerSpec(
     val retry: HigPickerAction? = null,
     val footer: HigPickerAction? = null,
     val onTrailing: ((String) -> Unit)? = null,
+    /**
+     * D-376 batch 3A: an optional Sheet header action (the §9.14 top-bar right slot), e.g. the
+     * account-link step's 「新建账户」. Null renders the plain Medium sheet every existing caller
+     * already gets.
+     */
+    val headerAction: HigPickerAction? = null,
 )
 
 /**
@@ -96,6 +102,11 @@ internal fun HigAccountPicker(
                 variant = HigSheetVariant.Medium,
                 cancelLabel = "关闭",
                 onCancel = onDismiss,
+                // D-376 batch 3A: the optional header action is the Sheet's confirm slot.
+                confirm =
+                    spec.headerAction?.let { action ->
+                        HigSheetConfirm(label = action.label, enabled = true, onClick = action.onClick)
+                    },
             ) {
                 Column(
                     modifier =

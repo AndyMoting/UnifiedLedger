@@ -1878,6 +1878,8 @@ internal fun buildLedgerGraph(
             importMerchantMemory = importPreviewStore,
             importFallbackCategory = ensureImportFallbackCategory,
             importSessionPrefillRead = importPreviewStore,
+            // D-376 batch 3A: the latest effective imported month for the HIG completion/home.
+            importLatestMonth = importPreviewStore,
             // D-372 batch 5 (seam C1): all three undo entries are real here too, so the opened
             // session's whole-batch undo is reachable from the product path instead of hidden.
             importSessionUndoPreview = previewImportSessionUndo,

@@ -146,8 +146,26 @@ internal fun importSessionReviewMarkerText(marker: String?): String? {
     return "复核标记：" + tokens.joinToString("；") { importSessionReviewTokenText(it) }
 }
 
+/**
+ * D-376 batch 3A: the short user-facing badges of one review row. A missing `red-packet`
+ * mapping previously rendered the raw token (or nothing); it now shows 红包. A refund marker, a
+ * refund inbound row or a generic refund fallback candidate shows 退款, and any stored route flags
+ * keep their business meaning through [importRouteReviewFlagText]. Stable order, de-duplicated.
+ */
+internal fun importReviewRowFlagBadges(row: ImportReviewRow): List<String> {
+    val badges = mutableListOf<String>()
+    val marker = row.sessionReviewMarker.orEmpty()
+    if (marker.contains("red-packet")) badges += "红包"
+    if (marker.contains("refund-marker") || marker.contains("refund-inbound") || importRowIsRefundFallbackCandidate(row)) {
+        badges += "退款"
+    }
+    importRouteReviewFlagText(row.route?.reviewFlags)?.let { text -> badges += text }
+    return badges.distinct()
+}
+
 private fun importSessionReviewTokenText(token: String): String =
     when (token) {
+        "red-packet" -> "红包"
         "refund-marker" -> "原支出后发生退款/退还，请核对后确认"
         "refund-inbound" -> "退款到账来源，须经关联退款或明示返款入账"
         "refund-original-role-pending" -> "原转账/红包角色待复核"
@@ -165,6 +183,19 @@ private fun importSessionReviewTokenText(token: String): String =
     }
 
 /**
+ * D-376 batch 3A: the HIG OnlyExpenseAndIncome predicate. Kept byte-identical to the SQL page
+ * filter in Ledger.sq (`importReviewRowsForSessionPage`'s candidate-boundary subquery): the three
+ * kinds cover ordinary expense/income, red packets, credit expenses, missing-leg ordinary repairs
+ * and settled refunds (a settled refund keeps its ordinary_flow kind). `transfer_flow`,
+ * `credit_repayment` and `mixed_payment` are excluded.
+ */
+internal val IMPORT_EXPENSE_AND_INCOME_KINDS: Set<String> =
+    setOf("ordinary_flow", "credit_expense", "transfer_flow_missing_leg")
+
+/** Whether one loaded row belongs to the HIG OnlyExpenseAndIncome projection. */
+internal fun importExpenseAndIncomeFilterIncludes(row: ImportReviewRow): Boolean = row.candidateKind in IMPORT_EXPENSE_AND_INCOME_KINDS
+
+/**
  * D-372 batch 2c: the authoritative default selection of one row.
  *
  * A resolved route is the user's repair decision, so a routed pending/incomplete row is selected
@@ -173,7 +204,15 @@ private fun importSessionReviewTokenText(token: String): String =
  * `selected` fact is 1. The authoritative duplicate status overrides both: a `DEFERRED` (suspected)
  * or `CONFIRMED_DUPLICATE` row is never selected by default.
  */
-internal fun importReviewRowSelectedByDefault(row: ImportReviewRow): Boolean {
+internal fun importReviewRowSelectedByDefault(
+    row: ImportReviewRow,
+    /**
+     * D-376 batch 3A: the HIG 「只看支出/收入」 projection. False (the default) is every pre-B3
+     * caller's unfiltered decision; true admits the same three kinds the SQL page filter admits.
+     */
+    onlyExpenseAndIncome: Boolean = false,
+): Boolean {
+    if (onlyExpenseAndIncome && !importExpenseAndIncomeFilterIncludes(row)) return false
     if (row.duplicateStatus == com.unifiedledger.application.ImportDuplicateStatus.DEFERRED ||
         row.duplicateStatus == com.unifiedledger.application.ImportDuplicateStatus.CONFIRMED_DUPLICATE
     ) {
@@ -240,6 +279,11 @@ internal fun reseedImportReviewSelection(
     view: ImportReviewView,
     rows: List<ImportReviewRow>,
     sessionInputRef: String?,
+    /**
+     * D-376 batch 3A: the HIG OnlyExpenseAndIncome projection. False is the unfiltered default
+     * every pre-B3 caller reads; true excludes the three non-ordinary kinds from the seeding.
+     */
+    onlyExpenseAndIncome: Boolean = false,
 ): Set<ImportCandidateId> {
     val seeded =
         rows
@@ -250,8 +294,8 @@ internal fun reseedImportReviewSelection(
                     // D-372 batch 5: an explicit persisted choice restores across a restart even
                     // when no session is being seeded; the intake default still seeds only its own
                     // session (below), so a legacy default never masquerades as a decision.
-                    row.sessionSelectedOverride != null -> candidateId.takeIf { importReviewRowSelectedByDefault(row) }
-                    sessionInputRef != null && row.sourceInputRef == sessionInputRef -> candidateId.takeIf { importReviewRowSelectedByDefault(row) }
+                    row.sessionSelectedOverride != null -> candidateId.takeIf { importReviewRowSelectedByDefault(row, onlyExpenseAndIncome) }
+                    sessionInputRef != null && row.sourceInputRef == sessionInputRef -> candidateId.takeIf { importReviewRowSelectedByDefault(row, onlyExpenseAndIncome) }
                     else -> candidateId.takeIf { it in view.selectedCandidateIds }
                 }
             }.toSet()
@@ -421,6 +465,28 @@ internal fun importCandidateAmountText(row: ImportReviewRow): String {
 }
 
 /**
+ * D-376 batch 3A: a readable row title for user-visible copy. Prefers the source's own item text
+ * (then counterparty) and falls back to the amount alone; the raw candidate UUID never becomes a
+ * user-facing label. Blank and the parser's `"/"` placeholder are not names.
+ */
+internal fun importCandidateReadableTitle(row: ImportReviewRow): String {
+    val name =
+        row.readableFields
+            ?.let { fields -> listOfNotNull(fields.itemText, fields.counterpartyText) }
+            ?.firstOrNull { text -> text.isNotBlank() && text.trim() != "/" }
+            ?.trim()
+    return if (name == null) importCandidateAmountText(row) else "$name · ${importCandidateAmountText(row)}"
+}
+
+/**
+ * D-376 batch 3A: the red-line tone of one classification. Only a non-selectable class is an
+ * error EXCEPT [ImportCandidateClass.RESOLVED]: an already confirmed/rejected historical row is a
+ * neutral outcome, never an error. Pure, so both the P8 and HIG row renderers agree.
+ */
+internal fun importCandidateClassUsesErrorTone(rowClass: ImportCandidateClass): Boolean =
+    rowClass != ImportCandidateClass.RESOLVED && !rowClass.selectable
+
+/**
  * The metadata line of one candidate row under a presentation profile.
  *
  * LEGACY is the frozen line byte for byte: the raw kind token, the stored ISO text and the raw
@@ -566,20 +632,20 @@ internal fun importIntakeSessionLines(session: ImportIntakeSessionSummary): List
                 is com.unifiedledger.application.ImportFileIntakeOutcome.Accepted -> {
                     val counts = importIntakeDispositionCounts(intaken.records)
                     lines +=
-                        "接治完成：新增 ${counts[ImportIntakeRecordDisposition.INTAKE_ACCEPTED] ?: 0}" +
-                        "，等价重放 ${counts[ImportIntakeRecordDisposition.INTAKE_NO_CHANGE] ?: 0}" +
-                        "，解析拒绝 ${counts[ImportIntakeRecordDisposition.PARSER_REJECTED] ?: 0}" +
-                        "，接治拒绝 ${counts[ImportIntakeRecordDisposition.INTAKE_REJECTED] ?: 0}。"
+                        "读取完成：新增 ${counts[ImportIntakeRecordDisposition.INTAKE_ACCEPTED] ?: 0} 条" +
+                        "，与上次相同 ${counts[ImportIntakeRecordDisposition.INTAKE_NO_CHANGE] ?: 0} 条" +
+                        "，格式未识别 ${counts[ImportIntakeRecordDisposition.PARSER_REJECTED] ?: 0} 条" +
+                        "，提交前校验未通过 ${counts[ImportIntakeRecordDisposition.INTAKE_REJECTED] ?: 0} 条。"
                 }
                 is com.unifiedledger.application.ImportFileIntakeOutcome.NoChangeAll -> {
                     val counts = importIntakeDispositionCounts(intaken.records)
                     lines +=
-                        "全部记录为等价重放，零新写入（共 ${counts[ImportIntakeRecordDisposition.INTAKE_NO_CHANGE] ?: 0} 条）。"
+                        "全部记录与上次相同，无需重复提交（共 ${counts[ImportIntakeRecordDisposition.INTAKE_NO_CHANGE] ?: 0} 条）。"
                 }
                 is com.unifiedledger.application.ImportFileIntakeOutcome.Rejected -> lines += importIntakeFailureText(intaken.failure)
             }
         is ImportIntakePipelineOutcome.ReadExceedsLimit ->
-            lines += "文件超过读取上限（16 MiB），实际 ${outcome.actualBytes} 字节；本次未解析、未接治。"
+            lines += "文件超过读取上限（16 MiB），实际 ${outcome.actualBytes} 字节；本次未解析、未读取任何记录。"
         is ImportIntakePipelineOutcome.ReadFailed -> lines += importPickReadFailureText(outcome.reason)
     }
     return lines
@@ -593,10 +659,10 @@ internal fun importIntakeRecordLines(
     val rendered =
         records.take(displayLimit).map { record ->
             when (record.disposition) {
-                ImportIntakeRecordDisposition.INTAKE_ACCEPTED -> "第 ${record.recordOrdinal} 条：已接治（新增候选）。"
-                ImportIntakeRecordDisposition.INTAKE_NO_CHANGE -> "第 ${record.recordOrdinal} 条：等价重放，零新写入。"
+                ImportIntakeRecordDisposition.INTAKE_ACCEPTED -> "第 ${record.recordOrdinal} 条：已读取（新增候选）。"
+                ImportIntakeRecordDisposition.INTAKE_NO_CHANGE -> "第 ${record.recordOrdinal} 条：与上次相同，无需重复提交。"
                 ImportIntakeRecordDisposition.PARSER_REJECTED -> "第 ${record.recordOrdinal} 条：单行无法解析（诊断码 ${record.diagnosticCode.orEmpty()}）。"
-                ImportIntakeRecordDisposition.INTAKE_REJECTED -> "第 ${record.recordOrdinal} 条：接治拒绝（诊断码 ${record.diagnosticCode.orEmpty()}）。"
+                ImportIntakeRecordDisposition.INTAKE_REJECTED -> "第 ${record.recordOrdinal} 条：提交前校验未通过（诊断码 ${record.diagnosticCode.orEmpty()}）。"
             }
         }
     val remaining = records.size - rendered.size
@@ -609,9 +675,9 @@ internal fun importIntakeFailureText(failure: ImportIntakeBatchFailure): String 
         is ImportIntakeBatchFailure.FormatUnavailable ->
             when (failure.reason) {
                 com.unifiedledger.application.ImportFormatUnavailableReason.PENDING_DEVICE_VERIFICATION ->
-                    "该格式在 ${failure.formatDisplayName} 当前平台待运行验证，本次未解析、未接治。"
+                    "该格式在 ${failure.formatDisplayName} 当前平台待运行验证，本次未解析、未读取任何记录。"
                 com.unifiedledger.application.ImportFormatUnavailableReason.CHARSET_UNSUPPORTED ->
-                    "运行环境缺少 ${failure.formatDisplayName} 所需字符集（GB18030），本次未解析、未接治。"
+                    "运行环境缺少 ${failure.formatDisplayName} 所需字符集（GB18030），本次未解析、未读取任何记录。"
             }
         is ImportIntakeBatchFailure.BatchExceedsLimit ->
             "单次导入最多 10,000 条已接受记录，本次 ${failure.actualAcceptedRecords} 条；已中止，未写入任何记录。"
@@ -650,7 +716,7 @@ internal fun importReviewNoticeText(notice: ImportReviewNotice): String =
                         ?.let { importIntakeFailureText(it.failure) }
                         ?: "本次导入失败；未写入任何记录。"
                 is ImportIntakePipelineOutcome.ReadExceedsLimit ->
-                    "文件超过读取上限（16 MiB），实际 ${outcome.actualBytes} 字节；本次未解析、未接治。"
+                    "文件超过读取上限（16 MiB），实际 ${outcome.actualBytes} 字节；本次未解析、未读取任何记录。"
                 is ImportIntakePipelineOutcome.ReadFailed -> importPickReadFailureText(outcome.reason)
             }
         is ImportReviewNotice.ReviewRejected ->

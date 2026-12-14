@@ -349,6 +349,37 @@ interface ImportReviewReadPort {
         )
 
     /**
+     * D-376 batch 3A: the SAME session page read with the HIG OnlyExpenseAndIncome projection.
+     *
+     * When [onlyExpenseAndIncome] is true the page admits ONLY `ordinary_flow`, `credit_expense`
+     * and `transfer_flow_missing_leg` candidates — ordinary expense/income, red packets, credit
+     * expenses, missing-leg ordinary repairs and settled refunds (a settled refund keeps its
+     * ordinary_flow kind) — and excludes `transfer_flow`, `credit_repayment` and `mixed_payment`.
+     * The filter is applied INSIDE the candidate-boundary subquery, BEFORE `LIMIT`, so a page can
+     * never be short merely because excluded kinds interleaved with included ones (the host's
+     * length-based exhaustion check would otherwise stop early, ACC-COUNT-01).
+     *
+     * The default forwards to [loadImportReviewRowsForSessionPage] when false and fails loud when
+     * true: an implementation that cannot filter must never silently return an unfiltered page
+     * whose rows the UI then claims were excluded. Existing fakes keep compiling unchanged.
+     */
+    fun loadImportReviewRowsForSessionPageByFilter(
+        ledgerId: LedgerId,
+        sessionInputRef: String,
+        pageSize: Long,
+        afterCandidateId: String?,
+        onlyExpenseAndIncome: Boolean,
+    ): ImportReviewRowsPage =
+        if (onlyExpenseAndIncome) {
+            throw UnsupportedOperationException(
+                "loadImportReviewRowsForSessionPageByFilter is not implemented by this read port; " +
+                    "the OnlyExpenseAndIncome page must fail loud rather than return an unfiltered page (D-376 batch 3A)",
+            )
+        } else {
+            loadImportReviewRowsForSessionPage(ledgerId, sessionInputRef, pageSize, afterCandidateId)
+        }
+
+    /**
      * P7-04 B1/B4 windowed read, D-8 second slice (design spec §14; D-321): the review rows of an
      * EXPLICIT candidate-id set, read in ONE ledger-scoped query. The semantic-equivalence basis
      * (why this replaces the whole-list read at the batch dispatch pre-phase and the Unknown-item
@@ -623,9 +654,23 @@ class QueryImportReviewRows(
         sessionInputRef: String,
         pageSize: Long,
         afterCandidateId: String?,
+        /**
+         * D-376 batch 3A: the HIG OnlyExpenseAndIncome projection. False (the default) is the
+         * unfiltered page every pre-batch caller already reads; true admits only the three
+         * ordinary expense/income candidate kinds inside the candidate-boundary subquery (before
+         * LIMIT), so paging cannot stop short (ACC-COUNT-01).
+         */
+        onlyExpenseAndIncome: Boolean = false,
     ): ImportReviewRowsPageResult =
         try {
-            val page = readPort.loadImportReviewRowsForSessionPage(ledgerId, sessionInputRef, pageSize, afterCandidateId)
+            val page =
+                readPort.loadImportReviewRowsForSessionPageByFilter(
+                    ledgerId,
+                    sessionInputRef,
+                    pageSize,
+                    afterCandidateId,
+                    onlyExpenseAndIncome,
+                )
             ImportReviewRowsPageResult.Page(page.rows, page.nextAfterCandidateId)
         } catch (failure: Exception) {
             ImportReviewRowsPageResult.Unavailable

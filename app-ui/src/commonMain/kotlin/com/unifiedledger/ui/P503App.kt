@@ -58,6 +58,7 @@ import com.unifiedledger.application.ImportDuplicateReviewsForSessionPageResult
 import com.unifiedledger.application.ImportDuplicateReviewsResult
 import com.unifiedledger.application.ImportDuplicateStatus
 import com.unifiedledger.application.ImportFileIntakeInput
+import com.unifiedledger.application.ImportFileIntakeOutcome
 import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.application.ImportMappingDimension
@@ -180,6 +181,7 @@ import com.unifiedledger.ui.hig.entry.HigEntryDiscardDialog
 import com.unifiedledger.ui.hig.entry.higEntryNeedsDiscardConfirm
 import com.unifiedledger.ui.hig.screens.HigBrowseScreen
 import com.unifiedledger.ui.hig.screens.HigDetailPush
+import com.unifiedledger.ui.hig.screens.HigImportStepsWiring
 import com.unifiedledger.ui.hig.screens.HigLendingPositionsScreen
 import com.unifiedledger.ui.hig.screens.HigMerchantAccumulationScreen
 import com.unifiedledger.ui.hig.screens.higBrowseBackEnabled
@@ -1121,7 +1123,11 @@ private fun P503AppContent(
      * drives 加载更多. D-372 batch 5: page one of an open session is the session-scoped read, so the
      * cursor it lands belongs to that session too.
      */
-    fun readImportReviewScopeFirstPage(reviewScope: ImportReviewScope) {
+    fun readImportReviewScopeFirstPage(
+        reviewScope: ImportReviewScope,
+        /** D-376 batch 3A: the HIG OnlyExpenseAndIncome projection (session pages only). */
+        onlyExpenseAndIncome: Boolean = false,
+    ) {
         if (!ledger.surfaces.importReviewRows) return
         // Captured AFTER the scope transition that started this read: the epoch identifies this
         // visit, so a landing from an earlier visit to the SAME scope (A→B→A) is absorbed.
@@ -1134,7 +1140,13 @@ private fun P503AppContent(
                             ImportReviewScope.All ->
                                 query.queryPage(ledger.ledgerId, IMPORT_REVIEW_PAGE_SIZE, null)
                             is ImportReviewScope.Session ->
-                                query.querySessionPage(ledger.ledgerId, reviewScope.inputRef, IMPORT_REVIEW_PAGE_SIZE, null)
+                                query.querySessionPage(
+                                    ledger.ledgerId,
+                                    reviewScope.inputRef,
+                                    IMPORT_REVIEW_PAGE_SIZE,
+                                    null,
+                                    onlyExpenseAndIncome = onlyExpenseAndIncome,
+                                )
                         }
                     }
                 }
@@ -1178,7 +1190,12 @@ private fun P503AppContent(
         // never wired (a pure lease-free null check).
         if (!ledger.surfaces.importReviewRows) return
         dispatch(P503UiEvent.RefreshImportReview)
-        readImportReviewScopeFirstPage(landedImportReviewScope())
+        val overview = latestState.value as? P503AppState.OverviewEmpty
+        val onlyExpenseAndIncome =
+            overview?.importSurface == true &&
+                overview.higImportStage != HigImportStage.ENTRY &&
+                overview.importOnlyExpenseAndIncome
+        readImportReviewScopeFirstPage(landedImportReviewScope(), onlyExpenseAndIncome = onlyExpenseAndIncome)
     }
 
     /**
@@ -1629,6 +1646,16 @@ private fun P503AppContent(
     var landingHopCoordinator: P503HostCoordinator? = null
 
     /**
+     * D-376 batch 3A: forward slots for the HIG month read and the post-intake step start. Both
+     * are local functions whose bodies need the coordinator/HIG host helpers declared later, so
+     * the early call sites ([refresh], the batch finally hop, the intake landing) invoke through
+     * these slots instead of a forward local-function reference.
+     */
+    var readLatestImportMonthSlot: (() -> Unit)? = null
+    var startHigImportStepsSlot: ((String, String) -> Unit)? = null
+    var applyImportSessionPreviewPrefillSlot: ((String, String) -> Unit)? = null
+
+    /**
      * P8-06 batch b (D-343 section 3.7): the report region's coordinator slot, for the SAME
      * declaration-order reason as [landingHopCoordinator] — the report request functions below are
      * declared before the coordinator is constructed, but every accepted user period must reach the
@@ -1696,6 +1723,9 @@ private fun P503AppContent(
                             // pin mirror so the persisted pins survive success-result and
                             // READ-retry constructions.
                             dispatch(P503UiEvent.RefreshResult(result.state, intent, pinnedTargets))
+                            // D-376 batch 3A: every authoritative overview load also refreshes the
+                            // latest imported month (a bounded one-row read, no whole-list scan).
+                            readLatestImportMonthSlot?.invoke()
                             // A-02 FIX-MONTH-1 (D-152): trigger (e)'s monthly re-request completes
                             // HERE, after the refreshed overview landed (the former synchronous
                             // request beside the refresh read the still-transient result state and
@@ -4077,6 +4107,12 @@ private fun P503AppContent(
                         count = outcome.value.third,
                     ),
                 )
+                // D-376 batch 3A: a successful HIG intake enters the account-link/preview steps.
+                // The P8 surface keeps its existing whole-list flow (designFamily gate inside).
+                val intaken = (outcome.value.first as? ImportIntakePipelineOutcome.Intaken)?.outcome
+                if (intaken is ImportFileIntakeOutcome.Accepted || intaken is ImportFileIntakeOutcome.NoChangeAll) {
+                    startHigImportStepsSlot?.invoke(session.inputRef, format.value)
+                }
             }
         }
     }
@@ -4208,6 +4244,12 @@ private fun P503AppContent(
         val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
         val cursor = overview.importReview?.nextAfterCandidateId ?: return
         val reviewScope = landedImportReviewScope()
+        // D-376 batch 3A: the continuation must use the SAME projection the first page used,
+        // otherwise loading more would silently append excluded rows to a filtered list.
+        val onlyExpenseAndIncome =
+            overview.importSurface &&
+                overview.higImportStage != HigImportStage.ENTRY &&
+                overview.importOnlyExpenseAndIncome
         // The epoch of the visit this cursor belongs to: a continuation landing from an earlier
         // visit to the same scope must not append to (or move the cursor of) the current one.
         val reviewEpoch = overview.importReview?.sessionScopeEpoch ?: 0L
@@ -4219,7 +4261,13 @@ private fun P503AppContent(
                             ImportReviewScope.All ->
                                 query.queryPage(ledger.ledgerId, IMPORT_REVIEW_PAGE_SIZE, cursor)
                             is ImportReviewScope.Session ->
-                                query.querySessionPage(ledger.ledgerId, reviewScope.inputRef, IMPORT_REVIEW_PAGE_SIZE, cursor)
+                                query.querySessionPage(
+                                    ledger.ledgerId,
+                                    reviewScope.inputRef,
+                                    IMPORT_REVIEW_PAGE_SIZE,
+                                    cursor,
+                                    onlyExpenseAndIncome = onlyExpenseAndIncome,
+                                )
                         }
                     }
                 }
@@ -5902,6 +5950,9 @@ private fun P503AppContent(
                             // P7-08 08.D (A07): the arm landing runs through the JVM-assertable seam.
                             armAfterImportBatchConfirmation(latestState.value, coordinator)
                             requestImportReviewRowsRead()
+                            // D-376 batch 3A: the authoritative latest imported month after this
+                            // run's confirmations (the reducer also records the batch's own month).
+                            readLatestImportMonthSlot?.invoke()
                         }
                     }
                 }
@@ -6102,6 +6153,269 @@ private fun P503AppContent(
             }
         }
 
+    // ---- D-376 batch 3A: the HIG three-step host helpers ----
+
+    /**
+     * Reads the latest effective import-created transaction's `YYYY-MM` under one lease and lands
+     * it as [P503UiEvent.ImportLatestMonthLanded]. A null payload is a genuine "no imported
+     * transaction"; a read failure lands nothing (the previous month stays visible).
+     */
+    fun readLatestImportMonth() {
+        if (!ledger.surfaces.importLatestMonth) return
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                try {
+                    ledger.leased { facade, _ -> facade.importLatestMonth?.latestImportedStatisticsMonth(ledger.ledgerId) }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    null
+                } ?: return@launch
+            scope.launch {
+                if (outcome !is LeaseOutcome.Completed) return@launch
+                if (!ledger.isCurrentGeneration(outcome.generation)) return@launch
+                dispatch(P503UiEvent.ImportLatestMonthLanded(outcome.value))
+            }
+        }
+    }
+
+    /** D-376 batch 3A: the session format of the currently loaded HIG rows, or null. */
+    fun currentHigFormatId(): String? =
+        (latestState.value as? P503AppState.OverviewEmpty)
+            ?.importReview
+            ?.rows
+            ?.firstNotNullOfOrNull { it.sessionFormatId }
+
+    /**
+     * D-376 batch 3A: after a successful HIG intake, load the session's distinct account-link
+     * keys, then either advance straight to PREVIEW (no keys, an all-mapped session, or the
+     * self-entry spreadsheet which already carries its in-table names) or stop on ACCOUNT_LINK.
+     *
+     * The prefill is applied on BOTH paths: it seeds only initial values (the user's edits always
+     * win), and the preview read uses the session page with the current OnlyExpenseAndIncome
+     * projection so the visible window and the toggle can never disagree.
+     */
+    fun startHigImportSteps(
+        inputRef: String,
+        formatId: String,
+    ) {
+        if (designFamily != UiDesignFamily.HIG) return
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        if (!overview.importSurface) return
+        // Review B2/B3: a new intake REPLACES the tracked session scope and records the real
+        // format BEFORE any read starts. A second import in one process therefore never inherits
+        // the previous session's `openSessionInputRef`/epoch, so its link landing and session
+        // pages are always accepted (and mapping writes use the real format, not page-1 rows).
+        dispatch(P503UiEvent.HigBeginImportSession(inputRef, formatId))
+        dispatch(P503UiEvent.SetHigImportStage(HigImportStage.ACCOUNT_LINK))
+        scope.launch {
+            val links = loadImportSessionAccountLinks(inputRef)
+            if (links == null) {
+                // A failed/refused read clears the loading marker but stays on ACCOUNT_LINK; the
+                // step shows its explicit failure banner + 重试 and the user's 下一步 keeps
+                // working (empty mappings) instead of an endless spinner.
+                dispatch(P503UiEvent.HigAccountLinksLoaded(inputRef, emptyList(), formatId, loadFailed = true))
+                return@launch
+            }
+            dispatch(P503UiEvent.HigAccountLinksLoaded(inputRef, links, formatId))
+            val selfEntry = formatId == ImportFormatCapabilities.SELF_ENTRY_XLSX.identifier.value
+            val allMapped = links.isNotEmpty() && links.all { it.mappedAccountId != null }
+            if (links.isEmpty() || selfEntry || allMapped) {
+                dispatch(P503UiEvent.SetHigImportStage(HigImportStage.PREVIEW))
+                applyImportSessionPreviewPrefillSlot?.invoke(inputRef, formatId)
+                readImportReviewScopeFirstPage(
+                    ImportReviewScope.Session(inputRef),
+                    onlyExpenseAndIncome = overview.importOnlyExpenseAndIncome,
+                )
+            }
+        }
+    }
+
+    /** D-376 batch 3A: the explicit HIG step transition (Stage 3B's navigation). */
+    fun setHigImportStage(stage: HigImportStage) {
+        dispatch(P503UiEvent.SetHigImportStage(stage))
+    }
+
+    /**
+     * Review B2: 继续上次导入 from the ENTRY panel. Returning to ENTRY ends the tracked scope, so
+     * this re-enters the last intake through the SAME begin/links path a fresh intake uses: the
+     * session's real format and account links are restored, its loaded rows/cursor are kept (the
+     * begin event sees them as this session's), and an all-mapped session lands on PREVIEW.
+     */
+    fun continueHigImportSession() {
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val inputRef = overview.importReview?.lastIntakeSession?.inputRef ?: return
+        val formatId = overview.higSessionFormatId ?: currentHigFormatId() ?: return
+        startHigImportSteps(inputRef, formatId)
+    }
+
+    /** D-376 batch 3A: retry the ACCOUNT_LINK step's bounded link read. */
+    fun retryHigAccountLinks(inputRef: String) {
+        val formatId = (latestState.value as? P503AppState.OverviewEmpty)?.higSessionFormatId
+        dispatch(P503UiEvent.SetHigImportStage(HigImportStage.ACCOUNT_LINK))
+        scope.launch {
+            val links = loadImportSessionAccountLinks(inputRef)
+            // Review B1: a failed retry stays distinguishable from a genuinely empty session.
+            dispatch(
+                P503UiEvent.HigAccountLinksLoaded(
+                    inputRef = inputRef,
+                    links = links ?: emptyList(),
+                    formatId = formatId,
+                    loadFailed = links == null,
+                ),
+            )
+        }
+    }
+
+    /**
+     * D-376 batch 3A: a `CreateAccount` accepted while an account-link key awaited a new local
+     * account persists that ONE mapping and lands it in the reducer (which also clears the pending
+     * key). Only the target row is updated: a full links reload would wipe the user's unsaved
+     * optimistic choices on the other keys. Any other command result, surface or absent created
+     * account is a no-op.
+     */
+    fun persistHigCreatedAccountMapping(result: CatalogCommandResult) {
+        if (result !is CatalogCommandResult.Accepted) return
+        val createdAccountId = result.receipt.createdManageableAccountId ?: return
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        if (!overview.importSurface) return
+        val pendingKey = overview.higPendingAccountLinkKey ?: return
+        // Review B3: persist under the session's REAL format (threaded by the begin event), never
+        // one derived from the page-1 rows. Review B3: only the target row is updated — a full
+        // links reload would wipe the user's unsaved optimistic choices on the other keys.
+        val formatId = overview.higSessionFormatId ?: return
+        scope.launch {
+            saveImportAccountMappings(formatId, mapOf(pendingKey to createdAccountId))
+            dispatch(P503UiEvent.HigLinkAccountKeyToLocal(pendingKey, createdAccountId))
+        }
+    }
+
+    /**
+     * D-376 batch 3A: the HIG OnlyExpenseAndIncome toggle. The reducer prunes the loaded
+     * selection; when a session is open the host re-reads its FIRST filtered page so the window
+     * itself matches the toggle (an unfiltered list can never stand behind a filter claim).
+     */
+    fun setImportOnlyExpenseAndIncome(enabled: Boolean) {
+        dispatch(P503UiEvent.ToggleImportOnlyExpenseAndIncome(enabled))
+        val reviewScope = (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.currentImportReviewScope() ?: return
+        if (reviewScope is ImportReviewScope.Session) {
+            readImportReviewScopeFirstPage(reviewScope, onlyExpenseAndIncome = enabled)
+        }
+    }
+
+    /** D-376 batch 3A: one account-link choice, persisted for the session format. */
+    fun linkHigAccountKeyToLocal(
+        accountLinkKey: String,
+        accountId: AccountId,
+    ) {
+        dispatch(P503UiEvent.HigLinkAccountKeyToLocal(accountLinkKey, accountId))
+        // Review B3: the real session format, threaded by the begin event.
+        val formatId = (latestState.value as? P503AppState.OverviewEmpty)?.higSessionFormatId ?: return
+        scope.launch { saveImportAccountMappings(formatId, mapOf(accountLinkKey to accountId)) }
+    }
+
+    /** D-376 batch 3A: open the shared CreateAccount form for one source key. */
+    fun prepareHigAccountCreateForLink(accountLinkKey: String) {
+        dispatch(P503UiEvent.HigPrepareAccountCreateForLink(accountLinkKey))
+    }
+
+    /**
+     * D-376 batch 3A: 下一步 from the account-link step. Saves every chosen mapping in ONE batch,
+     * applies the bounded prefill, and reads the session page with the current filter.
+     */
+    fun proceedFromHigAccountLinks() {
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val view = overview.importReview ?: return
+        val inputRef = view.openSessionInputRef ?: view.lastIntakeSession?.inputRef ?: return
+        // Review B3: the real session format, never derived from the loaded page-1 rows.
+        val formatId = overview.higSessionFormatId ?: return
+        val mappings =
+            overview.higAccountLinks
+                .mapNotNull { link -> link.mappedAccountId?.let { accountId -> link.accountLinkKey to accountId } }
+                .toMap()
+        dispatch(P503UiEvent.HigProceedFromAccountLinks)
+        scope.launch {
+            if (mappings.isNotEmpty()) saveImportAccountMappings(formatId, mappings)
+            applyImportSessionPreviewPrefillSlot?.invoke(inputRef, formatId)
+            readImportReviewScopeFirstPage(
+                ImportReviewScope.Session(inputRef),
+                onlyExpenseAndIncome = overview.importOnlyExpenseAndIncome,
+            )
+        }
+    }
+
+    /**
+     * D-376 batch 3A: one inline category choice on the preview. The in-memory draft updates in
+     * the reducer; the host persists the draft best-effort and the explicit merchant/category
+     * memory (a generated fallback the user never picked is never remembered).
+     */
+    fun updateHigImportCategory(
+        candidateId: ImportCandidateId,
+        categoryId: CategoryId,
+    ) {
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val view = overview.importReview ?: return
+        val row = view.rows.firstOrNull { it.candidateId == candidateId } ?: return
+        val formatId = row.sessionFormatId ?: currentHigFormatId() ?: return
+        val draft = (view.decisionDrafts[candidateId] ?: ImportDecisionDraft()).copy(categoryId = categoryId)
+        val expectedRevision = importDraftRevisions[candidateId]
+        dispatch(P503UiEvent.HigInlineUpdateCategory(candidateId, categoryId))
+        scope.launch(Dispatchers.Default) {
+            // Reuse the ONE draft-write serialization so a rapid second inline edit presents the
+            // revision the first save landed instead of a stale CAS.
+            val outcome =
+                importDraftSaveMutex.withLock {
+                    runCatching {
+                        ledger.leased { facade, _ ->
+                            val input =
+                                importDecisionDraftInputForRow(row, draft, ledger.parseAmount, importDraftCurrencyForRow(row))
+                                    ?: return@leased null
+                            facade.importDecisionDraft?.save(
+                                ledgerId = ledger.ledgerId,
+                                candidateId = candidateId,
+                                input = input,
+                                expectedRevision = expectedRevision,
+                                updatedAt = ledger.ledgerClock.now().toString(),
+                            )
+                        }
+                    }.getOrNull()
+                }
+            if (outcome is LeaseOutcome.Completed) {
+                val saved = outcome.value as? com.unifiedledger.application.ImportDecisionDraftWriteResult.Saved
+                if (saved != null) importDraftRevisions[candidateId] = saved.revision
+            }
+            // The explicit user choice may also become a merchant/category memory.
+            saveUserMerchantCategoryMemory(formatId, candidateId, categoryId)
+        }
+    }
+
+    /** D-376 batch 3A: select/deselect every loaded selectable HIG row. */
+    fun selectAllHigImportCandidates(selectAll: Boolean) {
+        dispatch(P503UiEvent.HigSelectAllImportCandidates(selectAll))
+    }
+
+    /** D-376 batch 3A: 「查看已导入月份」 — moves the shared month cursor and re-requests it. */
+    fun viewImportedMonth(month: String) {
+        val before = latestState.value as? P503AppState.OverviewEmpty ?: return
+        dispatch(P503UiEvent.HigViewImportedMonthFromCompletion(month))
+        val landed = latestState.value as? P503AppState.OverviewEmpty ?: return
+        // An out-of-domain month (or a malformed string) is absorbed by the reducer; only a real
+        // cursor/surface move re-requests the monthly (and budget) payload.
+        if (landed.selectedMonth == before.selectedMonth && landed.importSurface == before.importSurface) return
+        coordinator.requestMonthlyNow(landed)
+        coordinator.requestBudgetMonthNow(landed)
+    }
+
+    /** D-376 batch 3A: dismiss the completion and return to PREVIEW. */
+    fun dismissHigImportCompletion() {
+        dispatch(P503UiEvent.DismissHigImportCompletion)
+    }
+
+    // D-376 batch 3A: wire the early call sites' forward slots now that both bodies exist. The
+    // assignment runs during composition, before any LaunchedEffect/user callback can invoke them.
+    readLatestImportMonthSlot = ::readLatestImportMonth
+    startHigImportStepsSlot = ::startHigImportSteps
+
     /**
      * The bounded preview prefill: one session's rows, saved drafts, account mappings, merchant
      * memory, legacy semantic mappings and the lazy standard fallbacks feed ONE pure projection.
@@ -6114,7 +6428,12 @@ private fun P503AppContent(
     ) {
         val current = latestState.value as? P503AppState.OverviewEmpty ?: return
         val view = current.importReview ?: return
-        if (view.openSessionInputRef != inputRef) return
+        // D-376 batch 3A: the HIG steps read the last intake without switching the list into the
+        // management filter, so a null open-session ref also matches the last intake's handle.
+        val tracksSession =
+            view.openSessionInputRef == inputRef ||
+                (view.openSessionInputRef == null && view.lastIntakeSession?.inputRef == inputRef)
+        if (!tracksSession) return
         val existingDrafts = view.decisionDrafts
         val userEditedDraftCandidateIds = view.userEditedDraftCandidateIds
         val started =
@@ -6171,6 +6490,10 @@ private fun P503AppContent(
             coordinator.deferImportPreviewPrefill(inputRef, formatId)
         }
     }
+
+    // D-376 batch 3A: the HIG step helpers above call the prefill through this slot (the
+    // declaration-order pattern used by the other early call sites).
+    applyImportSessionPreviewPrefillSlot = ::applyImportSessionPreviewPrefill
 
     /**
      * P7-04.D: one Unknown item's 核对 (Q10.2) — the equivalent replay with the SAME requestId and
@@ -6425,6 +6748,8 @@ private fun P503AppContent(
         // F1 (N-5): refresh() may have failed into InfrastructureFailure(READ), which has no
         // transition for management events; publish the outcome only while still on the overview.
         dispatchCatalogOutcomeIfOverview(latestState.value, P503UiEvent.CatalogCommandCompleted(result, payload), ::dispatch)
+        // D-376 batch 3A: a just-created local account resolves the pending HIG account-link key.
+        persistHigCreatedAccountMapping(result)
     }
 
     fun runCatalogToggle(event: P503UiEvent) {
@@ -8454,6 +8779,43 @@ private fun P503AppContent(
                                         } else {
                                             null
                                         },
+                                    // D-376 batch 3B: the HIG three-step shell's state and
+                                    // callbacks. The P8 body never reads this argument.
+                                    higImportSteps =
+                                        HigImportStepsWiring(
+                                            stage = current.higImportStage,
+                                            importOnlyExpenseAndIncome = current.importOnlyExpenseAndIncome,
+                                            accountLinks = current.higAccountLinks,
+                                            accountLinkLoading = current.higAccountLinkLoading,
+                                            accountLinkLoadFailed = current.higAccountLinkLoadFailed,
+                                            completion = current.higImportCompletion,
+                                            selectableMonths = current.selectableMonths,
+                                            catalogDialog = current.catalogDialog,
+                                            catalogNotice = current.catalogNotice,
+                                            catalogAccounts = cachedCatalogSnapshot?.manageableAccounts.orEmpty(),
+                                            incomeCategories = incomeOptions.incomeCategories,
+                                            expenseCategories = options.expenseCategories,
+                                            catalogLoading = cachedCatalogSnapshot == null,
+                                            onSetOnlyExpenseAndIncome = ::setImportOnlyExpenseAndIncome,
+                                            onSetStage = ::setHigImportStage,
+                                            onContinueLastImport = ::continueHigImportSession,
+                                            onLinkAccountKey = ::linkHigAccountKeyToLocal,
+                                            onPrepareAccountCreate = ::prepareHigAccountCreateForLink,
+                                            onProceedFromAccountLinks = ::proceedFromHigAccountLinks,
+                                            onRetryAccountLinks = {
+                                                val higView =
+                                                    (latestState.value as? P503AppState.OverviewEmpty)
+                                                        ?.importReview
+                                                val inputRef = higView?.openSessionInputRef ?: higView?.lastIntakeSession?.inputRef
+                                                if (inputRef != null) retryHigAccountLinks(inputRef)
+                                            },
+                                            onUpdateCategory = ::updateHigImportCategory,
+                                            onSelectAll = ::selectAllHigImportCandidates,
+                                            onViewImportedMonth = ::viewImportedMonth,
+                                            onDismissCompletion = ::dismissHigImportCompletion,
+                                            onCatalogEvent = ::dispatch,
+                                            onCatalogSubmit = ::runCatalogForm,
+                                        ),
                                 )
                             } else {
                                 when (current.selectedTab) {
@@ -8496,6 +8858,8 @@ private fun P503AppContent(
                                             // preferred currency of the HIG day totals (no second read — the
                                             // facade value is already a composition input).
                                             targetCurrency = ledger.currency,
+                                            // D-376 batch 3B: the empty-month 「最近导入在 …」 hint.
+                                            latestImportMonth = current.latestImportMonth,
                                             onSelectMonth = ::selectMonth,
                                             // P8-06 batch 4 (D-362 1): 收支日历 renders the entry only
                                             // when the graph wires its read AND the initial month
@@ -8812,6 +9176,8 @@ private fun P503AppContent(
                                     dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))
                                 },
                                 targetCurrency = ledger.currency,
+                                // D-376 batch 3B: the rebuilt parent home keeps its hint.
+                                latestImportMonth = current.overview.latestImportMonth,
                             )
                         } else {
                             detailSurface()

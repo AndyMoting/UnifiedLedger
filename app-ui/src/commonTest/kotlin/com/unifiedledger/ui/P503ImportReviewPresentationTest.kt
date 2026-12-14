@@ -687,15 +687,17 @@ class P503ImportReviewPresentationTest {
             )
         val lines = importIntakeSessionLines(session)
         assertEquals("最近导入：synthetic-bill.csv", lines[0])
-        assertTrue(lines[1].contains("新增 1"))
-        assertTrue(lines[1].contains("等价重放 1"))
-        assertTrue(lines[1].contains("解析拒绝 1"))
-        assertTrue(lines[1].contains("接治拒绝 1"))
+        assertEquals(
+            "读取完成：新增 1 条，与上次相同 1 条，格式未识别 1 条，提交前校验未通过 1 条。",
+            lines[1],
+        )
         // 逐项结果: every record line carries its ordinal and verdict.
         val recordLines = importIntakeRecordLines(records)
         assertEquals(4, recordLines.size)
-        assertTrue(recordLines[0].contains("第 0 条：已接治"))
+        assertTrue(recordLines[0].contains("第 0 条：已读取（新增候选）"))
+        assertTrue(recordLines[1].contains("与上次相同，无需重复提交"))
         assertTrue(recordLines[2].contains("单行无法解析"))
+        assertTrue(recordLines[3].contains("提交前校验未通过"))
     }
 
     @Test

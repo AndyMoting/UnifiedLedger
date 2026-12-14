@@ -969,6 +969,9 @@ class LedgerLeaseScope(
                 // D-376 batch 2: the explicit account-link write half. A pure null check; a root
                 // without it offers no save action at all.
                 importAccountLinking = facade.importAccountLinkWrite != null,
+                // D-376 batch 3A: the latest imported month's bounded read. A pure null check of
+                // the facade field, never an invocation; an unwired root simply skips the refresh.
+                importLatestMonth = facade.importLatestMonth != null,
             )
         }
 
@@ -1260,6 +1263,11 @@ data class LedgerSurfaces(
     // action). Kept separate from the read probe so a root that can read a preview but cannot
     // persist a choice never presents a save action whose write would silently do nothing.
     val importAccountLinking: Boolean = false,
+    /**
+     * D-376 batch 3A: the bounded latest-imported-month read is wired. A pure field probe, never
+     * an invocation; the host's overview refresh reads the month only when this is true.
+     */
+    val importLatestMonth: Boolean = false,
 ) {
     /** The queue surface (entry A) is reachable: the read face is wired. */
     val accountReconciliationQueue: Boolean

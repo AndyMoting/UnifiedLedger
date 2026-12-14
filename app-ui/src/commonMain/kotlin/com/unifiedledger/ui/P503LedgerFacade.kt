@@ -22,6 +22,7 @@ import com.unifiedledger.application.ImportDecisionDraftPort
 import com.unifiedledger.application.ImportFallbackCategoryPort
 import com.unifiedledger.application.ImportFileIntakePort
 import com.unifiedledger.application.ImportIntakeSessionIdentity
+import com.unifiedledger.application.ImportLatestMonthReadPort
 import com.unifiedledger.application.ImportMappingPort
 import com.unifiedledger.application.ImportMerchantMemoryPort
 import com.unifiedledger.application.ImportPlatformKind
@@ -400,6 +401,12 @@ class P503LedgerFacade(
     val importMerchantMemory: ImportMerchantMemoryPort? = null,
     val importFallbackCategory: ImportFallbackCategoryPort? = null,
     val importSessionPrefillRead: ImportSessionPrefillReadPort? = null,
+    /**
+     * D-376 batch 3A: the bounded latest-effective-imported-month read. Plain nullable default
+     * (the R-222-4 discipline) so every legacy construction and startup test keeps compiling with
+     * the read simply absent; both product roots pass the same preview store.
+     */
+    val importLatestMonth: ImportLatestMonthReadPort? = null,
 ) {
     private val session = catalogSession
     private val fallbackOptionsProvider = baseOptionsProvider

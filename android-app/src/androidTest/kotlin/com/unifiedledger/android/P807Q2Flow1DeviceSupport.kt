@@ -214,10 +214,11 @@ internal object P807Q2Flow1Facts {
     const val DRAWER_IMPORT_ROW = "导入账单"
     const val DRAWER_EXPORT_ROW = "导出账目"
     const val IMPORT_SCREEN_MARKER = "选择账单文件"
-    const val PICK_FILE_BUTTON = "选择文件"
+    /** D-376 batch 3B: the self-entry channel's full-width action after its row is selected. */
+    const val PICK_FILE_BUTTON = "导入自填模板"
     const val INTAKE_RECENT_PREFIX = "最近导入："
     const val INTAKE_BATCH_REJECTED = "文件解析失败（诊断码 STRUCTURE_MISMATCH），本次导入已中止。"
-    const val INTAKE_ACCEPTED_LINE = "接治完成：新增 1，等价重放 0，解析拒绝 0，接治拒绝 0。"
+    const val INTAKE_ACCEPTED_LINE = "读取完成：新增 1 条，与上次相同 0 条，格式未识别 0 条，提交前校验未通过 0 条。"
     const val CANDIDATE_DETAIL_TITLE = "候选详情"
     const val CANDIDATE_DECISION_COMPLETE = "决策已补全。"
     const val CANDIDATE_CHECKBOX_DESCRIPTION = "勾选候选"
@@ -1462,21 +1463,27 @@ internal class P807Q2Flow1Ui(
 
     // ---- import format row + picker
 
-    /** Clicks the 选择文件 button of the self-entry format row and waits for the picker window. */
+    /**
+     * Selects the self-entry channel row and taps the single full-width 「导入自填模板」 action, then
+     * waits for the picker window. D-376 batch 3B replaced the per-format 选择文件 buttons with one
+     * channel action that follows the selected row, so the row must be selected first.
+     */
     fun pickSelfEntryFormat(): Boolean {
         val formatName = P807Q2Flow1Facts.SELF_ENTRY_FORMAT.displayName
         repeat(2) {
             runCatching { seekApp(formatName) }
             val format = findAppNode { textOf(it) == formatName }
-            val choices = appNodes().filter { textOf(it) == P807Q2Flow1Facts.PICK_FILE_BUTTON }
-            val choice =
-                if (format != null) {
-                    choices.minByOrNull { kotlin.math.abs(bounds(it).centerY() - bounds(format).centerY()) }
-                } else {
-                    choices.firstOrNull()
-                }
-            if (choice != null) {
-                tap(choice)
+            if (format == null) {
+                settle()
+                return@repeat
+            }
+            tap(format)
+            settle()
+            // The action follows the channel list, so bring it on screen before looking it up.
+            runCatching { seekApp(P807Q2Flow1Facts.PICK_FILE_BUTTON) }
+            val action = findAppNode { textOf(it) == P807Q2Flow1Facts.PICK_FILE_BUTTON }
+            if (action != null) {
+                tap(action)
                 // The click only staged the platform pick; the REQUIRED effect is the picker
                 // window taking the foreground. Waiting for it turns a refused click into a
                 // bounded false instead of a 60s downstream text timeout with no cause.
