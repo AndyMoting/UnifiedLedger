@@ -40,16 +40,13 @@ internal const val CATALOG_COMMAND_NOT_APPLIED_SNAPSHOT_UNAVAILABLE_MESSAGE: Str
 internal fun catalogLoadShouldRetryNotReady(attemptsMade: Int): Boolean = InitialReadLeaseRetry.attemptsRemaining(attemptsMade)
 
 /** The stable, privacy-free reason token for a thrown snapshot read (`snapshotError:<SimpleName>`). */
-internal fun catalogSnapshotReadErrorReason(error: Throwable): String =
-    CATALOG_LOAD_REASON_SNAPSHOT_ERROR_PREFIX + catalogLoadThrowableName(error)
+internal fun catalogSnapshotReadErrorReason(error: Throwable): String = CATALOG_LOAD_REASON_SNAPSHOT_ERROR_PREFIX + catalogLoadThrowableName(error)
 
 /** The stable, privacy-free reason token for a thrown catalog read (`catalogError:<SimpleName>`). */
-internal fun catalogReadErrorReason(error: Throwable): String =
-    CATALOG_LOAD_REASON_CATALOG_ERROR_PREFIX + catalogLoadThrowableName(error)
+internal fun catalogReadErrorReason(error: Throwable): String = CATALOG_LOAD_REASON_CATALOG_ERROR_PREFIX + catalogLoadThrowableName(error)
 
 /** The outer-load bucket for a throw outside the two per-read catches (`loadError:<SimpleName>`). */
-internal fun catalogLoadErrorReason(error: Throwable): String =
-    CATALOG_LOAD_REASON_ERROR_PREFIX + catalogLoadThrowableName(error)
+internal fun catalogLoadErrorReason(error: Throwable): String = CATALOG_LOAD_REASON_ERROR_PREFIX + catalogLoadThrowableName(error)
 
 /** Plain Chinese copy for one reason token; the token stays visible so a report is actionable. */
 internal fun catalogLoadFailureMessage(reason: String): String =
@@ -64,8 +61,7 @@ internal fun catalogLoadFailureMessage(reason: String): String =
  * the last load has a diagnosed failure, its message (with the reason token) replaces the generic
  * "not ready" copy; otherwise the existing default stays byte-identical.
  */
-internal fun catalogUnavailableMessageForCommand(loadFailureReason: String?): String =
-    loadFailureReason?.let(::catalogLoadFailureMessage) ?: DEFAULT_CATALOG_UNAVAILABLE_MESSAGE
+internal fun catalogUnavailableMessageForCommand(loadFailureReason: String?): String = loadFailureReason?.let(::catalogLoadFailureMessage) ?: DEFAULT_CATALOG_UNAVAILABLE_MESSAGE
 
 /**
  * The banner when a catalog command completed but its fresh snapshot is absent. A landed command

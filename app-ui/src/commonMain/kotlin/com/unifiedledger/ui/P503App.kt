@@ -6916,7 +6916,7 @@ private fun P503AppContent(
             // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
             var commandSurfaceAbsent = false
             val outcome =
-                ledger.leased { facade ->
+                ledger.leased { facade, _ ->
                     val command = facade.executeCatalogCommand
                     if (command == null) {
                         commandSurfaceAbsent = true
@@ -6990,7 +6990,7 @@ private fun P503AppContent(
             // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
             var commandSurfaceAbsent = false
             val outcome =
-                ledger.leased { facade ->
+                ledger.leased { facade, _ ->
                     val command = facade.executeCatalogCommand
                     if (command == null) {
                         commandSurfaceAbsent = true
