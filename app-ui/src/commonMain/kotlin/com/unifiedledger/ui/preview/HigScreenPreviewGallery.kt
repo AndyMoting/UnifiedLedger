@@ -2,8 +2,10 @@ package com.unifiedledger.ui.preview
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -44,12 +46,14 @@ import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalUiPresentationProfile
 import com.unifiedledger.ui.P503AppState
+import com.unifiedledger.ui.P503Tab
 import com.unifiedledger.ui.UiPresentationProfile
 import com.unifiedledger.ui.hig.screens.HigAccountsScreen
 import com.unifiedledger.ui.hig.screens.HigAnalysisScreen
 import com.unifiedledger.ui.hig.screens.HigHomeScreen
 import com.unifiedledger.ui.hig.settings.HigSettingsScreen
 import com.unifiedledger.ui.isDarkAppearance
+import com.unifiedledger.ui.miuix.MiuixShell
 import com.unifiedledger.ui.theme.HigShape
 import com.unifiedledger.ui.theme.HigType
 import com.unifiedledger.ui.theme.LocalUiTokens
@@ -266,10 +270,31 @@ private fun HigPreviewFrame(
     }
 }
 
-/** The HIG home tab with a populated sample month and flow. */
+@Composable
+private fun HigTabbedPreviewFrame(
+    selectedTab: P503Tab,
+    appearance: AppearanceMode,
+    content: @Composable () -> Unit,
+) {
+    HigPreviewFrame(appearance) {
+        MiuixShell(
+            selectedTab = selectedTab,
+            onSelectTab = {},
+            onStartNewExpense = {},
+            shellPage = null,
+            pendingReconciliationCount = null,
+            onAddAccount = if (selectedTab == P503Tab.ACCOUNTS) ({}) else null,
+            drawerState = rememberDrawerState(DrawerValue.Closed),
+            drawerContent = {},
+            content = content,
+        )
+    }
+}
+
+/** The HIG home tab inside the real Miuix floating shell, with all wired controls visible. */
 @Composable
 fun HigHomePreviewContent(appearance: AppearanceMode = AppearanceMode.Light) {
-    HigPreviewFrame(appearance) {
+    HigTabbedPreviewFrame(selectedTab = P503Tab.HOME, appearance = appearance) {
         HigHomeScreen(
             state = PREVIEW_STATE,
             showMonthlyRegion = true,
@@ -278,17 +303,22 @@ fun HigHomePreviewContent(appearance: AppearanceMode = AppearanceMode.Light) {
             selectableMonths = PREVIEW_SELECTABLE_MONTHS,
             monthlyActivity = PREVIEW_MONTHLY_ACTIVITY,
             flowRows = PREVIEW_FLOW_ROWS,
+            onOpenSearch = {},
+            onOpenCalendar = {},
+            onOpenTags = {},
+            onOpenMerchants = {},
             catalogSnapshot = PREVIEW_CATALOG_SNAPSHOT,
             ledgerCatalog = PREVIEW_CATALOG,
+            onOpenLedgerPicker = {},
             targetCurrency = PREVIEW_CNY,
         )
     }
 }
 
-/** The HIG accounts tab over the sample asset / liability accounts. */
+/** The HIG accounts tab inside the real Miuix floating shell. */
 @Composable
 fun HigAccountsPreviewContent(appearance: AppearanceMode = AppearanceMode.Light) {
-    HigPreviewFrame(appearance) {
+    HigTabbedPreviewFrame(selectedTab = P503Tab.ACCOUNTS, appearance = appearance) {
         HigAccountsScreen(
             state =
                 P503AppState.OverviewEmpty(
@@ -300,10 +330,10 @@ fun HigAccountsPreviewContent(appearance: AppearanceMode = AppearanceMode.Light)
     }
 }
 
-/** The HIG analysis tab with the sample month, share card and three-month trend. */
+/** The HIG analysis tab inside the real Miuix floating shell. */
 @Composable
 fun HigAnalysisPreviewContent(appearance: AppearanceMode = AppearanceMode.Light) {
-    HigPreviewFrame(appearance) {
+    HigTabbedPreviewFrame(selectedTab = P503Tab.ANALYSIS, appearance = appearance) {
         HigAnalysisScreen(
             state = PREVIEW_STATE,
             summarizeActivity = PREVIEW_SUMMARIZER,
