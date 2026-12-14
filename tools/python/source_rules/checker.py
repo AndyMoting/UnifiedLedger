@@ -28,6 +28,7 @@ RULES = (
     "tracked-no-external-or-machine-paths",
     "shard-manifests-sync",
     "unique-test-class-names",
+    "function-size-budget",
 )
 
 SKIPPED_DIRECTORIES = frozenset(
@@ -1295,6 +1296,324 @@ def check_unique_test_class_names(root: Path) -> list[Issue]:
     return issues
 
 
+# ---------------------------------------------------------------------------
+# Rule 9: production block-body functions stay within their size budget
+# ---------------------------------------------------------------------------
+
+PRODUCTION_MODULES = (
+    "ledger-domain",
+    "ledger-application",
+    "ledger-data",
+    "app-ui",
+    "android-app",
+    "desktop-app",
+)
+PRODUCTION_SOURCE_SETS = frozenset({"commonMain", "main", "jvmMain", "androidMain"})
+DEFAULT_MAX_FUNCTION_LINES = 500
+
+# Frozen ratchet: the production functions that already exceed the default
+# budget keep a cap at their current size, so a change may shrink or keep them
+# but never grow them. Every other production function is held to the default.
+LEGACY_FUNCTION_SIZE_LIMITS: dict[tuple[str, str], int] = {
+    (
+        "app-ui/src/commonMain/kotlin/com/unifiedledger/ui/P503App.kt",
+        "P503AppContent",
+    ): 9700,
+    (
+        "ledger-data/src/commonMain/kotlin/com/unifiedledger/data/"
+        "SqlDelightImportSpineStore.kt",
+        "commitOnce",
+    ): 850,
+    (
+        "app-ui/src/commonMain/kotlin/com/unifiedledger/ui/P503EditScreen.kt",
+        "P503EditScreen",
+    ): 830,
+    (
+        "android-app/src/main/kotlin/com/unifiedledger/android/App.kt",
+        "buildLedgerGraph",
+    ): 700,
+    (
+        "desktop-app/src/jvmMain/kotlin/com/unifiedledger/desktop/Main.kt",
+        "buildLedgerGraph",
+    ): 700,
+    (
+        "ledger-data/src/commonMain/kotlin/com/unifiedledger/data/"
+        "SqlDelightImportRouteReplacementStore.kt",
+        "commitClaimed",
+    ): 530,
+}
+
+# Tokens that can only start a new declaration, never continue a return type.
+# `suspend` is excluded from the type-side set because a return type can itself
+# be a `suspend` function type.
+_DECLARATION_STARTERS = frozenset(
+    {
+        "fun",
+        "val",
+        "var",
+        "class",
+        "interface",
+        "object",
+        "override",
+        "private",
+        "internal",
+        "public",
+        "protected",
+        "abstract",
+        "expect",
+        "actual",
+        "suspend",
+        "inline",
+        "operator",
+        "infix",
+        "tailrec",
+        "sealed",
+        "data",
+        "enum",
+        "companion",
+        "typealias",
+        "init",
+        "constructor",
+        "const",
+        "lateinit",
+        "external",
+        "annotation",
+        "value",
+        "open",
+    }
+)
+_TYPE_STARTERS = _DECLARATION_STARTERS - {"suspend"}
+
+_FUNCTION_KEYWORD = re.compile(r"\bfun\b")
+_FUNCTION_NAME = re.compile(r"(`[^`\n]+`|[A-Za-z_][A-Za-z0-9_]*)\s*$")
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_DELIMITER_PATTERNS: dict[tuple[str, str], re.Pattern[str]] = {
+    ("{", "}"): re.compile(r"[{}]"),
+    ("(", ")"): re.compile(r"[()]"),
+}
+
+
+def _skip_whitespace(code: str, index: int) -> int:
+    length = len(code)
+    while index < length and code[index].isspace():
+        index += 1
+    return index
+
+
+def _word_at(code: str, index: int) -> str:
+    match = _WORD.match(code, index)
+    return match.group(0) if match else ""
+
+
+def _matching_delimiter(
+    code: str, open_index: int, opener: str, closer: str
+) -> int | None:
+    pattern = _DELIMITER_PATTERNS.get((opener, closer))
+    if pattern is not None:
+        depth = 0
+        for match in pattern.finditer(code, open_index):
+            if match.group(0) == opener:
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    return match.start()
+        return None
+    depth = 0
+    for index in range(open_index, len(code)):
+        character = code[index]
+        if character == opener:
+            depth += 1
+        elif character == closer:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _matching_angle(code: str, open_index: int) -> int | None:
+    """Return the index of the ``>`` closing a type-parameter list."""
+    depth = 0
+    for index in range(open_index, len(code)):
+        character = code[index]
+        if character == "<":
+            depth += 1
+        elif character == ">":
+            if index > 0 and code[index - 1] == "-":
+                continue  # an arrow in a function type, not a closing bracket
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _parameter_open(code: str, index: int) -> int | None:
+    """Return the ``(`` that opens the parameter list after the receiver name."""
+    angles = 0
+    length = len(code)
+    while index < length:
+        character = code[index]
+        if character == "<":
+            angles += 1
+        elif character == ">":
+            if not (index > 0 and code[index - 1] == "-") and angles:
+                angles -= 1
+        elif character == "(":
+            if angles == 0:
+                return index
+        elif character in "{};" and angles == 0:
+            return None
+        index += 1
+    return None
+
+
+def _function_name(code: str, start: int, end: int) -> str:
+    match = _FUNCTION_NAME.search(code[start:end])
+    if match is None:
+        return "<anonymous>"
+    name = match.group(1)
+    if name.startswith("`") and name.endswith("`"):
+        return name[1:-1]
+    return name
+
+
+def _skip_type(code: str, index: int) -> int:
+    """Advance past a return type or ``where`` clause.
+
+    Stops at the first top-level ``{``, ``=``, ``;``, ``}`` or ``@``, and at a
+    newline whose next token can only start a new declaration. Nested
+    parentheses, brackets and angle brackets (including ``->``) are tracked so
+    a multiline function type never ends the type early.
+    """
+    length = len(code)
+    parens = brackets = angles = 0
+    # `suspend` may begin a function type, so it continues a type only when no
+    # type token has been seen yet; once the type has started it can only be a
+    # new declaration's modifier.
+    type_started = False
+    while index < length:
+        character = code[index]
+        if character == "(":
+            parens += 1
+        elif character == ")":
+            if parens:
+                parens -= 1
+        elif character == "[":
+            brackets += 1
+        elif character == "]":
+            if brackets:
+                brackets -= 1
+        elif character == "<":
+            angles += 1
+        elif character == ">":
+            if not (index > 0 and code[index - 1] == "-") and angles:
+                angles -= 1
+        elif parens == 0 and brackets == 0 and angles == 0:
+            if character in "{=;}" or character == "@":
+                return index
+            if character == "\n":
+                following = _skip_whitespace(code, index)
+                if following >= length:
+                    return following
+                if code[following] in "{=;}" or code[following] == "@":
+                    return following
+                following_word = _word_at(code, following)
+                if following_word in _TYPE_STARTERS:
+                    return following
+                if following_word == "suspend" and type_started:
+                    return following
+        if not character.isspace():
+            type_started = True
+        index += 1
+    return index
+
+
+def _declaration_body_open(code: str, index: int) -> int | None:
+    """Return the body ``{`` of a declaration, or ``None`` when it has none.
+
+    The optional return type and ``where`` clause are skipped; anything other
+    than a body opener afterwards (``=``, ``;``, ``}``, the next declaration)
+    means the function is bodyless, so it must never swallow a later body.
+    """
+    index = _skip_whitespace(code, index)
+    if index < len(code) and code[index] == ":":
+        index = _skip_type(code, index + 1)
+        index = _skip_whitespace(code, index)
+    if _word_at(code, index) == "where":
+        index = _skip_type(code, index + len("where"))
+        index = _skip_whitespace(code, index)
+    if index < len(code) and code[index] == "{":
+        return index
+    return None
+
+
+def _iter_block_functions(code: str):
+    """Yield ``(name, start_line, span)`` for each function with a block body."""
+    for match in _FUNCTION_KEYWORD.finditer(code):
+        start = match.start()
+        if start > 0 and code[start - 1] == "`":
+            continue  # an escaped identifier such as a backticked `fun`
+        if match.end() < len(code) and code[match.end()] == "`":
+            continue
+        index = _skip_whitespace(code, match.end())
+        if _word_at(code, index) == "interface":
+            continue  # `fun interface` declares an interface, not a function
+        if index < len(code) and code[index] == "<":
+            closing = _matching_angle(code, index)
+            if closing is None:
+                continue
+            index = _skip_whitespace(code, closing + 1)
+        open_paren = _parameter_open(code, index)
+        if open_paren is None:
+            continue
+        close_paren = _matching_delimiter(code, open_paren, "(", ")")
+        if close_paren is None:
+            continue
+        body_open = _declaration_body_open(code, close_paren + 1)
+        if body_open is None:
+            continue
+        body_close = _matching_delimiter(code, body_open, "{", "}")
+        if body_close is None:
+            continue
+        name = _function_name(code, index, open_paren)
+        span = code.count("\n", start, body_close) + 1
+        start_line = _line_at(code, start) if span > DEFAULT_MAX_FUNCTION_LINES else 0
+        yield name, start_line, span
+
+
+def check_function_size_budget(root: Path) -> list[Issue]:
+    issues: list[Issue] = []
+    for module in PRODUCTION_MODULES:
+        src = root / module / "src"
+        if not src.is_dir():
+            continue
+        for source_set in sorted(src.iterdir()):
+            if not source_set.is_dir() or source_set.name not in PRODUCTION_SOURCE_SETS:
+                continue
+            for path in _walk_under(source_set, KOTLIN_SUFFIXES):
+                text = _read_text(path)
+                if text is None or text.count("\n") < DEFAULT_MAX_FUNCTION_LINES:
+                    continue
+                code = strip_kotlin(text)
+                relative = path.relative_to(root).as_posix()
+                for name, line, span in _iter_block_functions(code):
+                    budget = LEGACY_FUNCTION_SIZE_LIMITS.get(
+                        (relative, name), DEFAULT_MAX_FUNCTION_LINES
+                    )
+                    if span > budget:
+                        issues.append(
+                            _issue(
+                                "function-size-budget",
+                                root,
+                                path,
+                                line,
+                                f"function {name} spans {span} lines, over its "
+                                f"{budget}-line budget",
+                            )
+                        )
+    return issues
+
+
 RULE_CHECKERS = {
     "commonmain-no-jvm-api": check_commonmain_no_jvm_api,
     "sqldelight-no-inline-table-comments": check_sqldelight_no_inline_table_comments,
@@ -1304,6 +1623,7 @@ RULE_CHECKERS = {
     "tracked-no-external-or-machine-paths": check_tracked_no_external_or_machine_paths,
     "shard-manifests-sync": check_shard_manifests_sync,
     "unique-test-class-names": check_unique_test_class_names,
+    "function-size-budget": check_function_size_budget,
 }
 
 

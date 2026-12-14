@@ -263,7 +263,10 @@ scan_history_messages() {
         # The awk writes the kept blocks to a side file and reports the
         # dropped count on stdout, so the capture stays a bare number; the
         # filtered file replaces TMP_OUT only after the awk succeeded.
-        rm -f "$TMP_OUT.filtered"
+        # Truncate first: awk opens the redirect only on its first print, so an
+        # empty range or an all-exempt history would otherwise leave no file
+        # for the rename below.
+        : > "$TMP_OUT.filtered"
         dropped="$(filter_message_exemptions "$TMP_OUT")" ||
             fatal "Awk failed during the message exemption filter."
         if [ "${dropped:-0}" -gt 0 ]; then
@@ -362,7 +365,7 @@ main() {
     TMP_OUT="$(mktemp)" || fatal "mktemp failed."
     TMP_ERR="$(mktemp)" || fatal "mktemp failed."
     TMP_HITS="$(mktemp)" || fatal "mktemp failed."
-    trap 'rm -f "$TMP_OUT" "$TMP_ERR" "$TMP_HITS"' EXIT
+    trap 'rm -f "$TMP_OUT" "$TMP_OUT.filtered" "$TMP_ERR" "$TMP_HITS"' EXIT
     load_allowlist
     load_message_exemptions
     add_self_exemption
