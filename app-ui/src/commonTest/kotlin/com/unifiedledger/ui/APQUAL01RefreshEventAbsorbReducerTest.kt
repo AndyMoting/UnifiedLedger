@@ -57,7 +57,7 @@ class APQUAL01RefreshEventAbsorbReducerTest {
 
     private fun assertAllFourCompletionEventsAbsorbed(state: P503AppState) {
         assertSame(state, reducer.reduce(state, P503UiEvent.RefreshResult(emptyState)), "RefreshResult must be absorbed with the state instance unchanged")
-        assertSame(state, reducer.reduce(state, P503UiEvent.RefreshFailed), "RefreshFailed must be absorbed with the state instance unchanged")
+        assertSame(state, reducer.reduce(state, P503UiEvent.RefreshFailed()), "RefreshFailed must be absorbed with the state instance unchanged")
         assertSame(state, reducer.reduce(state, P503UiEvent.InitialLoadResult(emptyState)), "InitialLoadResult must be absorbed with the state instance unchanged")
         assertSame(state, reducer.reduce(state, P503UiEvent.InitialLoadFailed), "InitialLoadFailed must be absorbed with the state instance unchanged")
     }

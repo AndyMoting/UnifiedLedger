@@ -865,7 +865,7 @@ class P806ReportReducerTest {
         // The refresh FAILED on the live overview: the existing READ-failure page takes over (the slot
         // does not survive it as a write-stale fake loading), and the retry's eligible page reads
         // again through the host's retained debt (P503HostCoordinatorTest).
-        assertIs<P503AppState.InfrastructureFailure>(reducer.reduce(fenced, P503UiEvent.RefreshFailed))
+        assertIs<P503AppState.InfrastructureFailure>(reducer.reduce(fenced, P503UiEvent.RefreshFailed()))
         // The retry's valid new read (token 10 > fence) is the only path back to READY.
         val requesting = assertIs<P503AppState.OverviewEmpty>(reducer.reduce(fenced, P503UiEvent.RetryReportPeriod(requestToken = 10L, period = P806Period(P806PeriodKind.MONTH))))
         assertTrue(assertNotNull(requesting.reportRegion).loading)
@@ -908,7 +908,7 @@ class P806ReportReducerTest {
         // recorded above is still exactly what the host would re-seed, so the fenced carried slot
         // neither replaced it nor demoted it to history.
         assertEquals(landedSlot, memory.previousFor(3, 7L))
-        val carriedFailed = reducer.reduce(carried, P503UiEvent.RefreshFailed)
+        val carriedFailed = reducer.reduce(carried, P503UiEvent.RefreshFailed())
         val carriedFailedSlot = assertNotNull(assertIs<P503AppState.AccountFlow>(carriedFailed).overview.reportRegion)
         assertTrue(!carriedFailedSlot.loading)
         assertEquals(P806SnapshotFailure.Unavailable, carriedFailedSlot.failure)
@@ -1312,7 +1312,7 @@ class P806ReportReducerTest {
                 balanceMinorUnits = 0L,
                 balanceCurrency = cny,
             )
-        val afterFailure = assertIs<P503AppState.AccountFlow>(reducer.reduce(carried, P503UiEvent.RefreshFailed))
+        val afterFailure = assertIs<P503AppState.AccountFlow>(reducer.reduce(carried, P503UiEvent.RefreshFailed()))
         val slot = assertNotNull(afterFailure.overview.reportRegion)
         assertTrue(slot.loading)
         assertTrue(slot.writeStale)

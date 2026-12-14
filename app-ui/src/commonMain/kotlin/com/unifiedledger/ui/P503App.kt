@@ -1630,7 +1630,19 @@ private fun P503AppContent(
                 // P7-06 06.1 (D-176; spec 4.3/4.4): the read runs under an operation lease; the
                 // acquire-time generation travels to the landing hop, which discards a result
                 // captured under a superseded graph (P706-A07).
-                val outcome = ledger.leased { facade, _ -> runCatching { facade.queryCurrentState.query() }.getOrNull() }
+                val outcome =
+                    try {
+                        ledger.leased { facade, _ ->
+                            queryCurrentStateWithCatalogRepair(
+                                query = { facade.queryCurrentState.query() },
+                                refreshCatalog = { facade.refreshCatalog() },
+                            )
+                        }
+                    } catch (cancellation: CancellationException) {
+                        // 槽位必须释放：取消发生在 landing hop 之前时 loadCompleted 不会执行。
+                        currentStateLoadCoordinator.loadCompleted()
+                        throw cancellation
+                    }
                 // Back on the main dispatcher: consume the retained intent and dispatch serially
                 // with every other main-thread event (the same consume-on-success semantics as
                 // the previous synchronous body — a failed read keeps the intent for the retry).
@@ -1679,7 +1691,7 @@ private fun P503AppContent(
                             landingHopCoordinator?.consumeBudgetMonthReRequestAfterRefresh(latestState.value)
                         }
                         else -> {
-                            dispatch(P503UiEvent.RefreshFailed)
+                            dispatch(P503UiEvent.RefreshFailed(inconsistentState = result is LedgerCurrentStateResult.InvalidState))
                             // A-02 FIX-MONTH-1 (D-152): a failed landing requests nothing; the
                             // stale trigger must not be consumed by a later unrelated landing.
                             landingHopCoordinator?.dropMonthlyReRequestAfterFailedRefresh()
@@ -6380,18 +6392,23 @@ private fun P503AppContent(
             coordinator.startImportPreviewPrefillOnce {
                 scope.launch(Dispatchers.Default) {
                     var runGeneration: Generation? = null
-                    val drafts =
+                    val prefill =
                         try {
                             val outcome =
                                 ledger.leased { facade, generation ->
                                     runGeneration = generation
-                                    computeImportSessionPreviewPrefill(
-                                        facade = facade,
-                                        ledgerId = ledger.ledgerId,
-                                        inputRef = inputRef,
-                                        formatId = formatId,
-                                        existingDrafts = existingDrafts,
-                                        userEditedDraftCandidateIds = userEditedDraftCandidateIds,
+                                    val drafts =
+                                        computeImportSessionPreviewPrefill(
+                                            facade = facade,
+                                            ledgerId = ledger.ledgerId,
+                                            inputRef = inputRef,
+                                            formatId = formatId,
+                                            existingDrafts = existingDrafts,
+                                            userEditedDraftCandidateIds = userEditedDraftCandidateIds,
+                                        )
+                                    ImportPreviewPrefillRead(
+                                        drafts = drafts,
+                                        catalogPair = if (drafts == null) null else readCatalogDisplayPair(facade),
                                     )
                                 }
                             when (outcome) {
@@ -6411,9 +6428,18 @@ private fun P503AppContent(
                         val landingGeneration = runGeneration
                         if (landingGeneration != null &&
                             ledger.isCurrentGeneration(landingGeneration) &&
-                            drafts != null
+                            prefill != null &&
+                            prefill.drafts != null
                         ) {
-                            dispatch(P503UiEvent.ApplyImportPreviewPrefill(inputRef, drafts))
+                            prefill.catalogPair?.let { pair ->
+                                installCatalogDisplayPair(
+                                    cachedSnapshot = cachedCatalogSnapshotState,
+                                    cachedCatalog = cachedAuthoritativeCatalogState,
+                                    loadFailure = catalogLoadFailureState,
+                                    fresh = pair,
+                                )
+                            }
+                            dispatch(P503UiEvent.ApplyImportPreviewPrefill(inputRef, prefill.drafts))
                         }
                         if (pending != null) {
                             val visibleSession = (latestState.value as? P503AppState.OverviewEmpty)?.importReview?.openSessionInputRef
@@ -9375,6 +9401,9 @@ private fun P503AppContent(
                                 onExcludeItem = { candidateId ->
                                     dispatch(P503UiEvent.ToggleImportCandidateSelection(candidateId))
                                 },
+                                onExcludeNonReadyItems = { candidateIds ->
+                                    dispatch(P503UiEvent.ExcludeImportBatchItems(candidateIds))
+                                },
                                 // Back = cancel semantics (→ 原 OverviewEmpty， 保留勾选集与清单).
                                 onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
                             )
@@ -10001,6 +10030,7 @@ private fun P503AppContent(
                                             monthlyTrend = monthlyTrend,
                                             flowRows = flowRows,
                                             summarizeActivity = ledger.summarizeActivity,
+                                            readFailure = current.readFailure,
                                             onRetryRefresh = retryRefresh,
                                             // P8-06 batch 3: the SAME hoisted scroll state as the live
                                             // analysis page, so the retained page keeps its position.
@@ -10010,7 +10040,7 @@ private fun P503AppContent(
                                             ledgerCatalog = cachedAuthoritativeCatalog,
                                         )
                                     } else {
-                                        P503InfrastructureReadScreen(onRetryRefresh = retryRefresh)
+                                        P503InfrastructureReadScreen(readFailure = current.readFailure, onRetryRefresh = retryRefresh)
                                     }
                                 }
                                 InfrastructureFailureContext.SUBMISSION ->
@@ -10568,6 +10598,13 @@ internal fun runRestoreConfirm(
     }
 }
 
+/** READ-failure copy: an inconsistent catalog is not a broken local database. */
+internal fun readFailureMessage(readFailure: ReadFailureKind): String =
+    when (readFailure) {
+        ReadFailureKind.INCONSISTENT -> "账本目录与记账数据暂时不一致，请重试刷新。"
+        ReadFailureKind.UNAVAILABLE -> "无法读取账本数据（本地数据库不可用）"
+    }
+
 /**
  * P7-03.D (F1; spec section 4.3, table 6.2a, C04): the retained monthly overview behind the
  * explicit read-failure banner. The month that was already on screen stays visible — month card,
@@ -10586,6 +10623,7 @@ private fun P503RetainedOverviewFailureScreen(
     monthlyTrend: MonthlyTrend?,
     flowRows: FlowRowsView?,
     summarizeActivity: SummarizeLedgerActivity,
+    readFailure: ReadFailureKind = ReadFailureKind.UNAVAILABLE,
     onRetryRefresh: () -> Unit,
     // P8-06 batch 3 (D-362 1/2): the analysis position hoisted by [P503App]; the retained page and
     // the live page share it, so a drilldown round trip never moves the scroll.
@@ -10602,7 +10640,11 @@ private fun P503RetainedOverviewFailureScreen(
         Text(
             // G2: the banner must not promise a loaded month when the retained overview has no
             // successful monthly payload (an initial trigger-(a) failure).
-            retainedReadFailureBannerText(monthlyRegionState(overview.monthlyActivity, reloadRequired = false)),
+            if (readFailure == ReadFailureKind.INCONSISTENT) {
+                readFailureMessage(readFailure)
+            } else {
+                retainedReadFailureBannerText(monthlyRegionState(overview.monthlyActivity, reloadRequired = false))
+            },
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.error,
             // C04 (spec section 6.4; the P503ResultScreen failure-banner precedent): the read
@@ -10666,14 +10708,17 @@ private fun P503RetainedOverviewFailureScreen(
 }
 
 @Composable
-private fun P503InfrastructureReadScreen(onRetryRefresh: () -> Unit) {
+private fun P503InfrastructureReadScreen(
+    readFailure: ReadFailureKind,
+    onRetryRefresh: () -> Unit,
+) {
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            "无法读取账本数据（本地数据库不可用）",
+            readFailureMessage(readFailure),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.error,
         )
@@ -10930,6 +10975,48 @@ private fun readImportSessionRows(
     return rows
 }
 
+/** The prefill + the display pair read in the SAME lease after the fallback-driven catalog refresh. */
+private data class ImportPreviewPrefillRead(
+    val drafts: Map<ImportCandidateId, ImportDecisionDraft>?,
+    val catalogPair: CatalogDisplayPair?,
+)
+
+/** One lease-scoped read of the catalog display pair; a failed half stays null (the pair rule). */
+private fun readCatalogDisplayPair(facade: P503LedgerFacade): CatalogDisplayPair {
+    val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
+    val catalog = if (snapshot == null) null else runCatching { facade.currentAuthoritativeCatalog() }.getOrNull()
+    return CatalogDisplayPair(snapshot, catalog)
+}
+
+/** Installs one display pair on the main dispatcher; an incomplete pair keeps the previous halves. */
+private fun installCatalogDisplayPair(
+    cachedSnapshot: MutableState<CatalogSnapshotView?>,
+    cachedCatalog: MutableState<LedgerCatalog?>,
+    loadFailure: MutableState<String?>,
+    fresh: CatalogDisplayPair,
+) {
+    val landed = landCatalogDisplayPair(cachedSnapshot.value, cachedCatalog.value, fresh)
+    cachedSnapshot.value = landed.snapshot
+    cachedCatalog.value = landed.catalog
+    if (landed.snapshot != null) loadFailure.value = null
+}
+
+/**
+ * The authoritative current-state read with ONE bounded catalog-repair retry: an [InvalidState]
+ * means the session's catalog authority no longer matches the ledger rows (for example a
+ * fallback-created posting account) — reload the authority and query once more. [Unavailable] is a
+ * real read failure and never triggers the catalog reload.
+ */
+internal fun queryCurrentStateWithCatalogRepair(
+    query: () -> LedgerCurrentStateResult,
+    refreshCatalog: () -> Unit,
+): LedgerCurrentStateResult? {
+    val first = runCatching { query() }.getOrNull() ?: return null
+    if (first !is LedgerCurrentStateResult.InvalidState) return first
+    runCatching { refreshCatalog() }
+    return runCatching { query() }.getOrNull()
+}
+
 /**
  * D-376 batch 2: the one computational body of the prefill, run inside the caller's lease.
  *
@@ -11008,6 +11095,10 @@ private fun computeImportSessionPreviewPrefill(
             needRedPacketExpense = needs.redPacketExpense,
             needRedPacketIncome = needs.redPacketIncome,
         )
+    // 根因修复：fallback 分类会创建新的记账账户，但 session 的目录权威不会自动刷新；
+    // 不刷新会让批次完成后的 queryCurrentState 因未知账户返回 InvalidState。必须在同一个
+    // lease 内刷新，后续的 options/queryCurrentState 才会看到新分类及其记账账户。
+    facade.refreshCatalog()
     // The lazy creator may have just created a fallback; a creation goes through the store, not
     // the session's cached catalog, so extend the allowed sets with exactly the ids it returned.
     // They satisfy the same active-leaf/posting-account rule the option projection enforces.

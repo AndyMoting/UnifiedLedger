@@ -1,6 +1,9 @@
 package com.unifiedledger.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,14 +11,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -295,10 +302,8 @@ data class ImportBatchSubmittingItem(
 )
 
 /**
- * P7-04.D: the 授权快照确认页 (spec sections 3.2.3/6.1). Presents the checked item list with each
- * item's decision-field summary, the explicit per-item submission semantics (R-10: 授权确认页
- * 明示逐项提交语义) and the authorization action. Pure presentation — the item enumeration and
- * every copy line come from [P503ImportBatchPresentation].
+ * P7-04.D: the 授权快照确认页 (spec sections 3.2.3/6.1). Grouped by admission status, with the
+ * ready group collapsed by default and only actually-ready items counted by the authorize key.
  */
 @Composable
 internal fun P503ImportBatchConfirmScreen(
@@ -307,6 +312,7 @@ internal fun P503ImportBatchConfirmScreen(
     defaultCurrency: com.unifiedledger.domain.CurrencyUnit,
     onAuthorize: () -> Unit,
     onExcludeItem: (ImportCandidateId) -> Unit,
+    onExcludeNonReadyItems: (Set<ImportCandidateId>) -> Unit,
     onCancel: () -> Unit,
 ) {
     // D-S4-4-1 (spec §10.7): the family dispatches inside the screen, so the P8 body below stays
@@ -318,71 +324,138 @@ internal fun P503ImportBatchConfirmScreen(
             defaultCurrency = defaultCurrency,
             onAuthorize = onAuthorize,
             onExcludeItem = onExcludeItem,
+            onExcludeNonReadyItems = onExcludeNonReadyItems,
             onCancel = onCancel,
         )
         return
     }
+    val entries = importBatchConfirmItems(state.overview.importReview)
+    val groups = importBatchConfirmGroups(entries, parseAmount, defaultCurrency)
+    var readyExpanded by remember { mutableStateOf(false) }
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxSize().padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("批量确认", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             OutlinedButton(onClick = onCancel) { Text("返回") }
         }
         Spacer(Modifier.height(8.dp))
-        // R-10: the authorization page states the per-item semantics up front.
         Text(
             "系统将逐项入账：每项独立成功或失败，可见部分成功的结果，不承诺整批同时成功。",
             style = MaterialTheme.typography.bodyMedium,
         )
-        // P704D-SPEC-03 (Q09.4): the confirmation-time note — one authorization-time sample for
-        // the whole batch; the mixed form's time text is only the completeness marker.
         Text(
             IMPORT_BATCH_CONFIRM_TIME_NOTE,
             style = MaterialTheme.typography.bodySmall,
         )
-        Spacer(Modifier.height(8.dp))
-        val items = importBatchConfirmItems(state.overview.importReview)
-        if (items.isEmpty()) {
+        if (entries.isEmpty()) {
             Text("尚未勾选任何候选。", style = MaterialTheme.typography.bodyMedium)
         } else {
-            items.forEach { entry ->
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    Text(importBatchConfirmItemTitle(entry), style = MaterialTheme.typography.bodyMedium)
-                    Text(importBatchConfirmItemSummary(entry, parseAmount, defaultCurrency), style = MaterialTheme.typography.bodySmall)
-                    // D-372 / PRODUCT_REQUIREMENTS L103: every presented item stays individually
-                    // visible and can be excluded BEFORE authorization. The entry exists only
-                    // while the page is open — an authorized (in-flight) batch has no such action.
-                    if (entry.row != null) {
+            Text(
+                importBatchConfirmSummaryText(groups),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+                if (groups.nonReady.isNotEmpty()) {
+                    item(key = "problem-header") {
+                        Text(
+                            "需补决策 / 将跳过（${groups.nonReady.size} 项）",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                    item(key = "skip-all") {
                         TextButton(
-                            onClick = { onExcludeItem(entry.candidateId) },
-                            modifier = Modifier.semantics { contentDescription = importBatchExcludeItemText() },
+                            onClick = { onExcludeNonReadyItems(groups.nonReady.map { it.candidateId }.toSet()) },
+                            modifier = Modifier.semantics { contentDescription = "跳过全部不可入账项" },
                         ) {
-                            Text(importBatchExcludeItemText())
+                            Text("跳过全部不可入账项")
+                        }
+                    }
+                    items(groups.nonReady, key = { "problem-${it.candidateId.value}" }) { entry ->
+                        BatchConfirmRow(
+                            entry = entry,
+                            parseAmount = parseAmount,
+                            defaultCurrency = defaultCurrency,
+                            onExcludeItem = onExcludeItem,
+                        )
+                    }
+                }
+                if (groups.ready.isNotEmpty()) {
+                    item(key = "ready-header") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "可直接入账（${groups.ready.size} 项）",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = { readyExpanded = !readyExpanded },
+                                modifier =
+                                    Modifier.semantics {
+                                        contentDescription = if (readyExpanded) "收起可直接入账项" else "展开可直接入账项"
+                                    },
+                            ) {
+                                Text(if (readyExpanded) "收起" else "展开")
+                            }
+                        }
+                    }
+                    if (readyExpanded) {
+                        items(groups.ready, key = { "ready-${it.candidateId.value}" }) { entry ->
+                            BatchConfirmRow(
+                                entry = entry,
+                                parseAmount = parseAmount,
+                                defaultCurrency = defaultCurrency,
+                                onExcludeItem = onExcludeItem,
+                            )
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        val skipNote = importBatchConfirmSkipNoteText(groups)
+        if (skipNote.isNotEmpty()) {
+            Text(skipNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(8.dp))
         Button(
             onClick = onAuthorize,
-            enabled = items.isNotEmpty(),
+            enabled = groups.ready.isNotEmpty(),
             modifier = Modifier.semantics { contentDescription = "授权逐项入账" },
         ) {
-            Text("确认入账（${items.size} 项）")
+            Text("确认入账（${groups.ready.size} 项）")
+        }
+    }
+}
+
+@Composable
+private fun BatchConfirmRow(
+    entry: ImportBatchConfirmItem,
+    parseAmount: com.unifiedledger.application.ParseManualExpenseAmount,
+    defaultCurrency: com.unifiedledger.domain.CurrencyUnit,
+    onExcludeItem: (ImportCandidateId) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(importBatchConfirmItemTitle(entry), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            importBatchConfirmCompactLine(entry, parseAmount, defaultCurrency),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (entry.row != null) {
+            TextButton(
+                onClick = { onExcludeItem(entry.candidateId) },
+                modifier = Modifier.semantics { contentDescription = importBatchExcludeItemText() },
+            ) {
+                Text(importBatchExcludeItemText())
+            }
         }
     }
 }
 
 /**
- * P7-04.D: the per-item dispatch screen (spec sections 3.3.2/6.1, table 6.2a). Shows the
- * per-item progress (待派发/已入账/拒绝/跳过/未知+核对入口). While the run is active there is no
- * exit (沿既有 Submitting 语义， system back intercepted); the explicit 继续派发/结束批量
- * (`ResumeImportBatchDispatch`) and 放弃本次批量 (`AbandonImportBatch`) exits render whenever the
- * loop has stopped without being able to auto-leave — while paused (an Unknown landed) and in
- * the residual stopped sub-state (a resumed run finished cleanly but an Unknown item remains —
- * [importBatchExitAvailable], P704D-SPEC-01).
+ * P7-04.D: the per-item dispatch screen (spec sections 3.3.2/6.1, table 6.2a). A fixed progress
+ * header sits above a LazyColumn; the current/attention rows expand, while confirmed and remaining
+ * pending rows collapse by default.
  */
 @Composable
 internal fun P503ImportBatchSubmittingScreen(
@@ -391,8 +464,6 @@ internal fun P503ImportBatchSubmittingScreen(
     onAbandon: () -> Unit,
     onCheckUnknownItem: (ImportCandidateId) -> Unit,
 ) {
-    // D-S4-4-1 (spec §10.7): the family dispatches inside the screen; the P8 body below stays
-    // byte-identical, and the exits keep the SAME availability projection in both families.
     if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
         HigImportBatchSubmittingScreen(
             state = state,
@@ -402,52 +473,187 @@ internal fun P503ImportBatchSubmittingScreen(
         )
         return
     }
-    Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-    ) {
+    val summary = importBatchProgressSummary(state)
+    val current = importBatchSubmittingCurrentItem(state)
+    val pending = importBatchSubmittingPendingItems(state)
+    val remainingPending = if (current == null) pending else pending.filterNot { it.item.candidateId == current.item.candidateId }
+    val attention = importBatchSubmittingAttentionItems(state)
+    val confirmed = importBatchSubmittingConfirmedItems(state)
+    val rowsById =
+        state.overview.importReview
+            ?.rows
+            .orEmpty()
+            .associateBy { it.candidateId }
+    var pendingExpanded by remember { mutableStateOf(false) }
+    var confirmedExpanded by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text("逐项入账中", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(8.dp))
-        Text("每项独立成功或失败；某项结果未知时暂停后续各项，请核对后再继续或放弃。", style = MaterialTheme.typography.bodySmall)
+        Text(importBatchProgressText(summary), style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth(summary.fraction.coerceIn(0f, 1f))
+                        .height(6.dp)
+                        .background(MaterialTheme.colorScheme.primary),
+            )
+        }
         Spacer(Modifier.height(8.dp))
-        state.items.forEachIndexed { index, itemState ->
-            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                Text("第 ${index + 1} 条明细", style = MaterialTheme.typography.bodyMedium)
-                Text(importBatchItemProgressText(itemState), style = MaterialTheme.typography.bodySmall)
-                if (itemState.outcome is ImportBatchItemOutcome.Unknown) {
-                    Button(
-                        onClick = { onCheckUnknownItem(itemState.item.candidateId) },
-                        modifier = Modifier.semantics { contentDescription = "核对未知项" },
-                    ) {
-                        Text("核对该项")
+        Text("每项独立成功或失败；某项结果未知时暂停后续各项，请核对后再继续或放弃。", style = MaterialTheme.typography.bodySmall)
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+            if (current != null) {
+                item(key = "current-header") {
+                    Text("正在入账", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(vertical = 4.dp))
+                }
+                item(key = "current-${current.item.candidateId.value}") {
+                    val ordinal = state.items.indexOfFirst { it.item.candidateId == current.item.candidateId } + 1
+                    BatchSubmittingRow(
+                        itemState = current,
+                        ordinal = ordinal,
+                        rowsById = rowsById,
+                        onCheckUnknownItem = onCheckUnknownItem,
+                    )
+                }
+            }
+            if (attention.isNotEmpty()) {
+                item(key = "attention-header") {
+                    Text(
+                        "需核对 / 未入账（${attention.size} 项）",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+                items(attention, key = { "attention-${it.item.candidateId.value}" }) { itemState ->
+                    val ordinal = state.items.indexOfFirst { it.item.candidateId == itemState.item.candidateId } + 1
+                    BatchSubmittingRow(
+                        itemState = itemState,
+                        ordinal = ordinal,
+                        rowsById = rowsById,
+                        onCheckUnknownItem = onCheckUnknownItem,
+                    )
+                }
+            }
+            if (remainingPending.isNotEmpty()) {
+                item(key = "pending-header") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "待派发（${remainingPending.size} 项）",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { pendingExpanded = !pendingExpanded },
+                            modifier =
+                                Modifier.semantics {
+                                    contentDescription = if (pendingExpanded) "收起待派发项" else "展开待派发项"
+                                },
+                        ) {
+                            Text(if (pendingExpanded) "收起" else "展开")
+                        }
+                    }
+                }
+                if (pendingExpanded) {
+                    items(remainingPending, key = { "pending-${it.item.candidateId.value}" }) { itemState ->
+                        val ordinal = state.items.indexOfFirst { it.item.candidateId == itemState.item.candidateId } + 1
+                        BatchSubmittingRow(
+                            itemState = itemState,
+                            ordinal = ordinal,
+                            rowsById = rowsById,
+                            onCheckUnknownItem = onCheckUnknownItem,
+                        )
+                    }
+                }
+            }
+            if (confirmed.isNotEmpty()) {
+                item(key = "confirmed-header") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "已入账（${confirmed.size} 项）",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { confirmedExpanded = !confirmedExpanded },
+                            modifier =
+                                Modifier.semantics {
+                                    contentDescription = if (confirmedExpanded) "收起已入账项" else "展开已入账项"
+                                },
+                        ) {
+                            Text(if (confirmedExpanded) "收起" else "展开")
+                        }
+                    }
+                }
+                if (confirmedExpanded) {
+                    items(confirmed, key = { "confirmed-${it.item.candidateId.value}" }) { itemState ->
+                        val ordinal = state.items.indexOfFirst { it.item.candidateId == itemState.item.candidateId } + 1
+                        BatchSubmittingRow(
+                            itemState = itemState,
+                            ordinal = ordinal,
+                            rowsById = rowsById,
+                            onCheckUnknownItem = onCheckUnknownItem,
+                        )
+                    }
+                }
+            }
+            if (importBatchExitAvailable(state)) {
+                item(key = "exits") {
+                    Column {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            importBatchExitBannerText(state),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Row {
+                            Button(
+                                onClick = onResume,
+                                modifier = Modifier.semantics { contentDescription = importBatchResumeActionText(state) },
+                            ) {
+                                Text(importBatchResumeActionText(state))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = onAbandon,
+                                modifier = Modifier.semantics { contentDescription = "放弃本次批量" },
+                            ) {
+                                Text("放弃本次批量")
+                            }
+                        }
                     }
                 }
             }
         }
-        if (importBatchExitAvailable(state)) {
-            Spacer(Modifier.height(12.dp))
-            // P704D-SPEC-01: the exits render both while paused and in the residual stopped
-            // sub-state (the resumed run finished cleanly but an Unknown item remains — the
-            // reducer cannot auto-leave an Unknown, so these affordances are the only
-            // in-session exit besides the check actions).
-            Text(
-                importBatchExitBannerText(state),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
-            Row {
-                Button(
-                    onClick = onResume,
-                    modifier = Modifier.semantics { contentDescription = importBatchResumeActionText(state) },
-                ) {
-                    Text(importBatchResumeActionText(state))
-                }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = onAbandon,
-                    modifier = Modifier.semantics { contentDescription = "放弃本次批量" },
-                ) {
-                    Text("放弃本次批量")
-                }
+    }
+}
+
+@Composable
+private fun BatchSubmittingRow(
+    itemState: ImportBatchSubmittingItem,
+    ordinal: Int,
+    rowsById: Map<ImportCandidateId, com.unifiedledger.application.ImportReviewRow>,
+    onCheckUnknownItem: (ImportCandidateId) -> Unit,
+) {
+    val row = rowsById[itemState.item.candidateId]
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(
+            row?.let(::importCandidateReadableTitle) ?: "第 $ordinal 条明细",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(importBatchItemProgressText(itemState), style = MaterialTheme.typography.bodySmall)
+        if (itemState.outcome is ImportBatchItemOutcome.Unknown) {
+            Button(
+                onClick = { onCheckUnknownItem(itemState.item.candidateId) },
+                modifier = Modifier.semantics { contentDescription = "核对未知项" },
+            ) {
+                Text("核对该项")
             }
         }
     }

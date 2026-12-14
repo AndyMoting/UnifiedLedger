@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -319,8 +320,10 @@ internal fun HigAnalysisScreen(
         modifier =
             Modifier
                 .fillMaxSize()
+                .padding(top = MIUIX_SHELL_TOP_INSET)
+                .clipToBounds()
                 .verticalScroll(scrollState)
-                .padding(top = MIUIX_SHELL_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .padding(bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
         HigLargeTitle(title = HIG_ANALYSIS_TITLE, subtitle = "${state.ledgerId.value} · $periodLabel")
         if (summary.totalTransactionCount == 0) {

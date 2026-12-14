@@ -96,11 +96,10 @@ class HigImportPresentationTest {
     }
 
     @Test
-    fun batchAuthorizeKeyCopiesTheP8Gate() {
+    fun batchAuthorizeKeyCountsOnlyReadyItems() {
         assertEquals("确认入账（2 项）", higImportBatchAuthorizeText(2))
-        assertFalse(higImportBatchAuthorizeEnabled(emptyList()))
-        val entry = ImportBatchConfirmItem(candidateId = ImportCandidateId("c-1"), row = null, draft = ImportDecisionDraft())
-        assertTrue(higImportBatchAuthorizeEnabled(listOf(entry)))
+        assertFalse(higImportBatchAuthorizeEnabled(0))
+        assertTrue(higImportBatchAuthorizeEnabled(1))
     }
 
     @Test

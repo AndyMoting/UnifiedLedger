@@ -1534,6 +1534,15 @@ sealed interface P503UiEvent {
     data object CancelImportBatchConfirm : P503UiEvent
 
     /**
+     * Removes a set of non-ready candidates from the confirm page's authorization set in ONE
+     * transition (the bulk counterpart of per-item 「本次不入账」). Effect only on
+     * ImportBatchConfirm; absorbed everywhere else by the central guard.
+     */
+    data class ExcludeImportBatchItems(
+        val candidateIds: Set<com.unifiedledger.application.ImportCandidateId>,
+    ) : P503UiEvent
+
+    /**
      * The authorization action. [confirmedAt] is the host's ONE LedgerClock sample of this user
      * action (Q09.4: 经 explicitConfirmedAt 全项复用， mixed 必填； the reducer is IO-free and
      * randomness-free, so the sample and the per-item requestIds are host-minted and ride the
@@ -2257,7 +2266,10 @@ sealed interface P503UiEvent {
         val pinnedTargets: Set<EntryPinTarget>? = null,
     ) : P503UiEvent
 
-    data object RefreshFailed : P503UiEvent
+    data class RefreshFailed(
+        /** True when the final read result is [com.unifiedledger.application.LedgerCurrentStateResult.InvalidState]. */
+        val inconsistentState: Boolean = false,
+    ) : P503UiEvent
 
     // ---- P7-06 06.B backup export events (D-177; spec sections 3/6) ----
 

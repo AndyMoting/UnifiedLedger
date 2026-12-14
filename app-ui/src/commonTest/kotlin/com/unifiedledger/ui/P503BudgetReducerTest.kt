@@ -224,7 +224,7 @@ class P503BudgetReducerTest {
         val otherState = overview.state
         config = assertIs(reducer.reduce(config, P503UiEvent.RefreshResult(otherState)))
         assertSame(overviewWithMonth, config.overview)
-        config = assertIs(reducer.reduce(config, P503UiEvent.RefreshFailed))
+        config = assertIs(reducer.reduce(config, P503UiEvent.RefreshFailed()))
         config = assertIs(reducer.reduce(config, P503UiEvent.InitialLoadResult(otherState)))
         config = assertIs(reducer.reduce(config, P503UiEvent.InitialLoadFailed))
         assertSame(overviewWithMonth, config.overview)

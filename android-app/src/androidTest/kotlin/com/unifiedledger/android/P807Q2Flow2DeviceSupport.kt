@@ -310,7 +310,7 @@ internal object P807Q2Flow2Facts {
 
     /** The per-item refusal line for the seeded candidate (D-376 batch 3A names the ordinal, never the id). */
     val BATCH_REJECTED_LINE: String =
-        "第 1 条明细：拒绝（诊断码 " + IMPORT_EVIDENCE_ALREADY_RECONCILED + "），未写入。"
+        "第 1 条明细：未入账（这笔已经核对入账过，不重复入账）。"
 
     /**
      * The audit's basis line for a persisted field list, mirroring
