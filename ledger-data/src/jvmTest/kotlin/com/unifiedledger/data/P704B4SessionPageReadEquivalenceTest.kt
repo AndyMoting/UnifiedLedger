@@ -38,7 +38,7 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * P7-04 B1/B4 windowed read (design `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md` D-5,
+ * P7-04 B1/B4 windowed read (design `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md` D-5,
  * acceptance V-8): the SESSION-scoped keyset page read against the whole-list read.
  *
  * The session page read exists so the group card's member set no longer depends on how much of the

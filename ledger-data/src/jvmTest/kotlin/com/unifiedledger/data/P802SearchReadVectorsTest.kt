@@ -31,7 +31,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
 /**
- * P8-02 i1 acceptance vectors V-2..V-7 (spec docs/specs/2026-11-11-p8-02-search-filter-design.md
+ * P8-02 i1 acceptance vectors V-2..V-7 (spec docs/specs/archive/2026-11-11-p8-02-search-filter-design.md
  * section 5, task book steps 3-5) on a small, hand-built ledger: the read surface only, no UI.
  *
  * The fixture is deliberately one ledger covering every vector, so each vector asserts on the SAME

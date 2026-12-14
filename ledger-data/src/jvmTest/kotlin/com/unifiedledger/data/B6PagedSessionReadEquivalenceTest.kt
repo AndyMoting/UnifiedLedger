@@ -34,7 +34,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * B6 group-card paging batch (D-280, spec `docs/specs/2026-11-04-b6-group-card-paged-
+ * B6 group-card paging batch (D-280, spec `docs/specs/archive/2026-11-04-b6-group-card-paged-
  * enumeration-design.md` §5): row-level equivalence of the keyset-paged session read against
  * the whole-session read it replaces, plus the count's agreement and the keyset probe. The
  * paged read (`importDuplicateReviewsForSessionPage`) concatenates to exactly the whole-session

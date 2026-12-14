@@ -4,7 +4,7 @@ import com.unifiedledger.application.ImportSourceFacts
 
 /**
  * A-04.1 shared-expectation serializer (test-only; frozen spec
- * docs/specs/2026-09-17-p7-04-ccb-android-parser-verification-design.md section 2.2).
+ * docs/specs/archive/2026-09-17-p7-04-ccb-android-parser-verification-design.md section 2.2).
  *
  * Deterministic hand-written JSON serialization of the [CcbBatchResult] parse
  * outcomes for the seven BP-01 CCB fixtures. This is the single wire shape of

@@ -2,7 +2,7 @@
 
 ## Authority
 
-本映射受 `golden/rules/rg-02.json`、`docs/specs/2026-07-14-rg-02-normal-income-design.md`、`docs/GOLDEN_TESTS.md`、`docs/ACCOUNTING_RULES.md` 与 `docs/GOLDEN_SCHEMA.md` 约束。它定义 RG-02 v1 到 v2 的逐路径迁移，并生成静态完整产物 `docs/migrations/golden-v2/rg-02-expected.json` 供独立复审；不授权 adapter 或 v1 fixture rewrite。
+本映射受 `golden/rules/rg-02.json`、`docs/specs/archive/2026-07-14-rg-02-normal-income-design.md`、`docs/GOLDEN_TESTS.md`、`docs/ACCOUNTING_RULES.md` 与 `docs/GOLDEN_SCHEMA.md` 约束。它定义 RG-02 v1 到 v2 的逐路径迁移，并生成静态完整产物 `docs/migrations/golden-v2/rg-02-expected.json` 供独立复审；不授权 adapter 或 v1 fixture rewrite。
 
 ## Inventory
 

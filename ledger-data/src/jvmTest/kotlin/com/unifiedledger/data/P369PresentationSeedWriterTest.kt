@@ -566,7 +566,7 @@ class P369PresentationSeedWriterTest {
             // The legs carry the signed ORIGINAL posting amount (`Posting.amount`,
             // FormalLedger.kt:3-7; `QueryTransactionDetail` copies it verbatim), and the seed uses
             // the golden sign convention: EXPENSE legs positive, the funding ASSET leg negative
-            // (docs/specs/2026-11-15-p8-05-readable-export-design.md:93). Balance has two owners:
+            // (docs/specs/archive/2026-11-15-p8-05-readable-export-design.md:93). Balance has two owners:
             // a product-command row is held to a zero per-currency total by `PostingSet.create`
             // (FormalLedger.kt:24-36), while this synthetic row bypasses the domain factory (raw
             // `insertPosting`) and is held balanced by writeMultiCategoryExpense's own check. Either

@@ -4,7 +4,7 @@ import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 
 /*
- * P7-06 06.B (D-177; spec `docs/specs/2026-09-24-p7-06-backup-export-design.md` sections 3.3/3.4):
+ * P7-06 06.B (D-177; spec `docs/specs/archive/2026-09-24-p7-06-backup-export-design.md` sections 3.3/3.4):
  * the driver-level snapshot and snapshot-verification helpers, shaped like the statistics-refresh
  * precedent in [QueryStatisticsOptimize]. The composition roots reach them through controlled
  * entries on the platform handles (the driver stays private to each handle), and the shared export

@@ -1,8 +1,8 @@
 package com.unifiedledger.application.backup
 
 /*
- * P7-06 06.B (D-177; spec `docs/specs/2026-09-24-p7-06-backup-export-design.md` sections 4 and 5,
- * authoritative byte format in `docs/specs/2026-09-24-p7-06-backup-container-format-design.md`
+ * P7-06 06.B (D-177; spec `docs/specs/archive/2026-09-24-p7-06-backup-export-design.md` sections 4 and 5,
+ * authoritative byte format in `docs/specs/archive/2026-09-24-p7-06-backup-container-format-design.md`
  * section 4): the frozen, platform-independent backup container format constants, the frozen
  * password widening, the fixed-header assembly and the crypto primitives port.
  *

@@ -18,7 +18,7 @@ import kotlin.time.Instant
 
 /**
  * P8-02 i2b-2 V-8 device-fixture recipe (ruling D7-11; spec
- * `docs/specs/2026-11-11-p8-02-search-filter-design.md` section 5 V-8): the 61,000-TRANSACTION
+ * `docs/specs/archive/2026-11-11-p8-02-search-filter-design.md` section 5 V-8): the 61,000-TRANSACTION
  * sample the device port-timing reading needs, built on the device itself.
  *
  * WHY THIS FILE CARRIES NO TEST ANNOTATION: the inventory enumerator takes the FIRST `class`

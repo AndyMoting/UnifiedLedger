@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 
 /**
  * BP-01 CMB parser oracle (frozen spec
- * docs/specs/2026-08-28-bank-import-cmb-ccb-design.md, sections 4.1/4.2/5.1):
+ * docs/specs/archive/2026-08-28-bank-import-cmb-ccb-design.md, sections 4.1/4.2/5.1):
  * P-01..P-30 per-row and whole-batch assertions, P-54 CMB descending balance-chain
  * vector, and P-55 privacy disjointness.
  *

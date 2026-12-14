@@ -15,7 +15,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * P7-04 D-4 (B4 接治落地读有界, spec `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md`
+ * P7-04 D-4 (B4 接治落地读有界, spec `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md`
  * section 3 D-4 / section 5 V-6): the pure seam [importIntakeLandingEvent] that turns ONE bounded
  * review-list page into the pick→intake landing event.
  *
@@ -122,7 +122,7 @@ class P503ImportIntakeLandingHostTest {
         assertEquals(session, event.session)
     }
 
-    // ---- D-322 count 驱动组入口 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md` D-1/D-2) ----
+    // ---- D-322 count 驱动组入口 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md` D-1/D-2) ----
 
     /**
      * D-322 D-1 (V-1): the seam carries the caller's count into the `Page` branch — the landing

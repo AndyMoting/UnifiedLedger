@@ -20,7 +20,7 @@ import kotlin.time.Instant
 
 // P7-05 transfer correction slice (D-156, D-228): the app-ui PURE layer of the transfer correction
 // surface. The frozen contract lives in
-// docs/specs/2026-10-16-p7-05-transfer-correction-slice-design.md - section 3 (field set, write
+// docs/specs/archive/2026-10-16-p7-05-transfer-correction-slice-design.md - section 3 (field set, write
 // shape, validation) and section 8.3 (request row shape: the destination credit rides the amount
 // column, the source account rides funding_account_id, the fee category rides category_id and is
 // NULL exactly when the fee is 0).

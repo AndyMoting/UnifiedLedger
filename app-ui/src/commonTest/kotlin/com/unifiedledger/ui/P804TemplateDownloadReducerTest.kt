@@ -13,7 +13,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * P8-04 i1 (D-11; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`): the
+ * P8-04 i1 (D-11; spec `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md`): the
  * `RequestImportTemplateDownload` event family — the import surface's 「获取导入模板」 entry.
  * Table 6.2a discipline: the designed effect is the OverviewEmpty request intent (不切态 — the
  * state is unchanged, the coordinator/testable host action owns the SAF launch, the

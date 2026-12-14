@@ -41,7 +41,7 @@ import java.io.File
 import java.io.FileInputStream
 
 /**
- * P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md` section 7,
+ * P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md` section 7,
  * the device-instrumented row): the CONFIRM SWITCH END TO END on a real device. The spec's device
  * row requires on-device coverage of the confirm switch end to end plus the recovery faces; the
  * recovery faces live in `AndroidRestoreRecoveryInstrumentedTest`, and this file is the

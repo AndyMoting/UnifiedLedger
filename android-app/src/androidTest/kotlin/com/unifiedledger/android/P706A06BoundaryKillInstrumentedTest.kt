@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
- * P706-A06 (D-246; spec `docs/specs/2026-10-24-p706-a02-a06-acceptance-design.md` sections
+ * P706-A06 (D-246; spec `docs/specs/archive/2026-10-24-p706-a02-a06-acceptance-design.md` sections
  * 3.3/3.4): run A of the two-phase process-kill protocol - the KILL leg. Each method drives one
  * REAL production flow over the [P706A06BoundaryHarness] decorator until the armed boundary
  * parks the flow thread, writes the marker (boundary number + fixture fingerprint, spec section

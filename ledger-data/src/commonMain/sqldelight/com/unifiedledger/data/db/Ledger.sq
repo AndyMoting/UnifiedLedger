@@ -513,7 +513,7 @@ CREATE TABLE budget_command_receipt (
 CREATE TRIGGER budget_command_receipt_guard_update BEFORE UPDATE ON budget_command_receipt BEGIN SELECT RAISE(ABORT, 'cannot update budget command receipt'); END;
 CREATE TRIGGER budget_command_receipt_guard_delete BEFORE DELETE ON budget_command_receipt BEGIN SELECT RAISE(ABORT, 'cannot delete budget command receipt'); END;
 
--- P7-08 08.A (D-187; spec docs/specs/2026-09-30-p7-08-tag-merchant-design.md sections 2 and 3)
+-- P7-08 08.A (D-187; spec docs/specs/archive/2026-09-30-p7-08-tag-merchant-design.md sections 2 and 3)
 -- tag/merchant catalog and the transaction annotation aggregate. Non-rgXX_ product tables
 -- (D-098 option A). Two independently named catalog namespaces: a stable tag identity and a
 -- stable merchant identity, each with an `active` soft-disable flag, a terminal `tombstoned`
@@ -10526,7 +10526,7 @@ WHERE candidate.ledger_id = :ledger_id
   )
 ORDER BY candidate.candidate_id, duplicate.candidate_id;
 
--- P7-04 B1/B4 windowed read (design spec docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md
+-- P7-04 B1/B4 windowed read (design spec docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md
 -- D-5; acceptance V-7/V-8): the SESSION-scoped counterpart of importReviewRowsForLedgerPage
 -- (:9595). The column list, the JOIN / LEFT JOIN shapes, the latest-status correlated subqueries
 -- and the ORDER BY are byte-identical to that query; the one addition is the session predicate:
@@ -10926,7 +10926,7 @@ WHERE candidate.ledger_id = ? AND candidate.candidate_id = ?
 ORDER BY candidate.candidate_id, duplicate.candidate_id;
 
 -- P7-04 B1/B4 windowed read, D-8 second slice (design spec
--- docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md §14; decision D-321): the review rows
+-- docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md §14; decision D-321): the review rows
 -- of an EXPLICIT candidate-id set in ONE ledger-scoped read. The projection, every JOIN / LEFT
 -- JOIN shape, the correlated latest-status subqueries and the ORDER BY are byte-identical to
 -- importReviewRowsForLedgerPage (:9595) — the same textual-equivalence discipline the plan pin
@@ -12897,7 +12897,7 @@ SELECT count(*) FROM transaction_annotation_command_request WHERE ledger_id = ?;
 countTransactionAnnotationCommandReceipts:
 SELECT count(*) FROM transaction_annotation_command_receipt WHERE ledger_id = ?;
 
--- P7-08 08.C (spec docs/specs/2026-09-30-p7-08-tag-merchant-design.md sections 5.2/5.3; open item 3)
+-- P7-08 08.C (spec docs/specs/archive/2026-09-30-p7-08-tag-merchant-design.md sections 5.2/5.3; open item 3)
 -- the bounded tag/merchant filter read. ONE statement computes BOTH spec steps: the tag/merchant
 -- conditions enter as EXISTS semi-joins on the CURRENT annotation (step 1: the unique matched
 -- transactionId set — a transaction carrying several selected tags is never row-multiplied), and
@@ -13085,7 +13085,7 @@ WHERE version.ledger_id = :ledger_id
   )
 ORDER BY version.statistics_at_epoch_nanos, tx.transaction_id, posting.posting_index;
 
--- P7-08 08.D (spec docs/specs/2026-09-30-p7-08-tag-merchant-design.md section 3.5; plan :280
+-- P7-08 08.D (spec docs/specs/archive/2026-09-30-p7-08-tag-merchant-design.md section 3.5; plan :280
 -- "历史金融版本与注释历史分开显示"): the read-only annotation history of ONE transaction — every
 -- immutable annotation revision with its own observed version, merchant, request id and audit
 -- instant, ordered by revision. Zero DDL, additive named queries only (the 08.C precedent). The
@@ -13254,7 +13254,7 @@ WHERE tx.ledger_id = :ledger_id
 ORDER BY tx.transaction_id DESC, posting.posting_index;
 
 importDuplicateReviewsForSessionPage:
--- B6 group-card paging batch (D-280, spec docs/specs/2026-11-04-b6-group-card-paged-
+-- B6 group-card paging batch (D-280, spec docs/specs/archive/2026-11-04-b6-group-card-paged-
 -- enumeration-design.md): the keyset-paged variant of importDuplicateReviewsForSession
 -- (:9676). The join shapes, the latest-review semantics (the same correlated subqueries),
 -- the WHERE predicate, the column set and the ORDER BY are byte-identical to the
@@ -13309,7 +13309,7 @@ ORDER BY duplicate.candidate_id
 LIMIT :page_size;
 
 importDuplicateReviewsForSessionMemberPage:
--- P7-04 B1/B4 windowed read (design docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md
+-- P7-04 B1/B4 windowed read (design docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md
 -- D-5/D-6, acceptance V-8): the MEMBER-major page of importDuplicateReviewsForSession (:9902),
 -- i.e. the page the 整组确认页 enumerates. A page admits up to :page_size MEMBERS of the session
 -- and reads each admitted member's WHOLE duplicate run, so the group card no longer needs the
@@ -13929,7 +13929,7 @@ LEFT JOIN posting_reconciliation_history AS history
 WHERE reconciliation.ledger_id = :ledger_id AND reconciliation.posting_id = :posting_id
 ORDER BY history.sequence;
 
--- P8-02 i1 (D-310; spec docs/specs/2026-11-11-p8-02-search-filter-design.md sections 2.2/2.3):
+-- P8-02 i1 (D-310; spec docs/specs/archive/2026-11-11-p8-02-search-filter-design.md sections 2.2/2.3):
 -- the read-only search page. Step one is the `page_ids` CTE: the page's TRANSACTIONS on the frozen
 -- keyset (statistics_at_epoch_nanos DESC, transaction_id DESC) with the LIMIT bound on the CTE, the
 -- same total order and the same page unit as `tagMerchantFilterRows` and `ledgerFlowPage`; step two
@@ -14200,7 +14200,7 @@ WHERE version.ledger_id = :ledger_id
   );
 
 -- P8-03 refund-receipt entry (D-312; spec
--- docs/specs/2026-11-12-p8-03-refund-entry-design.md sections 2.1/2.3/2.5/2.6/4). Product-owned
+-- docs/specs/archive/2026-11-12-p8-03-refund-entry-design.md sections 2.1/2.3/2.5/2.6/4). Product-owned
 -- manual refund relationship: one immutable row is the complete history of the arrival and
 -- confirmation event pair, and it is the idempotency record as well (PRIMARY KEY on the request
 -- id, plus the request fingerprint and the explicit confirmation marker). 36.sqm creates this

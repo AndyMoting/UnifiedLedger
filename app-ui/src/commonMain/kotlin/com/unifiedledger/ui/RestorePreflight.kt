@@ -21,7 +21,7 @@ import com.unifiedledger.application.backup.parseBackupContainerHeader
 import com.unifiedledger.application.backup.widenBackupPassword
 
 /*
- * P7-06 06.C (D-179; spec `docs/specs/2026-09-25-p7-06-restore-preflight-design.md`): the shared,
+ * P7-06 06.C (D-179; spec `docs/specs/archive/2026-09-25-p7-06-restore-preflight-design.md`): the shared,
  * platform-independent restore preflight. It owns the frozen 11-step order of spec section 3, the
  * pre-authentication format/size checks (section 4), the mandatory bounded disk precheck as its own
  * numbered step (section 3.3/6.2), the streaming authenticated decryption to private staging

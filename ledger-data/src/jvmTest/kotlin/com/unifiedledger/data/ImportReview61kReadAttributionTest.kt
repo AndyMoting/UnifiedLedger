@@ -58,7 +58,7 @@ import kotlin.test.assertTrue
  * plausibly device-side UI composition/recomposition, which these tests do not measure. This is an
  * attribution of the measured host-side work, not a proven device root cause.
  *
- * P7-04 B1/B4 windowed read (design `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md` D-5,
+ * P7-04 B1/B4 windowed read (design `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md` D-5,
  * acceptance V-10): this same artifact now also carries the session-scoped page reading, printed under
  * the `P704B4-PLAN ` prefix — the per-page cost, the page's output row count and its candidate count
  * for the read the group card drives. Recorded, never threshold-asserted; the session handle is

@@ -12,7 +12,7 @@ import com.unifiedledger.application.backup.backupContainerV2OverheadBytes
 import com.unifiedledger.application.backup.writeBackupContainerV2
 
 /*
- * P7-06 06.B (D-177; spec `docs/specs/2026-09-24-p7-06-backup-export-design.md`): the shared,
+ * P7-06 06.B (D-177; spec `docs/specs/archive/2026-09-24-p7-06-backup-export-design.md`): the shared,
  * platform-independent export use case. It owns the frozen 7-step order of spec section 3, the
  * disk precheck (section 3.2), the two write-side plaintext gates (section 5), the two-phase
  * bounded encrypted write (section 3.5), the success-only-after-authentication-tail rule

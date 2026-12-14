@@ -3,7 +3,7 @@ package com.unifiedledger.domain
 /*
  * P7-08 08.A pure domain surface for the tag/merchant catalogs and the transaction annotation
  * aggregate, approved by D-187 /
- * `docs/specs/2026-09-30-p7-08-tag-merchant-design.md` sections 2 and 3. Everything here is a
+ * `docs/specs/archive/2026-09-30-p7-08-tag-merchant-design.md` sections 2 and 3. Everything here is a
  * pure function over an already constructed catalog snapshot: no IO, no Clock and no random
  * source. Identifier minting, persistence and optimistic concurrency live in the application/data
  * layers. Name normalization deliberately REUSES the frozen P7-01 [normalizeCatalogName] contract

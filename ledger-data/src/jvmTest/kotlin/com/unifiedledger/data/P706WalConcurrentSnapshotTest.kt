@@ -16,7 +16,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * P706-A02 (D-246; spec `docs/specs/2026-10-24-p706-a02-a06-acceptance-design.md` sections 2.2 and
+ * P706-A02 (D-246; spec `docs/specs/archive/2026-10-24-p706-a02-a06-acceptance-design.md` sections 2.2 and
  * 2.5): the desktop JDBC half of the WAL acceptance vector — a database opened in WAL journal mode,
  * a concurrent single-writer thread committing paired rows while the main connection runs
  * `VACUUM INTO` ([runSnapshotIntoOn]), and the snapshot then verified on a dedicated second

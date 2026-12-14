@@ -29,7 +29,7 @@ class GoldenV2Rg07ContractTests(unittest.TestCase):
         self.validator.evolve(schema=self.schema["$defs"][name]).validate(value)
 
     def test_d078_and_normative_amendment_are_present(self) -> None:
-        decisions = (ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
+        decisions = (ROOT / "docs" / "DECISIONS_ARCHIVE.md").read_text(encoding="utf-8")
         contract = (ROOT / "docs" / "GOLDEN_SCHEMA.md").read_text(encoding="utf-8")
         self.assertIn("## D-078 RG-07 Golden Schema v2 契约修订", decisions)
         self.assertIn("confirmation `refund_relationship_confirmation`", contract)

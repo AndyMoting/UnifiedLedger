@@ -30,7 +30,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * P7-04 B1/B4 windowed read (design `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md`
+ * P7-04 B1/B4 windowed read (design `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md`
  * D-5/D-6, acceptance V-7): the 整组确认页's member set comes from the session's MEMBER pages, not
  * from the review list state — plus the two-path selection that keeps every unwired composition on
  * the pre-D-5 round.

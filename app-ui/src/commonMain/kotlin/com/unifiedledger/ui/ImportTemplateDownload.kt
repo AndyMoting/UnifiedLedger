@@ -1,7 +1,7 @@
 package com.unifiedledger.ui
 
 /**
- * P8-04 i1 (D-11; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`): the
+ * P8-04 i1 (D-11; spec `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md`): the
  * platform port behind the import surface's 「获取导入模板」 entry. One method, fire-and-forget
  * about the outcome — the typed result flows back through the composition root's
  * [ImportTemplateResultChannel], never through this signature (the `ImportFilePickPort.launch`

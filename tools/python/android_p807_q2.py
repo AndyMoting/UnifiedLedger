@@ -3,7 +3,7 @@
 WHAT ONE GREEN RUN PROVES
 -------------------------
 The design gate's second cross-slice flow (`docs/P807_DESIGN_GATE.local.md`, 「已批准的跨切片流程」
-row 2; the behavioural criteria are `docs/specs/2026-11-11-p8-01-account-reconciliation-design.md`
+row 2; the behavioural criteria are `docs/specs/archive/2026-11-11-p8-01-account-reconciliation-design.md`
 sections 2.2-2.7 and section 4 vectors V-8 / V-10 / V-11): on the pinned emulator profile, the
 single instrumented case `P807Q2Flow2ReconciliationInstrumentedTest#...` runs end to end and
 passes. The case itself carries the flow's assertions; this module only proves that exactly that

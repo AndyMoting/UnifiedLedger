@@ -24,7 +24,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /*
- * P7-06 06.C (D-179; spec `docs/specs/2026-09-25-p7-06-restore-preflight-design.md` sections 8.1
+ * P7-06 06.C (D-179; spec `docs/specs/archive/2026-09-25-p7-06-restore-preflight-design.md` sections 8.1
  * and 8.2): the Android platform adapters for the restore preflight. The source port uses SAF
  * `OpenDocument` + `ContentResolver.openInputStream` (the `App.kt` precedent); the isolated-database
  * port opens the decrypted snapshot / migrated copy by ABSOLUTE PATH through the minimal

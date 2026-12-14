@@ -27,7 +27,7 @@ import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicInt
 
 /*
- * P7-06 06.1 (D-176; spec `docs/specs/2026-09-24-p7-06-stable-storage-runtime-owner-design.md`
+ * P7-06 06.1 (D-176; spec `docs/specs/archive/2026-09-24-p7-06-stable-storage-runtime-owner-design.md`
  * section 4): the single runtime owner of the active ledger graph. It holds at most one graph
  * (generation), hands out operation leases to every piece of business work, supports
  * `quiesce -> close -> reopen`, and fails closed instead of ever silently creating an empty
@@ -98,7 +98,7 @@ sealed interface GenerationSelection {
 }
 
 /**
- * P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md` section 3
+ * P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md` section 3
  * step 8, sections 3.8/3.9): dispatches one [LedgerRuntimeOwner] open request to the matching
  * opener. The two composition roots wire their owner through this function so BOTH honour
  * [GenerationSelection.Explicit] identically instead of silently ignoring the selection.

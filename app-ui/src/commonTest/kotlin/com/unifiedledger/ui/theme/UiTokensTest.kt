@@ -14,7 +14,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * S1 token vectors (spec `docs/specs/2026-12-09-android-hig-visual-system-design.md` §3.1/§4/§5/§6,
+ * S1 token vectors (spec `docs/specs/archive/2026-12-09-android-hig-visual-system-design.md` §3.1/§4/§5/§6,
  * D-374 items 1/7): the P8 adapter restores the sixteen frozen `P8Palette` fields value for value —
  * the P8 design family therefore renders exactly what it rendered before — and the HIG adapter reads
  * the spec tables verbatim.

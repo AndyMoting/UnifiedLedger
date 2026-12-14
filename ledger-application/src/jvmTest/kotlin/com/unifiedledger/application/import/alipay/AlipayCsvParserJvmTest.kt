@@ -23,7 +23,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * P4-05 parser oracle (frozen spec docs/specs/2026-08-17-p4-05-alipay-ordinary-flows-design.md,
+ * P4-05 parser oracle (frozen spec docs/specs/archive/2026-08-17-p4-05-alipay-ordinary-flows-design.md,
  * sections 1.2/1.3/2/3/6: T-01..T-26 mapping P-01..P-23 plus the amount-shape, token-policy and
  * provider-DTO-zero vectors).
  *

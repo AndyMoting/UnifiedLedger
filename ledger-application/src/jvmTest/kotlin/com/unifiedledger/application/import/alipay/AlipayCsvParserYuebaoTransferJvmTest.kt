@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 
 /**
  * RL-04 (P4-05b) 余额宝 transfer routing parser oracle (frozen spec
- * docs/specs/2026-08-18-p4-05b-rl04-yuebao-transfer-routing-design.md, sections 1.2/1.3/6:
+ * docs/specs/archive/2026-08-18-p4-05b-rl04-yuebao-transfer-routing-design.md, sections 1.2/1.3/6:
  * T-01..T-18, T-21, T-22 mapping P-01..P-18 plus the status-gate and privacy vectors;
  * Y-01..Y-15 fixtures, batch-rl04-a).
  *

@@ -145,7 +145,7 @@ class SqlDelightConfirmedManualExpenseCommitPortTest {
     }
 
     /*
-     * P706-A08 (docs/specs/2026-09-24-p7-06-backup-container-format-design.md:312, "恢复库已有提交回执，
+     * P706-A08 (docs/specs/archive/2026-09-24-p7-06-backup-container-format-design.md:312, "恢复库已有提交回执，
      * 重放同请求返回原结果、零新增经济效果"; the replay semantics themselves are 06.4) needs the
      * RESTORE leg, not only the reopen leg: a restore REPLACES the database file with a `VACUUM INTO`
      * snapshot (spec section 4.2), so the idempotency receipt has to survive a new file identity,

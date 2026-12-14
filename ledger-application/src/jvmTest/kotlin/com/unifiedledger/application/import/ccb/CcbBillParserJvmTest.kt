@@ -17,12 +17,12 @@ import kotlin.test.assertTrue
 
 /**
  * BP-01 CCB parser oracle (frozen spec
- * docs/specs/2026-08-28-bank-import-cmb-ccb-design.md, sections 4.3/4.4/5.1):
+ * docs/specs/archive/2026-08-28-bank-import-cmb-ccb-design.md, sections 4.3/4.4/5.1):
  * P-31..P-49 per-row and whole-batch assertions, P-50..P-53 variant batches,
  * P-54 CCB ascending balance-chain vector, and P-55 privacy disjointness.
  *
  * A-04.1 additions (spec
- * docs/specs/2026-09-17-p7-04-ccb-android-parser-verification-design.md):
+ * docs/specs/archive/2026-09-17-p7-04-ccb-android-parser-verification-design.md):
  * the shared-expectation synchronization test (JVM parse == tracked expected
  * file, the equivalence-chain anchor for the instrumented twin), the fixture
  * byte anti-drift test (tests/fixtures vs androidTest assets copies), and the

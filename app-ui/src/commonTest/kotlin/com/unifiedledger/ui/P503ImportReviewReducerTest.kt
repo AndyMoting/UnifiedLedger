@@ -811,7 +811,7 @@ class P503ImportReviewReducerTest {
         assertEquals("pick-handle-1", view?.lastIntakeSession?.inputRef)
     }
 
-    // ---- D-322 count 驱动组入口 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md`) ----
+    // ---- D-322 count 驱动组入口 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md`) ----
 
     /**
      * D-322 D-2 (V-1): the landing's count lands UNCONDITIONALLY in BOTH page branches — the count

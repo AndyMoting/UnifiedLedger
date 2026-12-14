@@ -68,7 +68,7 @@ import kotlin.time.Instant
 
 /**
  * RL-04 (P4-05b) 余额宝 transfer routing spine end-to-end oracle (frozen spec
- * docs/specs/2026-08-18-p4-05b-rl04-yuebao-transfer-routing-design.md, sections 1.3/6:
+ * docs/specs/archive/2026-08-18-p4-05b-rl04-yuebao-transfer-routing-design.md, sections 1.3/6:
  * T-19 covering E-01..E-12 plus T-20 R-02 regression manifest and the T-21 status-gate
  * confirm vector). Parser output drives ExecuteImportIntake per record; confirm/reject
  * reuse the P4-02 ports and the P4-04 TransferFlow decision contract unchanged (zero

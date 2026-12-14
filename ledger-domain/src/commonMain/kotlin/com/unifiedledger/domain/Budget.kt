@@ -2,7 +2,7 @@ package com.unifiedledger.domain
 
 /*
  * P7-07 budget pure value objects and arithmetic, approved by D-184 /
- * `docs/specs/2026-09-28-p7-07-budget-design.md` sections 3 and 4. Spec section 5 assigns
+ * `docs/specs/archive/2026-09-28-p7-07-budget-design.md` sections 3 and 4. Spec section 5 assigns
  * the month/scope/limit value objects and the pure `remaining`/`overspent` functions to
  * `ledger-domain` (no persistence, no platform API, no UI state). Only the pieces that need
  * no `kotlinx-datetime` live here: this module deliberately declares no datetime dependency,

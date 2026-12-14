@@ -5,7 +5,7 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersion
 
 /**
- * P8-00 b3 (V-6; spec `docs/specs/2026-11-08-p8-00-visual-nav-baseline-design.md` section 2.4):
+ * P8-00 b3 (V-6; spec `docs/specs/archive/2026-11-08-p8-00-visual-nav-baseline-design.md` section 2.4):
  * the read-only financial version chain of one transaction, projected as the domain
  * [TransactionVersion] rows (versionNumber/postingSetId/times/note) in ascending version-number
  * order. Display = version number, both persisted times (R-Q06-1) and the version note; the

@@ -2,7 +2,7 @@
 
 ## Authority
 
-本映射受 `golden/rules/rg-04.json`、`docs/specs/2026-07-15-rg-04-mixed-payment-design.md`、`docs/GOLDEN_TESTS.md`、`docs/ACCOUNTING_RULES.md`、`docs/GOLDEN_SCHEMA.md` 与正式 `D-008`、`D-011`、`D-015`、`D-017`、`D-040`、`D-043`、`D-044`、`D-045`、`D-058` 约束。外部 `CORE_ACCEPTANCE_PLAN.md` 的 RG 编号已经过时，仅作为早期覆盖证据，不覆盖当前冻结的 RG-04 语义。本映射只定义 RG-04 v1 到 v2 的逐路径迁移。预算语义修订后的 expected 已通过独立 specification/quality re-review、独立验证并获得用户明确重新批准，`approval_status=approved`；v1 fixture rewrite 仍保持关闭，v2 已发布。
+本映射受 `golden/rules/rg-04.json`、`docs/specs/archive/2026-07-15-rg-04-mixed-payment-design.md`、`docs/GOLDEN_TESTS.md`、`docs/ACCOUNTING_RULES.md`、`docs/GOLDEN_SCHEMA.md` 与正式 `D-008`、`D-011`、`D-015`、`D-017`、`D-040`、`D-043`、`D-044`、`D-045`、`D-058` 约束。外部 `CORE_ACCEPTANCE_PLAN.md` 的 RG 编号已经过时，仅作为早期覆盖证据，不覆盖当前冻结的 RG-04 语义。本映射只定义 RG-04 v1 到 v2 的逐路径迁移。预算语义修订后的 expected 已通过独立 specification/quality re-review、独立验证并获得用户明确重新批准，`approval_status=approved`；v1 fixture rewrite 仍保持关闭，v2 已发布。
 
 ## Inventory
 

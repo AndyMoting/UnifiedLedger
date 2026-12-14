@@ -832,7 +832,7 @@ internal fun enumerateImportDuplicateGroupItems(
 }
 
 /**
- * P7-04 B1/B4 windowed read (design `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md`
+ * P7-04 B1/B4 windowed read (design `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md`
  * D-5/D-6, acceptance V-7): ONE member window of the 整组确认页 enumeration, assembled from the two
  * session-scoped page reads instead of the review list state. The member rows are the window's
  * session candidates ([ImportReviewRowsPageResult.Page.rows]); the duplicate-review rows are the
@@ -1846,7 +1846,7 @@ internal fun importReviewRenderItems(
     // session buries it at an unreachable LazyColumn depth (~10,030 in the D-326 probe run
     // `43578009152`: the count gate held `entry=true` while the button sat outside the composed
     // window), beyond the accessibility seek's reach — real users could not reach it either.
-    // D-322 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md` D-3/D-4):
+    // D-322 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md` D-3/D-4):
     // existence is COUNT-DRIVEN — the landing lease's committed count of the current session,
     // so reachability no longer depends on how many list pages are loaded (a count > 0 renders
     // the button with ZERO loaded rows). `null` is only "no reading" (a failed count read or a

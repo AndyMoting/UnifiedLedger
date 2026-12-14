@@ -3,9 +3,9 @@
 
 WHAT ONE GREEN RUN PROVES
 -------------------------
-V-8 of `docs/specs/2026-11-08-p8-00-visual-nav-baseline-design.md` section 5 asks for the
+V-8 of `docs/specs/archive/2026-11-08-p8-00-visual-nav-baseline-design.md` section 5 asks for the
 empty-state samples plus "light theme and 1.3x font scale must not overflow"; P8-01a's
-`docs/specs/2026-11-11-p8-01-account-reconciliation-design.md` section 6 additionally requires a
+`docs/specs/archive/2026-11-11-p8-01-account-reconciliation-design.md` section 6 additionally requires a
 pre-merge device read of the detail screen and the queue copy. The light theme is a canvas-side
 sample; the device legs run here against a hosted AVD at the requested `system font_scale`:
 
@@ -181,7 +181,7 @@ P8_00_ASSET_TARGET = "总借入"
 #   That description lists every posting line of the row (flowRowContentDescription,
 #   P503LedgerViewPresentation.kt:440-457), each one as `<account> <signed value> <code>`
 #   (:523-529), and the design gate requires 金额逐项核对正负号、数值与币种
-#   (docs/specs/2026-11-22-p8-07-stage-acceptance-design.md:71). The seed writer fixes the transfer
+#   (docs/specs/archive/2026-11-22-p8-07-stage-acceptance-design.md:71). The seed writer fixes the transfer
 #   at 1_234 minor units out of the default payment account (P801FontscaleSeedWriterTest.kt:504,
 #   :318-330) in CNY/2 (CatalogManagementUseCases.kt:21, :30), so its two legs announce
 #   `默认支付账户 -12.34 CNY` and `对账样本账户 12.34 CNY` (source leg negative, destination leg

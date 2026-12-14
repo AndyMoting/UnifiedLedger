@@ -2,7 +2,7 @@
 
 WHAT ONE GREEN RUN PROVES
 -------------------------
-`P704GP-D-PERF-01` of spec `docs/specs/2026-11-04-b6-group-card-paged-enumeration-design.md`
+`P704GP-D-PERF-01` of spec `docs/specs/archive/2026-11-04-b6-group-card-paged-enumeration-design.md`
 section 4: with the deterministic duplicate-group fixture published by the product's own intake,
 the median round brings the group card visible within `--limit-ms`. D-336 (2026-11-16, user
 decision) replaced the A-PERF section-4 max-of-3 statistic that the D-282 verdict applied: the

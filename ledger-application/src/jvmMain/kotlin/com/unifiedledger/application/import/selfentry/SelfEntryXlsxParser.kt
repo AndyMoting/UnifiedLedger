@@ -15,7 +15,7 @@ import java.time.LocalDateTime
 import java.util.zip.ZipInputStream
 
 /**
- * P8-04 i2 self-entry XLSX parser (spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`,
+ * P8-04 i2 self-entry XLSX parser (spec `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md`,
  * section 4 i2 + section 3.1 D-16 schedule; D-9/D-5/D-10/D-13/D-18 are the settled row semantics).
  *
  * Deterministic pure function over an in-memory byte stream: no file/network I/O, no Clock,

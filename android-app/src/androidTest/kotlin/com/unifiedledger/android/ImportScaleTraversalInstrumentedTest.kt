@@ -306,7 +306,7 @@ private const val DUPLICATE_STATUS_HISTOGRAM_SQL =
         "GROUP BY h.status ORDER BY h.status"
 
 /**
- * D-161 (docs/DECISIONS.md): the section 10.3 large-library traversal test infrastructure - a
+ * D-161 (docs/DECISIONS_ARCHIVE.md): the section 10.3 large-library traversal test infrastructure - a
  * programmatic scroll actuator for the import candidate list. D-159 section 3 measured that
  * mechanical fling traversal of the 50k-candidate library stops advancing after roughly 50 flings
  * (OBS-APERF-INPUT-FREEZE), and that the substitute input channels (keyboard page-down,

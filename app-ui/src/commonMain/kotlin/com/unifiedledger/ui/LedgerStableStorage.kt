@@ -1,7 +1,7 @@
 package com.unifiedledger.ui
 
 /*
- * P7-06 06.1 (D-176; spec `docs/specs/2026-09-24-p7-06-stable-storage-runtime-owner-design.md`
+ * P7-06 06.1 (D-176; spec `docs/specs/archive/2026-09-24-p7-06-stable-storage-runtime-owner-design.md`
  * sections 3 and 4.5): the shared, platform-independent stable-storage layout, the startup
  * resolution rules and the non-destructive old-path upgrade sequence.
  *
@@ -27,7 +27,7 @@ internal const val LEDGER_ACTIVE_POINTER_FILE = "active-generation"
  * committed` machine belongs to 06.D); a present journal was a 06.1 startup gate (section 5.1
  * step 2) and always failed closed.
  *
- * P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md`
+ * P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md`
  * section 4.3): the 06.D confirm/switch use case now writes this journal, and the startup gate
  * below is EXTENDED exactly as the 06.1 spec registered as the 06.D obligation: a RECOGNIZABLE
  * journal (a versioned [LedgerSwitchJournal]) is rolled back per the container-format spec
@@ -360,7 +360,7 @@ fun isUsableSqliteMainFile(
 }
 
 /**
- * P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md` section 3
+ * P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md` section 3
  * step 8, section 3.8, section 4.3): opens an EXPLICITLY named on-disk generation DIRECTLY — no
  * startup resolution, no pointer lookup and, crucially, NO switch-journal gate.
  *
@@ -623,7 +623,7 @@ internal fun sweepBackupStaging(
 }
 
 // ---------------------------------------------------------------------------
-// P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md`
+// P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md`
 // section 4): the persistent switch journal — the in-process instantiation of the frozen
 // `prepared -> switched -> committed` machine of the container-format spec section 5.3.
 //

@@ -2,9 +2,9 @@
 #
 # WHAT ONE GREEN RUN PRODUCES
 # ---------------------------
-# V-8 of `docs/specs/2026-11-08-p8-00-visual-nav-baseline-design.md` section 5 asks for the
+# V-8 of `docs/specs/archive/2026-11-08-p8-00-visual-nav-baseline-design.md` section 5 asks for the
 # empty-state samples and for "1.3x font scale must not overflow"; P8-01a's
-# `docs/specs/2026-11-11-p8-01-account-reconciliation-design.md` section 6 additionally requires a
+# `docs/specs/archive/2026-11-11-p8-01-account-reconciliation-design.md` section 6 additionally requires a
 # pre-merge device read of the detail screen and the queue copy. All legs run here at the
 # requested `system font_scale`:
 #

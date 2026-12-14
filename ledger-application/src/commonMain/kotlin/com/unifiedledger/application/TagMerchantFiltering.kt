@@ -11,7 +11,7 @@ import kotlinx.datetime.plus
 import kotlin.time.Instant
 
 /*
- * P7-08 08.C (D-187; spec docs/specs/2026-09-30-p7-08-tag-merchant-design.md sections 5.1-5.4)
+ * P7-08 08.C (D-187; spec docs/specs/archive/2026-09-30-p7-08-tag-merchant-design.md sections 5.1-5.4)
  * tag/merchant filter and merchant-accumulation read contracts.
  *
  * SEMANTICS FROZEN BY THE SPEC (section 5.1): no tag condition matches EVERY transaction; a

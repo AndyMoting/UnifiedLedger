@@ -12,7 +12,7 @@
 
 | 目的 | 读取 |
 | --- | --- |
-| 核验用户操作和确认 | [产品需求](../PRODUCT_REQUIREMENTS.md)、相关[决定](../DECISIONS.md) |
+| 核验用户操作和确认 | [产品需求](../PRODUCT_REQUIREMENTS.md)、相关[决定](../DECISIONS.md)（`D-299` 及以前见[历史决定](../DECISIONS_ARCHIVE.md)） |
 | 核验模块边界 | [系统架构](../ARCHITECTURE.md) |
 | 核验 Golden adapter | [Golden Schema](../GOLDEN_SCHEMA.md)、[Golden 测试](../GOLDEN_TESTS.md)、目标 mapping 和 validator |
 | 查看当前实现 | [`src/commonMain`](../../ledger-application/src/commonMain) |

@@ -24,7 +24,7 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * P706-A06 (D-246; spec `docs/specs/2026-10-24-p706-a02-a06-acceptance-design.md` sections
+ * P706-A06 (D-246; spec `docs/specs/archive/2026-10-24-p706-a02-a06-acceptance-design.md` sections
  * 3.3-3.5): run B of the two-phase process-kill protocol - the VERIFY leg. Each method pairs
  * with the same-numbered kill method of `P706A06BoundaryKillInstrumentedTest`: it reads the
  * marker the killed process left in the stable redirected root (a missing, corrupt or FOREIGN

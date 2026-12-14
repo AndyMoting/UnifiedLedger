@@ -32,7 +32,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * P8-04 i4 (spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md` §4 i4, V-6): the
+ * P8-04 i4 (spec `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md` §4 i4, V-6): the
  * on-device execution evidence for the SELF_ENTRY_XLSX Android availability flip — the device
  * is the flip's evidence face, exactly the A-04.1 CCB XLS precedent (HSSF there, the generated
  * XLSX template here). The declaration this batch flips lives in

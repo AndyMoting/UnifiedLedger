@@ -6,7 +6,7 @@ On the pinned emulator profile, the single instrumented case
 `P802V8RenderInstrumentedTest#theFirstResultPageRendersAndIsMeasuredInProcessPixels` seeds the
 app's OWN stable storage with the 61,000-transaction search sample, launches the app, drives the
 frozen four-item condition group through the real search surface, and measures 首屏渲染完成 the way
-the stage-acceptance design requires (`docs/specs/2026-11-22-p8-07-stage-acceptance-design.md`
+the stage-acceptance design requires (`docs/specs/archive/2026-11-22-p8-07-stage-acceptance-design.md`
 section 3.3, Q5; the vector is P8-02 spec section 5 V-8 and its 「第二终点未取得」 registration in
 section 9): IN PROCESS, from `UiAutomation.takeScreenshot()` samples of the result region, never
 from a port return, a semantic tree or `gfxinfo`.
