@@ -31,6 +31,7 @@ import com.unifiedledger.ui.CatalogDialog
 import com.unifiedledger.ui.CatalogDialogHost
 import com.unifiedledger.ui.CatalogNotice
 import com.unifiedledger.ui.P503UiEvent
+import com.unifiedledger.ui.catalogLoadFailureMessage
 import com.unifiedledger.ui.components.hig.HigAccountPicker
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.HigPickerAction
@@ -65,6 +66,7 @@ internal const val HIG_IMPORT_ACCOUNT_LINK_LOAD_FAILED: String = "账户识别�
 
 /** Review M2: no local account can be picked here — point at the create action instead. */
 internal const val HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS: String = "本机还没有可选账户，请点右上角「＋ 新建账户」。"
+internal const val HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING: String = "正在读取账户目录…"
 internal const val HIG_IMPORT_ACCOUNT_LINK_RETRY: String = "重试"
 internal const val HIG_IMPORT_ACCOUNT_LINK_REQUIRED: String = "请先为每个账户选择对应的本机账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_NEXT: String = "下一步"
@@ -112,6 +114,12 @@ internal fun HigImportAccountLinkScreen(
     onProceed: () -> Unit,
     onCatalogEvent: (P503UiEvent) -> Unit,
     onCatalogSubmit: (CatalogDialog) -> Unit,
+    /** The catalog snapshot is still loading (distinct from the account-link read's [loading]). */
+    catalogLoading: Boolean = false,
+    /** The diagnosed catalog-load failure (`notReady` / `snapshotNull` / ...); null = none. */
+    catalogLoadError: String? = null,
+    /** Retry the catalog load from the picker (null keeps the picker's retry absent). */
+    onRetryCatalogLoad: (() -> Unit)? = null,
 ) {
     var pickingKey by remember { mutableStateOf<String?>(null) }
     var showUnmappedNotice by remember { mutableStateOf(false) }
@@ -229,7 +237,23 @@ internal fun HigImportAccountLinkScreen(
                         pickingKey = null
                         onLink(picking, AccountId(accountId))
                     },
-                    notice = if (activeChoices.isEmpty()) HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS else null,
+                    notice =
+                        when {
+                            // A diagnosed load failure is neither the genuine empty state nor a
+                            // silent loading window: show the reason (and retry below).
+                            catalogLoadError != null && activeChoices.isEmpty() -> catalogLoadFailureMessage(catalogLoadError)
+                            activeChoices.isEmpty() && catalogLoading -> HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING
+                            activeChoices.isEmpty() -> HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS
+                            else -> null
+                        },
+                    retry =
+                        if (catalogLoadError != null) {
+                            onRetryCatalogLoad?.let { retry ->
+                                HigPickerAction(label = HIG_IMPORT_ACCOUNT_LINK_RETRY, onClick = retry)
+                            }
+                        } else {
+                            null
+                        },
                     headerAction =
                         HigPickerAction(
                             label = HIG_IMPORT_ACCOUNT_LINK_CREATE,

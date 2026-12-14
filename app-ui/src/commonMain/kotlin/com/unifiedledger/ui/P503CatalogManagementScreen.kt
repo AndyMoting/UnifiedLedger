@@ -105,6 +105,9 @@ fun P503CatalogManagementScreen(
     onEvent: (P503UiEvent) -> Unit,
     onSubmit: (CatalogDialog) -> Unit,
     onRefresh: () -> Unit = {},
+    // The diagnosed first catalog-load failure (null while loading / after success). Passed to the
+    // HIG accounts page so it can replace the endless loading line with the reason and a retry.
+    catalogLoadError: String? = null,
     // P7-08 08.C (R-222-11; open item 11): the tag/merchant authority the two new sections
     // render. `null` = not yet loaded / unwired: the sections present the honest 载入中
     // placeholder instead of an authoritative-looking empty catalog (the S2-2 discipline).
@@ -148,6 +151,7 @@ fun P503CatalogManagementScreen(
                         state = state,
                         onEvent = onEvent,
                         onRefresh = onRefresh,
+                        catalogLoadError = catalogLoadError,
                         onOpenAccountFlow = onOpenAccountFlow,
                         onOpenLendingPositions = onOpenLendingPositions,
                         registerListScroll = registerListScroll,

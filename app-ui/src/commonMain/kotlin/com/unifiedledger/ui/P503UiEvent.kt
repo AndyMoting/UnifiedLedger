@@ -429,6 +429,16 @@ sealed interface P503UiEvent {
         val snapshot: CatalogSnapshotView,
     ) : P503UiEvent
 
+    /**
+     * The background catalog load landed after the overview already existed (the startup race, a
+     * lazy ACCOUNTS/import trigger, or an explicit retry). The reducer fills only a still-null
+     * `catalogSnapshot`; it never clears the notice/dialog and never changes the tab or route, so
+     * a late write-back cannot disturb an open management dialog or its banner.
+     */
+    data class CatalogSnapshotLoaded(
+        val snapshot: CatalogSnapshotView,
+    ) : P503UiEvent
+
     // ---- P7-03.C/D ledger-view read-only events (spec sections 6.1/6.2; zero accounting effect) ----
 
     /**

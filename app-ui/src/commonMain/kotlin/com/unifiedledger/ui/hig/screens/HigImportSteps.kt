@@ -88,6 +88,10 @@ internal class HigImportStepsWiring(
     val onDismissCompletion: () -> Unit,
     val onCatalogEvent: (P503UiEvent) -> Unit,
     val onCatalogSubmit: (CatalogDialog) -> Unit,
+    /** The diagnosed first catalog-load failure (null while loading / after success). */
+    val catalogLoadError: String? = null,
+    /** Retry the catalog load from the account-link picker (null keeps its retry absent). */
+    val onRetryCatalogLoad: (() -> Unit)? = null,
 )
 
 /** The honest completion title from the per-outcome counts. */
@@ -182,6 +186,9 @@ internal fun HigImportStepsScreen(
                     onProceed = wiring.onProceedFromAccountLinks,
                     onCatalogEvent = wiring.onCatalogEvent,
                     onCatalogSubmit = wiring.onCatalogSubmit,
+                    catalogLoading = wiring.catalogLoading,
+                    catalogLoadError = wiring.catalogLoadError,
+                    onRetryCatalogLoad = wiring.onRetryCatalogLoad,
                 )
             HigImportStage.PREVIEW ->
                 HigImportPreviewScreen(

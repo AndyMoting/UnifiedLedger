@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,9 +10,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +43,7 @@ import com.unifiedledger.ui.accountBalanceText
 import com.unifiedledger.ui.accountKindText
 import com.unifiedledger.ui.assetAccountGroups
 import com.unifiedledger.ui.assetNetWorthBlocks
+import com.unifiedledger.ui.catalogLoadFailureMessage
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.summaryValueStyle
@@ -93,6 +97,7 @@ internal const val HIG_ACCOUNTS_MANAGEMENT_SUBTITLE: String = "新增、改名�
 /** The existing empty/loading voice of the accounts surface (`P503CatalogManagementScreen`), verbatim. */
 internal const val HIG_ACCOUNTS_EMPTY_TEXT: String = "还没有可管理的账户。"
 internal const val HIG_ACCOUNTS_LOADING_TEXT: String = "正在读取目录…"
+internal const val HIG_ACCOUNTS_RETRY_TEXT: String = "重试"
 
 /** §9.9's 1dp separator inside the summary card (the §9.9 card's own hairline). */
 private val HIG_ACCOUNTS_DIVIDER = 1.dp
@@ -374,6 +379,8 @@ internal fun HigAccountsScreen(
     onEvent: (P503UiEvent) -> Unit,
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit = {},
+    /** The diagnosed first-load failure (`notReady` / `snapshotNull` / ...); null while loading. */
+    catalogLoadError: String? = null,
     onOpenAccountFlow: ((AccountId) -> Unit)? = null,
     onOpenLendingPositions: (() -> Unit)? = null,
     registerListScroll: ((ScrollState) -> Unit)? = null,
@@ -418,12 +425,29 @@ internal fun HigAccountsScreen(
             }
         }
         if (presentation.showsLoading) {
-            Text(
-                text = HIG_ACCOUNTS_LOADING_TEXT,
-                style = tokens.type.footnote,
-                color = tokens.label2,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
-            )
+            if (catalogLoadError != null) {
+                // A failed first load is not an endless "正在读取": state the diagnosed reason and
+                // offer the retry the empty loading line could never give.
+                Text(
+                    text = catalogLoadFailureMessage(catalogLoadError),
+                    style = tokens.type.footnote,
+                    color = tokens.negativeInk,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16),
+                    horizontalArrangement = Arrangement.Start,
+                ) {
+                    MiuixTextKey(text = HIG_ACCOUNTS_RETRY_TEXT, onClick = onRefresh)
+                }
+            } else {
+                Text(
+                    text = HIG_ACCOUNTS_LOADING_TEXT,
+                    style = tokens.type.footnote,
+                    color = tokens.label2,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s8),
+                )
+            }
             return@Column
         }
         if (presentation.summaryBlocks.isNotEmpty()) {
@@ -672,10 +696,20 @@ private fun HigCatalogNotice(
         text = message,
         tone = if (error) MiuixNoticeTone.Error else MiuixNoticeTone.Info,
     )
-    MiuixTextKey(
+    // A plain clickable text instead of a TextButton: the button's own horizontal content padding
+    // pushed the word visibly right of the notice line's 28dp edge. The explicit min width/height
+    // keep the minimum 44dp touch target.
+    Text(
         text = HIG_NOTICE_DISMISS_TEXT,
-        onClick = onDismiss,
-        modifier = Modifier.padding(horizontal = MIUIX_SECTION_INSET),
+        style = MiuixTheme.textStyles.body2,
+        color = MiuixTheme.colorScheme.primary,
+        modifier =
+            Modifier
+                .padding(horizontal = MIUIX_SECTION_INSET)
+                .widthIn(min = 44.dp)
+                .heightIn(min = 44.dp)
+                .clickable(onClick = onDismiss)
+                .padding(vertical = 10.dp),
     )
 }
 

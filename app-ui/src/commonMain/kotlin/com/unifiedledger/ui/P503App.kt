@@ -231,8 +231,15 @@ internal fun resolveCatalogCommandVersion(
     cachedVersion: Long?,
 ): Long? = stateVersion ?: cachedVersion
 
-/** The honest post-command read failure: the command landed, but the new catalog could not be read. */
-private const val CATALOG_COMMAND_SNAPSHOT_UNAVAILABLE_MESSAGE = "操作已提交，但目录读取失败，请返回或刷新后核对"
+/**
+ * One off-thread catalog display-pair read plus its diagnosed failure token (`null` = both halves
+ * complete). The token is what the landing hop stores for the retry copy and the trace.
+ */
+private data class CatalogSnapshotLoadRead(
+    val snapshot: CatalogSnapshotView?,
+    val catalog: LedgerCatalog?,
+    val failureReason: String?,
+)
 
 /**
  * P7-09 09.0 (spec sections 2.2/3; D-225 Q19): the visible Busy/待处理 strip for a held inbound
@@ -542,6 +549,10 @@ private fun P503AppContent(
     // read ([P503LedgerFacade.currentAuthoritativeCatalog] beside `catalogSnapshot()`), so the pair
     // can never mix two catalog versions; a failed catalog read keeps the previous pair.
     var cachedAuthoritativeCatalog by remember(ledger) { mutableStateOf<LedgerCatalog?>(null) }
+    // The last diagnosed catalog-load failure (null = no failure / never failed). Set only while
+    // `cachedCatalogSnapshot == null`, so a retry failure can never replace a snapshot the user is
+    // already looking at with an error; cleared by the next successful load or an explicit retry.
+    var catalogLoadFailure by remember(ledger) { mutableStateOf<String?>(null) }
     // The single-flight admission and the stale-merge decision live in the pure, JVM-tested
     // [P503CatalogSnapshotLoadCoordinator] (the P503HostCoordinator extraction precedent).
     val catalogSnapshotLoadCoordinator = remember(ledger) { P503CatalogSnapshotLoadCoordinator() }
@@ -596,115 +607,185 @@ private fun P503AppContent(
             // D-203 startup trace: the catalog snapshot read window begins (background).
             StartupTrace.emit("read.catalogSnapshot begin")
             scope.launch(Dispatchers.Default) {
-                // P7-06 06.1 (D-176; spec 4.3): the read runs under an operation lease, and the
-                // acquire-time generation travels to the landing hop (4.4) so a result captured
-                // under a superseded graph is discarded instead of polluting the new one.
-                val outcome =
-                    ledger.leased { facade, _ ->
-                        // D-369 B: the snapshot and the catalog it belongs to are ONE leased read,
-                        // so the display pair (snapshot + catalog) can never mix two catalog
-                        // versions. Both are current-session authorities, never the construction-time
-                        // catalog. Read off the main thread, exactly like the snapshot.
-                        val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
-                        val catalog =
-                            if (snapshot == null) {
-                                null
-                            } else {
-                                runCatching { facade.currentAuthoritativeCatalog() }.getOrNull()
+                // The landing hop owns the slot release on every normal/refused/exception outcome;
+                // these flags guarantee the slot is also released when cancellation (or an
+                // unexpected throw) leaves before that hop exists. `loadInFlight` is @Volatile.
+                var handedOff = false
+                try {
+                    // P7-06 06.1 (D-176; spec 4.3): the read runs under an operation lease, and the
+                    // acquire-time generation travels to the landing hop (4.4) so a result captured
+                    // under a superseded graph is discarded instead of polluting the new one.
+                    // D-215 reuse: a transient `LeaseOutcome.NotReady` is re-attempted under the
+                    // shared bounded policy, so the startup race no longer leaves the first
+                    // catalog load permanently unloaded. Only the main display-pair read retries;
+                    // the wiring probes below stay single-shot (their absence is not fatal).
+                    var attemptsMade = 0
+                    var outcome: LeaseOutcome<CatalogSnapshotLoadRead> = LeaseOutcome.NotReady
+                    while (true) {
+                        attemptsMade += 1
+                        outcome =
+                            ledger.leased { facade, _ ->
+                                // D-369 B: the snapshot and the catalog it belongs to are ONE leased
+                                // read, so the display pair (snapshot + catalog) can never mix two
+                                // catalog versions. Both are current-session authorities, never the
+                                // construction-time catalog. Read off the main thread.
+                                var snapshot: CatalogSnapshotView? = null
+                                var catalog: LedgerCatalog? = null
+                                var failure: String? = null
+                                try {
+                                    snapshot = facade.catalogSnapshot()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    // Never a silent `.getOrNull()`: the banner and the startup
+                                    // trace both carry the exception's simple class name.
+                                    failure = catalogSnapshotReadErrorReason(e)
+                                }
+                                if (failure == null) {
+                                    if (snapshot == null) {
+                                        failure = CATALOG_LOAD_REASON_SNAPSHOT_NULL
+                                    } else {
+                                        try {
+                                            // currentAuthoritativeCatalog() is declared non-null on
+                                            // the facade; a throw (not a null) is the failure shape.
+                                            catalog = facade.currentAuthoritativeCatalog()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Throwable) {
+                                            failure = catalogReadErrorReason(e)
+                                        }
+                                    }
+                                }
+                                CatalogSnapshotLoadRead(snapshot, catalog, failure)
                             }
-                        snapshot to catalog
+                        if (outcome is LeaseOutcome.Completed) break
+                        if (!catalogLoadShouldRetryNotReady(attemptsMade)) break
+                        delay(InitialReadLeaseRetry.RETRY_DELAY_MS)
                     }
-                // P7-08 08.B-2: the selectable tag/merchant projection loads in the SAME leased
-                // read as the catalog snapshot (one lease, one trigger — a rename/disable/delete
-                // that changes the catalog snapshot also refreshes the selector's options). A null
-                // read (unwired root, or a not-yet-created per-ledger authority) keeps the
-                // previous value standing, never a faked empty catalog.
-                val selectionOutcome =
-                    ledger.leased { facade, _ -> runCatching { facade.tagMerchantSelectionOptions() }.getOrNull() }
-                val annotationWiredOutcome =
-                    ledger.leased { facade, _ -> facade.updateTransactionAnnotation != null && facade.annotationRequestIdSource != null && facade.transactionAnnotationReader != null }
-                // P7-08 08.C: one lease covers the authority load and the catalog-management probe.
-                val tagMerchantOutcome =
-                    ledger.leased { facade, _ ->
-                        Pair(
-                            runCatching { facade.tagMerchantCatalogReader?.invoke()?.load(facade.ledgerId) }.getOrNull(),
-                            facade.executeTagMerchantCommand != null,
-                        )
-                    }
-                // S4-5b (spec §12.3; D-S4-5b-5): the merchant-accumulation wiring probe, learned once
-                // off-thread inside the SAME catalog-snapshot load as the probes above — a THIRD
-                // `ledger.leased` null check beside them (the tagMerchantCatalogWired precedent: no new
-                // LedgerSurfaces field, no main-thread facade read). Never an invocation, so no ledger read
-                // costs this probe.
-                val merchantAccumulationWiredOutcome =
-                    ledger.leased { facade, _ ->
-                        facade.queryMerchantAccumulation != null && facade.tagMerchantCatalogReader != null
-                    }
-                // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the browse-page wiring probe, learned once
-                // off-thread in the SAME catalog-snapshot load as the probes above — a FOURTH
-                // `ledger.leased` null check beside them (the S4-5b precedent: no new LedgerSurfaces
-                // field, no main-thread facade read). `tagMerchantCatalogReader` is the EXACT precondition
-                // of a non-null `tagMerchantSelectionOptions()` result, so an unwired root keeps the flag
-                // false and the home renders neither key (no dead key, no unreadable page).
-                val browseWiredOutcome =
-                    ledger.leased { facade, _ ->
-                        facade.tagMerchantCatalogReader != null
-                    }
-                scope.launch {
-                    when (outcome) {
-                        is LeaseOutcome.Completed ->
-                            if (ledger.isCurrentGeneration(outcome.generation)) {
-                                // D-369 B: one landing decision for every host path — an incomplete
-                                // fresh pair keeps BOTH current halves, so a snapshot is never
-                                // installed beside a stale catalog (never half-new).
-                                val landed =
-                                    landCatalogDisplayPair(
-                                        cachedCatalogSnapshot,
-                                        cachedAuthoritativeCatalog,
-                                        CatalogDisplayPair(outcome.value.first, outcome.value.second),
-                                    )
-                                cachedCatalogSnapshot =
-                                    catalogSnapshotLoadCoordinator.loadCompleted(
-                                        cachedCatalogSnapshot,
-                                        landed.snapshot,
-                                    )
-                                cachedAuthoritativeCatalog = landed.catalog
-                                // D-203 startup trace: the snapshot read landed.
-                                StartupTrace.emit("read.catalogSnapshot end kind=completed")
-                            } else {
-                                // Stale generation (P706-A07): discard the payload, release the
-                                // single-flight slot only.
+                    // P7-08 08.B-2: the selectable tag/merchant projection loads in the SAME leased
+                    // read as the catalog snapshot (one lease, one trigger — a rename/disable/delete
+                    // that changes the catalog snapshot also refreshes the selector's options). A null
+                    // read (unwired root, or a not-yet-created per-ledger authority) keeps the
+                    // previous value standing, never a faked empty catalog.
+                    val selectionOutcome =
+                        ledger.leased { facade, _ -> runCatching { facade.tagMerchantSelectionOptions() }.getOrNull() }
+                    val annotationWiredOutcome =
+                        ledger.leased { facade, _ -> facade.updateTransactionAnnotation != null && facade.annotationRequestIdSource != null && facade.transactionAnnotationReader != null }
+                    // P7-08 08.C: one lease covers the authority load and the catalog-management probe.
+                    val tagMerchantOutcome =
+                        ledger.leased { facade, _ ->
+                            Pair(
+                                runCatching { facade.tagMerchantCatalogReader?.invoke()?.load(facade.ledgerId) }.getOrNull(),
+                                facade.executeTagMerchantCommand != null,
+                            )
+                        }
+                    // S4-5b (spec §12.3; D-S4-5b-5): the merchant-accumulation wiring probe, learned once
+                    // off-thread inside the SAME catalog-snapshot load as the probes above — a THIRD
+                    // `ledger.leased` null check beside them (the tagMerchantCatalogWired precedent: no new
+                    // LedgerSurfaces field, no main-thread facade read). Never an invocation, so no ledger read
+                    // costs this probe.
+                    val merchantAccumulationWiredOutcome =
+                        ledger.leased { facade, _ ->
+                            facade.queryMerchantAccumulation != null && facade.tagMerchantCatalogReader != null
+                        }
+                    // S4-5c (spec §10.1 item 6/§12.4; D-S4-5c-1): the browse-page wiring probe, learned once
+                    // off-thread in the SAME catalog-snapshot load as the probes above — a FOURTH
+                    // `ledger.leased` null check beside them (the S4-5b precedent: no new LedgerSurfaces
+                    // field, no main-thread facade read). `tagMerchantCatalogReader` is the EXACT precondition
+                    // of a non-null `tagMerchantSelectionOptions()` result, so an unwired root keeps the flag
+                    // false and the home renders neither key (no dead key, no unreadable page).
+                    val browseWiredOutcome =
+                        ledger.leased { facade, _ ->
+                            facade.tagMerchantCatalogReader != null
+                        }
+                    scope.launch {
+                        when (outcome) {
+                            is LeaseOutcome.Completed ->
+                                if (ledger.isCurrentGeneration(outcome.generation)) {
+                                    // D-369 B: one landing decision for every host path — an incomplete
+                                    // fresh pair keeps BOTH current halves, so a snapshot is never
+                                    // installed beside a stale catalog (never half-new).
+                                    val landed =
+                                        landCatalogDisplayPair(
+                                            cachedCatalogSnapshot,
+                                            cachedAuthoritativeCatalog,
+                                            CatalogDisplayPair(outcome.value.snapshot, outcome.value.catalog),
+                                        )
+                                    cachedCatalogSnapshot =
+                                        catalogSnapshotLoadCoordinator.loadCompleted(
+                                            cachedCatalogSnapshot,
+                                            landed.snapshot,
+                                        )
+                                    cachedAuthoritativeCatalog = landed.catalog
+                                    val failure = outcome.value.failureReason
+                                    if (failure == null) {
+                                        catalogLoadFailure = null
+                                        // D-203 startup trace: the snapshot read landed.
+                                        StartupTrace.emit("read.catalogSnapshot end kind=completed")
+                                    } else {
+                                        // Only the first-ever load has no snapshot to protect; an
+                                        // existing display pair stays and is never replaced by an error.
+                                        if (cachedCatalogSnapshot == null) catalogLoadFailure = failure
+                                        StartupTrace.emit("read.catalogSnapshot end kind=failed reason=$failure")
+                                    }
+                                } else {
+                                    // Stale generation (P706-A07): discard the payload, release the
+                                    // single-flight slot only.
+                                    catalogSnapshotLoadCoordinator.loadCompleted(cachedCatalogSnapshot, null)
+                                    // D-203 startup trace: the snapshot read landed on a stale generation.
+                                    StartupTrace.emit("read.catalogSnapshot end kind=stale")
+                                }
+                            LeaseOutcome.NotReady -> {
                                 catalogSnapshotLoadCoordinator.loadCompleted(cachedCatalogSnapshot, null)
-                                // D-203 startup trace: the snapshot read landed on a stale generation.
-                                StartupTrace.emit("read.catalogSnapshot end kind=stale")
+                                if (cachedCatalogSnapshot == null) catalogLoadFailure = CATALOG_LOAD_REASON_NOT_READY
+                                // D-203 startup trace: the runtime was not Ready after the retries.
+                                StartupTrace.emit("read.catalogSnapshot end kind=notReady")
                             }
-                        LeaseOutcome.NotReady -> {
-                            catalogSnapshotLoadCoordinator.loadCompleted(cachedCatalogSnapshot, null)
-                            // D-203 startup trace: the runtime was not Ready for the snapshot read.
-                            StartupTrace.emit("read.catalogSnapshot end kind=notReady")
                         }
+                        (selectionOutcome as? LeaseOutcome.Completed)
+                            ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                            ?.let { if (it.value != null) cachedTagMerchantSelection = it.value }
+                        (annotationWiredOutcome as? LeaseOutcome.Completed)
+                            ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                            ?.let { annotationEditWired = it.value }
+                        (tagMerchantOutcome as? LeaseOutcome.Completed)
+                            ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                            ?.value
+                            ?.let { (authority, catalogWired) ->
+                                // A null authority (unwired reader, or no per-ledger catalog yet)
+                                // keeps the previous value standing (the selection-load discipline).
+                                if (authority != null) cachedTagMerchantAuthority = authority
+                                tagMerchantCatalogWired = catalogWired
+                            }
+                        (merchantAccumulationWiredOutcome as? LeaseOutcome.Completed)
+                            ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                            ?.let { merchantAccumulationWired = it.value }
+                        (browseWiredOutcome as? LeaseOutcome.Completed)
+                            ?.takeIf { ledger.isCurrentGeneration(it.generation) }
+                            ?.let { browseWired = it.value }
                     }
-                    (selectionOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.let { if (it.value != null) cachedTagMerchantSelection = it.value }
-                    (annotationWiredOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.let { annotationEditWired = it.value }
-                    (tagMerchantOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.value
-                        ?.let { (authority, catalogWired) ->
-                            // A null authority (unwired reader, or no per-ledger catalog yet)
-                            // keeps the previous value standing (the selection-load discipline).
-                            if (authority != null) cachedTagMerchantAuthority = authority
-                            tagMerchantCatalogWired = catalogWired
-                        }
-                    (merchantAccumulationWiredOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.let { merchantAccumulationWired = it.value }
-                    (browseWiredOutcome as? LeaseOutcome.Completed)
-                        ?.takeIf { ledger.isCurrentGeneration(it.generation) }
-                        ?.let { browseWired = it.value }
+                    handedOff = true
+                } catch (e: CancellationException) {
+                    // Cancellation is never data: release the slot in `finally`, then rethrow.
+                    throw e
+                } catch (e: Throwable) {
+                    // An unexpected throw outside the per-read try/catch still gets a diagnosed
+                    // landing (main thread) instead of a permanently stuck single-flight slot.
+                    // `loadError:` is the outer bucket; `snapshotError:` stays owned by the inner
+                    // `facade.catalogSnapshot()` catch.
+                    val reason = catalogLoadErrorReason(e)
+                    scope.launch {
+                        catalogSnapshotLoadCoordinator.loadCompleted(cachedCatalogSnapshot, null)
+                        if (cachedCatalogSnapshot == null) catalogLoadFailure = reason
+                        StartupTrace.emit("read.catalogSnapshot end kind=failed reason=$reason")
+                    }
+                    handedOff = true
+                } finally {
+                    if (!handedOff) {
+                        // Cancelled before the landing hop existed: release the @Volatile slot so
+                        // the next explicit/lazy request is admitted rather than merged forever.
+                        catalogSnapshotLoadCoordinator.loadCompleted(null, null)
+                    }
                 }
             }
         }
@@ -948,6 +1029,19 @@ private fun P503AppContent(
         // untouched). Nothing else about the state machine changes; a non-settings event costs one
         // predicate and is ignored.
         applyAppearanceSettingsEvent(appearancePreferences, event)
+        // Lazy catalog load: the initial composition already requests the snapshot, but a startup
+        // refusal used to leave it null with no second trigger. Entering the accounts/directory
+        // surface or the import flow now retries the single-flight load (the admission merges a
+        // duplicate request, so this costs nothing while a load is already running).
+        if (cachedCatalogSnapshot == null) {
+            when (event) {
+                is P503UiEvent.SelectTab -> if (event.tab == P503Tab.ACCOUNTS) requestCatalogSnapshotLoad()
+                is P503UiEvent.OpenImportSurface,
+                is P503UiEvent.OpenCatalogManagement,
+                -> requestCatalogSnapshotLoad()
+                else -> Unit
+            }
+        }
         // D-140 (spec 2.2): 全新草稿流事件重置 hoisted 文本（枚举表：#1 唯一）。P7-02.D E-2:
         // 再记一笔开启的新编辑流与 StartNewExpense 同列，同样必须重置，否则旧键入文本会覆盖
         // 新的时钟 instant。
@@ -6689,6 +6783,23 @@ private fun P503AppContent(
         )
     }
 
+    // The ACCOUNTS tab reads the reducer's `catalogSnapshot`; the cache can land AFTER the overview
+    // exists (the startup race, a lazy request, an explicit retry), so this effect writes the
+    // loaded cache back once. The reducer only fills a still-null field and never clears the
+    // notice/dialog, so a late write-back cannot disturb an open management dialog or banner.
+    val overviewForCatalogWriteBack = state as? P503AppState.OverviewEmpty
+    LaunchedEffect(
+        cachedCatalogSnapshot?.catalogVersion,
+        overviewForCatalogWriteBack?.catalogSnapshot == null,
+        overviewForCatalogWriteBack != null,
+    ) {
+        if (cachedCatalogSnapshot == null) return@LaunchedEffect
+        val overview = state as? P503AppState.OverviewEmpty ?: return@LaunchedEffect
+        if (overview.catalogSnapshot != null) return@LaunchedEffect
+        val snapshot = pinnedCatalogSnapshot() ?: return@LaunchedEffect
+        dispatch(P503UiEvent.CatalogSnapshotLoaded(snapshot))
+    }
+
     /**
      * P7-01.D: run one catalog command, then refresh the shared session and read the fresh
      * authoritative snapshot. `refreshCatalog()` reloads the catalog so options/reads/summaries
@@ -6742,15 +6853,20 @@ private fun P503AppContent(
             // snapshot must not drop the read-model refresh chain.
             refresh()
         }
-        val snapshot =
-            freshSnapshot
-                ?: run {
-                    // The command may already have landed, but the list the user is looking at
-                    // cannot be updated without a snapshot — surface the reason instead of a
-                    // silent no-op (the same discipline as the missing-version path).
-                    dispatch(P503UiEvent.CatalogCommandUnavailable(CATALOG_COMMAND_SNAPSHOT_UNAVAILABLE_MESSAGE))
-                    return
-                }
+        val snapshot = freshSnapshot
+        if (snapshot == null) {
+            // R1: a just-created account's HIG mapping must persist even when the new catalog
+            // cannot be read back (the guarded function no-ops for every non-Accepted result).
+            persistHigCreatedAccountMapping(result)
+            // N1: never claim "操作已提交" for a Rejected/Conflict. The helper keeps the result's
+            // own rejection banner; only a landed command gets the "committed but unreadable" copy.
+            dispatch(
+                P503UiEvent.CatalogCommandUnavailable(
+                    catalogSnapshotUnavailableNoticeFor(result, ::catalogNoticeFor).message,
+                ),
+            )
+            return
+        }
         // D-369 B: the ONE landing decision — judged on the RAW read halves (not on the payload's
         // fallback snapshot). Both previous halves stand unless the read itself returned both; the
         // management payload below still dispatches the fresh snapshot.
@@ -6762,6 +6878,9 @@ private fun P503AppContent(
             )
         cachedCatalogSnapshot = landed.snapshot
         cachedAuthoritativeCatalog = landed.catalog
+        // A landed snapshot supersedes any stale first-load failure, so the retry copy cannot
+        // outlive the data it described.
+        if (landed.snapshot != null) catalogLoadFailure = null
         val payload =
             CatalogSnapshotView(
                 snapshot.catalogVersion,
@@ -6782,26 +6901,51 @@ private fun P503AppContent(
                 stateVersion = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion,
                 cachedVersion = cachedCatalogSnapshot?.catalogVersion,
             )
-        if (version == null || ledger.probe { facade -> facade.executeCatalogCommand != null } != true) {
-            dispatch(P503UiEvent.CatalogCommandUnavailable())
+        if (version == null) {
+            // Self-heal first (the lazy/initial load may still be in flight or have failed), then
+            // report the diagnosed reason instead of the old generic "not ready".
+            requestCatalogSnapshotLoad()
+            dispatch(
+                P503UiEvent.CatalogCommandUnavailable(
+                    catalogUnavailableMessageForCommand(catalogLoadFailure),
+                ),
+            )
             return
         }
         scope.launch {
             // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
-            val result =
-                ledger.probe { facade ->
-                    val command = facade.executeCatalogCommand ?: return@probe null
-                    when (event) {
-                        is P503UiEvent.ManageAccountActive ->
-                            command.setAccountActive(ledger.ledgerId, event.accountId, event.active, version)
-                        is P503UiEvent.ManageCategoryActive ->
-                            command.setCategoryActive(ledger.ledgerId, event.categoryId, event.active, version)
-                        is P503UiEvent.EnableCategoryGroup ->
-                            command.enableCategoryGroup(ledger.ledgerId, event.parentId, version)
-                        else -> null
+            var commandSurfaceAbsent = false
+            val outcome =
+                ledger.leased { facade ->
+                    val command = facade.executeCatalogCommand
+                    if (command == null) {
+                        commandSurfaceAbsent = true
+                        null
+                    } else {
+                        when (event) {
+                            is P503UiEvent.ManageAccountActive ->
+                                command.setAccountActive(ledger.ledgerId, event.accountId, event.active, version)
+                            is P503UiEvent.ManageCategoryActive ->
+                                command.setCategoryActive(ledger.ledgerId, event.categoryId, event.active, version)
+                            is P503UiEvent.EnableCategoryGroup ->
+                                command.enableCategoryGroup(ledger.ledgerId, event.parentId, version)
+                            else -> null
+                        }
                     }
-                } ?: return@launch
-            dispatchCatalogCommandResult(result)
+                }
+            when (outcome) {
+                is LeaseOutcome.Completed -> {
+                    val result = outcome.value
+                    if (result != null) {
+                        dispatchCatalogCommandResult(result)
+                    } else if (commandSurfaceAbsent) {
+                        dispatch(P503UiEvent.CatalogCommandUnavailable("当前账本暂不支持账户操作"))
+                    }
+                }
+                // A lease refusal is a visible, retryable outcome — never a silent tap.
+                LeaseOutcome.NotReady ->
+                    dispatch(P503UiEvent.CatalogCommandUnavailable("操作通道正忙，请稍后重试"))
+            }
         }
     }
 
@@ -6832,41 +6976,64 @@ private fun P503AppContent(
                 stateVersion = (latestState.value as? P503AppState.OverviewEmpty)?.catalogSnapshot?.catalogVersion,
                 cachedVersion = cachedCatalogSnapshot?.catalogVersion,
             )
-        if (version == null || ledger.probe { facade -> facade.executeCatalogCommand != null } != true) {
-            dispatch(P503UiEvent.CatalogCommandUnavailable())
+        if (version == null) {
+            // Self-heal first, then report the diagnosed reason (the same shape as the toggle).
+            requestCatalogSnapshotLoad()
+            dispatch(
+                P503UiEvent.CatalogCommandUnavailable(
+                    catalogUnavailableMessageForCommand(catalogLoadFailure),
+                ),
+            )
             return
         }
         scope.launch {
             // P7-06 06.1 (spec 4.3(c)): the bare scope.launch catalog command runs under a lease.
-            val result =
-                ledger.probe { facade ->
-                    val command = facade.executeCatalogCommand ?: return@probe null
-                    when (dialog) {
-                        is CatalogDialog.CreateAccount ->
-                            command.createAccount(ledger.ledgerId, dialog.nameText, dialog.kind, version)
-                        is CatalogDialog.RenameAccount ->
-                            command.renameAccount(ledger.ledgerId, dialog.accountId, dialog.nameText, version)
-                        is CatalogDialog.CreateCategoryGroup ->
-                            command.createCategoryGroup(ledger.ledgerId, dialog.kind, dialog.groupNameText, dialog.firstChildNameText, version)
-                        is CatalogDialog.AppendCategoryChild ->
-                            command.appendCategoryChild(ledger.ledgerId, dialog.parentId, dialog.nameText, version)
-                        is CatalogDialog.RenameCategory ->
-                            command.renameCategory(ledger.ledgerId, dialog.categoryId, dialog.nameText, version)
-                        is CatalogDialog.ConfirmCategoryDelete ->
-                            command.deleteCategory(ledger.ledgerId, dialog.categoryId, version)
-                        // P7-08 08.C: the tag/merchant dialogs route to runTagMerchantForm, so a
-                        // stray dispatch here performs nothing (null = no command result).
-                        is CatalogDialog.CreateTagItem,
-                        is CatalogDialog.RenameTagItem,
-                        is CatalogDialog.ConfirmTagItemDelete,
-                        is CatalogDialog.CreateMerchantItem,
-                        is CatalogDialog.RenameMerchantItem,
-                        is CatalogDialog.ConfirmMerchantItemDelete,
-                        -> null
-                        CatalogDialog.None -> null
+            var commandSurfaceAbsent = false
+            val outcome =
+                ledger.leased { facade ->
+                    val command = facade.executeCatalogCommand
+                    if (command == null) {
+                        commandSurfaceAbsent = true
+                        null
+                    } else {
+                        when (dialog) {
+                            is CatalogDialog.CreateAccount ->
+                                command.createAccount(ledger.ledgerId, dialog.nameText, dialog.kind, version)
+                            is CatalogDialog.RenameAccount ->
+                                command.renameAccount(ledger.ledgerId, dialog.accountId, dialog.nameText, version)
+                            is CatalogDialog.CreateCategoryGroup ->
+                                command.createCategoryGroup(ledger.ledgerId, dialog.kind, dialog.groupNameText, dialog.firstChildNameText, version)
+                            is CatalogDialog.AppendCategoryChild ->
+                                command.appendCategoryChild(ledger.ledgerId, dialog.parentId, dialog.nameText, version)
+                            is CatalogDialog.RenameCategory ->
+                                command.renameCategory(ledger.ledgerId, dialog.categoryId, dialog.nameText, version)
+                            is CatalogDialog.ConfirmCategoryDelete ->
+                                command.deleteCategory(ledger.ledgerId, dialog.categoryId, version)
+                            // P7-08 08.C: the tag/merchant dialogs route to runTagMerchantForm,
+                            // so a stray dispatch here performs nothing (null = no command).
+                            is CatalogDialog.CreateTagItem,
+                            is CatalogDialog.RenameTagItem,
+                            is CatalogDialog.ConfirmTagItemDelete,
+                            is CatalogDialog.CreateMerchantItem,
+                            is CatalogDialog.RenameMerchantItem,
+                            is CatalogDialog.ConfirmMerchantItemDelete,
+                            -> null
+                            CatalogDialog.None -> null
+                        }
                     }
-                } ?: return@launch
-            dispatchCatalogCommandResult(result)
+                }
+            when (outcome) {
+                is LeaseOutcome.Completed -> {
+                    val result = outcome.value
+                    if (result != null) {
+                        dispatchCatalogCommandResult(result)
+                    } else if (commandSurfaceAbsent) {
+                        dispatch(P503UiEvent.CatalogCommandUnavailable("当前账本暂不支持账户操作"))
+                    }
+                }
+                LeaseOutcome.NotReady ->
+                    dispatch(P503UiEvent.CatalogCommandUnavailable("操作通道正忙，请稍后重试"))
+            }
         }
     }
 
@@ -6913,6 +7080,9 @@ private fun P503AppContent(
             )
         cachedCatalogSnapshot = landed.snapshot
         cachedAuthoritativeCatalog = landed.catalog
+        // A landed snapshot supersedes any stale first-load failure, so the retry copy cannot
+        // outlive the data it described.
+        if (landed.snapshot != null) catalogLoadFailure = null
         val payload =
             CatalogSnapshotView(
                 snapshot.catalogVersion,
@@ -6921,6 +7091,22 @@ private fun P503AppContent(
             )
         // F1 (N-5): same overview-only guard as the command success path.
         dispatchCatalogOutcomeIfOverview(latestState.value, P503UiEvent.CatalogSnapshotRefreshed(payload), ::dispatch)
+    }
+
+    /**
+     * The retry action of the accounts/import surfaces. With no cached snapshot the first load
+     * failed (or never landed), so re-run the diagnosed background load — the explicit retry clears
+     * the stored reason first, and the single-flight admission keeps a duplicate tap cheap. With a
+     * cached snapshot the ordinary explicit refresh is the right action (it reloads the session and
+     * installs the new display pair).
+     */
+    fun retryOrRefreshCatalogSnapshot() {
+        if (cachedCatalogSnapshot == null) {
+            catalogLoadFailure = null
+            requestCatalogSnapshotLoad()
+        } else {
+            refreshCatalogSnapshot()
+        }
     }
 
     // P702SPEC-03: run one counterparty directory command from the editor dialog. A successful
@@ -8854,6 +9040,8 @@ private fun P503AppContent(
                                             onDismissCompletion = ::dismissHigImportCompletion,
                                             onCatalogEvent = ::dispatch,
                                             onCatalogSubmit = ::runCatalogForm,
+                                            catalogLoadError = catalogLoadFailure,
+                                            onRetryCatalogLoad = { retryOrRefreshCatalogSnapshot() },
                                         ),
                                 )
                             } else {
@@ -8989,7 +9177,8 @@ private fun P503AppContent(
                                                     else -> runCatalogForm(dialog)
                                                 }
                                             },
-                                            onRefresh = { refreshCatalogSnapshot() },
+                                            catalogLoadError = catalogLoadFailure,
+                                            onRefresh = { retryOrRefreshCatalogSnapshot() },
                                         )
                                     P503Tab.ANALYSIS -> {
                                         // P7-07 07.D: the budget region slot — non-null exactly when the
