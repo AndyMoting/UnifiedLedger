@@ -47,6 +47,9 @@ internal val MIUIX_SHELL_BOTTOM_INSET = 88.dp
  */
 internal val MIUIX_SHELL_TOP_INSET = 56.dp
 
+/** shell content 上方有悬浮「≡」时的顶部留白（与 MIUIX_SHELL_TOP_INSET 同源，避免两处漂移）。 */
+internal val MIUIX_DRAWER_BUTTON_TOP_INSET = MIUIX_SHELL_TOP_INSET
+
 /** 分组标题的左缩进（对齐 Miuix 的 `SmallTitle` 惯例）与卡片的内外侧留白、圆角。 */
 internal val MIUIX_SECTION_INSET = 28.dp
 internal val MIUIX_CARD_INSET = 12.dp

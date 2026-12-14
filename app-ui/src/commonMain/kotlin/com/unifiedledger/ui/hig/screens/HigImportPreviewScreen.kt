@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.ExpenseCategoryOption
 import com.unifiedledger.application.ImportAccountLinkSummary
@@ -56,7 +58,7 @@ import com.unifiedledger.ui.importOccurredAtText
 import com.unifiedledger.ui.importReviewNoticeText
 import com.unifiedledger.ui.importReviewRowFlagBadges
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
-import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
+import com.unifiedledger.ui.miuix.MIUIX_DRAWER_BUTTON_TOP_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MiuixBackLink
 import com.unifiedledger.ui.miuix.MiuixCardGroup
@@ -217,7 +219,7 @@ internal fun HigImportPreviewScreen(
             Modifier
                 .fillMaxSize()
                 .background(MiuixTheme.colorScheme.surface)
-                .padding(top = MIUIX_PAGE_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .padding(top = MIUIX_DRAWER_BUTTON_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             MiuixBackLink(label = HIG_IMPORT_PREVIEW_BACK, onClick = onBack)
@@ -229,6 +231,8 @@ internal fun HigImportPreviewScreen(
                 text = higImportPreviewSummaryText(counts),
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp),
             )
             LazyColumn(
@@ -336,6 +340,8 @@ internal fun HigImportPreviewScreen(
                         text = HIG_IMPORT_PREVIEW_SELECT_ALL,
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 MiuixTextKey(text = HIG_IMPORT_PREVIEW_CANCEL, onClick = onCancel)
@@ -435,6 +441,8 @@ private fun HigImportPreviewRow(
                                 ?: HIG_IMPORT_PREVIEW_PICK_CATEGORY,
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.height(2.dp))
@@ -442,6 +450,8 @@ private fun HigImportPreviewRow(
                     text = higImportPreviewReadableText(row),
                     style = MiuixTheme.textStyles.body1,
                     color = MiuixTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 row.occurredAt?.let { occurredAt ->
                     Text(
@@ -459,16 +469,23 @@ private fun HigImportPreviewRow(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
+            Column(
+                modifier = Modifier.widthIn(min = 72.dp, max = 148.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
                 Text(
                     text = higMaskedAmount(importCandidateAmountText(row), masked),
                     style = MiuixTheme.textStyles.body1,
                     color = MiuixTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = accountName,
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

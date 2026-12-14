@@ -169,7 +169,7 @@ fun P503CatalogManagementScreen(
             }
             // The shared catalog dialog host stays mounted on BOTH HIG branches, which is what makes the
             // ＋ actually open 新增账户 and keeps every management dialog's form, gate and `onSubmit` path.
-            CatalogDialogHost(dialog = state.catalogDialog, onEvent = onEvent, onSubmit = onSubmit)
+            CatalogDialogHost(dialog = state.catalogDialog, onEvent = onEvent, onSubmit = onSubmit, useMiuixStyle = true)
         }
         return
     }
@@ -300,7 +300,7 @@ fun P503CatalogManagementScreen(
         Spacer(Modifier.height(24.dp))
     }
 
-    CatalogDialogHost(dialog = state.catalogDialog, onEvent = onEvent, onSubmit = onSubmit)
+    CatalogDialogHost(dialog = state.catalogDialog, onEvent = onEvent, onSubmit = onSubmit, useMiuixStyle = false)
 }
 
 /**
@@ -635,7 +635,14 @@ internal fun CatalogDialogHost(
     dialog: CatalogDialog,
     onEvent: (P503UiEvent) -> Unit,
     onSubmit: (CatalogDialog) -> Unit,
+    // HIG surfaces render the same forms in the Miuix sheet language; the desktop P8 profile
+    // keeps the Material3 body below byte-identical (the default).
+    useMiuixStyle: Boolean = false,
 ) {
+    if (useMiuixStyle) {
+        MiuixCatalogDialogHost(dialog = dialog, onEvent = onEvent, onSubmit = onSubmit)
+        return
+    }
     when (dialog) {
         CatalogDialog.None -> Unit
         is CatalogDialog.CreateAccount ->
