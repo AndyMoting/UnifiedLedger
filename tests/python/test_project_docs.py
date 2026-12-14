@@ -37,6 +37,28 @@ class ProjectDocsValidatorTests(unittest.TestCase):
             issues = validate_formal_docs(root)
         self.assertEqual(["duplicate-decision-id"], [i.code for i in issues])
 
+    def test_reports_cross_file_duplicate_decision_ids(self):
+        with TemporaryDirectory() as directory:
+            root = build_minimal_document_tree(Path(directory))
+            (root / "docs" / "DECISIONS_ARCHIVE.md").write_text(
+                "## D-001 Archived\n", encoding="utf-8"
+            )
+            issues = validate_formal_docs(root)
+        self.assertEqual(["duplicate-decision-id"], [i.code for i in issues])
+        self.assertEqual("docs/DECISIONS_ARCHIVE.md", issues[0].path)
+
+    def test_exempts_decisions_archive_from_length_checks(self):
+        with TemporaryDirectory() as directory:
+            root = build_minimal_document_tree(Path(directory))
+            line = "x" * 2000
+            padding = chr(10).join([line] * 61 + ["x" * 2001])
+            (root / "docs" / "DECISIONS_ARCHIVE.md").write_text(
+                "## D-002 Archived" + chr(10) + padding + chr(10),
+                encoding="utf-8",
+            )
+            issues = validate_formal_docs(root)
+        self.assertEqual([], issues)
+
     def test_reports_malformed_decision_ids(self):
         with TemporaryDirectory() as directory:
             root = build_minimal_document_tree(Path(directory))

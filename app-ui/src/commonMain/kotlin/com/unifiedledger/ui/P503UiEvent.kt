@@ -1017,7 +1017,7 @@ sealed interface P503UiEvent {
     data object ToggleAmountMask : P503UiEvent
 
     /**
-     * P8-04 i1 (D-11; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`): requests
+     * P8-04 i1 (D-11; spec `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md`): requests
      * the template download — the import surface's 「获取导入模板」 entry. Effect on OverviewEmpty
      * is the host's template-launch + write (经宿主发起 SAF 保存；不切态 — the reducer state is
      * unchanged, the coordinator/testable host action owns the effect, the StartImportFilePick
@@ -1060,7 +1060,7 @@ sealed interface P503UiEvent {
      * surfaces the explicit failure banner). Absorbed everywhere else.
      *
      * P7-04 D-4 (B4 接治落地读有界, spec
-     * `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md`): the landing re-read is ONE
+     * `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md`): the landing re-read is ONE
      * bounded page, so [nextAfterCandidateId] carries that page's keyset cursor — the shape
      * [ImportReviewResult] already uses. The reducer advances the cursor on `Rows` and KEEPS the
      * previous one on `Unavailable`; a failed page read that reset it to null would silently
@@ -1072,7 +1072,7 @@ sealed interface P503UiEvent {
         val rows: com.unifiedledger.application.ImportReviewRowsResult,
         val nextAfterCandidateId: String? = null,
         /**
-         * D-322 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md` D-1/D-2): the
+         * D-322 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md` D-1/D-2): the
          * committed duplicate-group count of the session this event lands, read in the SAME lease
          * right after the intake commits — so it describes the NEW session's committed state and
          * lands INDEPENDENTLY of the page branch (`Rows` vs `Unavailable` governs rows/cursor F1

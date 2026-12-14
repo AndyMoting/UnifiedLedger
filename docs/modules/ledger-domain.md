@@ -12,7 +12,7 @@
 
 | 目的 | 读取 |
 | --- | --- |
-| 核验账务行为 | [账务规则](../ACCOUNTING_RULES.md)、相关[决定](../DECISIONS.md) |
+| 核验账务行为 | [账务规则](../ACCOUNTING_RULES.md)、相关[决定](../DECISIONS.md)（`D-299` 及以前见[历史决定](../DECISIONS_ARCHIVE.md)） |
 | 核验模块边界 | [系统架构](../ARCHITECTURE.md) |
 | 查看当前实现 | [`src/commonMain`](../../ledger-domain/src/commonMain) |
 | 查看当前验证 | [`src/commonTest`](../../ledger-domain/src/commonTest) |

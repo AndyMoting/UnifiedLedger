@@ -68,7 +68,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * P4-05 spine end-to-end oracle (frozen spec docs/specs/2026-08-17-p4-05-alipay-ordinary-flows-design.md,
+ * P4-05 spine end-to-end oracle (frozen spec docs/specs/archive/2026-08-17-p4-05-alipay-ordinary-flows-design.md,
  * sections 1.2/1.3/6: T-27 covering E-01..E-14 plus T-28 R-01/R-02 regression manifest).
  * Parser output drives ExecuteImportIntake per record; confirm/reject reuse the P4-02 ports
  * and the P4-04 OrdinaryFlow decision fields unchanged (zero spine amendment).

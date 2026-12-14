@@ -1,7 +1,7 @@
 package com.unifiedledger.application.backup
 
 /*
- * P7-06 container v2 (spec `docs/specs/2026-09-24-p7-06-backup-container-format-design.md` section
+ * P7-06 container v2 (spec `docs/specs/archive/2026-09-24-p7-06-backup-container-format-design.md` section
  * 4.11, D-285): the streaming CHUNKED decrypt walk shared by the read side. The v1 single-seal path
  * (a whole-container decryptor fed `ciphertext || tag`) stays exactly as it is; this file is
  * purely additive.

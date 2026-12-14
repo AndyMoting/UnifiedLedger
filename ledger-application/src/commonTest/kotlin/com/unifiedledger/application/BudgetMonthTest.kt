@@ -29,7 +29,7 @@ import kotlin.time.Instant
 
 /**
  * P7-07 budget slice 07.A (measurement matrix) and 07.C (calculation contract) vectors,
- * approved by D-184 / `docs/specs/2026-09-28-p7-07-budget-design.md` sections 2 and 4.
+ * approved by D-184 / `docs/specs/archive/2026-09-28-p7-07-budget-design.md` sections 2 and 4.
  * Covers the full 16-kind inclusion/exclusion matrix, parent/child and uncategorized
  * handling, refund/limit/boundary/overflow semantics, fail-closed scope validation, and
  * equivalence tests against the frozen [MonthlyBuckets] projection.

@@ -11,7 +11,7 @@ import kotlinx.datetime.YearMonth
 
 /*
  * P7-07 budget slice 07.A (measurement matrix) and 07.C (calculation contract), approved by
- * D-184 / `docs/specs/2026-09-28-p7-07-budget-design.md` sections 2 and 4. Pure projection
+ * D-184 / `docs/specs/archive/2026-09-28-p7-07-budget-design.md` sections 2 and 4. Pure projection
  * only: no schema, no SQL, no persistence, no UI, and no Posting/balance/reconciliation
  * side effect. Amounts are exact integer minor units (CNY precision 2 first version);
  * binary floating point is never used.

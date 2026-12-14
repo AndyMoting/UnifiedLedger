@@ -63,7 +63,7 @@ import java.util.Locale
  *    cell equal the seeded manifest and the frozen column contract. This is also V-9's CI 钉腿
  *    (spec §6.3: 产物结构可被内容解析打开) — the real Excel/WPS editing leg is a registered
  *    follow-up device-evidence item in
- *    `docs/specs/2026-11-15-p8-05-readable-export-device-evidence-registry.md` (写出器扩 part、
+ *    `docs/specs/archive/2026-11-15-p8-05-readable-export-device-evidence-registry.md` (写出器扩 part、
  *    契约不变).
  * 2. [aDismissedSafChoiceIsCancelled] — the CANCELLED leg: the production port's latch flow
  *    delivers a null CreateDocument result (the user dismissed the picker), the open is the honest

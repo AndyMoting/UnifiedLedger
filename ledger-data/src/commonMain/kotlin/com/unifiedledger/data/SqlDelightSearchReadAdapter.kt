@@ -22,7 +22,7 @@ import com.unifiedledger.domain.TransactionVersionId
 import kotlin.time.Instant
 
 /*
- * P8-02 i1 bounded search read adapter (spec docs/specs/2026-11-11-p8-02-search-filter-design.md
+ * P8-02 i1 bounded search read adapter (spec docs/specs/archive/2026-11-11-p8-02-search-filter-design.md
  * sections 2.3/4).
  *
  * Implements [SearchReadPort]. One page read runs in ONE `transactionWithResult(noEnclosing = true)`

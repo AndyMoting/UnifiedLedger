@@ -28,7 +28,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /*
- * P706-A06 (D-246; spec `docs/specs/2026-10-24-p706-a02-a06-acceptance-design.md` sections 3.3-3.5):
+ * P706-A06 (D-246; spec `docs/specs/archive/2026-10-24-p706-a02-a06-acceptance-design.md` sections 3.3-3.5):
  * the shared harness for the two-phase process-kill boundary protocol. The kill leg
  * (`P706A06BoundaryKillInstrumentedTest`, run A) drives a REAL production flow over the
  * `P706A06BoundaryHarness` decorator until the armed boundary's primitive parks the flow thread,

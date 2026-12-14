@@ -1189,7 +1189,7 @@ internal fun importPickDecisionEvent(decision: ImportPickIntakeDecision): P503Ui
 
 /**
  * P7-04 D-4 (B4 接治落地读有界; spec
- * `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md` D-4): the JVM-assertable seam of the
+ * `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md` D-4): the JVM-assertable seam of the
  * host call site that turns ONE bounded review-list page into the event the pick→intake pipeline
  * dispatches. `P503App.runImportIntakePipeline` is a `@Composable` function with no JVM harness (the
  * [importPickDecisionEvent] precedent), so the page→event mapping lives here and the host only
@@ -1206,7 +1206,7 @@ internal fun importPickDecisionEvent(decision: ImportPickIntakeDecision): P503Ui
  * candidates"; the typed failure instead keeps the previous rows AND the previous cursor and raises
  * the read-failure banner (F1 读失败不篡改).
  *
- * D-322 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md` D-1/D-2): [count] is
+ * D-322 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md` D-1/D-2): [count] is
  * the session's committed duplicate-group count the caller read in the SAME lease right after the
  * intake commits, and it travels to the event INDEPENDENTLY of the page branch — the branch only
  * governs rows/cursor F1 retention, so the `Unavailable` branch carries the caller's count (a value
@@ -1237,7 +1237,7 @@ internal fun importIntakeLandingEvent(
     }
 
 /**
- * B6 first-window batch (D-280, spec `docs/specs/2026-11-04-b6-group-card-paged-enumeration-design.md`
+ * B6 first-window batch (D-280, spec `docs/specs/archive/2026-11-04-b6-group-card-paged-enumeration-design.md`
  * §3.3 首窗事件落盘后立即开卡): the events of the FIRST window's main-dispatcher hop. The host calls
  * it the moment the first [ImportDuplicateGroupEnumeration.Ready] page arrives, so the card opens on
  * that window (header + batch switch + first-window items) instead of after the whole paged round.

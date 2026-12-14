@@ -3829,14 +3829,14 @@ class P503ReducerImpl(
      * shows the typed read-failure banner.
      *
      * P7-04 D-4 (B4 接治落地读有界, spec
-     * `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md`): that re-read is ONE bounded page,
+     * `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md`): that re-read is ONE bounded page,
      * so a `Rows` landing also lands the page's keyset cursor (the 加载更多 resume point) and an
      * `Unavailable` landing keeps the previous cursor BESIDE the previous rows — resetting it would
      * restart the list from page one over the same stale rows. The landed page also narrows the
      * selection filter below: a selection whose row sits on a not-yet-loaded page is dropped with
      * the same rule that drops a vanished row, because an invisible selection could not be unchecked.
      *
-     * D-322 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md` D-2): the event's
+     * D-322 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md` D-2): the event's
      * duplicate-group count lands UNCONDITIONALLY — the event always describes the NEWEST session
      * (the count was read in the landing lease right after that intake committed), so the page's
      * `Unavailable` branch governs only the rows/cursor F1 retention and NEVER resurrects the

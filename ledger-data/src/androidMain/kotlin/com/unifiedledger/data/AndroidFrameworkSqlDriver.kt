@@ -11,7 +11,7 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 
 /*
- * P7-06 06.C (D-179; spec `docs/specs/2026-09-25-p7-06-restore-preflight-design.md` section 8.2,
+ * P7-06 06.C (D-179; spec `docs/specs/archive/2026-09-25-p7-06-restore-preflight-design.md` section 8.2,
  * candidate 2): a minimal, NON-create-on-open `SqlDriver` over an Android framework `SQLiteDatabase`.
  *
  * WHY THIS EXISTS (the implementation-batch confirmation the 06.C spec section 8.2/10 item 8

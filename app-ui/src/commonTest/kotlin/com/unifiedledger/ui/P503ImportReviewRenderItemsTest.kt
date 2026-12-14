@@ -330,7 +330,7 @@ class P503ImportReviewRenderItemsTest {
         )
     }
 
-    // ---- D-322 count 驱动组入口 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md` D-3/D-4) ----
+    // ---- D-322 count 驱动组入口 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md` D-3/D-4) ----
 
     /**
      * D-322 D-3 (V-2): a count > 0 renders the button with ZERO loaded rows — the entry's existence

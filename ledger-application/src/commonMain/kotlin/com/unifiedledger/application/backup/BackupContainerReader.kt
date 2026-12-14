@@ -1,7 +1,7 @@
 package com.unifiedledger.application.backup
 
 /*
- * P7-06 06.C (D-179; spec `docs/specs/2026-09-25-p7-06-restore-preflight-design.md` section 4): the
+ * P7-06 06.C (D-179; spec `docs/specs/archive/2026-09-25-p7-06-restore-preflight-design.md` section 4): the
  * read-side container parser. It mirrors the write-side assembler in [BackupContainerFormat] — the
  * same frozen constants, the same 59-byte fixed header, the same big-endian unsigned layout — and
  * adds the missing read primitives (`readU16`/`readU32`/`readU64`) and the pre-authentication

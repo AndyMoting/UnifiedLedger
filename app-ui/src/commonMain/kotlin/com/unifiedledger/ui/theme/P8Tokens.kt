@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * P8-00 shell token palette (D-301; spec `docs/specs/2026-11-08-p8-00-visual-nav-baseline-design.md`
+ * P8-00 shell token palette (D-301; spec `docs/specs/archive/2026-11-08-p8-00-visual-nav-baseline-design.md`
  * section 3). The thirteen frozen values land here verbatim for the dark instance; the light
  * instance applies the measured light-token mapping plus the two follow-up corrections from the
  * local design adjudication material (section 7: the light faint value no longer exists on its

@@ -22,7 +22,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md`
+ * P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md`
  * sections 3, 4 and 7): the confirm & switch WIRING matrix. Every test maps to one failure
  * branch of the frozen nine-step sequence or one JVM matrix row of spec section 7, with the
  * pointer bytes as the assertion anchor:

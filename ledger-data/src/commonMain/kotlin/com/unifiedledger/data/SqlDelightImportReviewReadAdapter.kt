@@ -38,7 +38,7 @@ import com.unifiedledger.domain.LedgerId
 internal const val IMPORT_REVIEW_ROWS_PAGE_SIZE = 10_000L
 
 /**
- * B6 group-card paging batch (D-280, spec `docs/specs/2026-11-04-b6-group-card-paged-
+ * B6 group-card paging batch (D-280, spec `docs/specs/archive/2026-11-04-b6-group-card-paged-
  * enumeration-design.md` §3.1): the group card's keyset page size, fixed at 200 (the D-268
  * Q5 page-size precedent). `Long` because SQLDelight types a LIMIT bind as INTEGER=Long.
  * Injectable through the constructor so tests can exercise the multi-page path with a tiny

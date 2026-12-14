@@ -8,7 +8,7 @@ import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
 
 /*
- * P8-02 i1 (D-310; spec docs/specs/2026-11-11-p8-02-search-filter-design.md sections 2.1-2.3, 4)
+ * P8-02 i1 (D-310; spec docs/specs/archive/2026-11-11-p8-02-search-filter-design.md sections 2.1-2.3, 4)
  * search read contracts: the condition group, the resolved-by-the-application-layer keyword, the
  * bounded page port and its ONE use case.
  *

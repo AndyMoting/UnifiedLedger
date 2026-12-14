@@ -93,7 +93,7 @@ internal fun higAccountsSurfaceActive(
  * rides above the management sections, turning the ACCOUNTS tab into the spec's 资产 screen. The
  * management surface itself is unchanged.
  *
- * Ledger-identity short patch (D-146 entry 12, DECISIONS.md:2805): the header discloses the
+ * Ledger-identity short patch (D-146 entry 12, DECISIONS_ARCHIVE.md): the header discloses the
  * active ledger read-only (same 账本： copy family as the home tab) and carries an honest
  * disabled 切换账本 trigger — this batch has no ledger-list data source (no picker port / use
  * case / lastActiveLedgerId persistence), so the trigger is never presented as usable and never

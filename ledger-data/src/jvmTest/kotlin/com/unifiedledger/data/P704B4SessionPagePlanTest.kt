@@ -9,7 +9,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * P7-04 B1/B4 windowed read (design `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md` D-7,
+ * P7-04 B1/B4 windowed read (design `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md` D-7,
  * acceptance V-9; D-8 second slice extends the pin set, spec §14): the query-plan pin for the
  * candidate-row queries and the member-review page query.
  *

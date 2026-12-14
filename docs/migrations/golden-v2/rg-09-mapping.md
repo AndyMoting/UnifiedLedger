@@ -2,7 +2,7 @@
 
 ## Authority
 
-This mapping is governed by `golden/rules/rg-09.json`, `docs/specs/2026-07-16-rg-09-balance-adjustment-design.md`, `docs/GOLDEN_TESTS.md`, `docs/ACCOUNTING_RULES.md`, `docs/GOLDEN_SCHEMA.md`, Golden Schema v2, D-063, D-065, and D-082. D-082 closes the three historical contract gaps and authorizes the runtime, complete oracle, and formal SQLDelight owner. The frozen v1 fixture remains unchanged. The separately authorized v2 publication is recorded in `golden/rules-v2/rg-09.json` and its manifest entry.
+This mapping is governed by `golden/rules/rg-09.json`, `docs/specs/archive/2026-07-16-rg-09-balance-adjustment-design.md`, `docs/GOLDEN_TESTS.md`, `docs/ACCOUNTING_RULES.md`, `docs/GOLDEN_SCHEMA.md`, Golden Schema v2, D-063, D-065, and D-082. D-082 closes the three historical contract gaps and authorizes the runtime, complete oracle, and formal SQLDelight owner. The frozen v1 fixture remains unchanged. The separately authorized v2 publication is recorded in `golden/rules-v2/rg-09.json` and its manifest entry.
 
 ## Inventory
 

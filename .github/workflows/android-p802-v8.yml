@@ -3,7 +3,7 @@
 # WHAT ONE GREEN RUN PROVES
 # -------------------------
 # The stage-acceptance design's Q5 scale reading for P8-02 V-8
-# (`docs/specs/2026-11-22-p8-07-stage-acceptance-design.md` section 3.3; the vector is the P8-02
+# (`docs/specs/archive/2026-11-22-p8-07-stage-acceptance-design.md` section 3.3; the vector is the P8-02
 # spec's section 5 V-8 and its 「第二终点未取得」 registration in section 9) on the pinned emulator
 # profile: the ONE instrumented case named by `tools/python/android_p802_v8.py` seeds the 61,000-
 # transaction sample into the app's own stable storage, launches the app, drives the frozen

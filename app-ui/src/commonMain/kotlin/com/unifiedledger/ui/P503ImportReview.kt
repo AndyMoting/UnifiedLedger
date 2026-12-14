@@ -393,7 +393,7 @@ data class ImportReviewView(
     val sessionNotes: Map<ImportCandidateId, String> = emptyMap(),
     val lastIntakeSession: ImportIntakeSessionSummary? = null,
     /**
-     * D-322 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md` D-2): the
+     * D-322 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md` D-2): the
      * committed duplicate-group count of the CURRENT pick session, read in the landing lease right
      * after the intake commits. It carries the 整组标记为重复 entry's existence (D-3) so reachability
      * no longer depends on how many list pages are loaded. `null` is "no reading" — a failed count

@@ -5,7 +5,7 @@ import app.cash.sqldelight.db.SqlDriver
 import com.unifiedledger.data.db.LedgerDatabase
 
 /*
- * P7-06 06.C (D-179; spec `docs/specs/2026-09-25-p7-06-restore-preflight-design.md` sections 6.3
+ * P7-06 06.C (D-179; spec `docs/specs/archive/2026-09-25-p7-06-restore-preflight-design.md` sections 6.3
  * and 6.4): the driver-level helpers for the STRICT isolated migration of a decrypted snapshot and
  * the post-migration integrity / foreign-key / domain validation. They are shaped like
  * [BackupSnapshotDriver] (the 06.B precedent) and reached through controlled entries on the

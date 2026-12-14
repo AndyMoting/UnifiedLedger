@@ -17,7 +17,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 
 /**
- * P8-04 i4 (D-18 supply seam; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`
+ * P8-04 i4 (D-18 supply seam; spec `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md`
  * §4 i4): the composition-root intake-catalog supplier, pinned on the REAL desktop root.
  *
  * The seam: `P503LedgerFacade.importIntakeCatalog` is the D-18 supply seam the i3a nullable

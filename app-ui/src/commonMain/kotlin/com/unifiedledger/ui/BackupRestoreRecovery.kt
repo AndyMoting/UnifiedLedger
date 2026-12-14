@@ -1,7 +1,7 @@
 package com.unifiedledger.ui
 
 /*
- * P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md`
+ * P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md`
  * section 5.3): the POINTER_MISSING explicit recovery — the design-level closure of the D-178
  * residual (a): a process killed between the fresh-install/legacy-upgrade generation creation and
  * the pointer publish left a generation directory with no pointer, which 06.1 fail-closed on

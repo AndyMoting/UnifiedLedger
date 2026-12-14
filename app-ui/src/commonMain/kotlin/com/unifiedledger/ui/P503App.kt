@@ -3935,7 +3935,7 @@ private fun P503AppContent(
     }
 
     /**
-     * P8-04 i1 (D-11; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`): the
+     * P8-04 i1 (D-11; spec `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md`): the
      * 「获取导入模板」 host action — dispatches the request intent (the reducer stays — 不切态,
      * the StartImportFilePick mechanism), then launches the platform port. The port GENERATES
      * the template bytes (jvmMain generator, D-11's runtime generation) and writes them to the
@@ -4027,7 +4027,7 @@ private fun P503AppContent(
                     val page =
                         facade.queryImportReviewRows?.queryPage(ledger.ledgerId, IMPORT_REVIEW_PAGE_SIZE, null)
                             ?: ImportReviewRowsPageResult.Unavailable
-                    // D-322 (spec `docs/specs/2026-11-14-d322-count-driven-group-entry-design.md`
+                    // D-322 (spec `docs/specs/archive/2026-11-14-d322-count-driven-group-entry-design.md`
                     // D-1): the count describes the JUST-COMMITTED session's duplicate group, read
                     // in the same lease post-commit — beside the D-4 page read, off the UI thread.
                     // It rides the landing event independently of the page branch (the 整组标记为重复
@@ -5031,7 +5031,7 @@ private fun P503AppContent(
      * batch, desktop at the D-5 handoff wiring — now take the member-page path.)
      * [importGroupEnumerationMemberSource] is that choice, pure and separately asserted.
      *
-     * B6 first-window batch (D-280, spec `docs/specs/2026-11-04-b6-group-card-paged-
+     * B6 first-window batch (D-280, spec `docs/specs/archive/2026-11-04-b6-group-card-paged-
      * enumeration-design.md` §3.3 首窗事件落盘后立即开卡): the batch path is PAGED and every window
      * leaves the worker as its OWN main-dispatcher hop (R2-5: no worker-thread reduce), so the
      * card opens on the FIRST keyset page — header + batch switch + first window, the measured

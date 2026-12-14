@@ -1,6 +1,6 @@
 """D-090 pre-publish integrity gate for golden v2 publication.
 
-Contract: docs/DECISIONS.md D-090 (publication LF integrity contract). The
+Contract: docs/DECISIONS_ARCHIVE.md D-090 (publication LF integrity contract). The
 repository byte domain for every publication raw-byte hash is UTF-8 + LF:
 all registered source, expected and output artifacts, and the manifest
 itself, must be strict-UTF-8 LF-only files whose raw bytes reproduce the

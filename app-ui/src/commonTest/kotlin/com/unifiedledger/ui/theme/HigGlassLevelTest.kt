@@ -14,7 +14,7 @@ private data class LevelRow(
 
 /**
  * S1 glass vectors, now only the transparency table (spec
- * `docs/specs/2026-12-09-android-hig-visual-system-design.md` §7.1, D-374 决定 5).
+ * `docs/specs/archive/2026-12-09-android-hig-visual-system-design.md` §7.1, D-374 决定 5).
  *
  * **D-375 批 3（2026-12-12）：** the engine half of this suite — the three material presets, the §7.2
  * rim/gloss/shadow vectors, the dark tint override, the corner-radius clamp and the `drawBackdrop`

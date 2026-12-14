@@ -13,7 +13,7 @@ import kotlin.time.Instant
 
 /*
  * P7-07 budget slice 07.B (configuration model), approved by D-184 item 3 /
- * `docs/specs/2026-09-28-p7-07-budget-design.md` section 3. This file mirrors the P7-01
+ * `docs/specs/archive/2026-09-28-p7-07-budget-design.md` section 3. This file mirrors the P7-01
  * catalog owner's protocol shape (`CatalogManagement.kt`): one request shape carrying a
  * canonical `requestSnapshot` (the sole equivalent-replay basis), a derived
  * `inputFingerprint` that never participates in equivalence, an optimistic

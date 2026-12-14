@@ -245,7 +245,7 @@ data class ImportDuplicateReviewsForSessionRow(
 )
 
 /**
- * B6 group-card paging batch (D-280, spec `docs/specs/2026-11-04-b6-group-card-paged-
+ * B6 group-card paging batch (D-280, spec `docs/specs/archive/2026-11-04-b6-group-card-paged-
  * enumeration-design.md`): one page of the session-level duplicate-review read plus the
  * cursor the next page resumes from. The page rows are the same
  * [ImportDuplicateReviewsForSessionRow] shape as the whole-session read, restricted to
@@ -260,7 +260,7 @@ data class ImportDuplicateReviewsForSessionPage(
 )
 
 /**
- * P7-04 B1/B4 windowed read (design `docs/specs/2026-11-13-p7-04-b1-b4-windowed-read-design.md`
+ * P7-04 B1/B4 windowed read (design `docs/specs/archive/2026-11-13-p7-04-b1-b4-windowed-read-design.md`
  * D-5/D-6, acceptance V-8): one MEMBER-major page of the session-level duplicate-review read. The
  * rows are the whole-session read's [ImportDuplicateReviewsForSessionRow] values in member-major
  * order: members ascend by candidate id and, within one member, the duplicate candidates ascend by

@@ -6,11 +6,11 @@ from pathlib import Path
 FORMAL_DOCUMENTS = (
     "README.md",
     "docs/PROJECT_MAP.md",
-    "docs/PROJECT_CHARTER.md",
     "docs/PRODUCT_REQUIREMENTS.md",
     "docs/ACCOUNTING_RULES.md",
     "docs/ARCHITECTURE.md",
     "docs/DECISIONS.md",
+    "docs/DECISIONS_ARCHIVE.md",
     "docs/ROADMAP.md",
     "docs/CURRENT_STATE.md",
     "docs/GOLDEN_TESTS.md",
@@ -44,7 +44,7 @@ ASSISTANT_TRACES = (
 
 MAX_DOCUMENT_LINE_LENGTH = 2000
 MAX_DOCUMENT_BYTES = 120_000
-LENGTH_EXEMPT_DOCUMENTS = ("docs/DECISIONS.md",)
+LENGTH_EXEMPT_DOCUMENTS = ("docs/DECISIONS.md", "docs/DECISIONS_ARCHIVE.md")
 
 
 @dataclass(frozen=True)
@@ -71,32 +71,32 @@ def validate_formal_docs(root: Path) -> list[ValidationIssue]:
             continue
         documents.append((relative_path, path, path.read_text(encoding="utf-8")))
 
-    decision_text = next(
-        (text for relative, _, text in documents if relative == "docs/DECISIONS.md"),
-        "",
-    )
-    decision_ids = re.findall(r"(?m)^##\s+(D-\d{3})\b", decision_text)
-    decision_tokens = re.findall(r"(?m)^##\s+(D-[^\s]+)", decision_text)
-    for decision_token in decision_tokens:
-        if not re.fullmatch(r"D-\d{3}", decision_token):
-            issues.append(
-                ValidationIssue(
-                    "invalid-decision-id",
-                    "docs/DECISIONS.md",
-                    f"invalid decision id: {decision_token}",
-                )
-            )
+    decision_files = ("docs/DECISIONS.md", "docs/DECISIONS_ARCHIVE.md")
     seen: set[str] = set()
-    for decision_id in decision_ids:
-        if decision_id in seen:
-            issues.append(
-                ValidationIssue(
-                    "duplicate-decision-id",
-                    "docs/DECISIONS.md",
-                    f"duplicate decision id: {decision_id}",
+    for relative_path, _, decision_text in documents:
+        if relative_path not in decision_files:
+            continue
+        decision_ids = re.findall(r"(?m)^##\s+(D-\d{3})\b", decision_text)
+        decision_tokens = re.findall(r"(?m)^##\s+(D-[^\s]+)", decision_text)
+        for decision_token in decision_tokens:
+            if not re.fullmatch(r"D-\d{3}", decision_token):
+                issues.append(
+                    ValidationIssue(
+                        "invalid-decision-id",
+                        relative_path,
+                        f"invalid decision id: {decision_token}",
+                    )
                 )
-            )
-        seen.add(decision_id)
+        for decision_id in decision_ids:
+            if decision_id in seen:
+                issues.append(
+                    ValidationIssue(
+                        "duplicate-decision-id",
+                        relative_path,
+                        f"duplicate decision id: {decision_id}",
+                    )
+                )
+            seen.add(decision_id)
 
     path_boundary = r"(?:^|[\s`\"'(])"
     absolute_paths = (

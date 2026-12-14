@@ -72,7 +72,7 @@ import kotlin.test.assertIs
 
 /**
  * BP-01 bank import spine end-to-end oracle (frozen spec
- * docs/specs/2026-08-28-bank-import-cmb-ccb-design.md, sections 5.2/5.3/5.4):
+ * docs/specs/archive/2026-08-28-bank-import-cmb-ccb-design.md, sections 5.2/5.3/5.4):
  * E-01..E-10 spine representative paths over the CMB/CCB parser output, E-11/E-12
  * RL-07 bank-side mirror representative path over the existing P4-08 confirmLink
  * chain, and the B-02/B-03 balance-mirror anchor replay with the B-04 privacy sweep.

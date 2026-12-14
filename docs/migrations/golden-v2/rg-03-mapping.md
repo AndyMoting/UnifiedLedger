@@ -2,7 +2,7 @@
 
 ## Authority
 
-本映射受 `golden/rules/rg-03.json`、`docs/specs/2026-07-15-rg-03-account-transfer-fee-design.md`、`docs/GOLDEN_TESTS.md`、`docs/ACCOUNTING_RULES.md` 与 `docs/GOLDEN_SCHEMA.md` 约束。它只定义 RG-03 v1 到 v2 的逐路径迁移，不授权 schema、adapter、fixture rewrite 或 expected output 生成。
+本映射受 `golden/rules/rg-03.json`、`docs/specs/archive/2026-07-15-rg-03-account-transfer-fee-design.md`、`docs/GOLDEN_TESTS.md`、`docs/ACCOUNTING_RULES.md` 与 `docs/GOLDEN_SCHEMA.md` 约束。它只定义 RG-03 v1 到 v2 的逐路径迁移，不授权 schema、adapter、fixture rewrite 或 expected output 生成。
 
 ## Inventory
 

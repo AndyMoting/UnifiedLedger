@@ -2,7 +2,7 @@
 
 ## Authority
 
-本映射受 `golden/rules/rg-06.json`、`docs/specs/2026-07-15-rg-06-staged-payment-design.md`、`docs/GOLDEN_TESTS.md`、`docs/ACCOUNTING_RULES.md`、`docs/GOLDEN_SCHEMA.md`、正式 `D-060` 和 `D-081` 约束。RG-06 v1 到 v2 的逐路径 closure 与 expected gate 已批准；adapter/replay、fixture rewrite 和 publication 已按 D-081 的独立验收条件执行，最终 clean release gate 仍由 RG-06 gate 清单追踪。
+本映射受 `golden/rules/rg-06.json`、`docs/specs/archive/2026-07-15-rg-06-staged-payment-design.md`、`docs/GOLDEN_TESTS.md`、`docs/ACCOUNTING_RULES.md`、`docs/GOLDEN_SCHEMA.md`、正式 `D-060` 和 `D-081` 约束。RG-06 v1 到 v2 的逐路径 closure 与 expected gate 已批准；adapter/replay、fixture rewrite 和 publication 已按 D-081 的独立验收条件执行，最终 clean release gate 仍由 RG-06 gate 清单追踪。
 
 ## Inventory
 

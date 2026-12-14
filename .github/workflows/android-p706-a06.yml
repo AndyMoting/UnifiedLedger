@@ -6,7 +6,7 @@
 # WHAT THIS PROVES, AND WHAT IT DOES NOT
 # --------------------------------------
 # This workflow executes the two-phase, boundary-parked protocol of spec
-# `docs/specs/2026-10-24-p706-a02-a06-acceptance-design.md` sections 3.3/3.4 on
+# `docs/specs/archive/2026-10-24-p706-a02-a06-acceptance-design.md` sections 3.3/3.4 on
 # managed cloud AVDs: for each of the nineteen persistent-state boundary rows the
 # kill leg (`P706A06BoundaryKillInstrumentedTest#bNN...`) drives the real production
 # flow until the boundary parks and then kills its own process, and the verify leg

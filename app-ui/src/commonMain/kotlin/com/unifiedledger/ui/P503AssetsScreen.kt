@@ -29,7 +29,7 @@ import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.theme.LocalUiTokens
 
 /*
- * P8-00 b2 asset summary region (D-301; spec `docs/specs/2026-11-08-p8-00-visual-nav-baseline-design.md`
+ * P8-00 b2 asset summary region (D-301; spec `docs/specs/archive/2026-11-08-p8-00-visual-nav-baseline-design.md`
  * sections 2.2/4, acceptance vector V-4). The region rides above the ACCOUNTS tab's management
  * sections and renders the canvas-02 rhythm:
  *

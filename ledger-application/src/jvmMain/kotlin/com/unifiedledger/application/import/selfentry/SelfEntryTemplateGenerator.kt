@@ -7,7 +7,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * P8-04 i1 (D-11/D-17; spec `docs/specs/2026-11-14-p8-04-self-entry-import-design.md`): the
+ * P8-04 i1 (D-11/D-17; spec `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md`): the
  * runtime generator of the SELF_ENTRY_XLSX import template.
  *
  * D-11 rules the template is GENERATED at runtime, never shipped as a static asset: the

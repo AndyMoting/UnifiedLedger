@@ -9,7 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 /*
- * P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md`
+ * P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md`
  * sections 3, 4 and 5.1): the shared restore CONFIRM & SWITCH use case. It consumes the opaque
  * 06.C preflight token (D-179 section 7.1/7.5) and executes the frozen nine-step confirm
  * sequence: the four D-179 section 7.5 revalidations, the confirm-time peak disk precheck

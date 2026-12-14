@@ -15,9 +15,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * A-04.1 (spec docs/specs/2026-09-17-p7-04-ccb-android-parser-verification-design.md):
+ * A-04.1 (spec docs/specs/archive/2026-09-17-p7-04-ccb-android-parser-verification-design.md):
  * on-device execution evidence for the HSSF (Apache POI 5.5.1) CCB XLS parser.
- * The X-4 risk in docs/specs/2026-09-14-p7-04-import-draft-confirmation-design.md
+ * The X-4 risk in docs/specs/archive/2026-09-14-p7-04-import-draft-confirmation-design.md
  * holds that HSSF has no official runnable endorsement on Android; this test
  * executes the real production parser against the same anonymous synthetic
  * fixtures and rejection vectors as the JVM oracle, on the Android runtime.

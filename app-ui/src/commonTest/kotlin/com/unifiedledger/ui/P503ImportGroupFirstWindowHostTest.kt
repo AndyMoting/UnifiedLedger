@@ -15,7 +15,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * B6 first-window batch (D-280, spec `docs/specs/2026-11-04-b6-group-card-paged-enumeration-design.md`
+ * B6 first-window batch (D-280, spec `docs/specs/archive/2026-11-04-b6-group-card-paged-enumeration-design.md`
  * §3.3 首窗事件落盘后立即开卡): the pure dispatch seams of ONE 整组确认页 enumeration round —
  * [importGroupEnumerationFirstWindowEvents], [importGroupEnumerationContinuationEvents] and
  * [importGroupEnumerationRoundEndEvents] — plus the reducer sequence they produce.

@@ -6,7 +6,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * The eleven HIG type roles as one pure value (spec `docs/specs/2026-12-09-android-hig-visual-system-design.md`
+ * The eleven HIG type roles as one pure value (spec `docs/specs/archive/2026-12-09-android-hig-visual-system-design.md`
  * §5; D-374 item 1). The token layer carries an instance so a screen can read a role by name instead of
  * a literal size, and both design families publish the scale their own text actually renders at:
  * [HigType.scale] for the HIG family and [p8TypeScale] — the untouched Material3 default the P8 family

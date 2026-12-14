@@ -5,7 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * Ledger-identity short-patch copy tests (D-146 entry 12, DECISIONS.md:2805): the catalog
+ * Ledger-identity short-patch copy tests (D-146 entry 12, DECISIONS_ARCHIVE.md): the catalog
  * management screen must present the active ledger identity read-only (same 账本： copy family
  * as the home tab, P503OverviewScreen). The full multi-ledger selector (picker port / use case /
  * lastActiveLedgerId persistence) stays a P7-05+ future batch; this patch only makes the current

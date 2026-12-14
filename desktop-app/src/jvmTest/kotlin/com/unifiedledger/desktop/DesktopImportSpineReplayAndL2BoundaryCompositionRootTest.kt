@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
 
 /**
  * P8-04 i4b acceptance vectors on the REAL desktop ledger (spec
- * `docs/specs/2026-11-14-p8-04-self-entry-import-design.md` §5): V-7 (the L2 boundary) and
+ * `docs/specs/archive/2026-11-14-p8-04-self-entry-import-design.md` §5): V-7 (the L2 boundary) and
  * V-4 (replay without a second posting). The vectors drive the wired `buildLedgerGraph`
  * composition root — the DesktopImportBatchConfirmationCompositionRootTest shape
  * (in-memory SQLite, the real `SqlDelightImportSpineStore`, the real jvmMain orchestrator,

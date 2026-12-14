@@ -3,7 +3,7 @@
 
 WHAT THIS COVERS, EXACTLY
 -------------------------
-P706-A06 (D-246; spec `docs/specs/2026-10-24-p706-a02-a06-acceptance-design.md`
+P706-A06 (D-246; spec `docs/specs/archive/2026-10-24-p706-a02-a06-acceptance-design.md`
 sections 3.3/3.4) asks for evidence at every persistent-state boundary of the
 stable-storage switch, upgrade, recovery and startup paths. This script drives
 the two-phase protocol those tests implement:

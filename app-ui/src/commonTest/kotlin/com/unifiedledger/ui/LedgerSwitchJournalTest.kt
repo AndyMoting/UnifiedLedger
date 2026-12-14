@@ -8,7 +8,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * P7-06 06.D (D-182; spec `docs/specs/2026-09-26-p7-06-restore-confirm-switch-design.md`
+ * P7-06 06.D (D-182; spec `docs/specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md`
  * section 4, table in 4.1 and rules in 4.2/4.3): the persistent switch journal machine — the
  * restart half of the frozen ROLLBACK rule of the container-format spec section 5.3, executed by
  * [resolveLedgerStorage]'s extended journal gate. Every crash window of the section 4.1 table is

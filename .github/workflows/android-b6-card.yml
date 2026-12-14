@@ -6,7 +6,7 @@
 # WHAT ONE GREEN RUN PROVES
 # -------------------------
 # `P704GP-D-PERF-01` of spec
-# `docs/specs/2026-11-04-b6-group-card-paged-enumeration-design.md` section 4, on the
+# `docs/specs/archive/2026-11-04-b6-group-card-paged-enumeration-design.md` section 4, on the
 # reference device profile: with the product's own 20k duplicate-group fixture published,
 # clicking the group affordance makes the group card visible within `limit_ms` in every
 # measured round and in the worst of them (max-of-N, never the median). The number is read

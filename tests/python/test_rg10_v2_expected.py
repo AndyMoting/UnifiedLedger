@@ -14,7 +14,7 @@ Authority chain (RG10-SPEC-002/003/005/007 registered projections)
   ``deterministic_v2_root_id`` / ``deterministic_v2_migration_id`` and the
   projection helpers.  It is the semantic validation gate.
 - ``schemas/golden-case-v2.schema.json`` (contract 2.0.0): the v2 shape gate.
-- ``docs/DECISIONS.md`` D-083 (contract closure; 12 accepted / 10 no_change /
+- ``docs/DECISIONS_ARCHIVE.md`` D-083 (contract closure; 12 accepted / 10 no_change /
   22 rejected; retry equality; identity sharing) and D-086 (publication target
   ``golden/rules-v2/rg-10.json`` <- ``docs/migrations/golden-v2/rg-10-expected.json``,
   comparison "44-operation full comparison").
