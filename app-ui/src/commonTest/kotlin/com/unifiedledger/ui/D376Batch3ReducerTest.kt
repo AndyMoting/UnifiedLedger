@@ -16,6 +16,7 @@ import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
+import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -23,7 +24,6 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
-import kotlinx.datetime.YearMonth
 
 /**
  * D-376 batch 3: the pure reducer transitions of the HIG three-step import. Every event here is
@@ -217,9 +217,11 @@ class D376Batch3ReducerTest {
             assertIs<P503AppState.OverviewEmpty>(
                 reducer.reduce(state, P503UiEvent.HigInlineUpdateCategory(ImportCandidateId("candidate-1"), CategoryId("category-food"))),
             )
-        assertEquals(CategoryId("category-food"), result.importReview?.decisionDrafts?.get(ImportCandidateId("candidate-1"))?.categoryId)
-        assertTrue(result.importReview?.userEditedDraftCandidateIds?.contains(ImportCandidateId("candidate-1")) == true)
-        assertTrue(result.importReview?.userTouchedCandidateIds?.contains(ImportCandidateId("candidate-1")) == true)
+        val review = checkNotNull(result.importReview)
+        val draft = review.decisionDrafts[ImportCandidateId("candidate-1")]
+        assertEquals(CategoryId("category-food"), draft?.categoryId)
+        assertTrue(ImportCandidateId("candidate-1") in review.userEditedDraftCandidateIds)
+        assertTrue(ImportCandidateId("candidate-1") in review.userTouchedCandidateIds)
     }
 
     @Test

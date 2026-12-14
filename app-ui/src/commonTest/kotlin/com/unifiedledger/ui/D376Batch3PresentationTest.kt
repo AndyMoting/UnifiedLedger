@@ -55,12 +55,12 @@ import com.unifiedledger.ui.hig.screens.higImportStoredRouteLegsReadable
 import com.unifiedledger.ui.hig.screens.higLatestImportHintMonth
 import com.unifiedledger.ui.hig.screens.higLatestImportHintText
 import com.unifiedledger.ui.hig.screens.higYearMonthKeyOrNull
+import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.datetime.YearMonth
 
 /**
  * D-376 batch 3: the HIG import's pure presentation decisions — the five bill channels, the
