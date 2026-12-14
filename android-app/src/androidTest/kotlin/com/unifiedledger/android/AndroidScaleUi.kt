@@ -526,7 +526,23 @@ internal class AndroidScaleUi(
         return widestVisibleScrollable() ?: error("scroll container absent")
     }
 
-    private fun widestVisibleScrollable(): AccessibilityNodeInfo? = nodes(root()).filter { it.isScrollable && it.isVisibleToUser }.maxByOrNull { bounds(it).height() }
+    private fun widestVisibleScrollable(): AccessibilityNodeInfo? {
+        val rootNode = root() ?: return null
+        val rootBounds = bounds(rootNode)
+        val rootHasBounds = rootBounds.width() > 0 && rootBounds.height() > 0
+        return nodes(rootNode)
+            .filter { it.isScrollable && it.isVisibleToUser }
+            .filter { node ->
+                if (!rootHasBounds) {
+                    true
+                } else {
+                    val nodeBounds = bounds(node)
+                    val visibleWidth = minOf(nodeBounds.right, rootBounds.right) - maxOf(nodeBounds.left, rootBounds.left)
+                    val visibleHeight = minOf(nodeBounds.bottom, rootBounds.bottom) - maxOf(nodeBounds.top, rootBounds.top)
+                    visibleWidth > 0 && visibleHeight > 0
+                }
+            }.maxByOrNull { bounds(it).height() }
+    }
 
     private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)
 
