@@ -217,9 +217,16 @@ internal object P807Q2Flow1Facts {
 
     /** D-376 batch 3B: the self-entry channel's full-width action after its row is selected. */
     const val PICK_FILE_BUTTON = "导入自填模板"
-    const val INTAKE_RECENT_PREFIX = "最近导入："
     const val INTAKE_BATCH_REJECTED = "文件解析失败（诊断码 STRUCTURE_MISMATCH），本次导入已中止。"
-    const val INTAKE_ACCEPTED_LINE = "读取完成：新增 1 条，与上次相同 0 条，格式未识别 0 条，提交前校验未通过 0 条。"
+
+    /** D-376 三步 HIG 导入：成功入库后落在明细预览（会话范围只含本次 1 条候选）。 */
+    const val PREVIEW_SESSION_TITLE_ONE = "共 1 笔明细"
+    const val PREVIEW_SUMMARY_PREFIX = "可导入 "
+    const val PREVIEW_CONFIRMED_BADGE = "已确认"
+    const val COMPLETION_OK = "好的"
+    const val COMPLETION_BODY_PREFIX = "成功导入 "
+    const val BATCH_READY_EXPAND = "展开"
+    const val BATCH_READY_EXPAND_DESCRIPTION = "展开可直接入账"
     const val CANDIDATE_DETAIL_TITLE = "候选详情"
     const val CANDIDATE_DECISION_COMPLETE = "决策已补全。"
     const val CANDIDATE_CHECKBOX_DESCRIPTION = "勾选候选"
@@ -239,12 +246,9 @@ internal object P807Q2Flow1Facts {
     const val CANDIDATE_MATCH_BASIS_ACCOUNT = "资金账户：默认支付账户 → 默认支付账户"
     const val CANDIDATE_BATCH_ENTRY = "进入批量确认"
     const val BATCH_CONFIRM_TITLE = "批量确认"
-    const val BATCH_BACK_BUTTON = "返回"
-    const val REVIEW_SURFACE_MARKER = "最近导入："
+    const val BATCH_BACK_BUTTON = "‹ 返回"
+    const val REVIEW_SURFACE_MARKER = PREVIEW_SESSION_TITLE_ONE
     const val BATCH_AUTHORIZE_BUTTON = "确认入账（1 项）"
-    const val BATCH_RESULT_PREFIX = "最近批量结果（授权时间 "
-    const val RESOLVED_GROUP_ONE = "已确认 / 已拒绝（1）"
-    const val BATCH_CONFIRMED_ONE = "已入账 1 项"
     const val SEARCH_WINDOW_HEADER = "时间窗"
     const val SEARCH_WINDOW_CUSTOM = "自定义起止"
     const val SEARCH_CUSTOM_START_LABEL = "开始（含）"
@@ -1258,15 +1262,26 @@ internal class P807Q2Flow1Ui(
     }
 
     /**
-     * Leaves the batch confirmation surface back to the import review surface. The authorize does
-     * not reliably bounce the client back on its own (the run that failed here still showed the
-     * authorization page's 返回 + 确认入账（1 项） after the ledger had already committed), so the
-     * return is explicit and bounded: a visible 返回 is clicked, a bare 批量确认 title falls back to
-     * the system back action, and the review surface's own record marker is awaited after each
-     * attempt (either landing — the review top or the list — renders 最近导入).
+     * Leaves the batch surface back to the HIG import preview. Under D-376 the completed batch
+     * lands on the preview with a completion sheet in front; its 「好的」 acknowledges the sheet and
+     * reveals the preview list. If the sheet is absent (a non-HIG fallback), the surface's own back
+     * affordance or the system back is used. The preview's counted title is awaited after each
+     * attempt, so reaching the surface is observed, never assumed.
      */
     fun returnToReviewSurface(timeoutMillis: Long = NODE_TIMEOUT_MILLIS): Boolean {
-        if (ui.has(P807Q2Flow1Facts.REVIEW_SURFACE_MARKER, prefix = true)) return true
+        fun atReview(): Boolean = ui.has(P807Q2Flow1Facts.REVIEW_SURFACE_MARKER, prefix = true)
+        if (runCatching { ui.await(timeoutMillis) { ui.has(P807Q2Flow1Facts.COMPLETION_OK) } }.isSuccess) {
+            appNodes().firstOrNull { textOf(it).startsWith(P807Q2Flow1Facts.COMPLETION_BODY_PREFIX) }?.let { body ->
+                log("${P807Q2Flow1Facts.PREFIX} completion ${textOf(body)}")
+            }
+            log("${P807Q2Flow1Facts.PREFIX} acknowledging the completion sheet with ${P807Q2Flow1Facts.COMPLETION_OK}")
+            ui.click(P807Q2Flow1Facts.COMPLETION_OK)
+            if (runCatching { ui.await(timeoutMillis) { atReview() } }.isSuccess) {
+                log("${P807Q2Flow1Facts.PREFIX} review surface reached after the completion sheet")
+                return true
+            }
+        }
+        if (atReview()) return true
         repeat(2) { attempt ->
             val backButton = appNodes().firstOrNull { textOf(it) == P807Q2Flow1Facts.BATCH_BACK_BUTTON }
             if (backButton != null) {
@@ -1276,7 +1291,7 @@ internal class P807Q2Flow1Ui(
                 log("${P807Q2Flow1Facts.PREFIX} batch page without a ${P807Q2Flow1Facts.BATCH_BACK_BUTTON} node, system back attempt=$attempt")
                 back()
             }
-            if (runCatching { ui.await(timeoutMillis) { ui.has(P807Q2Flow1Facts.REVIEW_SURFACE_MARKER, prefix = true) } }.isSuccess) {
+            if (runCatching { ui.await(timeoutMillis) { atReview() } }.isSuccess) {
                 log("${P807Q2Flow1Facts.PREFIX} review surface reached attempt=$attempt")
                 return true
             }
@@ -1418,13 +1433,13 @@ internal class P807Q2Flow1Ui(
         ui.settle()
     }
 
-    /** Scrolls the import surface back to its title bar (the format row lives directly below it). */
+    /** Scrolls the HIG import entry surface back to its 「导入账单」 title. */
     fun backToImportTop() {
         repeat(SEEK_ATTEMPTS) {
-            if (runCatching { ui.seekBackToTop("刷新清单", maxSteps = 12) }.isSuccess) return
+            if (runCatching { ui.seekBackToTop("导入账单", maxSteps = 24, stride = 0.5f) }.isSuccess) return
             SystemClock.sleep(1_000)
         }
-        withUiDump("backToImportTop") { ui.seekBackToTop("刷新清单", maxSteps = 12) }
+        withUiDump("backToImportTop") { ui.seekBackToTop("导入账单", maxSteps = 24, stride = 0.5f) }
     }
 
     /** Scrolls the current surface back until [marker] is visible again (a top-anchored affordance). */
@@ -1436,9 +1451,19 @@ internal class P807Q2Flow1Ui(
         withUiDump("scrollBackTo:$marker") { ui.seekBackToTop(marker, maxSteps = 24) }
     }
 
-    /** Leaves the current in-app surface through the system back channel (the drawer surfaces' exit). */
+    /**
+     * Leaves the current in-app surface through the system back channel. Under the HIG three-step
+     * import shell, Back unwinds PREVIEW -> ENTRY -> home (and dismisses a completion sheet first),
+     * so the helper keeps issuing bounded back actions until the home capsule is observed.
+     */
     fun backToHome() {
-        back()
+        if (runCatching { ui.await(500) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess) return
+        repeat(4) { attempt ->
+            back()
+            if (runCatching { ui.await(3_000) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess) return
+            log("${P807Q2Flow1Facts.PREFIX} back attempt=$attempt not yet home; surface=${surfaceTitle()}")
+        }
+        error("${P807Q2Flow1Facts.PREFIX} bounded back actions never returned to the home overview")
     }
 
     fun back() {

@@ -518,6 +518,8 @@ sealed interface P503AppState {
          * permanently-loading window (V-13). `null` only when the flow never had a refund draft.
          */
         val refundCandidates: com.unifiedledger.application.ManualRefundCandidatesResult? = null,
+        /** READ failure sub-kind: a stale catalog authority is not a broken local database. */
+        val readFailure: ReadFailureKind = ReadFailureKind.UNAVAILABLE,
     ) : P503AppState
 
     /**
@@ -1833,6 +1835,12 @@ enum class P503ShellPage {
 enum class InfrastructureFailureContext {
     READ,
     SUBMISSION,
+}
+
+/** READ failure sub-kind; [INCONSISTENT] is catalog/rows mismatch, [UNAVAILABLE] is a read failure. */
+enum class ReadFailureKind {
+    UNAVAILABLE,
+    INCONSISTENT,
 }
 
 /**

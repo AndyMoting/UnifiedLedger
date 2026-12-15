@@ -206,7 +206,7 @@ class HigResultChainTest {
         assertEquals(HostAction.RefreshAfterResult, coordinator.finishResult(draft))
         assertEquals(1, refreshes)
         // The read fails; the reducer absorbs the failure and the instance does not change.
-        assertSame(draft, reducer.reduce(draft, P503UiEvent.RefreshFailed))
+        assertSame(draft, reducer.reduce(draft, P503UiEvent.RefreshFailed()))
         // Second close: still served. Without this the only visible close key would be dead forever.
         assertEquals(HostAction.RefreshAfterResult, coordinator.finishResult(draft))
         assertEquals(2, refreshes)

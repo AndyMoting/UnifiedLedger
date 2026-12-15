@@ -144,6 +144,7 @@ class P503ReducerImpl(
         // open group card on the IMPORT overview; every other surface absorbs it here (the same
         // central-guard shape), so the new event adds no `unhandled` combination.
         if (importGroupKeepImportEventAbsorbed(effective, event)) return effective
+        if (importBatchExcludeEventAbsorbed(effective, event)) return effective
         // D-369 B (spec section 7.1): the ACCOUNTS 账户与分类管理 route family — the same central
         // guard shape as the families above. Its only designed effect is the two OverviewEmpty
         // transitions below; every other state absorbs both intents, so no dispatch can become an ISE.
@@ -1201,6 +1202,12 @@ class P503ReducerImpl(
             else -> false
         }
 
+    /** The bulk confirm-page exclusion acts only on [P503AppState.ImportBatchConfirm]. */
+    private fun importBatchExcludeEventAbsorbed(
+        state: P503AppState,
+        event: P503UiEvent,
+    ): Boolean = event is P503UiEvent.ExcludeImportBatchItems && state !is P503AppState.ImportBatchConfirm
+
     /**
      * P7-09 09.0 (spec sections 2/3; D-225 Q19): the inbound-navigation family's ONE transition
      * point. Returns the reduced state when [event] belongs to this family, `null` when it does
@@ -1621,7 +1628,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             -> state
             // Fix round 2 (exhaustive enumeration): every event whose dispatch site is an
             // ASYNC LANDING HOP (no state-type guard) can arrive while this surface is open.
@@ -1888,7 +1895,11 @@ class P503ReducerImpl(
                     state = event.currentState,
                     pinnedTargets = event.pinnedTargets ?: state.pinnedTargets,
                 )
-            P503UiEvent.RefreshFailed -> P503AppState.InfrastructureFailure(InfrastructureFailureContext.READ)
+            is P503UiEvent.RefreshFailed ->
+                P503AppState.InfrastructureFailure(
+                    InfrastructureFailureContext.READ,
+                    readFailure = if (event.inconsistentState) ReadFailureKind.INCONSISTENT else ReadFailureKind.UNAVAILABLE,
+                )
             P503UiEvent.StartNewExpense ->
                 P503AppState.Editing(
                     draft = ExpenseDraft(paymentAccountId = null, categoryId = null, amountText = "", occurredAt = null),
@@ -2578,7 +2589,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             // P7-04.C: the import review events are absorbed inside the read-only detail (table
             // 6.2a; the detail has no import affordances).
             P503UiEvent.OpenImportSurface,
@@ -2898,7 +2909,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             -> state
             else -> unhandled(state, event)
         }
@@ -3378,7 +3389,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             -> state
             else -> unhandled(state, event)
         }
@@ -3539,7 +3550,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             -> state
             else -> unhandled(state, event)
         }
@@ -3673,7 +3684,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             -> state
             else -> unhandled(state, event)
         }
@@ -3762,7 +3773,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             -> state
             else -> unhandled(state, event)
         }
@@ -3833,7 +3844,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             -> state
             else -> unhandled(state, event)
         }
@@ -5499,7 +5510,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             // ---- P7-05 correction/void/recycle-bin events are absorbed in every other state ----
             // (table 6.2a; the P7-05 surfaces own their effects and never reach this state).
             is P503UiEvent.OpenTransactionEdit,
@@ -5550,17 +5561,18 @@ class P503ReducerImpl(
      */
     private fun reduceImportBatchConfirmExclusion(
         state: P503AppState.ImportBatchConfirm,
-        candidateId: com.unifiedledger.application.ImportCandidateId,
+        candidateIds: Set<com.unifiedledger.application.ImportCandidateId>,
     ): P503AppState.ImportBatchConfirm {
         val view = state.overview.importReview ?: return state
-        if (candidateId !in view.selectedCandidateIds) return state
+        val removable = candidateIds.intersect(view.selectedCandidateIds)
+        if (removable.isEmpty()) return state
         return state.copy(
             overview =
                 state.overview.copy(
                     importReview =
                         view.copy(
-                            selectedCandidateIds = view.selectedCandidateIds - candidateId,
-                            userTouchedCandidateIds = view.userTouchedCandidateIds + candidateId,
+                            selectedCandidateIds = view.selectedCandidateIds - removable,
+                            userTouchedCandidateIds = view.userTouchedCandidateIds + removable,
                         ),
                 ),
         )
@@ -5645,7 +5657,8 @@ class P503ReducerImpl(
             // authorized. Remove-only (never adds an id the page did not show) and pinned as
             // user-touched so a later reseed cannot bring it back. An already authorized
             // ImportBatchSubmitting snapshot absorbs the same event untouched.
-            is P503UiEvent.ToggleImportCandidateSelection -> reduceImportBatchConfirmExclusion(state, event.candidateId)
+            is P503UiEvent.ToggleImportCandidateSelection -> reduceImportBatchConfirmExclusion(state, setOf(event.candidateId))
+            is P503UiEvent.ExcludeImportBatchItems -> reduceImportBatchConfirmExclusion(state, event.candidateIds)
             is P503UiEvent.SubmitImportDuplicateReview,
             is P503UiEvent.ImportDuplicateReviewResult,
             is P503UiEvent.SubmitImportRoute,
@@ -5731,7 +5744,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             // ---- P7-05 correction/void/recycle-bin events are absorbed in every other state ----
             // (table 6.2a; the P7-05 surfaces own their effects and never reach this state).
             is P503UiEvent.OpenTransactionEdit,
@@ -5891,7 +5904,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             // ---- P7-05 correction/void/recycle-bin events are absorbed in every other state ----
             // (table 6.2a; the P7-05 surfaces own their effects and never reach this state).
             is P503UiEvent.OpenTransactionEdit,
@@ -7058,7 +7071,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             // P8-05 批 b: the readable-export family is absorbed on every pre-existing surface
             // (the "new events never ISE" discipline; the same central-guard tail shape the
             // backup-export family rides through its own absorb lists). The new surface's own
@@ -7212,7 +7225,7 @@ class P503ReducerImpl(
                 } else {
                     state
                 }
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             -> state
             // P7-03.C/D: the read-only ledger-view events are absorbed inside the editor (§6.2a).
             is P503UiEvent.SelectTransaction,
@@ -7394,7 +7407,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             is P503UiEvent.SelectTransaction,
             P503UiEvent.CloseTransactionDetail,
             is P503UiEvent.SelectMonth,
@@ -7524,7 +7537,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             is P503UiEvent.SelectTransaction,
             P503UiEvent.CloseTransactionDetail,
             is P503UiEvent.SelectMonth,
@@ -7939,7 +7952,11 @@ class P503ReducerImpl(
                     retainedIntent = event.retainedIntent,
                     pinnedTargets = event.pinnedTargets ?: emptySet(),
                 )
-            P503UiEvent.RefreshFailed -> P503AppState.InfrastructureFailure(InfrastructureFailureContext.READ)
+            is P503UiEvent.RefreshFailed ->
+                P503AppState.InfrastructureFailure(
+                    InfrastructureFailureContext.READ,
+                    readFailure = if (event.inconsistentState) ReadFailureKind.INCONSISTENT else ReadFailureKind.UNAVAILABLE,
+                )
             // D-S4-1-3 (spec §12.1): the HIG result face's 「再记一笔」 key hands the host's retained
             // intent in on the event. A non-null intent REPLACES the result face with the same
             // type/account draft and pushes no overview entry (the result object carries no fields
@@ -8131,7 +8148,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             P503UiEvent.OpenCounterpartyCreateDialog,
             is P503UiEvent.OpenCounterpartyRenameDialog,
             is P503UiEvent.UpdateCounterpartyFormText,
@@ -8288,7 +8305,7 @@ class P503ReducerImpl(
             is P503UiEvent.InitialLoadResult,
             P503UiEvent.InitialLoadFailed,
             is P503UiEvent.RefreshResult,
-            P503UiEvent.RefreshFailed,
+            is P503UiEvent.RefreshFailed,
             P503UiEvent.OpenCounterpartyCreateDialog,
             is P503UiEvent.OpenCounterpartyRenameDialog,
             is P503UiEvent.UpdateCounterpartyFormText,
@@ -8388,7 +8405,7 @@ class P503ReducerImpl(
                     is P503UiEvent.InitialLoadResult,
                     P503UiEvent.InitialLoadFailed,
                     is P503UiEvent.RefreshResult,
-                    P503UiEvent.RefreshFailed,
+                    is P503UiEvent.RefreshFailed,
                     is P503UiEvent.SelectEntryType,
                     is P503UiEvent.UpdateNote,
                     is P503UiEvent.UpdateTagSelection,
@@ -8513,7 +8530,14 @@ class P503ReducerImpl(
                             monthlyActivity = null,
                             monthlyReloadRequired = state.monthlyOverview != null,
                         )
-                    P503UiEvent.RefreshFailed -> state
+                    is P503UiEvent.RefreshFailed ->
+                        if (event.inconsistentState == (state.readFailure == ReadFailureKind.INCONSISTENT)) {
+                            state
+                        } else {
+                            state.copy(
+                                readFailure = if (event.inconsistentState) ReadFailureKind.INCONSISTENT else ReadFailureKind.UNAVAILABLE,
+                            )
+                        }
                     // P7-02: new entry-foundation events are absorbed in READ failure too.
                     is P503UiEvent.SelectEntryType,
                     is P503UiEvent.UpdateNote,

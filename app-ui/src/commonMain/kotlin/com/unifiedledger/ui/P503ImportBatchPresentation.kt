@@ -41,6 +41,52 @@ internal const val IMPORT_BATCH_DECISION_INCOMPLETE = "IMPORT_BATCH_DECISION_INC
 internal const val IMPORT_BATCH_DISPATCH_UNAVAILABLE = "IMPORT_BATCH_DISPATCH_UNAVAILABLE"
 
 /**
+ * User-facing copy of one batch skip/rejection/conflict code. Internal codes never reach the UI:
+ * every known code maps to a concise Chinese sentence and an unknown token falls back to a
+ * generic sentence without echoing the token.
+ */
+internal fun importBatchOutcomeReasonText(code: String): String =
+    when (code) {
+        IMPORT_BATCH_DECISION_INCOMPLETE -> "决策信息未补齐"
+        IMPORT_BATCH_ITEM_NOT_CONFIRMABLE -> "该明细当前不可入账"
+        IMPORT_BATCH_REVALIDATION_UNAVAILABLE -> "清单暂时读取失败，未入账"
+        IMPORT_BATCH_DISPATCH_UNAVAILABLE -> "入账通道暂时不可用，未入账"
+        IMPORT_BATCH_CONFIRM_UNWIRED -> "当前版本暂不支持该类型入账"
+        "IMPORT_EVIDENCE_ALREADY_RECONCILED" -> "这笔已经核对入账过，不重复入账"
+        "SPINE_IDENTITY_COLLISION" -> "明细来源发生冲突，未入账"
+        "SPINE_REQUEST_IDENTITY_CONFLICT" -> "请求与已保存记录冲突，未入账"
+        "SPINE_CANDIDATE_NOT_PENDING" -> "该明细状态已变化，无法入账"
+        "SPINE_CANDIDATE_NOT_FOUND" -> "找不到该明细"
+        "SPINE_CANDIDATE_INCOMPLETE" -> "来源事实不完整，未入账"
+        "SPINE_ROUTE_SHAPE_INVALID" -> "入账路线字段不完整，未入账"
+        "SPINE_ROUTE_NOT_AUTHORIZED" -> "入账路线未获授权，未入账"
+        "SPINE_ROUTE_SEQUENCE_STALE" -> "入账路线已更新，请重新确认"
+        "SPINE_ROUTE_DIRECTION_MISMATCH" -> "入账路线方向与明细不一致，未入账"
+        "SPINE_STALE_FINGERPRINT" -> "明细内容已变化，请重新确认"
+        "SPINE_REFERENCE_INTEGRITY_VIOLATION" -> "关联数据不完整，未入账"
+        "SPINE_INTAKE_INVALID" -> "导入内容无效，未入账"
+        "SPINE_DOMAIN_VALIDATION_FAILED" -> "未通过账务校验，未入账"
+        "SPINE_TRANSFER_NOT_CONFIRMABLE" -> "这笔转账当前不能确认入账"
+        "SPINE_DECISION_KIND_MISMATCH" -> "决策类型与该明细不匹配，未入账"
+        "SPINE_DUPLICATE_NOT_CONFIRMABLE" -> "疑似重复的明细尚未审核完成，未入账"
+        "SPINE_ROUTE_REPLACEMENT_SHAPE_INVALID" -> "替换路线字段不完整，未入账"
+        "SPINE_ROUTE_REPLACEMENT_NOT_AUTHORIZED" -> "替换路线未获授权，未入账"
+        "SPINE_ROUTE_REPLACEMENT_TARGET_INVALID" -> "替换路线的目标无效，未入账"
+        "SPINE_ROUTE_REPLACEMENT_ORIGINAL_INVALID" -> "替换路线的原交易无效，未入账"
+        "SPINE_ROUTE_REPLACEMENT_CAPACITY_EXCEEDED" -> "替换超出可退额度，未入账"
+        "SPINE_ROUTE_REPLACEMENT_STALE_CURRENT_VERSION" -> "交易版本已变化，请重新操作"
+        "SPINE_ROUTE_REPLACEMENT_ROUTE_STALE" -> "路线已更新，请重新操作"
+        "SPINE_ROUTE_REPLACEMENT_CONSTRAINT_VIOLATION" -> "未通过账务约束校验，未入账"
+        "SPINE_ROUTE_REPLACEMENT_RECONCILIATION_REJECTED" -> "对账关联拒绝了该操作，未入账"
+        else ->
+            when {
+                code.startsWith("SPINE_") -> "未通过入账校验，未入账"
+                code.startsWith("IMPORT_BATCH_") -> "该项未入账"
+                else -> "该明细未入账"
+            }
+    }
+
+/**
  * P704D-SPEC-03 (Q09.4): the authorization page's confirmation-time note — the recorded
  * confirmation time is the ONE LedgerClock sample of the authorization action (reused by every
  * item through `explicitConfirmedAt`); the mixed form's confirmation-time text is only the E13
@@ -68,6 +114,133 @@ internal data class ImportBatchConfirmItem(
     /** D-372 batch 2c: the stored route the authorization will use, or null for the draft path. */
     val route: ImportBatchRouteSnapshot? = null,
 )
+
+/** One confirmation-page item's admission status; shares the dispatch admission gates. */
+internal sealed interface ImportBatchConfirmEntryStatus {
+    data object Ready : ImportBatchConfirmEntryStatus
+
+    data class NeedsDecision(
+        val missingFields: List<String>,
+    ) : ImportBatchConfirmEntryStatus
+
+    data class AutoSkipped(
+        val reason: String,
+    ) : ImportBatchConfirmEntryStatus
+}
+
+/** Grouped confirmation-page entries: only [ready] are booked; [nonReady] are skipped. */
+internal data class ImportBatchConfirmGroups(
+    val ready: List<ImportBatchConfirmItem>,
+    val needsDecision: List<ImportBatchConfirmItem>,
+    val autoSkipped: List<ImportBatchConfirmItem>,
+    val nonReady: List<ImportBatchConfirmItem>,
+)
+
+internal fun importBatchConfirmGroups(
+    items: List<ImportBatchConfirmItem>,
+    parseAmount: ParseManualExpenseAmount,
+    defaultCurrency: CurrencyUnit,
+): ImportBatchConfirmGroups {
+    val ready = mutableListOf<ImportBatchConfirmItem>()
+    val needsDecision = mutableListOf<ImportBatchConfirmItem>()
+    val autoSkipped = mutableListOf<ImportBatchConfirmItem>()
+    val nonReady = mutableListOf<ImportBatchConfirmItem>()
+    for (item in items) {
+        when (importBatchConfirmEntryStatus(item, parseAmount, defaultCurrency)) {
+            ImportBatchConfirmEntryStatus.Ready -> ready += item
+            is ImportBatchConfirmEntryStatus.NeedsDecision -> {
+                needsDecision += item
+                nonReady += item
+            }
+            is ImportBatchConfirmEntryStatus.AutoSkipped -> {
+                autoSkipped += item
+                nonReady += item
+            }
+        }
+    }
+    return ImportBatchConfirmGroups(ready, needsDecision, autoSkipped, nonReady)
+}
+
+internal fun importBatchConfirmSummaryText(groups: ImportBatchConfirmGroups): String = "可入账 ${groups.ready.size} 项 · 需补决策 ${groups.needsDecision.size} 项 · 将跳过 ${groups.autoSkipped.size} 项"
+
+internal fun importBatchConfirmSkipNoteText(groups: ImportBatchConfirmGroups): String = if (groups.nonReady.isEmpty()) "" else "另有 ${groups.nonReady.size} 项将跳过，不会入账。"
+
+/**
+ * The admission status of one confirmation-page item. Uses the same gates as
+ * [admitImportBatchItem] (selectability, route-shape completeness, decision-face completeness,
+ * and the route pre-append leg) without touching the database.
+ */
+internal fun importBatchConfirmEntryStatus(
+    entry: ImportBatchConfirmItem,
+    parseAmount: ParseManualExpenseAmount,
+    defaultCurrency: CurrencyUnit,
+): ImportBatchConfirmEntryStatus {
+    val row = entry.row ?: return ImportBatchConfirmEntryStatus.AutoSkipped("该明细已不在当前清单")
+    val route = entry.route
+    val effectiveRow =
+        if (route != null && row.route == null) {
+            row.copy(route = route.toImportRouteProjection())
+        } else {
+            row
+        }
+    if (route != null) {
+        if (row.candidateStatus != "pending_confirmation" && row.candidateStatus != "incomplete") {
+            return ImportBatchConfirmEntryStatus.AutoSkipped("该明细当前状态不能入账")
+        }
+        if (!classifyImportCandidate(effectiveRow).selectable) {
+            return ImportBatchConfirmEntryStatus.AutoSkipped("该明细当前不可入账")
+        }
+        if (importBatchRouteDecisionFields(route) == null) {
+            return ImportBatchConfirmEntryStatus.AutoSkipped("路线字段未补全，不会入账")
+        }
+        return ImportBatchConfirmEntryStatus.Ready
+    }
+    if (importBatchNeedsRoutePreAppend(row)) {
+        val missing = importBatchPreAppendMissingFields(entry.draft)
+        return if (missing.isEmpty()) ImportBatchConfirmEntryStatus.Ready else ImportBatchConfirmEntryStatus.NeedsDecision(missing)
+    }
+    if (!classifyImportCandidate(row).selectable) {
+        return ImportBatchConfirmEntryStatus.AutoSkipped("该明细当前不可入账")
+    }
+    if (importRowIsRefundFallbackCandidate(row)) {
+        return ImportBatchConfirmEntryStatus.AutoSkipped("退款明细需先选择入账方式，不会入账")
+    }
+    val face = importDecisionFormFace(row) ?: return ImportBatchConfirmEntryStatus.AutoSkipped("来源事实不完整或不可确认，不会入账")
+    val missing = importBatchMissingDecisionFields(entry.draft, face, parseAmount, rowCurrency(row) ?: defaultCurrency)
+    return if (missing.isEmpty()) ImportBatchConfirmEntryStatus.Ready else ImportBatchConfirmEntryStatus.NeedsDecision(missing)
+}
+
+private fun importBatchPreAppendMissingFields(draft: ImportDecisionDraft): List<String> =
+    buildList {
+        if (draft.categoryId == null) add("分类")
+        if (draft.fundingAccountId == null) add("资金账户")
+    }
+
+private fun importBatchMissingDecisionFields(
+    draft: ImportDecisionDraft,
+    face: ImportDecisionFormFace,
+    parseAmount: ParseManualExpenseAmount,
+    currency: CurrencyUnit,
+): List<String> =
+    buildList {
+        if (face.requiresCategory && draft.categoryId == null) add("分类")
+        if (face.requiresFundingAccount && draft.fundingAccountId == null) add("资金账户")
+        if (face.requiresFromAccount && draft.fromAccountId == null) add("转出账户")
+        if (face.requiresToAccount && draft.toAccountId == null) add("转入账户")
+        if (face.requiresCreditAccount && draft.creditLiabilityAccountId == null) add("信用账户")
+        if (face.requiresOriginalTransaction && draft.originalTransactionId == null) add("原交易")
+        if (face.requiresAssetAccount && draft.assetAccountId == null) add("资产腿账户")
+        if (
+            face.legAmountsEditable &&
+            (
+                parseExactMinor(draft.assetLegAmountText, parseAmount, currency) == null ||
+                    parseExactMinor(draft.creditLegAmountText, parseAmount, currency) == null
+            )
+        ) {
+            add("两腿金额")
+        }
+        if (face.requiresConfirmedAt && draft.confirmedAtText.isBlank()) add("确认时间")
+    }
 
 /**
  * The confirm-page enumeration (pure): the selected candidates in list-row order, with any
@@ -127,26 +300,8 @@ internal fun importBatchConfirmItemSummary(
     if (route != null) {
         // D-372 batch 2c: the confirmation preview presents the STORED route (its kind, category,
         // account or both legs and review marker), never the candidate kind's original form.
-        val kindLabel =
-            when (route.kind) {
-                ImportRouteKind.ORDINARY_EXPENSE -> "普通支出"
-                ImportRouteKind.ORDINARY_INCOME -> "普通收入"
-                ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
-                ImportRouteKind.REFUND_RECEIPT -> "关联退款（继承原支出分类）"
-                ImportRouteKind.ACCOUNT_TRANSFER -> "账户转账"
-            }
-        val legs =
-            when (route.kind) {
-                ImportRouteKind.ACCOUNT_TRANSFER ->
-                    "转出账户 ${route.fromAccountId?.value ?: "未解"}；转入账户 ${route.toAccountId?.value ?: "未解"}"
-                // D-372 batch 3 C1: the linked refund names the frozen original, its inherited
-                // category and the chosen destination account — the three facts the confirmation
-                // re-checks inside its own transaction.
-                ImportRouteKind.REFUND_RECEIPT ->
-                    "原交易 ${route.originalTransactionId ?: "未解"}；继承分类 ${route.inheritedCategoryId ?: "未解"}；" +
-                        "到账账户 ${route.fundingAccountId?.value ?: "未解"}"
-                else -> "分类 ${route.categoryId?.value ?: "未解"}；资金账户 ${route.fundingAccountId?.value ?: "未解"}"
-            }
+        val kindLabel = importBatchRouteKindLabel(route.kind)
+        val legs = importBatchRouteLegsText(route)
         val complete =
             when (route.kind) {
                 ImportRouteKind.ACCOUNT_TRANSFER -> route.fromAccountId != null && route.toAccountId != null
@@ -171,29 +326,71 @@ internal fun importBatchConfirmItemSummary(
         return "已存路线 #${route.sequence}：$kindLabel；$legs$review$sessionReview$shapeNote" +
             if (complete) "路线已完整。" else "路线字段未补全，提交前校验未通过，已自动跳过。"
     }
-    val face =
-        importDecisionFormFace(row)
-            ?: return "该候选无决策表单（来源事实不完整或不可确认），提交前校验未通过，已自动跳过。"
-    val required =
-        listOfNotNull(
-            "分类".takeIf { face.requiresCategory },
-            "资金账户".takeIf { face.requiresFundingAccount },
-            "转出账户".takeIf { face.requiresFromAccount },
-            "转入账户".takeIf { face.requiresToAccount },
-            "信用账户".takeIf { face.requiresCreditAccount },
-            "原交易".takeIf { face.requiresOriginalTransaction },
-            "资产腿账户".takeIf { face.requiresAssetAccount },
-            "两腿金额".takeIf { face.legAmountsEditable },
-            "确认时间".takeIf { face.requiresConfirmedAt },
-        )
     val sessionReview =
         importSessionReviewMarkerText(row.sessionReviewMarker)?.let { "；$it" }.orEmpty()
-    return if (isImportBatchDecisionComplete(row, entry.draft, parseAmount, rowCurrency(row) ?: defaultCurrency)) {
-        "需补决策：${required.joinToString("、")}；当前已补全$sessionReview。"
-    } else {
-        "需补决策：${required.joinToString("、")}；当前未补全，提交前校验未通过，已自动跳过$sessionReview。"
+    return when (val status = importBatchConfirmEntryStatus(entry, parseAmount, defaultCurrency)) {
+        ImportBatchConfirmEntryStatus.Ready -> "可直接入账$sessionReview。"
+        is ImportBatchConfirmEntryStatus.NeedsDecision ->
+            "需补决策：缺少${status.missingFields.joinToString("、")}；提交前校验未通过，已自动跳过$sessionReview。"
+        is ImportBatchConfirmEntryStatus.AutoSkipped -> "${status.reason}$sessionReview。"
     }
 }
+
+private fun importBatchRouteKindLabel(kind: ImportRouteKind): String =
+    when (kind) {
+        ImportRouteKind.ORDINARY_EXPENSE -> "普通支出"
+        ImportRouteKind.ORDINARY_INCOME -> "普通收入"
+        ImportRouteKind.REFUND_FALLBACK_INCOME -> "退款返款收入"
+        ImportRouteKind.REFUND_RECEIPT -> "关联退款（继承原支出分类）"
+        ImportRouteKind.ACCOUNT_TRANSFER -> "账户转账"
+    }
+
+private fun importBatchRouteLegsText(route: ImportBatchRouteSnapshot): String =
+    when (route.kind) {
+        ImportRouteKind.ACCOUNT_TRANSFER ->
+            "转出账户 ${route.fromAccountId?.value ?: "未解"}；转入账户 ${route.toAccountId?.value ?: "未解"}"
+        // D-372 batch 3 C1: the linked refund names the frozen original, its inherited category
+        // and the chosen destination account — the three facts the confirmation re-checks inside
+        // its own transaction.
+        ImportRouteKind.REFUND_RECEIPT ->
+            "原交易 ${route.originalTransactionId ?: "未解"}；继承分类 ${route.inheritedCategoryId ?: "未解"}；" +
+                "到账账户 ${route.fundingAccountId?.value ?: "未解"}"
+        else -> "分类 ${route.categoryId?.value ?: "未解"}；资金账户 ${route.fundingAccountId?.value ?: "未解"}"
+    }
+
+/**
+ * One compact detail line for the grouped confirmation page: ready rows show the business fields
+ * (category/account or route legs), non-ready rows show only the missing fields or skip reason.
+ */
+internal fun importBatchConfirmCompactLine(
+    entry: ImportBatchConfirmItem,
+    parseAmount: ParseManualExpenseAmount,
+    defaultCurrency: CurrencyUnit,
+): String =
+    when (val status = importBatchConfirmEntryStatus(entry, parseAmount, defaultCurrency)) {
+        ImportBatchConfirmEntryStatus.Ready -> {
+            val route = entry.route
+            if (route != null) {
+                "${importBatchRouteKindLabel(route.kind)} · ${importBatchRouteLegsText(route)}"
+            } else {
+                val row = entry.row!!
+                val face = importDecisionFormFace(row)
+                val draft = entry.draft
+                buildList {
+                    if (face?.requiresCategory == true) add("分类 ${draft.categoryId?.value ?: "未解"}")
+                    if (face?.requiresFundingAccount == true) add("资金账户 ${draft.fundingAccountId?.value ?: "未解"}")
+                    if (face?.requiresFromAccount == true) add("转出账户 ${draft.fromAccountId?.value ?: "未解"}")
+                    if (face?.requiresToAccount == true) add("转入账户 ${draft.toAccountId?.value ?: "未解"}")
+                    if (face?.requiresCreditAccount == true) add("信用账户 ${draft.creditLiabilityAccountId?.value ?: "未解"}")
+                    if (face?.requiresAssetAccount == true) add("资产腿账户 ${draft.assetAccountId?.value ?: "未解"}")
+                    if (face?.requiresOriginalTransaction == true) add("原交易 ${draft.originalTransactionId?.value ?: "未解"}")
+                }.joinToString(" · ").ifEmpty { "决策已补齐" }
+            }
+        }
+        is ImportBatchConfirmEntryStatus.NeedsDecision ->
+            "需补决策：缺少${status.missingFields.joinToString("、")}"
+        is ImportBatchConfirmEntryStatus.AutoSkipped -> status.reason
+    }
 
 /**
  * D-372 / PRODUCT_REQUIREMENTS L103 (确认页逐项可见、可单独排除): the per-item exclusion action
@@ -207,11 +404,61 @@ internal fun importBatchItemProgressText(itemState: ImportBatchSubmittingItem): 
     when (val outcome = itemState.outcome) {
         null -> "待派发。"
         is ImportBatchItemOutcome.Confirmed -> "已入账。"
-        is ImportBatchItemOutcome.Rejected -> "拒绝（诊断码 ${outcome.code}）；未写入。"
-        is ImportBatchItemOutcome.CheckConflict -> "核对冲突（诊断码 ${outcome.code}）；未写入。"
-        is ImportBatchItemOutcome.Skipped -> "已跳过，未提交（原因码 ${outcome.code}）。"
+        is ImportBatchItemOutcome.Rejected -> "未入账：${importBatchOutcomeReasonText(outcome.code)}。"
+        is ImportBatchItemOutcome.CheckConflict -> "核对冲突：${importBatchOutcomeReasonText(outcome.code)}。"
+        is ImportBatchItemOutcome.Skipped -> "已跳过：${importBatchOutcomeReasonText(outcome.code)}。"
         ImportBatchItemOutcome.Unknown -> "结果未知，可核对。"
     }
+
+/** Progress totals of the submitting page, derived once from the frozen snapshot. */
+internal data class ImportBatchProgressSummary(
+    val total: Int,
+    val processed: Int,
+    val confirmed: Int,
+    val skipped: Int,
+    val failed: Int,
+    val unknown: Int,
+    val pending: Int,
+) {
+    val fraction: Float
+        get() = if (total == 0) 0f else processed.toFloat() / total.toFloat()
+}
+
+internal fun importBatchProgressSummary(state: P503AppState.ImportBatchSubmitting): ImportBatchProgressSummary {
+    val items = state.items
+    val pending = items.count { it.outcome == null }
+    val unknown = items.count { it.outcome is ImportBatchItemOutcome.Unknown }
+    return ImportBatchProgressSummary(
+        total = items.size,
+        processed = items.count { it.outcome != null },
+        confirmed = items.count { it.outcome is ImportBatchItemOutcome.Confirmed },
+        skipped = items.count { it.outcome is ImportBatchItemOutcome.Skipped },
+        failed = items.count { it.outcome is ImportBatchItemOutcome.Rejected || it.outcome is ImportBatchItemOutcome.CheckConflict },
+        unknown = unknown,
+        pending = pending,
+    )
+}
+
+internal fun importBatchProgressText(summary: ImportBatchProgressSummary): String =
+    buildString {
+        append("正在入账 ${summary.processed} / ${summary.total} · 已入账 ${summary.confirmed} · 跳过 ${summary.skipped} · 待处理 ${summary.pending}")
+        if (summary.failed > 0) append(" · 未通过 ${summary.failed}")
+        if (summary.unknown > 0) append(" · 需核对 ${summary.unknown}")
+    }
+
+internal fun importBatchSubmittingCurrentItem(state: P503AppState.ImportBatchSubmitting): ImportBatchSubmittingItem? = if (state.dispatchPaused) null else state.items.firstOrNull { it.outcome == null }
+
+internal fun importBatchSubmittingPendingItems(state: P503AppState.ImportBatchSubmitting): List<ImportBatchSubmittingItem> = state.items.filter { it.outcome == null }
+
+internal fun importBatchSubmittingAttentionItems(state: P503AppState.ImportBatchSubmitting): List<ImportBatchSubmittingItem> =
+    state.items.filter {
+        it.outcome is ImportBatchItemOutcome.Unknown ||
+            it.outcome is ImportBatchItemOutcome.Skipped ||
+            it.outcome is ImportBatchItemOutcome.Rejected ||
+            it.outcome is ImportBatchItemOutcome.CheckConflict
+    }
+
+internal fun importBatchSubmittingConfirmedItems(state: P503AppState.ImportBatchSubmitting): List<ImportBatchSubmittingItem> = state.items.filter { it.outcome is ImportBatchItemOutcome.Confirmed }
 
 /** A terminal per-item outcome: everything except `null` (awaiting dispatch) and [ImportBatchItemOutcome.Unknown]. */
 internal fun isImportBatchOutcomeTerminal(outcome: ImportBatchItemOutcome?): Boolean = outcome != null && outcome !is ImportBatchItemOutcome.Unknown
@@ -474,21 +721,7 @@ internal fun isImportBatchDecisionComplete(
     currency: CurrencyUnit,
 ): Boolean {
     val face = importDecisionFormFace(row) ?: return false
-    val fieldsComplete =
-        (!face.requiresCategory || draft.categoryId != null) &&
-            (!face.requiresFundingAccount || draft.fundingAccountId != null) &&
-            (!face.requiresFromAccount || draft.fromAccountId != null) &&
-            (!face.requiresToAccount || draft.toAccountId != null) &&
-            (!face.requiresCreditAccount || draft.creditLiabilityAccountId != null) &&
-            (!face.requiresOriginalTransaction || draft.originalTransactionId != null) &&
-            (!face.requiresAssetAccount || draft.assetAccountId != null) &&
-            (!face.requiresConfirmedAt || draft.confirmedAtText.isNotBlank())
-    if (!fieldsComplete) return false
-    if (face.legAmountsEditable) {
-        if (parseExactMinor(draft.assetLegAmountText, parseAmount, currency) == null) return false
-        if (parseExactMinor(draft.creditLegAmountText, parseAmount, currency) == null) return false
-    }
-    return true
+    return importBatchMissingDecisionFields(draft, face, parseAmount, currency).isEmpty()
 }
 
 // ------------------------------------------------------------------ dispatch-time admission (派发前重校验)
@@ -960,11 +1193,11 @@ internal fun importBatchResultLines(summary: ImportBatchResultSummary): List<Str
                 is ImportBatchItemOutcome.Confirmed ->
                     "第 ${index + 1} 条明细：已入账。"
                 is ImportBatchItemOutcome.Rejected ->
-                    "第 ${index + 1} 条明细：拒绝（诊断码 ${outcome.code}），未写入。"
+                    "第 ${index + 1} 条明细：未入账（${importBatchOutcomeReasonText(outcome.code)}）。"
                 is ImportBatchItemOutcome.CheckConflict ->
-                    "第 ${index + 1} 条明细：核对冲突（诊断码 ${outcome.code}），未写入。"
+                    "第 ${index + 1} 条明细：核对冲突（${importBatchOutcomeReasonText(outcome.code)}）。"
                 is ImportBatchItemOutcome.Skipped ->
-                    "第 ${index + 1} 条明细：已跳过，未提交（原因码 ${outcome.code}）。"
+                    "第 ${index + 1} 条明细：已跳过（${importBatchOutcomeReasonText(outcome.code)}）。"
                 ImportBatchItemOutcome.Unknown ->
                     "第 ${index + 1} 条明细：结果未知，可核对。"
             }

@@ -660,7 +660,8 @@ class P503ImportBatchPresentationTest {
         assertTrue(lines.any { it.contains("已入账 1 项") && it.contains("拒绝 1 项") && it.contains("核对冲突 1 项") && it.contains("跳过 1 项") && it.contains("未知 1 项") })
         // D-376 batch 3A: the per-item lines name the 1-based ordinal, never the raw candidate UUID.
         assertTrue(lines.any { it.contains("第 1 条明细") && it.contains("已入账") })
-        assertTrue(lines.any { it.contains("第 2 条明细") && it.contains("SPINE_DUPLICATE_NOT_CONFIRMABLE") })
+        assertTrue(lines.any { it.contains("第 2 条明细") && it.contains("疑似重复的明细尚未审核完成，未入账") })
+        assertFalse(lines.any { it.contains("SPINE_DUPLICATE_NOT_CONFIRMABLE") || it.contains("IMPORT_BATCH_DECISION_INCOMPLETE") })
         assertTrue(lines.any { it.contains("第 5 条明细") && it.contains("可核对") })
         assertFalse(lines.any { it.contains("c-ok") || it.contains("c-rej") || it.contains("c-unknown") })
         // 半提交不误报: a half-completed batch is NEVER presented as 整批成功 or 整批失败.

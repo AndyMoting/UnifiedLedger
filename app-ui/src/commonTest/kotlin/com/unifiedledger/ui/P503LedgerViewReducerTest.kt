@@ -393,7 +393,7 @@ class P503LedgerViewReducerTest {
         assertNull(retainedReadFailureOverview(failedInitialLoad))
 
         val failedRefresh =
-            assertIs<P503AppState.InfrastructureFailure>(clockedReducer.reduce(overview(), P503UiEvent.RefreshFailed))
+            assertIs<P503AppState.InfrastructureFailure>(clockedReducer.reduce(overview(), P503UiEvent.RefreshFailed()))
         assertEquals(InfrastructureFailureContext.READ, failedRefresh.context)
         assertNull(retainedReadFailureOverview(failedRefresh))
 

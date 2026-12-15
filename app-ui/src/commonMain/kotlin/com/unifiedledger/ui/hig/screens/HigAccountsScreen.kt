@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -415,8 +416,10 @@ internal fun HigAccountsScreen(
         modifier =
             modifier
                 .fillMaxSize()
+                .padding(top = MIUIX_SHELL_TOP_INSET)
+                .clipToBounds()
                 .verticalScroll(listScrollState)
-                .padding(top = MIUIX_SHELL_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .padding(bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
         HigLargeTitle(title = HIG_ACCOUNTS_TITLE, subtitle = state.state.ledgerId.value)
         state.catalogNotice?.let { notice ->

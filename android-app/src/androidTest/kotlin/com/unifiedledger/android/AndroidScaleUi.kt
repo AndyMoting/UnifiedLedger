@@ -396,7 +396,7 @@ internal class AndroidScaleUi(
      * miss-triggered resets in [findNode] and [scrollable] under the shared
      * limiter.
      */
-    private fun resetAutomationCache() {
+    internal fun resetAutomationCache() {
         setServiceInfo()
     }
 
@@ -526,7 +526,41 @@ internal class AndroidScaleUi(
         return widestVisibleScrollable() ?: error("scroll container absent")
     }
 
-    private fun widestVisibleScrollable(): AccessibilityNodeInfo? = nodes(root()).filter { it.isScrollable && it.isVisibleToUser }.maxByOrNull { bounds(it).height() }
+    private fun widestVisibleScrollable(): AccessibilityNodeInfo? {
+        val rootNode = root() ?: return null
+        val rootBounds = bounds(rootNode)
+        val rootHasBounds = rootBounds.width() > 0 && rootBounds.height() > 0
+        val visible =
+            nodes(rootNode)
+                .filter { it.isScrollable && it.isVisibleToUser }
+                .filter { node ->
+                    if (!rootHasBounds) {
+                        true
+                    } else {
+                        val nodeBounds = bounds(node)
+                        val visibleWidth = minOf(nodeBounds.right, rootBounds.right) - maxOf(nodeBounds.left, rootBounds.left)
+                        val visibleHeight = minOf(nodeBounds.bottom, rootBounds.bottom) - maxOf(nodeBounds.top, rootBounds.top)
+                        visibleWidth > 0 && visibleHeight > 0
+                    }
+                }
+        val vertical =
+            visible.filter { node ->
+                node.actionList.any {
+                    it == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN ||
+                        it == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP
+                }
+            }
+        return (if (vertical.isNotEmpty()) vertical else visible).maxWithOrNull(
+            compareBy<AccessibilityNodeInfo> { node ->
+                if (!rootHasBounds) {
+                    bounds(node).width()
+                } else {
+                    val b = bounds(node)
+                    minOf(b.right, rootBounds.right) - maxOf(b.left, rootBounds.left)
+                }
+            }.thenBy { bounds(it).height() },
+        )
+    }
 
     private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)
 

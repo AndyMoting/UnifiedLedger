@@ -1832,7 +1832,7 @@ class P503ImportReviewReducerTest {
                 P503UiEvent.RetryRefresh,
                 P503UiEvent.RetrySubmission,
                 P503UiEvent.RefreshResult(emptyState),
-                P503UiEvent.RefreshFailed,
+                P503UiEvent.RefreshFailed(),
                 P503UiEvent.SelectTransaction(TransactionId("tx-1"), TransactionDetailResult.NotFound),
                 P503UiEvent.SelectMonth(kotlinx.datetime.YearMonth(2026, 3)),
                 P503UiEvent.MonthlyActivityResult(MonthlyActivityResult.Unavailable, emptyList()),

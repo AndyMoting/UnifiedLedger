@@ -1312,7 +1312,7 @@ class P503HostCoordinatorTest {
         val fenced = assertIs<P503AppState.AccountFlow>(reducer.reduce(carried(ready), P503UiEvent.InvalidateReportRegion))
         assertTrue(assertNotNull(fenced.overview.reportRegion).writeStale)
         // The refresh FAILS: the carrier absorbs the event, and the slot concludes as a named failure.
-        val failed = assertIs<P503AppState.AccountFlow>(reducer.reduce(fenced, P503UiEvent.RefreshFailed))
+        val failed = assertIs<P503AppState.AccountFlow>(reducer.reduce(fenced, P503UiEvent.RefreshFailed(inconsistentState = false)))
         val failedSlot = assertNotNull(failed.overview.reportRegion)
         assertFalse(failedSlot.loading)
         assertFalse(failedSlot.writeStale)

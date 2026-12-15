@@ -548,7 +548,7 @@ class P806DrilldownReducerTest {
         assertEquals(InfrastructureFailureContext.READ, failed.context)
         assertSame(state.overview, failed.monthlyOverview)
         // The refresh family is absorbed (the fresh current state lands when the overview returns).
-        assertSame(state, reducer.reduce(state, P503UiEvent.RefreshFailed))
+        assertSame(state, reducer.reduce(state, P503UiEvent.RefreshFailed()))
     }
 
     @Test

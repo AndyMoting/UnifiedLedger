@@ -400,7 +400,7 @@ class P503ReducerTest {
         val failed =
             reduceFrom(
                 P503AppState.Created,
-                P503UiEvent.RefreshFailed,
+                P503UiEvent.RefreshFailed(),
             )
         val readFailure = assertIs<P503AppState.InfrastructureFailure>(failed)
         assertEquals(InfrastructureFailureContext.READ, readFailure.context)
@@ -781,7 +781,7 @@ class P503ReducerTest {
                 P503UiEvent.Continue(requestId2),
                 P503UiEvent.StartNewExpense,
                 P503UiEvent.RefreshResult(emptyState),
-                P503UiEvent.RefreshFailed,
+                P503UiEvent.RefreshFailed(),
                 P503UiEvent.SubmissionResult(ManualExpenseSubmissionResult.UnknownCommit),
             )
         assertEquals(

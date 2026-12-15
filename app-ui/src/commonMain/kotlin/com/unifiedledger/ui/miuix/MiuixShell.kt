@@ -31,8 +31,8 @@ import top.yukonga.miuix.kmp.icon.extended.BankCards
 import top.yukonga.miuix.kmp.icon.extended.Home
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 抽屉打开时底层页面压暗到一半。 */
-private const val MIUIX_DRAWER_SCRIM_ALPHA = 0.5f
+/** 抽屉打开时底层页面压暗到 90%，避免底层文字透出干扰菜单阅读。 */
+private const val MIUIX_DRAWER_SCRIM_ALPHA = 0.90f
 
 /** 悬浮圆钮离屏幕边的距离。 */
 private val MIUIX_BUTTON_MARGIN = 12.dp
