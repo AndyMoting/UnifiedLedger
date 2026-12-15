@@ -810,6 +810,32 @@ class P503ReducerTest {
         }
     }
 
+    @Test
+    fun startNewExpensePrefillsClockInstantAndDefaultAccount() {
+        val editing =
+            assertIs<P503AppState.Editing>(
+                reducer.reduce(
+                    P503AppState.OverviewEmpty(emptyState),
+                    P503UiEvent.StartNewExpense(
+                        initialOccurredAt = occurredAt,
+                        initialAccountId = paymentAccountId,
+                    ),
+                ),
+            )
+        assertEquals(occurredAt, editing.draft.occurredAt)
+        assertEquals(paymentAccountId, editing.draft.primaryAccountId)
+    }
+
+    @Test
+    fun legacyStartNewExpenseStillStartsAnUnfilledDraft() {
+        val editing =
+            assertIs<P503AppState.Editing>(
+                reducer.reduce(P503AppState.OverviewEmpty(emptyState), P503UiEvent.StartNewExpense),
+            )
+        assertNull(editing.draft.occurredAt)
+        assertNull(editing.draft.primaryAccountId)
+    }
+
     private fun receipt() = ConfirmedExpenseReceipt(ConfirmationId("confirmation-1"), TransactionId("tx-1"))
 
     private fun submissionCreated(): ManualExpenseSubmissionResult =

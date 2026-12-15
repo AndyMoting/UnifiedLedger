@@ -92,7 +92,7 @@ class P8B3SecondaryNavPresentationTest {
     fun theSubLineAlwaysRendersTheCurrencyPrefixAndTheOccurredTime() {
         val line = transactionDetailHeadlineSubLine(detail(-3_200L))
         assertTrue(line.startsWith("CNY · "))
-        assertTrue(line.contains("发生 $occurredAt"))
+        assertTrue(line.contains("发生 2026-11-06 12:30"))
         // A headline-less shape still renders an honest sub-line (first leg's currency).
         assertTrue(transactionDetailHeadlineSubLine(detail(10_000L, -7_000L, -3_000L)).startsWith("CNY · "))
     }
@@ -117,8 +117,8 @@ class P8B3SecondaryNavPresentationTest {
             )
         val line = transactionVersionHistoryLine(version, TransactionVersionId("version-2"))
         assertTrue(line.startsWith("版本 2（当前版本）"))
-        assertTrue(line.contains("发生 2026-03-01T02:00:00Z"))
-        assertTrue(line.contains("统计 2026-04-01T02:00:00Z"))
+        assertTrue(line.contains("发生 2026-03-01 10:00"))
+        assertTrue(line.contains("统计 2026-04-01 10:00"))
         assertTrue(line.endsWith("备注：改了备注"))
         // A non-current version carries no marker; a null note renders the honest 无.
         val older = transactionVersionHistoryLine(version.copy(id = TransactionVersionId("version-1"), note = null), TransactionVersionId("version-2"))
@@ -169,14 +169,15 @@ class P8B3SecondaryNavPresentationTest {
     fun theRowHeadlineCarriesTheFundsDateInShanghaiLocalTime() {
         // 2026-11-05T18:30:00Z is 2026-11-06 02:30 in Asia/Shanghai: the row must show the local
         // funding day, not the UTC day — the same axis the P806 account page is sorted by.
-        assertEquals("资金发生日期 2026-11-06 · 工作午餐", accountFlowRowHeadlineText(flowRow()))
-        assertEquals("资金发生日期 2026-11-06 · EXPENSE", accountFlowRowHeadlineText(flowRow(note = null)))
+        assertEquals("2026-11-06 · 工作午餐", accountFlowRowHeadlineText(flowRow()))
+        assertEquals("2026-11-06", accountFlowRowHeadlineText(flowRow(note = null)))
+        assertEquals("2026-11-06", accountFlowRowHeadlineText(flowRow(note = "   ")))
     }
 
     @Test
     fun theRowAccessibilityLabelUsesTheSameFundsDateAxisAndTheExactLegAmount() {
         val label = accountFlowRowContentDescription(flowRow(), "默认支付账户")
-        assertTrue(label.startsWith("EXPENSE，资金发生日期 2026-11-06，备注 工作午餐；"))
+        assertTrue(label.startsWith("EXPENSE，2026-11-06，备注 工作午餐；"))
         assertTrue(label.contains("默认支付账户 -32.00 CNY"))
         // The bare account id never reaches TalkBack when the name is known.
         assertFalse(label.contains("asset"))
@@ -189,13 +190,13 @@ class P8B3SecondaryNavPresentationTest {
         // posting amount ...58.08 in the visible line's text and in its contentDescription (V-8:
         // the shown amount equals the account posting amount).
         val extreme = flowRow(amountMinor = Long.MIN_VALUE)
-        assertEquals("默认支付账户 -92233720368547758.08 CNY", accountFlowRowAmountText(extreme, "默认支付账户"))
+        assertEquals("-92233720368547758.08 CNY", accountFlowRowAmountText(extreme, "默认支付账户"))
         assertEquals(
-            "EXPENSE，资金发生日期 2026-11-06，备注 工作午餐；默认支付账户 -92233720368547758.08 CNY",
+            "EXPENSE，2026-11-06，备注 工作午餐；默认支付账户 -92233720368547758.08 CNY",
             accountFlowRowContentDescription(extreme, "默认支付账户"),
         )
         // Ordinary output is the control: every other value is unchanged.
-        assertEquals("默认支付账户 -32.00 CNY", accountFlowRowAmountText(flowRow(), "默认支付账户"))
+        assertEquals("-32.00 CNY", accountFlowRowAmountText(flowRow(), "默认支付账户"))
     }
 
     @Test

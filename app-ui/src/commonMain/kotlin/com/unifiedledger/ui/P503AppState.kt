@@ -306,6 +306,12 @@ sealed interface P503AppState {
          * `CreateAccount` receipt is mapped to this key by the host and the field is cleared.
          */
         val higPendingAccountLinkKey: String? = null,
+        /**
+         * A1: Step 2/3 的「＋ 新建账户」等待回填目标：槽位与要写入的候选草稿集合。
+         * 创建成功后由 host 调 [P503UiEvent.HigImportAccountCreated] 一次性回填并清空。
+         */
+        val higPendingAccountCreateSlot: ImportAccountSlot? = null,
+        val higPendingAccountCreateCandidateIds: Set<com.unifiedledger.application.ImportCandidateId> = emptySet(),
         /** The last completed HIG batch's honest per-outcome summary, or null. */
         val higImportCompletion: HigImportCompletionSummary? = null,
         /**

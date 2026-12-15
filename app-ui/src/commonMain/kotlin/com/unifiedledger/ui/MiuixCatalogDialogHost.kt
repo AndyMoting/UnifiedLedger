@@ -64,6 +64,7 @@ internal fun MiuixCatalogDialogHost(
     onEvent: (P503UiEvent) -> Unit,
     onSubmit: (CatalogDialog) -> Unit,
 ) {
+    HigModalBackHandler(enabled = dialog != CatalogDialog.None) { onEvent(P503UiEvent.DismissCatalogDialog) }
     when (dialog) {
         CatalogDialog.None -> Unit
         is CatalogDialog.CreateAccount ->
@@ -79,17 +80,21 @@ internal fun MiuixCatalogDialogHost(
                     label = "名称",
                     onValueChange = { onEvent(P503UiEvent.UpdateCatalogFormText(it)) },
                 )
-                MiuixGroupHeader("类型（币种固定 CNY，初始余额为 0）")
+                MiuixGroupHeader(
+                    if (dialog.lockKind) "类型（当前槽位已锁定，不可切换）" else "类型（币种固定 CNY，初始余额为 0）",
+                )
                 MiuixCardGroup(modifier = Modifier.selectableGroup()) {
                     MiuixCatalogKindRow(
                         label = "资产",
                         selected = dialog.kind == AccountKind.ASSET,
+                        enabled = !dialog.lockKind,
                         onSelect = { onEvent(P503UiEvent.UpdateCatalogFormKind(AccountKind.ASSET)) },
                     )
                     MiuixRowDivider()
                     MiuixCatalogKindRow(
                         label = "负债",
                         selected = dialog.kind == AccountKind.LIABILITY,
+                        enabled = !dialog.lockKind,
                         onSelect = { onEvent(P503UiEvent.UpdateCatalogFormKind(AccountKind.LIABILITY)) },
                     )
                 }
@@ -376,12 +381,14 @@ private fun MiuixCatalogTextField(
 private fun MiuixCatalogKindRow(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
     onSelect: () -> Unit,
 ) {
     BasicComponent(
         title = label,
         titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
-        onClick = onSelect,
-        endActions = { RadioButton(selected = selected, onClick = null) },
+        onClick = if (enabled) onSelect else null,
+        enabled = enabled,
+        endActions = { RadioButton(selected = selected, onClick = null, enabled = enabled) },
     )
 }

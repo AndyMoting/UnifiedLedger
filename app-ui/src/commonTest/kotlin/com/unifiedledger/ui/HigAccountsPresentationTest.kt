@@ -5,12 +5,15 @@ import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_EMPTY_ASSETS_TEXT
+import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_EMPTY_LIABILITIES_TEXT
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_MANAGEMENT_SUBTITLE
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_MANAGEMENT_TITLE
 import com.unifiedledger.ui.hig.screens.HigAccountsGroup
 import com.unifiedledger.ui.hig.screens.HigAccountsPresentation
 import com.unifiedledger.ui.hig.screens.HigAccountsRowAction
+import com.unifiedledger.ui.hig.screens.higAccountsEmptyGroupText
 import com.unifiedledger.ui.hig.screens.higAccountsPresentation
 import com.unifiedledger.ui.hig.screens.higAccountsRowClick
 import com.unifiedledger.ui.hig.screens.higNegatedMinorUnits
@@ -34,9 +37,9 @@ class HigAccountsPresentationTest {
     fun theSummaryStatesNetWorthAssetsAndTheNegativeLiability() {
         val block = loaded().summaryBlocks.single()
         assertEquals("CNY", block.currencyCode)
-        assertEquals("CNY 60.00", block.netWorthText)
-        assertEquals("CNY 100.00", block.assetText)
-        assertEquals("CNY -40.00", block.liabilityText)
+        assertEquals("60.00 CNY", block.netWorthText)
+        assertEquals("100.00 CNY", block.assetText)
+        assertEquals("-40.00 CNY", block.liabilityText)
     }
 
     @Test
@@ -70,11 +73,11 @@ class HigAccountsPresentationTest {
     fun theAssetAndLiabilityHeadersCarryTheirPerCurrencyTotals() {
         val groups = loaded().groups
         assertEquals("资产 · 1 个账户", groups[0].header)
-        assertEquals("CNY 100.00", groups[0].totalText)
+        assertEquals("100.00 CNY", groups[0].totalText)
         assertEquals("负债 · 1 个账户", groups[1].header)
         // r1 P2-1: the group header follows the ROW口径 (the liability row states +40.00), so the total is
         // positive here — only the §10.2 summary card states 负债 as a negative.
-        assertEquals("CNY 40.00", groups[1].totalText)
+        assertEquals("40.00 CNY", groups[1].totalText)
     }
 
     @Test
@@ -82,7 +85,7 @@ class HigAccountsPresentationTest {
         val row = loaded().groups[0].rows.single()
         assertEquals("招商储蓄卡", row.title)
         assertEquals("资产", row.subtitle)
-        assertEquals("CNY 100.00", row.value)
+        assertEquals("100.00 CNY", row.value)
         assertEquals(HigAccountsRowAction.OPEN_ACCOUNT_FLOW, row.action)
         assertEquals(assetId, row.accountId)
         assertTrue(row.enabled)
@@ -137,13 +140,13 @@ class HigAccountsPresentationTest {
                 snapshotLoaded = true,
             )
         val block = presentation.summaryBlocks.single()
-        assertEquals("CNY ••••", block.netWorthText)
-        assertEquals("CNY ••••", block.assetText)
-        assertEquals("CNY -••••", block.liabilityText)
-        assertEquals("CNY ••••", presentation.groups[0].totalText)
-        assertEquals("CNY ••••", presentation.groups[1].totalText)
+        assertEquals("•••• CNY", block.netWorthText)
+        assertEquals("•••• CNY", block.assetText)
+        assertEquals("-•••• CNY", block.liabilityText)
+        assertEquals("•••• CNY", presentation.groups[0].totalText)
+        assertEquals("•••• CNY", presentation.groups[1].totalText)
         val assetRow = presentation.groups[0].rows.single()
-        assertEquals("CNY ••••", assetRow.value)
+        assertEquals("•••• CNY", assetRow.value)
     }
 
     // ---- r1 P1-1: the HIG first screen owns the tab only while the management route is closed ----
@@ -234,6 +237,14 @@ class HigAccountsPresentationTest {
         assertTrue(presentation.showsEmptyAccounts)
         assertEquals(4, presentation.groups.size)
         assertEquals("资产 · 0 个账户", presentation.groups[0].header)
+    }
+
+    @Test
+    fun anEmptyAssetOrLiabilityGroupStatesItsOwnEmptyLine() {
+        assertEquals(HIG_ACCOUNTS_EMPTY_ASSETS_TEXT, higAccountsEmptyGroupText(HigAccountsGroup.ASSETS))
+        assertEquals(HIG_ACCOUNTS_EMPTY_LIABILITIES_TEXT, higAccountsEmptyGroupText(HigAccountsGroup.LIABILITIES))
+        assertNull(higAccountsEmptyGroupText(HigAccountsGroup.LENDING))
+        assertNull(higAccountsEmptyGroupText(HigAccountsGroup.MANAGEMENT))
     }
 
     @Test

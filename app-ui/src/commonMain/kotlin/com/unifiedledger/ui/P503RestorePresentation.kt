@@ -65,8 +65,8 @@ internal fun restorePreviewLines(
     )
 
 /**
- * The preflight timestamp. LEGACY keeps the UTC ISO-8601 text the host clock produced; the Android
- * profile shows the same instant as the `Asia/Shanghai` wall clock every other business time uses.
+ * The preflight timestamp. Both profiles render the instant as the `Asia/Shanghai` wall clock in
+ * the unified `yyyy-MM-dd HH:mm` display shape.
  */
 internal fun restoreTimestampText(
     epochMillis: Long,

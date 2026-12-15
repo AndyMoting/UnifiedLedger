@@ -291,7 +291,7 @@ internal fun importReviewPagingPageCount(candidates: Int): Int = (candidates + I
 
 /**
  * The rendered kind half of one row's signature, restated for this fixture's facts
- * (`2026-01-02T03:04:05+08:00` = the Shanghai wall clock `2026-01-02T03:04`).
+ * (`2026-01-02T03:04:05+08:00` = the Shanghai wall clock `2026-01-02 03:04`).
  *
  * The presentation function that produces it (`importCandidateMetaText`) is `internal` to `app-ui`,
  * so an androidTest cannot call it; the frozen copy shape is therefore restated here exactly as
@@ -300,7 +300,7 @@ internal fun importReviewPagingPageCount(candidates: Int): Int = (candidates + I
  * `ordinary_flow` → 普通收支, `out` → 支出 and `settled` → 交易成功; the fixture's rows carry no
  * duplicate group, so the folded duplicate status renders `无`.
  */
-private fun expectedKindLine(): String = "类型 普通收支；发生 2026-01-02T03:04；方向 支出；状态 交易成功；重复 无"
+private fun expectedKindLine(): String = "类型 普通收支；发生 2026-01-02 03:04；方向 支出；状态 交易成功；重复 无"
 
 /**
  * Validates one database file and returns the FIRST failure as a readable reason (null = valid).

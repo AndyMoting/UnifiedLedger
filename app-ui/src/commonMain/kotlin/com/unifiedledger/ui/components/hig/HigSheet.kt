@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.HigModalBackHandler
 import com.unifiedledger.ui.miuix.MIUIX_SHEET_CORNER
 import com.unifiedledger.ui.theme.HigMotion
 import kotlinx.coroutines.launch
@@ -294,6 +295,8 @@ internal fun HigSheet(
             val action = onCancel
             { closeAfterExit(action) }
         }
+    // A1: 系统返回键优先关闭最顶层 Sheet（选择器/完成弹窗），不改变下面的向导步骤、选择集或草稿。
+    HigModalBackHandler(enabled = cancelRequest != null) { cancelRequest?.invoke() }
     Box(
         modifier =
             modifier
@@ -348,6 +351,7 @@ private fun HigSheetTopBar(
         Box(
             modifier =
                 Modifier
+                    .weight(1f)
                     .height(HIG_SHEET_BAR_HEIGHT)
                     .then(
                         cancelAction?.let { action ->
@@ -364,7 +368,7 @@ private fun HigSheetTopBar(
                 )
             }
         }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+        Box(Modifier.weight(2f), contentAlignment = Alignment.Center) {
             Text(
                 text = title,
                 style = MiuixTheme.textStyles.title3,
@@ -373,7 +377,7 @@ private fun HigSheetTopBar(
                 modifier = Modifier.semantics { contentDescription = title },
             )
         }
-        Box(Modifier.height(HIG_SHEET_BAR_HEIGHT), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.weight(1f).height(HIG_SHEET_BAR_HEIGHT), contentAlignment = Alignment.CenterEnd) {
             if (confirm != null) {
                 Button(
                     onClick = confirm.onClick,
@@ -399,6 +403,7 @@ internal fun HigSheetScrim(
     Box(
         modifier =
             modifier
+                .fillMaxSize()
                 .background(HIG_SHEET_SCRIM_INK.copy(alpha = HIG_SHEET_SCRIM_ALPHA))
                 .pointerInput(Unit) {
                     awaitPointerEventScope {

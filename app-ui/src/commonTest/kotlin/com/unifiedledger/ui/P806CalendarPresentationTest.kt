@@ -235,7 +235,7 @@ class P806CalendarPresentationTest {
         val label = p806CalendarOldContextText(failed) ?: error("a retained payload must be labelled")
         assertTrue(label.contains("2026年12月"))
         assertTrue(label.contains("可能已过期"))
-        assertTrue(label.contains(asOf.toString()))
+        assertTrue(label.contains("2026-11-21 10:00"))
         // A READY success is not old context.
         assertNull(p806CalendarOldContextText(state(loaded = view())))
     }

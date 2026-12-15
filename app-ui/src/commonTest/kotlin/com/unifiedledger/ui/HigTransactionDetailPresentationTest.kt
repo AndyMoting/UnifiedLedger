@@ -23,10 +23,9 @@ import com.unifiedledger.domain.TransactionTimes
 import com.unifiedledger.domain.TransactionVersion
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.ui.components.hig.higMaskedAmount
-import com.unifiedledger.ui.hig.screens.HIG_DETAIL_ANNOTATION_EMPTY_TEXT
-import com.unifiedledger.ui.hig.screens.HIG_DETAIL_AUDIT_HEADER
-import com.unifiedledger.ui.hig.screens.HIG_DETAIL_FACTS_HEADER
-import com.unifiedledger.ui.hig.screens.HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL
+import com.unifiedledger.ui.hig.screens.HIG_DETAIL_ANNOTATION_HEADER
+import com.unifiedledger.ui.hig.screens.HIG_DETAIL_MORE_INFO_HEADER
+import com.unifiedledger.ui.hig.screens.HIG_DETAIL_RECONCILIATION_HEADER
 import com.unifiedledger.ui.hig.screens.HIG_DETAIL_TITLE
 import com.unifiedledger.ui.hig.screens.HigDetailAmountInk
 import com.unifiedledger.ui.hig.screens.higAnnotationHistoryLines
@@ -36,6 +35,8 @@ import com.unifiedledger.ui.hig.screens.higDetailBackLabel
 import com.unifiedledger.ui.hig.screens.higDetailBackLabelFor
 import com.unifiedledger.ui.hig.screens.higDetailCategoryChips
 import com.unifiedledger.ui.hig.screens.higDetailFactRows
+import com.unifiedledger.ui.hig.screens.higMoreInfoRows
+import com.unifiedledger.ui.hig.screens.higMoreInfoTitle
 import com.unifiedledger.ui.hig.screens.higReconciliationRows
 import com.unifiedledger.ui.hig.screens.higVersionEdgeText
 import com.unifiedledger.ui.hig.screens.higVersionSummaryText
@@ -54,10 +55,11 @@ class HigTransactionDetailPresentationTest {
     // ---- the two group headers and the toolbar title ----
 
     @Test
-    fun theSectionCopyIsTheSpecsOwn() {
+    fun theSectionCopyUsesThePlainLanguageWords() {
         assertEquals("详情", HIG_DETAIL_TITLE)
-        assertEquals("账务事实", HIG_DETAIL_FACTS_HEADER)
-        assertEquals("来源与审计", HIG_DETAIL_AUDIT_HEADER)
+        assertEquals("账户核对", HIG_DETAIL_RECONCILIATION_HEADER)
+        assertEquals("备注与标签变更", HIG_DETAIL_ANNOTATION_HEADER)
+        assertEquals("更多信息", HIG_DETAIL_MORE_INFO_HEADER)
     }
 
     // ---- hero ----
@@ -76,7 +78,7 @@ class HigTransactionDetailPresentationTest {
     @Test
     fun theHeroSubLineIsTheExistingFrozenProjection() {
         // The §10.3 sub-line reuses the frozen projection; its currency prefix comes from the payload.
-        assertEquals("CNY · 发生 2026-12-09T10:00", transactionDetailHeadlineSubLine(twoLegExpense(), UiPresentationProfile.ANDROID))
+        assertEquals("CNY · 发生 2026-12-09 10:00", transactionDetailHeadlineSubLine(twoLegExpense(), UiPresentationProfile.ANDROID))
     }
 
     // ---- 账务事实 rows ----
@@ -84,15 +86,15 @@ class HigTransactionDetailPresentationTest {
     @Test
     fun theFactRowsAreTypeAndBothPersistedTimes() {
         val rows = higDetailFactRows(expenseDetail(), UiPresentationProfile.LEGACY)
-        assertEquals(listOf("类型", "发生时间", "统计时间"), rows.map { row -> row.label })
+        assertEquals(listOf("类型", "交易时间", "计入统计时间"), rows.map { row -> row.label })
         assertEquals("EXPENSE", rows[0].value)
-        assertEquals("2026-12-09T02:00:00Z", rows[1].value)
-        assertEquals("2026-12-09T03:00:00Z", rows[2].value)
-        // The Android profile states the Shanghai wall clock instead of the raw instant.
+        assertEquals("2026-12-09 10:00", rows[1].value)
+        assertEquals("2026-12-09 11:00", rows[2].value)
+        // Both profiles state the Shanghai wall clock in the unified `yyyy-MM-dd HH:mm` shape.
         val android = higDetailFactRows(expenseDetail(), UiPresentationProfile.ANDROID)
         assertEquals("支出", android[0].value)
-        assertEquals("2026-12-09T10:00", android[1].value)
-        assertEquals("2026-12-09T11:00", android[2].value)
+        assertEquals("2026-12-09 10:00", android[1].value)
+        assertEquals("2026-12-09 11:00", android[2].value)
     }
 
     @Test
@@ -135,10 +137,10 @@ class HigTransactionDetailPresentationTest {
         val rows = higDetailAuditRows(expenseDetail(), TransactionVersionHistoryResult.Success(history), UiPresentationProfile.ANDROID)
         assertEquals(listOf("来源", "版本", "创建", "最近修订"), rows.map { row -> row.label })
         assertEquals("当前版本 2（共 2 个版本）", rows[1].value)
-        assertEquals("版本 1 · 发生 2026-12-01T10:00", rows[2].value)
-        assertEquals("版本 2 · 发生 2026-12-09T10:00", rows[3].value)
+        assertEquals("版本 1 · 发生 2026-12-01 10:00", rows[2].value)
+        assertEquals("版本 2 · 发生 2026-12-09 10:00", rows[3].value)
         assertEquals("当前版本 2（共 2 个版本）", higVersionSummaryText(history))
-        assertEquals("版本 2 · 发生 2026-12-09T10:00", higVersionEdgeText(2, "2026-12-09T10:00"))
+        assertEquals("版本 2 · 发生 2026-12-09 10:00", higVersionEdgeText(2, "2026-12-09 10:00"))
     }
 
     // ---- actions (the screen's own gate) ----
@@ -193,7 +195,7 @@ class HigTransactionDetailPresentationTest {
     // ---- the two data blocks §10's preamble keeps (r1 P2-11) ----
 
     @Test
-    fun theReconciliationRowsStateTheStatusWordsAndTheRollup() {
+    fun theReconciliationRowsKeepOnlyEligibleLegsAndUsePlainWords() {
         val eligible = TransactionDetailLeg(PostingId("p-food"), AccountId("acct-food"), "餐饮", Money.ofMinor(-3_000L, cny), "餐饮")
         val ineligible = TransactionDetailLeg(PostingId("p-cash"), AccountId("acct-cash"), "现金", Money.ofMinor(3_000L, cny), null)
         val detail =
@@ -209,23 +211,19 @@ class HigTransactionDetailPresentationTest {
                     ),
             )
         val rows = higReconciliationRows(detail)
-        assertEquals(listOf("餐饮", "现金", "对账汇总"), rows.map { row -> row.label })
-        assertEquals(listOf("待对账", "—（无对账资格）", "部分匹配"), rows.map { row -> row.value })
-        // No eligible leg means the frozen 无对账资格 word, never an invented state.
+        assertEquals(listOf("餐饮", "对账汇总"), rows.map { row -> row.label })
+        assertEquals(listOf("还没核对", "部分匹配"), rows.map { row -> row.value })
+        // No eligible leg means the whole reconciliation card is omitted.
         val none = higReconciliationRows(detail.copy(reconciliation = TransactionReconciliationProjection(legs = emptyList(), rollup = null)))
-        assertEquals(listOf(HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL), none.map { row -> row.label })
-        assertEquals(listOf("无对账资格"), none.map { row -> row.value })
+        assertTrue(none.isEmpty())
     }
 
     @Test
-    fun theAnnotationHistoryBlockDistinguishesUnreadableFromEmpty() {
+    fun theAnnotationHistoryBlockIsOmittedWhenThereIsNothingToShow() {
         // null = the read is unavailable: no block at all (no fabricated history).
         assertTrue(higAnnotationHistoryLines(annotationHistory = null, tagNameOf = null, profile = UiPresentationProfile.ANDROID).isEmpty())
-        // An empty list is the honest 从未标注 statement.
-        assertEquals(
-            listOf(HIG_DETAIL_ANNOTATION_EMPTY_TEXT),
-            higAnnotationHistoryLines(annotationHistory = emptyList(), tagNameOf = null, profile = UiPresentationProfile.ANDROID),
-        )
+        // An empty history also renders no block.
+        assertTrue(higAnnotationHistoryLines(annotationHistory = emptyList(), tagNameOf = null, profile = UiPresentationProfile.ANDROID).isEmpty())
         val entry =
             TransactionAnnotationHistoryEntry(
                 annotationRevision = 2,
@@ -241,6 +239,29 @@ class HigTransactionDetailPresentationTest {
         assertTrue(line.contains("餐饮标签-tag-food"))
         assertTrue(line.contains("merchant-1"))
         assertTrue(!line.contains("request-2"), "the request id stays in the technical area, not the user line")
+    }
+
+    @Test
+    fun theMoreInfoBlockKeepsAuditAndTechnicalRowsInsideTheFold() {
+        val detail = expenseDetail()
+        val rows = higMoreInfoRows(detail, versionHistory = null, profile = UiPresentationProfile.ANDROID)
+        assertEquals(listOf("来源", "版本", "账本 ID", "交易 ID", "当前版本 ID", "分录 ID", "分录 ID", "分录 ID"), rows.map { row -> row.label })
+        // A single or unreadable chain keeps the plain word; multiple versions name the 修改记录 nature.
+        assertEquals(HIG_DETAIL_MORE_INFO_HEADER, higMoreInfoTitle(null))
+        val single =
+            TransactionVersionHistory(
+                ledgerId = LedgerId("ledger-detail"),
+                transactionId = TransactionId("tx-detail"),
+                currentVersionId = TransactionVersionId("version-1"),
+                versions = listOf(version("version-1", 1, "2026-12-01T02:00:00Z")),
+            )
+        assertEquals(HIG_DETAIL_MORE_INFO_HEADER, higMoreInfoTitle(TransactionVersionHistoryResult.Success(single)))
+        val multiple =
+            single.copy(
+                currentVersionId = TransactionVersionId("version-2"),
+                versions = listOf(version("version-1", 1, "2026-12-01T02:00:00Z"), version("version-2", 2, "2026-12-09T02:00:00Z")),
+            )
+        assertEquals("更多信息 · 修改记录", higMoreInfoTitle(TransactionVersionHistoryResult.Success(multiple)))
     }
 
     // ---- the inline toolbar's back label (r1 P2-7) ----

@@ -65,6 +65,7 @@ class OrdinaryFlowFormalFactory(
                                 categoryId = fields.categoryId,
                                 paymentAccountId = fields.fundingAccountId,
                                 times = times,
+                                note = input.displayNote ?: "",
                             ),
                             AssetPaidOrdinaryExpenseIds(
                                 transactionId = ids.formalIds.transactionId,
@@ -96,6 +97,7 @@ class OrdinaryFlowFormalFactory(
                                 categoryId = fields.categoryId,
                                 receivingAccountId = fields.fundingAccountId,
                                 times = times,
+                                note = input.displayNote ?: "",
                             ),
                             AssetReceivedOrdinaryIncomeIds(
                                 transactionId = ids.formalIds.transactionId,

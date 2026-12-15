@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,7 +21,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.ImportAccountLinkSummary
@@ -38,8 +38,7 @@ import com.unifiedledger.ui.components.hig.HigPickerAction
 import com.unifiedledger.ui.components.hig.HigPickerOption
 import com.unifiedledger.ui.components.hig.HigPickerSpec
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
-import com.unifiedledger.ui.miuix.MIUIX_DRAWER_BUTTON_TOP_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
 import com.unifiedledger.ui.miuix.MiuixBackLink
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixGroupHeader
@@ -56,7 +55,8 @@ internal const val HIG_IMPORT_ACCOUNT_LINK_TITLE: String = "关联账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_SUBTITLE: String = "为账单里的每个账户选择本机账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_SOURCE_HEADER: String = "账单中的账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_LOCAL_HEADER: String = "本机账户"
-internal const val HIG_IMPORT_ACCOUNT_LINK_UNMAPPED: String = "首次导入需关联账户"
+internal const val HIG_IMPORT_ACCOUNT_LINK_UNMAPPED: String = "尚未关联"
+internal const val HIG_IMPORT_ACCOUNT_LINK_CHOOSE: String = "选择账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_CREATE: String = "＋ 新建账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_LOADING: String = "正在识别账户……"
 internal const val HIG_IMPORT_ACCOUNT_LINK_EMPTY: String = "这份账单没有需要关联的账户。"
@@ -66,15 +66,52 @@ internal const val HIG_IMPORT_ACCOUNT_LINK_LOAD_FAILED: String = "账户识别�
 
 /** Review M2: no local account can be picked here — point at the create action instead. */
 internal const val HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS: String = "本机还没有可选账户，请点右上角「＋ 新建账户」。"
+internal const val HIG_IMPORT_ACCOUNT_LINK_NO_ASSET_ACCOUNTS: String = "本机暂无可用的资产账户，可先跳过并在「管理 → 账户」中新建。"
 internal const val HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING: String = "正在读取账户目录…"
 internal const val HIG_IMPORT_ACCOUNT_LINK_RETRY: String = "重试"
 internal const val HIG_IMPORT_ACCOUNT_LINK_REQUIRED: String = "请先为每个账户选择对应的本机账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_NEXT: String = "下一步"
 internal const val HIG_IMPORT_ACCOUNT_LINK_BACK: String = "返回"
 internal const val HIG_IMPORT_ACCOUNT_LINK_UNLINKED_HEADER: String = "未标明支付方式的记录"
-internal const val HIG_IMPORT_ACCOUNT_LINK_UNLINKED_DEFAULT: String = "未指定（可稍后指定）"
+internal const val HIG_IMPORT_ACCOUNT_LINK_UNLINKED_DEFAULT: String = "暂未关联（可稍后指定）"
+
+/** A1: 「下一步」的真实可用门 — 加载中或仍有未关联账户时禁用。 */
+internal fun higAccountLinkCanProceed(
+    loading: Boolean,
+    unmappedCount: Int,
+): Boolean = !loading && unmappedCount == 0
+
+/** A1: 未关联时的常驻原因说明。 */
+internal fun higAccountLinkBlockedReason(unmappedCount: Int): String? = if (unmappedCount > 0) "还有 $unmappedCount 个账户未关联，关联后才能继续" else null
 
 internal fun higAccountLinkUnlinkedHeader(count: Int): String = "$HIG_IMPORT_ACCOUNT_LINK_UNLINKED_HEADER（$count 笔）"
+
+/**
+ * Review WARNING 4: the unlinked-row picker writes `ImportAccountSlot.Funding`, which only accepts
+ * ASSET accounts — so keep the active filter and drop LIABILITY choices.
+ */
+internal fun higImportUnlinkedAccountChoices(accounts: List<ManageableAccountView>): List<ManageableAccountView> = accounts.filter { account -> account.active && account.kind == AccountKind.ASSET }
+
+/**
+ * Review WARNING 2: the picker's empty-state copy. The unlinked-row picker has no create action
+ * (it cannot map a new account back to a key), so it points at 管理 → 账户 instead of a dead button.
+ */
+internal fun higAccountLinkPickerNotice(
+    unlinked: Boolean,
+    hasChoices: Boolean,
+    catalogLoading: Boolean,
+    catalogLoadError: String?,
+): String? =
+    when {
+        !hasChoices && catalogLoadError != null -> catalogLoadFailureMessage(catalogLoadError)
+        !hasChoices && catalogLoading -> HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING
+        !hasChoices && unlinked -> HIG_IMPORT_ACCOUNT_LINK_NO_ASSET_ACCOUNTS
+        !hasChoices -> HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS
+        else -> null
+    }
+
+/** Review WARNING 2: the create action needs a source key to map the new account back to. */
+internal fun higAccountLinkShowsCreateAction(pickingKey: String?): Boolean = pickingKey != null
 
 /** The humanized name of one source account key (the bank formats share the `statement` key). */
 internal fun higAccountLinkKeyLabel(accountLinkKey: String): String =
@@ -131,25 +168,27 @@ internal fun HigImportAccountLinkScreen(
 ) {
     var pickingKey by remember { mutableStateOf<String?>(null) }
     var pickingUnlinked by remember { mutableStateOf(false) }
-    var showUnmappedNotice by remember { mutableStateOf(false) }
     val accountsById = catalogAccounts.associateBy { it.accountId }
     val activeChoices =
         catalogAccounts
             .filter { account -> account.active && (account.kind == AccountKind.ASSET || account.kind == AccountKind.LIABILITY) }
-            .map { account ->
-                HigPickerOption(
-                    id = account.accountId.value,
-                    label = account.name + " · " + higAccountKindLabel(account.kind),
-                )
-            }
+            .map { account -> higAccountPickerOption(account) }
+    val pickerChoices =
+        if (pickingUnlinked) {
+            higImportUnlinkedAccountChoices(catalogAccounts).map { account -> higAccountPickerOption(account) }
+        } else {
+            activeChoices
+        }
     val unmappedCount = links.count { link -> link.mappedAccountId == null || accountsById[link.mappedAccountId]?.active != true }
+    val canProceed = higAccountLinkCanProceed(loading, unmappedCount)
 
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
                 .background(MiuixTheme.colorScheme.surface)
-                .padding(top = MIUIX_DRAWER_BUTTON_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET)
+                .padding(top = MIUIX_PAGE_TOP_INSET)
+                .navigationBarsPadding()
                 .clipToBounds(),
     ) {
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -241,36 +280,46 @@ internal fun HigImportAccountLinkScreen(
                                         style = MiuixTheme.textStyles.body1,
                                         color = MiuixTheme.colorScheme.onBackground,
                                     )
-                                    Text(
-                                        text = HIG_IMPORT_ACCOUNT_LINK_UNLINKED_DEFAULT,
-                                        style = MiuixTheme.textStyles.body2,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    )
                                 }
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = "→",
                                     style = MiuixTheme.textStyles.body2,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    modifier = Modifier.width(20.dp),
                                 )
-                                Text(
-                                    text = HIG_IMPORT_ACCOUNT_LINK_UNMAPPED,
-                                    style = MiuixTheme.textStyles.body1,
-                                    color = MiuixTheme.colorScheme.primary,
-                                    textAlign = TextAlign.End,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        // Review WARNING 5: this row is optional; keep it visually neutral.
+                                        text = HIG_IMPORT_ACCOUNT_LINK_UNLINKED_DEFAULT,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = HIG_IMPORT_ACCOUNT_LINK_CHOOSE,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        Column(modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface)) {
-            if (showUnmappedNotice && unmappedCount > 0) {
-                MiuixNoticeLine(text = HIG_IMPORT_ACCOUNT_LINK_REQUIRED, tone = MiuixNoticeTone.Error)
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .background(MiuixTheme.colorScheme.surface)
+                    .padding(bottom = 12.dp),
+        ) {
+            higAccountLinkBlockedReason(unmappedCount)?.let { reason ->
+                MiuixNoticeLine(text = reason, tone = MiuixNoticeTone.Error)
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
@@ -285,15 +334,8 @@ internal fun HigImportAccountLinkScreen(
                 Spacer(Modifier.width(8.dp))
                 MiuixPrimaryButton(
                     text = HIG_IMPORT_ACCOUNT_LINK_NEXT,
-                    onClick = {
-                        if (unmappedCount > 0) {
-                            showUnmappedNotice = true
-                        } else {
-                            showUnmappedNotice = false
-                            onProceed()
-                        }
-                    },
-                    enabled = !loading,
+                    onClick = { if (canProceed) onProceed() },
+                    enabled = canProceed,
                 )
             }
         }
@@ -304,7 +346,7 @@ internal fun HigImportAccountLinkScreen(
             spec =
                 HigPickerSpec(
                     title = HIG_IMPORT_ACCOUNT_LINK_LOCAL_HEADER,
-                    options = activeChoices,
+                    options = pickerChoices,
                     selectedId = links.firstOrNull { link -> link.accountLinkKey == picking }?.mappedAccountId?.value,
                     onSelect = { accountId ->
                         val chosenKey = pickingKey
@@ -318,14 +360,12 @@ internal fun HigImportAccountLinkScreen(
                         }
                     },
                     notice =
-                        when {
-                            // A diagnosed load failure is neither the genuine empty state nor a
-                            // silent loading window: show the reason (and retry below).
-                            catalogLoadError != null && activeChoices.isEmpty() -> catalogLoadFailureMessage(catalogLoadError)
-                            activeChoices.isEmpty() && catalogLoading -> HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING
-                            activeChoices.isEmpty() -> HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS
-                            else -> null
-                        },
+                        higAccountLinkPickerNotice(
+                            unlinked = pickingUnlinked,
+                            hasChoices = pickerChoices.isNotEmpty(),
+                            catalogLoading = catalogLoading,
+                            catalogLoadError = catalogLoadError,
+                        ),
                     retry =
                         if (catalogLoadError != null) {
                             onRetryCatalogLoad?.let { retry ->
@@ -335,15 +375,19 @@ internal fun HigImportAccountLinkScreen(
                             null
                         },
                     headerAction =
-                        HigPickerAction(
-                            label = HIG_IMPORT_ACCOUNT_LINK_CREATE,
-                            onClick = {
-                                val chosenKey = pickingKey
-                                pickingKey = null
-                                pickingUnlinked = false
-                                if (chosenKey != null) onPrepareAccountCreate(chosenKey)
-                            },
-                        ),
+                        if (higAccountLinkShowsCreateAction(picking)) {
+                            HigPickerAction(
+                                label = HIG_IMPORT_ACCOUNT_LINK_CREATE,
+                                onClick = {
+                                    val chosenKey = pickingKey
+                                    pickingKey = null
+                                    pickingUnlinked = false
+                                    if (chosenKey != null) onPrepareAccountCreate(chosenKey)
+                                },
+                            )
+                        } else {
+                            null
+                        },
                 ),
             onDismiss = {
                 pickingKey = null
@@ -390,24 +434,40 @@ private fun HigImportAccountLinkRow(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
+        Spacer(Modifier.width(8.dp))
         Text(
             text = "→",
             style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.padding(horizontal = 10.dp),
+            modifier = Modifier.width(20.dp),
         )
-        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
             Text(
                 text = mappedName ?: HIG_IMPORT_ACCOUNT_LINK_UNMAPPED,
                 style = MiuixTheme.textStyles.body1,
-                color = if (mappedName != null) MiuixTheme.colorScheme.onBackground else MiuixTheme.colorScheme.primary,
-                textAlign = TextAlign.End,
+                color = if (mappedName != null) MiuixTheme.colorScheme.onBackground else MiuixTheme.colorScheme.error,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (mappedName == null) {
+                Text(
+                    text = HIG_IMPORT_ACCOUNT_LINK_CHOOSE,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
+
+/** One picker row for a local account: name plus its kind word. */
+private fun higAccountPickerOption(account: ManageableAccountView): HigPickerOption =
+    HigPickerOption(
+        id = account.accountId.value,
+        label = account.name + " · " + higAccountKindLabel(account.kind),
+    )
 
 /** The picker's per-row kind word (asset / liability). */
 private fun higAccountKindLabel(kind: AccountKind): String =

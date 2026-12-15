@@ -11,8 +11,11 @@ import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsResult
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteProjection
+import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.application.ParseManualExpenseAmount
+import com.unifiedledger.application.buildImportDisplayNote
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
@@ -39,6 +42,118 @@ internal const val IMPORT_BATCH_DECISION_INCOMPLETE = "IMPORT_BATCH_DECISION_INC
  * the reducer auto-leaves with the typed summary) and the candidates stay `pending_confirmation`.
  */
 internal const val IMPORT_BATCH_DISPATCH_UNAVAILABLE = "IMPORT_BATCH_DISPATCH_UNAVAILABLE"
+
+/** 缺项的结构化词表：Step 2/3 的文案、行内动作与批量补齐都从这里取，不再比较中文字符串。 */
+internal enum class ImportMissingField(
+    val label: String,
+) {
+    Category("分类"),
+    Funding("资金账户"),
+    Credit("信用账户"),
+    From("转出账户"),
+    To("转入账户"),
+    Asset("资产腿账户"),
+    OriginalTransaction("原交易"),
+    LegAmounts("两腿金额"),
+    ConfirmedAt("确认时间"),
+}
+
+/** 一个可写入草稿的账户槽位，以及它允许选择的账户类型。 */
+enum class ImportAccountSlot(
+    val label: String,
+    val accountKind: AccountKind,
+) {
+    Funding("资金账户", AccountKind.ASSET),
+    Credit("信用账户", AccountKind.LIABILITY),
+    From("转出账户", AccountKind.ASSET),
+    To("转入账户", AccountKind.ASSET),
+    Asset("资产腿账户", AccountKind.ASSET),
+}
+
+internal fun ImportAccountSlot.missingField(): ImportMissingField =
+    when (this) {
+        ImportAccountSlot.Funding -> ImportMissingField.Funding
+        ImportAccountSlot.Credit -> ImportMissingField.Credit
+        ImportAccountSlot.From -> ImportMissingField.From
+        ImportAccountSlot.To -> ImportMissingField.To
+        ImportAccountSlot.Asset -> ImportMissingField.Asset
+    }
+
+internal fun ImportMissingField.accountSlot(): ImportAccountSlot? =
+    when (this) {
+        ImportMissingField.Funding -> ImportAccountSlot.Funding
+        ImportMissingField.Credit -> ImportAccountSlot.Credit
+        ImportMissingField.From -> ImportAccountSlot.From
+        ImportMissingField.To -> ImportAccountSlot.To
+        ImportMissingField.Asset -> ImportAccountSlot.Asset
+        ImportMissingField.Category,
+        ImportMissingField.OriginalTransaction,
+        ImportMissingField.LegAmounts,
+        ImportMissingField.ConfirmedAt,
+        -> null
+    }
+
+/** 行内/批量选择账户的按钮文案（只按槽位命名，不把槽位写错）。 */
+internal fun ImportAccountSlot.pickActionLabel(): String =
+    when (this) {
+        ImportAccountSlot.Funding -> "选择账户"
+        ImportAccountSlot.Credit -> "选择信用账户"
+        ImportAccountSlot.From -> "选择转出账户"
+        ImportAccountSlot.To -> "选择转入账户"
+        ImportAccountSlot.Asset -> "选择资产腿账户"
+    }
+
+internal fun ImportAccountSlot.bulkPickLabel(count: Int): String = "为 $count 笔统一${pickActionLabel()}"
+
+/** 把一次选择写进草稿对应的槽位，绝不写串账户类型。 */
+internal fun ImportAccountSlot.writeTo(
+    draft: ImportDecisionDraft,
+    accountId: AccountId,
+): ImportDecisionDraft =
+    when (this) {
+        ImportAccountSlot.Funding -> draft.copy(fundingAccountId = accountId)
+        ImportAccountSlot.Credit -> draft.copy(creditLiabilityAccountId = accountId)
+        ImportAccountSlot.From -> draft.copy(fromAccountId = accountId)
+        ImportAccountSlot.To -> draft.copy(toAccountId = accountId)
+        ImportAccountSlot.Asset -> draft.copy(assetAccountId = accountId)
+    }
+
+internal fun ImportDecisionDraft.accountIdForSlot(slot: ImportAccountSlot): AccountId? =
+    when (slot) {
+        ImportAccountSlot.Funding -> fundingAccountId
+        ImportAccountSlot.Credit -> creditLiabilityAccountId
+        ImportAccountSlot.From -> fromAccountId
+        ImportAccountSlot.To -> toAccountId
+        ImportAccountSlot.Asset -> assetAccountId
+    }
+
+/** 一行按决策表单需要填写的账户槽位（顺序固定：资金/信用/转出/转入/资产腿）。 */
+internal fun importCandidateAccountSlots(row: ImportReviewRow): List<ImportAccountSlot> {
+    val face =
+        importDecisionFormFace(row) ?: run {
+            // A missing-leg transfer has no form face yet; its route repair still needs a funding slot.
+            return if (row.candidateKind == "transfer_flow_missing_leg") listOf(ImportAccountSlot.Funding) else emptyList()
+        }
+    return buildList {
+        if (face.requiresFundingAccount) add(ImportAccountSlot.Funding)
+        if (face.requiresCreditAccount) add(ImportAccountSlot.Credit)
+        if (face.requiresFromAccount) add(ImportAccountSlot.From)
+        if (face.requiresToAccount) add(ImportAccountSlot.To)
+        if (face.requiresAssetAccount) add(ImportAccountSlot.Asset)
+    }
+}
+
+/** 一行当前仍缺的账户槽位（按槽位顺序）。 */
+internal fun importCandidateMissingAccountSlots(
+    row: ImportReviewRow,
+    draft: ImportDecisionDraft?,
+): List<ImportAccountSlot> {
+    val form = draft ?: ImportDecisionDraft()
+    return importCandidateAccountSlots(row).filter { slot -> form.accountIdForSlot(slot) == null }
+}
+
+/** 一行按方向/类型使用的分类口径：普通收入行读收入分类，其余读支出分类。 */
+internal fun importCandidateUsesIncomeCategory(row: ImportReviewRow): Boolean = row.candidateKind == "ordinary_flow" && row.directionToken == "in"
 
 /**
  * User-facing copy of one batch skip/rejection/conflict code. Internal codes never reach the UI:
@@ -120,7 +235,7 @@ internal sealed interface ImportBatchConfirmEntryStatus {
     data object Ready : ImportBatchConfirmEntryStatus
 
     data class NeedsDecision(
-        val missingFields: List<String>,
+        val missingFields: List<ImportMissingField>,
     ) : ImportBatchConfirmEntryStatus
 
     data class AutoSkipped(
@@ -161,31 +276,77 @@ internal fun importBatchConfirmGroups(
     return ImportBatchConfirmGroups(ready, needsDecision, autoSkipped, nonReady)
 }
 
-internal fun importBatchConfirmSummaryText(groups: ImportBatchConfirmGroups): String = "可入账 ${groups.ready.size} 项 · 需补决策 ${groups.needsDecision.size} 项 · 不可入账 ${groups.autoSkipped.size} 项"
+internal fun importBatchConfirmSummaryText(groups: ImportBatchConfirmGroups): String = "可入账 ${groups.ready.size} 项 · 还有 ${groups.needsDecision.size} 项待补"
 
 internal fun importBatchConfirmSkipNoteText(groups: ImportBatchConfirmGroups): String =
     when {
         groups.needsDecision.isNotEmpty() && groups.autoSkipped.isEmpty() ->
-            "以上 ${groups.needsDecision.size} 项尚未补齐决策，若直接确认将跳过，不会入账。"
+            "以上 ${groups.needsDecision.size} 项待补，若直接确认将跳过，不会入账。"
         groups.needsDecision.isNotEmpty() && groups.autoSkipped.isNotEmpty() ->
-            "以上 ${groups.needsDecision.size} 项尚未补齐决策，另有 ${groups.autoSkipped.size} 项不可入账，若直接确认将跳过，不会入账。"
+            "以上 ${groups.needsDecision.size} 项待补，另有 ${groups.autoSkipped.size} 项不可入账，若直接确认将跳过，不会入账。"
         groups.autoSkipped.isNotEmpty() ->
             "另有 ${groups.autoSkipped.size} 项不可入账，不会入账。"
         else -> ""
     }
 
-/** A1: the NeedsDecision entries whose missing field is the funding account. */
-internal fun importBatchConfirmMissingFundingIds(
+/** Step 3 的跳过/移除动作按实际构成显示，绝不把「不可入账」写到只有待补的情形。 */
+internal fun importBatchConfirmSkipActionText(groups: ImportBatchConfirmGroups): String? =
+    when {
+        groups.nonReady.isEmpty() -> null
+        groups.needsDecision.isNotEmpty() && groups.autoSkipped.isEmpty() ->
+            "暂不处理这 ${groups.needsDecision.size} 笔"
+        groups.needsDecision.isEmpty() && groups.autoSkipped.isNotEmpty() ->
+            "移除不可入账项（${groups.autoSkipped.size} 笔）"
+        else -> "全部暂不入账（${groups.nonReady.size} 笔）"
+    }
+
+/** A1: the NeedsDecision entries whose missing field is one account slot (filtered for the bulk action). */
+internal fun importBatchConfirmMissingSlotIds(
     groups: ImportBatchConfirmGroups,
+    slot: ImportAccountSlot,
     parseAmount: ParseManualExpenseAmount,
     defaultCurrency: CurrencyUnit,
 ): Set<ImportCandidateId> =
     groups.needsDecision
         .filter { entry ->
             val status = importBatchConfirmEntryStatus(entry, parseAmount, defaultCurrency)
-            status is ImportBatchConfirmEntryStatus.NeedsDecision && "资金账户" in status.missingFields
+            status is ImportBatchConfirmEntryStatus.NeedsDecision && slot.missingField() in status.missingFields
         }.map { entry -> entry.candidateId }
         .toSet()
+
+/** A1: the NeedsDecision entries whose missing field is the funding account. */
+internal fun importBatchConfirmMissingFundingIds(
+    groups: ImportBatchConfirmGroups,
+    parseAmount: ParseManualExpenseAmount,
+    defaultCurrency: CurrencyUnit,
+): Set<ImportCandidateId> = importBatchConfirmMissingSlotIds(groups, ImportAccountSlot.Funding, parseAmount, defaultCurrency)
+
+/** 分类批量补齐的目标，按支出/收入方向严格隔离。 */
+internal data class ImportBatchCategoryTargets(
+    val expense: Set<ImportCandidateId>,
+    val income: Set<ImportCandidateId>,
+)
+
+internal fun importBatchConfirmMissingCategoryTargets(
+    groups: ImportBatchConfirmGroups,
+    parseAmount: ParseManualExpenseAmount,
+    defaultCurrency: CurrencyUnit,
+): ImportBatchCategoryTargets {
+    val expense = mutableSetOf<ImportCandidateId>()
+    val income = mutableSetOf<ImportCandidateId>()
+    groups.needsDecision.forEach { entry ->
+        val status = importBatchConfirmEntryStatus(entry, parseAmount, defaultCurrency)
+        if (status is ImportBatchConfirmEntryStatus.NeedsDecision && ImportMissingField.Category in status.missingFields) {
+            val row = entry.row ?: return@forEach
+            if (importCandidateUsesIncomeCategory(row)) {
+                income += entry.candidateId
+            } else {
+                expense += entry.candidateId
+            }
+        }
+    }
+    return ImportBatchCategoryTargets(expense = expense, income = income)
+}
 
 /**
  * The admission status of one confirmation-page item. Uses the same gates as
@@ -232,10 +393,10 @@ internal fun importBatchConfirmEntryStatus(
     return if (missing.isEmpty()) ImportBatchConfirmEntryStatus.Ready else ImportBatchConfirmEntryStatus.NeedsDecision(missing)
 }
 
-private fun importBatchPreAppendMissingFields(draft: ImportDecisionDraft): List<String> =
+private fun importBatchPreAppendMissingFields(draft: ImportDecisionDraft): List<ImportMissingField> =
     buildList {
-        if (draft.categoryId == null) add("分类")
-        if (draft.fundingAccountId == null) add("资金账户")
+        if (draft.categoryId == null) add(ImportMissingField.Category)
+        if (draft.fundingAccountId == null) add(ImportMissingField.Funding)
     }
 
 private fun importBatchMissingDecisionFields(
@@ -243,15 +404,15 @@ private fun importBatchMissingDecisionFields(
     face: ImportDecisionFormFace,
     parseAmount: ParseManualExpenseAmount,
     currency: CurrencyUnit,
-): List<String> =
+): List<ImportMissingField> =
     buildList {
-        if (face.requiresCategory && draft.categoryId == null) add("分类")
-        if (face.requiresFundingAccount && draft.fundingAccountId == null) add("资金账户")
-        if (face.requiresFromAccount && draft.fromAccountId == null) add("转出账户")
-        if (face.requiresToAccount && draft.toAccountId == null) add("转入账户")
-        if (face.requiresCreditAccount && draft.creditLiabilityAccountId == null) add("信用账户")
-        if (face.requiresOriginalTransaction && draft.originalTransactionId == null) add("原交易")
-        if (face.requiresAssetAccount && draft.assetAccountId == null) add("资产腿账户")
+        if (face.requiresCategory && draft.categoryId == null) add(ImportMissingField.Category)
+        if (face.requiresFundingAccount && draft.fundingAccountId == null) add(ImportMissingField.Funding)
+        if (face.requiresFromAccount && draft.fromAccountId == null) add(ImportMissingField.From)
+        if (face.requiresToAccount && draft.toAccountId == null) add(ImportMissingField.To)
+        if (face.requiresCreditAccount && draft.creditLiabilityAccountId == null) add(ImportMissingField.Credit)
+        if (face.requiresOriginalTransaction && draft.originalTransactionId == null) add(ImportMissingField.OriginalTransaction)
+        if (face.requiresAssetAccount && draft.assetAccountId == null) add(ImportMissingField.Asset)
         if (
             face.legAmountsEditable &&
             (
@@ -259,9 +420,9 @@ private fun importBatchMissingDecisionFields(
                     parseExactMinor(draft.creditLegAmountText, parseAmount, currency) == null
             )
         ) {
-            add("两腿金额")
+            add(ImportMissingField.LegAmounts)
         }
-        if (face.requiresConfirmedAt && draft.confirmedAtText.isBlank()) add("确认时间")
+        if (face.requiresConfirmedAt && draft.confirmedAtText.isBlank()) add(ImportMissingField.ConfirmedAt)
     }
 
 /**
@@ -297,6 +458,113 @@ internal fun importBatchSnapshotCandidateIds(view: ImportReviewView): List<Impor
     val absent = (selected - present.toSet()).sortedBy { it.value }
     return present + absent
 }
+
+/** Step 2: selected importable rows grouped by the account slot / category direction they still lack. */
+internal data class ImportPreviewBulkTargets(
+    val accountSlots: Map<ImportAccountSlot, Set<ImportCandidateId>>,
+    val expenseCategoryIds: Set<ImportCandidateId>,
+    val incomeCategoryIds: Set<ImportCandidateId>,
+)
+
+internal fun importPreviewBulkTargets(
+    rows: List<ImportReviewRow>,
+    selectedIds: Set<ImportCandidateId>,
+    drafts: Map<ImportCandidateId, ImportDecisionDraft>,
+    links: List<com.unifiedledger.application.ImportAccountLinkSummary> = emptyList(),
+    catalogAccounts: List<ManageableAccountView> = emptyList(),
+): ImportPreviewBulkTargets {
+    val selectedRows =
+        rows.filter { row ->
+            row.candidateId in selectedIds &&
+                (classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row))
+        }
+    val slots = LinkedHashMap<ImportAccountSlot, MutableSet<ImportCandidateId>>()
+    val expenseCategories = mutableSetOf<ImportCandidateId>()
+    val incomeCategories = mutableSetOf<ImportCandidateId>()
+    selectedRows.forEach { row ->
+        val draft = drafts[row.candidateId] ?: ImportDecisionDraft()
+        val face = importDecisionFormFace(row)
+        if (face != null && face.requiresCategory && draft.categoryId == null) {
+            if (importCandidateUsesIncomeCategory(row)) {
+                incomeCategories += row.candidateId
+            } else {
+                expenseCategories += row.candidateId
+            }
+        }
+        val mappedFunding =
+            row.readableFields?.accountLinkKey?.let { key ->
+                links.firstOrNull { it.accountLinkKey == key }?.mappedAccountId
+            }
+        importCandidateAccountSlots(row).forEach { slot ->
+            val rawResolved =
+                when (slot) {
+                    ImportAccountSlot.Funding -> draft.fundingAccountId ?: mappedFunding
+                    else -> draft.accountIdForSlot(slot)
+                }
+            val resolved =
+                rawResolved?.takeIf { id ->
+                    catalogAccounts.isEmpty() || catalogAccounts.any { it.accountId == id && it.active }
+                }
+            if (resolved == null) {
+                slots.getOrPut(slot) { mutableSetOf() } += row.candidateId
+            }
+        }
+    }
+    return ImportPreviewBulkTargets(
+        accountSlots = slots,
+        expenseCategoryIds = expenseCategories,
+        incomeCategoryIds = incomeCategories,
+    )
+}
+
+/** 当前筛选范围内的可导入（可勾选）行。 */
+internal fun importReviewImportableRows(
+    rows: List<ImportReviewRow>,
+    onlyExpenseAndIncome: Boolean = false,
+): List<ImportReviewRow> =
+    rows.filter { row ->
+        (classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row)) &&
+            (!onlyExpenseAndIncome || importExpenseAndIncomeFilterIncludes(row))
+    }
+
+/** 当前页里所有可导入行 id（Step 2 的全选口径，不假设未加载页）。 */
+internal fun importReviewEligibleLoadedIds(
+    view: ImportReviewView?,
+    onlyExpenseAndIncome: Boolean = false,
+): Set<ImportCandidateId> = view?.let { v -> importReviewImportableRows(v.rows, onlyExpenseAndIncome).map { it.candidateId }.toSet() }.orEmpty()
+
+/**
+ * 「全选全部」模式：游标还没耗尽，并且当前勾选已经覆盖了已加载页里全部可导入行。
+ * 这种形态下若直接生成批量快照，会把未加载的剩余行静默漏掉。
+ */
+internal fun importBatchSelectionCoversAllLoaded(
+    view: ImportReviewView?,
+    onlyExpenseAndIncome: Boolean = false,
+): Boolean {
+    val current = view ?: return false
+    if (current.nextAfterCandidateId == null) return false
+    val eligible = importReviewEligibleLoadedIds(current, onlyExpenseAndIncome = onlyExpenseAndIncome)
+    return eligible.isNotEmpty() && current.selectedCandidateIds.containsAll(eligible)
+}
+
+/** 处于「全选全部 / 正在拉完剩余页」且游标未耗尽：禁止静默生成残缺快照。已达单次全量加载上限时放行当前已加载明细。 */
+internal fun importBatchNeedsAllPages(
+    view: ImportReviewView?,
+    onlyExpenseAndIncome: Boolean = false,
+): Boolean {
+    val current = view ?: return false
+    if (current.importAllCapReached) return false
+    if (current.nextAfterCandidateId == null) return false
+    return current.importAllRequested ||
+        current.importAllInProgress ||
+        importBatchSelectionCoversAllLoaded(current, onlyExpenseAndIncome)
+}
+
+/** 拉完全部剩余页后应当勾选的候选：当前筛选范围内全部可导入行。 */
+internal fun importAllSelectedCandidateIds(
+    rows: List<ImportReviewRow>,
+    onlyExpenseAndIncome: Boolean,
+): Set<ImportCandidateId> = importReviewImportableRows(rows, onlyExpenseAndIncome).map { it.candidateId }.toSet()
 
 /** The title line of one confirm-page item. */
 internal fun importBatchConfirmItemTitle(entry: ImportBatchConfirmItem): String =
@@ -353,7 +621,7 @@ internal fun importBatchConfirmItemSummary(
     return when (val status = importBatchConfirmEntryStatus(entry, parseAmount, defaultCurrency)) {
         ImportBatchConfirmEntryStatus.Ready -> "可直接入账$sessionReview。"
         is ImportBatchConfirmEntryStatus.NeedsDecision ->
-            "需补决策：缺少${status.missingFields.joinToString("、")}；提交前校验未通过，已自动跳过$sessionReview。"
+            "待补：缺少${status.missingFields.joinToString("、") { it.label }}；提交前校验未通过，已自动跳过$sessionReview。"
         is ImportBatchConfirmEntryStatus.AutoSkipped -> "${status.reason}$sessionReview。"
     }
 }
@@ -410,7 +678,7 @@ internal fun importBatchConfirmCompactLine(
             }
         }
         is ImportBatchConfirmEntryStatus.NeedsDecision ->
-            "需补决策：缺少${status.missingFields.joinToString("、")}"
+            "待补：缺少${status.missingFields.joinToString("、") { it.label }}"
         is ImportBatchConfirmEntryStatus.AutoSkipped -> status.reason
     }
 
@@ -424,7 +692,7 @@ internal fun importBatchExcludeItemText(): String = "本次不入账"
 /** The progress copy of one submitting item. */
 internal fun importBatchItemProgressText(itemState: ImportBatchSubmittingItem): String =
     when (val outcome = itemState.outcome) {
-        null -> "待派发。"
+        null -> "等待入账"
         is ImportBatchItemOutcome.Confirmed -> "已入账。"
         is ImportBatchItemOutcome.Rejected -> "未入账：${importBatchOutcomeReasonText(outcome.code)}。"
         is ImportBatchItemOutcome.CheckConflict -> "核对冲突：${importBatchOutcomeReasonText(outcome.code)}。"
@@ -845,6 +1113,7 @@ internal fun admitImportBatchItem(
             explicitConfirmedAt = confirmedAt,
             decisionFields = decisionFields,
             routeSequence = route?.sequence,
+            displayNote = buildImportDisplayNote(row.readableFields),
         )
     return ImportBatchItemAdmission.Submit(useCase, request)
 }
@@ -928,6 +1197,7 @@ internal fun importUnknownCheckContext(
             explicitConfirmedAt = confirmedAt,
             decisionFields = decisionFields,
             routeSequence = route?.sequence,
+            displayNote = buildImportDisplayNote(row.readableFields),
         ),
     )
 }

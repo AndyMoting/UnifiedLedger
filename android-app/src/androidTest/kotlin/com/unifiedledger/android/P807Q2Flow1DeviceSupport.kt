@@ -188,19 +188,25 @@ internal object P807Q2Flow1Facts {
     const val IMPORTED_OCCURRED_AT_TEXT = "2026-11-02 10:00:00"
     const val IMPORTED_OCCURRED_AT_INSTANT = "2026-11-02T02:00:00Z"
 
-    /** The confirmed category/date filter: a custom window only the imported row falls in. */
-    const val SEARCH_WINDOW_START = "2026-11-01T00:00:00Z"
-    const val SEARCH_WINDOW_END = "2026-11-03T00:00:00Z"
+    /**
+     * The confirmed-date filter: P1-10 renders the custom window as two `YYYY-MM-DD` date fields
+     * and resolves the inclusive end date to the half-open window
+     * `[start 00:00, end+1d 00:00)` in the reporting zone, so this window contains only the
+     * imported 2026-11-02 10:00 Shanghai row.
+     */
+    const val SEARCH_WINDOW_START = "2026-11-01"
+    const val SEARCH_WINDOW_END = "2026-11-03"
 
     /**
-     * The seed-only window. It brackets BOTH seeded rows (2026-10-14T04:00:00Z and
-     * 2026-10-15T02:00:00Z) and excludes the imported 2026-11-02T02:00:00Z row, so its result count
-     * can only be 2 when the window's upper end is APPLIED — a surface that ignored it would answer
-     * 共 3 笔. The first window cannot observe that end: its single row sits inside every plausible
-     * bound, so an ignored upper end would still answer 共 1 笔.
+     * The seed-only window. With P1-10's inclusive `YYYY-MM-DD` bounds it brackets BOTH seeded
+     * Shanghai rows (2026-10-14 12:00 and 2026-10-15 10:00) and excludes the imported
+     * 2026-11-02 10:00 row, so its result count can only be 2 when the window's upper end is
+     * APPLIED — a surface that ignored it would answer 共 3 笔. The first window cannot observe
+     * that end: its single row sits inside every plausible bound, so an ignored upper end would
+     * still answer 共 1 笔.
      */
-    const val SEARCH_SEED_WINDOW_START = "2026-10-01T00:00:00Z"
-    const val SEARCH_SEED_WINDOW_END = "2026-10-20T00:00:00Z"
+    const val SEARCH_SEED_WINDOW_START = "2026-10-01"
+    const val SEARCH_SEED_WINDOW_END = "2026-10-20"
 
     /** The self-entry format row and its picker MIME filter (the product matrix is the source). */
     val SELF_ENTRY_FORMAT = ImportFormatCapabilities.SELF_ENTRY_XLSX
@@ -223,7 +229,7 @@ internal object P807Q2Flow1Facts {
     const val PREVIEW_SESSION_TITLE_ONE = "共 1 笔明细"
     const val PREVIEW_SUMMARY_PREFIX = "可导入 "
     const val PREVIEW_CONFIRMED_BADGE = "已确认"
-    const val COMPLETION_OK = "好的"
+    const val COMPLETION_OK = "完成"
     const val COMPLETION_BODY_PREFIX = "成功导入 "
     const val BATCH_READY_EXPAND = "展开"
     const val BATCH_READY_EXPAND_DESCRIPTION = "展开可直接入账"
@@ -251,13 +257,16 @@ internal object P807Q2Flow1Facts {
     const val BATCH_AUTHORIZE_BUTTON = "确认入账（1 项）"
     const val SEARCH_WINDOW_HEADER = "时间窗"
     const val SEARCH_WINDOW_CUSTOM = "自定义起止"
-    const val SEARCH_CUSTOM_START_LABEL = "开始（含）"
-    const val SEARCH_CUSTOM_END_LABEL = "结束（不含）"
+    const val SEARCH_CUSTOM_START_LABEL = "开始日期"
+    const val SEARCH_CUSTOM_END_LABEL = "结束日期（含当天）"
     const val SEARCH_KEYWORD_LABEL = "关键词（备注 / 商家名 / 分类名）"
     const val SEARCH_SUBMIT_DESCRIPTION = "提交搜索"
 
+    /** The submitted-filter summary bar's re-open key (`P8_SEARCH_EDIT_FILTERS_LABEL`). */
+    const val SEARCH_EDIT_FILTERS_LABEL = "修改筛选"
+
     /** The product's own unresolvable-custom-range copy (app-ui `P8_SEARCH_CUSTOM_INVALID_TEXT`). */
-    const val SEARCH_CUSTOM_INVALID_TEXT = "自定义起止无效：开始必须早于结束。"
+    const val SEARCH_CUSTOM_INVALID_TEXT = "请填写有效日期，且开始日期不能晚于结束日期。"
     const val SEARCH_RESULTS_ONE = "搜索结果 · 共 1 笔"
     const val SEARCH_RESULTS_TWO = "搜索结果 · 共 2 笔"
 
@@ -266,6 +275,16 @@ internal object P807Q2Flow1Facts {
      * the pre-HIG screen said `交易详情`, so this constant follows the rendered surface.
      */
     const val TRANSACTION_DETAIL_TITLE = "详情"
+
+    /**
+     * The HIG detail's two time-row labels (`higDetailFactRows` in `HigTransactionDetailScreen.kt`);
+     * the P8 role words (`发生时间` / `统计时间`) are no longer rendered on this page.
+     */
+    const val TRANSACTION_DETAIL_OCCURRED_LABEL = "交易时间"
+    const val TRANSACTION_DETAIL_STATISTICS_LABEL = "计入统计时间"
+
+    /** The HIG detail's note-row label (`HIG_DETAIL_NOTE_LABEL`); rendered only for a non-blank note. */
+    const val TRANSACTION_DETAIL_NOTE_LABEL = "商户 / 备注"
 
     /**
      * The transaction detail's back affordance. HIG's pushed page carries its exit in the inline
@@ -1263,7 +1282,7 @@ internal class P807Q2Flow1Ui(
 
     /**
      * Leaves the batch surface back to the HIG import preview. Under D-376 the completed batch
-     * lands on the preview with a completion sheet in front; its 「好的」 acknowledges the sheet and
+     * lands on the preview with a completion sheet in front; its 「完成」 acknowledges the sheet and
      * reveals the preview list. If the sheet is absent (a non-HIG fallback), the surface's own back
      * affordance or the system back is used. The preview's counted title is awaited after each
      * attempt, so reaching the surface is observed, never assumed.
@@ -1633,19 +1652,32 @@ internal class P807Q2Flow1Ui(
     fun editableFieldCount(): Int = editableNodes().size
 
     /**
+     * Forces the tree current before a read. The client accessibility cache answers the pre-write
+     * node until an event invalidates it, and only a MISS goes through the forcing passes in
+     * `AndroidScaleUi.findNode` (`root.refresh()` with bypassCache, then the rate-limited reset),
+     * so the sentinel is a guaranteed miss (the same pattern Flow3 uses for its custom-window
+     * fields).
+     */
+    private fun refreshTreeForRead() {
+        ui.has(REFRESH_SENTINEL)
+    }
+
+    /**
      * Sets one editable field's text and VERIFIES the value landed. On these Compose fields
      * ACTION_SET_TEXT can be accepted without writing anything (observed accepted=true /
      * landed=false), so the path escalates inside the same attempt: focus + SetText, then
-     * tap-to-focus, clear and inject the characters as key events; only a read-back of the value
-     * counts. Every attempt logs the field's real node shape. [fromBottom] counts from the LAST
-     * field upward (1 = the last field), which addresses the two custom-window fields without
-     * depending on the keyword field's position.
+     * tap-to-focus, clear and inject the characters as key events; only a refreshed read-back of
+     * the value counts. Every attempt dismisses the IME first and re-reads the tree, so the
+     * keyboard reflow / stale client cache cannot turn a landed write into a false negative.
+     * [fromBottom] counts from the LAST visible field upward (1 = the last field).
      */
     fun setFieldText(
         fromBottom: Int,
         text: String,
     ): Boolean {
         repeat(FIELD_INPUT_ATTEMPTS) { attempt ->
+            runCatching { hideKeyboardIfShown() }
+            refreshTreeForRead()
             val fields = editableNodes()
             val index = fields.size - fromBottom
             if (index < 0 || index >= fields.size) {
@@ -1654,10 +1686,14 @@ internal class P807Q2Flow1Ui(
             }
             val node = fields[index]
             log("${P807Q2Flow1Facts.PREFIX} setField fromBottom=$fromBottom index=$index fields=${fields.size} attempt=$attempt ${describeField(node)}")
+            if (textOf(node) == text) {
+                log("${P807Q2Flow1Facts.PREFIX} setField fromBottom=$fromBottom attempt=$attempt landed=true via=already-set value=$text")
+                return true
+            }
             runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
             val arguments = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
             val accepted = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
-            if (awaitFieldValue(text, FIELD_SETTLE_TIMEOUT_MILLIS)) {
+            if (awaitFieldValueAt(fromBottom, text)) {
                 log("${P807Q2Flow1Facts.PREFIX} setField fromBottom=$fromBottom accepted=$accepted landed=true via=action attempt=$attempt value=$text")
                 return true
             }
@@ -1665,12 +1701,22 @@ internal class P807Q2Flow1Ui(
             // accepted=true, landed=false), so the retry drives the editor the way a user does:
             // tap for focus, clear what is there, then inject the characters as key events.
             log("${P807Q2Flow1Facts.PREFIX} setField fromBottom=$fromBottom accepted=$accepted landed=false via=action attempt=$attempt; typing into the field")
-            tap(node)
+            refreshTreeForRead()
+            val freshFields = editableNodes()
+            val freshNode = freshFields.getOrNull(freshFields.size - fromBottom)
+            if (freshNode == null) {
+                log("${P807Q2Flow1Facts.PREFIX} setField fromBottom=$fromBottom fields=${freshFields.size} attempt=$attempt absent-after-refresh")
+                return@repeat
+            }
+            tap(freshNode)
             SystemClock.sleep(POLL_MILLIS)
-            clearFocusedField(textOf(node).length)
+            refreshTreeForRead()
+            val currentFields = editableNodes()
+            val existing = currentFields.getOrNull(currentFields.size - fromBottom)?.let(::textOf).orEmpty()
+            clearFocusedField(maxOf(existing.length, CLEAR_MIN_DELETES))
             val typed = typeTextEvents(text)
             log("${P807Q2Flow1Facts.PREFIX} setField fromBottom=$fromBottom typed=$typed attempt=$attempt value=$text")
-            if (awaitFieldValue(text, FIELD_SETTLE_TIMEOUT_MILLIS)) {
+            if (awaitFieldValueAt(fromBottom, text)) {
                 log("${P807Q2Flow1Facts.PREFIX} setField fromBottom=$fromBottom landed=true via=keys attempt=$attempt value=$text")
                 return true
             }
@@ -1678,6 +1724,206 @@ internal class P807Q2Flow1Ui(
         dumpUiSnapshot("setField:$text")
         return false
     }
+
+    /**
+     * Sets the field that belongs to [label] and verifies the refreshed read-back is exactly
+     * [text]. The HIG/miuix search fields are addressed by their label row rather than by
+     * position, so the custom window's adjacent date fields can never be confused when the
+     * keyboard or the invalid-range warning reflows the form. The IME is dismissed before
+     * seeking and typing, the label is scrolled into view, and every value judgement forces a
+     * fresh tree read ([refreshTreeForRead]) because the client cache can keep answering the
+     * pre-write node.
+     */
+    fun setFieldByLabel(
+        label: String,
+        text: String,
+    ): Boolean {
+        repeat(FIELD_INPUT_ATTEMPTS) { attempt ->
+            runCatching { hideKeyboardIfShown() }
+            runCatching { bringLabelIntoView(label) }
+            refreshTreeForRead()
+            val location = locateField(appNodes(), label)
+            if (location == null) {
+                log("${P807Q2Flow1Facts.PREFIX} setField label=[$label] attempt=$attempt field=absent surface=${surfaceTitle()}")
+                return false
+            }
+            val node = location.node
+            log(
+                "${P807Q2Flow1Facts.PREFIX} setField label=[$label] attempt=$attempt basis=${location.basis} " +
+                    "labelBounds=${location.labelBounds} fieldBounds=${location.fieldBounds} ${describeField(node)}",
+            )
+            if (textOf(node) == text) {
+                log("${P807Q2Flow1Facts.PREFIX} setField label=[$label] attempt=$attempt landed=true via=already-set value=[$text]")
+                return true
+            }
+            runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            val arguments = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+            val accepted = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            if (awaitFieldValue(label, text)) {
+                log("${P807Q2Flow1Facts.PREFIX} setField label=[$label] attempt=$attempt accepted=$accepted landed=true via=action value=[$text]")
+                return true
+            }
+            log("${P807Q2Flow1Facts.PREFIX} setField label=[$label] attempt=$attempt accepted=$accepted landed=false via=action; clearing and typing")
+            if (typeIntoLabeledField(label, text)) {
+                log("${P807Q2Flow1Facts.PREFIX} setField label=[$label] attempt=$attempt landed=true via=keys value=[$text]")
+                return true
+            }
+        }
+        dumpUiSnapshot("setField:$label")
+        return false
+    }
+
+    /**
+     * Brings [label] into the viewport of the current vertical scroll form. The form is a plain
+     * one-way scroll column, so the direction is taken from the label node's own bounds against
+     * the root viewport rather than assuming the target is below: a field above the current
+     * position must scroll backward, while a field below scrolls forward.
+     */
+    private fun bringLabelIntoView(label: String) {
+        if (ui.has(label, prefix = true)) return
+        repeat(LABEL_SCROLL_ATTEMPTS) {
+            refreshTreeForRead()
+            if (ui.has(label, prefix = true)) return
+            val root = ui.root()
+            val viewport = root?.let(::bounds)
+            val target =
+                root?.let { r ->
+                    ui.nodes(r).firstOrNull { node -> textOf(node) == label || descriptionOf(node) == label }
+                }
+            val targetBounds = target?.let(::bounds)
+            val forward =
+                when {
+                    viewport != null && targetBounds != null -> targetBounds.top >= viewport.bottom
+                    else -> true
+                }
+            runCatching { ui.scroll(forward = forward, fraction = 0.3f) }
+            SystemClock.sleep(POLL_MILLIS)
+        }
+        runCatching { seekApp(label) }
+    }
+
+    /** The key-event channel for one labeled field: tap for focus, clear it, type, verify fresh. */
+    private fun typeIntoLabeledField(
+        label: String,
+        text: String,
+    ): Boolean {
+        refreshTreeForRead()
+        val node = locateField(appNodes(), label)?.node ?: return false
+        tap(node)
+        SystemClock.sleep(POLL_MILLIS)
+        refreshTreeForRead()
+        val existing = locateField(appNodes(), label)?.node?.let(::textOf).orEmpty()
+        clearFocusedField(maxOf(existing.length, CLEAR_MIN_DELETES))
+        val typed = typeTextEvents(text)
+        log("${P807Q2Flow1Facts.PREFIX} setField label=[$label] typed=$typed value=[$text]")
+        return awaitFieldValue(label, text)
+    }
+
+    /** One field resolution inside ONE tree: the editable node, its label/field bounds and the basis. */
+    private class FieldLocation(
+        val node: AccessibilityNodeInfo,
+        val labelBounds: Rect,
+        val fieldBounds: Rect,
+        val basis: String,
+    )
+
+    /**
+     * Resolves the ONE editable node belonging to [label] inside [nodes], or null. A label node
+     * that is itself editable wins (`self`); else an editable node inside the label bounds
+     * (`contained`); else an editable node whose vertical span holds the label's centre and
+     * whose bottom is strictly below the label's bottom (`center`, which keeps the row above
+     * out when a floated label rides the shared border); else the nearest editable field.
+     * Exact label text is preferred so a warning sentence that mentions 开始日期/结束日期 cannot
+     * compete with the label node.
+     */
+    private fun locateField(
+        nodes: List<AccessibilityNodeInfo>,
+        label: String,
+    ): FieldLocation? {
+        val exact =
+            nodes.filter { node ->
+                textOf(node) == label || descriptionOf(node) == label || node.hintText?.toString() == label
+            }
+        val labelNodes =
+            exact.ifEmpty {
+                nodes.filter { node -> textOf(node).contains(label) || descriptionOf(node).contains(label) }
+            }
+        if (labelNodes.isEmpty()) return null
+        val fields = nodes.filter(::isEditableNode)
+        if (fields.isEmpty()) return null
+        labelNodes.firstOrNull(::isEditableNode)?.let { node ->
+            return FieldLocation(node, bounds(node), bounds(node), "self")
+        }
+        var contained: FieldLocation? = null
+        var containedArea = Long.MAX_VALUE
+        for (labelNode in labelNodes) {
+            val labelBounds = bounds(labelNode)
+            for (field in fields) {
+                val fieldBounds = bounds(field)
+                if (!labelBounds.contains(fieldBounds)) continue
+                val area = fieldBounds.width().toLong() * fieldBounds.height().toLong()
+                if (area < containedArea) {
+                    containedArea = area
+                    contained = FieldLocation(field, labelBounds, fieldBounds, "contained")
+                }
+            }
+        }
+        contained?.let { return it }
+        val centered =
+            labelNodes
+                .flatMap { labelNode ->
+                    val labelBounds = bounds(labelNode)
+                    val centerY = labelBounds.centerY()
+                    fields.mapNotNull { field ->
+                        val fieldBounds = bounds(field)
+                        if (centerY < fieldBounds.top || centerY > fieldBounds.bottom) return@mapNotNull null
+                        if (fieldBounds.bottom <= labelBounds.bottom) return@mapNotNull null
+                        FieldLocation(field, labelBounds, fieldBounds, "center")
+                    }
+                }.minWithOrNull(
+                    compareBy(
+                        { choice -> choice.fieldBounds.width().toLong() * choice.fieldBounds.height().toLong() },
+                        { choice -> -choice.fieldBounds.top },
+                        { choice -> choice.fieldBounds.left },
+                    ),
+                )
+        if (centered != null) return centered
+        return labelNodes
+            .flatMap { labelNode ->
+                val labelBounds = bounds(labelNode)
+                fields.map { field -> FieldLocation(field, labelBounds, bounds(field), "nearest") }
+            }.minWithOrNull(
+                compareBy(
+                    { choice -> verticalGap(choice.labelBounds, choice.fieldBounds) },
+                    { choice -> centerOffsetKey(choice.labelBounds, choice.fieldBounds) },
+                    { choice -> kotlin.math.abs(choice.labelBounds.centerX() - choice.fieldBounds.centerX()) },
+                    { choice -> choice.fieldBounds.left },
+                ),
+            )
+    }
+
+    /** Zero when the two rects share a row band, else the distance between the facing edges. */
+    private fun verticalGap(
+        labelBounds: Rect,
+        fieldBounds: Rect,
+    ): Int =
+        if (labelBounds.top < fieldBounds.bottom && fieldBounds.top < labelBounds.bottom) {
+            0
+        } else {
+            minOf(kotlin.math.abs(labelBounds.top - fieldBounds.bottom), kotlin.math.abs(fieldBounds.top - labelBounds.bottom))
+        }
+
+    /** Every field whose centre is ABOVE the label falls behind every field at or below it. */
+    private fun centerOffsetKey(
+        labelBounds: Rect,
+        fieldBounds: Rect,
+    ): Int {
+        val offset = fieldBounds.centerY() - labelBounds.centerY()
+        return if (offset >= 0) offset else ABOVE_LABEL_PENALTY + (-offset)
+    }
+
+    /** Whether [node] is a writable field on this stack. */
+    private fun isEditableNode(node: AccessibilityNodeInfo): Boolean = node.isEditable || node.className?.toString()?.contains("EditText") == true
 
     /** The three facts the input path needs: what the node is, what it shows, and what it accepts. */
     private fun describeField(node: AccessibilityNodeInfo): String =
@@ -1754,14 +2000,36 @@ internal class P807Q2Flow1Ui(
                 "visibleNodes=${if (root == null) 0 else collectNodes(root).count { node -> node.isVisibleToUser }}"
         }
 
-    /** Waits until ANY editable field carries [expected] (the action's observable effect). */
-    private fun awaitFieldValue(
+    /**
+     * Waits until the editable field at [fromBottom] carries [expected], forcing the tree current
+     * before every poll so a stale client-cache read can never turn a landed write into a false
+     * negative.
+     */
+    private fun awaitFieldValueAt(
+        fromBottom: Int,
         expected: String,
-        timeoutMillis: Long,
+        timeoutMillis: Long = FIELD_SETTLE_TIMEOUT_MILLIS,
     ): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (editableNodes().any { textOf(it) == expected }) return true
+            refreshTreeForRead()
+            val fields = editableNodes()
+            if (fields.getOrNull(fields.size - fromBottom)?.let(::textOf) == expected) return true
+            SystemClock.sleep(POLL_MILLIS)
+        }
+        return false
+    }
+
+    /** Waits until the field belonging to [label] carries [expected], refreshing before every poll. */
+    private fun awaitFieldValue(
+        label: String,
+        expected: String,
+        timeoutMillis: Long = FIELD_SETTLE_TIMEOUT_MILLIS,
+    ): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        while (SystemClock.elapsedRealtime() < deadline) {
+            refreshTreeForRead()
+            if (locateField(appNodes(), label)?.let { location -> textOf(location.node) } == expected) return true
             SystemClock.sleep(POLL_MILLIS)
         }
         return false
@@ -1769,7 +2037,7 @@ internal class P807Q2Flow1Ui(
 
     private fun editableNodes(): List<AccessibilityNodeInfo> =
         appNodes()
-            .filter { it.isEditable || it.className?.toString()?.contains("EditText") == true }
+            .filter(::isEditableNode)
             .sortedBy { bounds(it).top }
 
     // ---- search: submit and its observable effect
@@ -2046,6 +2314,12 @@ internal class P807Q2Flow1Ui(
         const val SEARCH_RESULT_TIMEOUT_MILLIS = 15_000L
         const val SEARCH_RESULT_SCROLLS = 8
         const val SEARCH_SUBMIT_ATTEMPTS = 2
+        const val CLEAR_MIN_DELETES = 8
+        const val ABOVE_LABEL_PENALTY = 10_000
+        const val LABEL_SCROLL_ATTEMPTS = 8
+
+        /** A text no visible node can carry: its lookup is the only in-process forced tree refresh. */
+        const val REFRESH_SENTINEL = "\u0000P807-Q2FLOW1-refresh"
 
         val DOWNLOAD_ROOT_LABELS = listOf("下载", "Downloads")
         val ROOTS_LABELS = listOf("显示根目录", "Show roots", "打开导航抽屉", "Open navigation drawer")

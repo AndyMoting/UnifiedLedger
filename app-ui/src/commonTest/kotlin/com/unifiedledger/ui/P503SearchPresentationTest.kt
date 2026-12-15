@@ -119,28 +119,92 @@ class P503SearchPresentationTest {
     }
 
     @Test
-    fun theCustomWindowMustBeStrictlyIncreasing() {
-        val start = "2026-11-01T00:00:00Z"
-        val end = "2026-11-30T00:00:00Z"
+    fun theCustomWindowUsesInclusiveDatesAndExclusiveNextDayUpperBound() {
+        // P1-10: 界面按「含当天」的日期编辑；底层半开区间 [开始日 00:00, 结束日次日 00:00)，
+        // 固定在报表时区（Asia/Shanghai, UTC+8），跨时区零点不偏移。
         assertEquals(
-            SearchTimeWindow.Custom(Instant.parse(start), Instant.parse(end)),
-            searchWindowOf(SearchWindowChoice.CUSTOM, start, end),
+            SearchTimeWindow.Custom(
+                Instant.parse("2026-10-31T16:00:00Z"), // 2026-11-01 00:00 +08:00
+                Instant.parse("2026-11-30T16:00:00Z"), // 2026-12-01 00:00 +08:00
+            ),
+            searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-01", "2026-11-30"),
         )
-        // Reversed, equal and unparseable input resolve to nothing.
-        assertNull(searchWindowOf(SearchWindowChoice.CUSTOM, end, start))
-        assertNull(searchWindowOf(SearchWindowChoice.CUSTOM, start, start))
-        assertNull(searchWindowOf(SearchWindowChoice.CUSTOM, "", end))
+        // 同一天是合法的一天区间 [当天 00:00, 次日 00:00)。
+        assertEquals(
+            SearchTimeWindow.Custom(
+                Instant.parse("2026-10-31T16:00:00Z"),
+                Instant.parse("2026-11-01T16:00:00Z"),
+            ),
+            searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-01", "2026-11-01"),
+        )
+        // 开始日期晚于结束日期、空白与非法格式都解析不出窗口。
+        assertNull(searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-30", "2026-11-01"))
+        assertNull(searchWindowOf(SearchWindowChoice.CUSTOM, "", "2026-11-30"))
+        assertNull(searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-01", "不是日期"))
         // ... and an unresolvable draft cannot be submitted at all: the typed window failure is
         // never produced because the action is disabled before it (spec section 2.1).
         val draft =
             P503AppState.Search(
                 overview = overview(),
                 window = SearchWindowChoice.CUSTOM,
-                customStartText = end,
-                customEndText = start,
+                customStartText = "2026-11-30",
+                customEndText = "2026-11-01",
             )
         assertFalse(searchSubmitEnabled(draft))
         assertNull(draft.toSearchCondition())
+    }
+
+    @Test
+    fun theExclusiveUpperBoundEchoesBackAsThePreviousInclusiveDay() {
+        val start = kotlinx.datetime.LocalDate(2026, 11, 1)
+        val endInclusive = kotlinx.datetime.LocalDate(2026, 11, 30)
+        assertEquals(Instant.parse("2026-10-31T16:00:00Z"), searchStartInstant(start))
+        assertEquals(Instant.parse("2026-11-30T16:00:00Z"), searchExclusiveEndInstant(endInclusive))
+        // 排他上界 2026-12-01 00:00 +08:00 回显为「含当天」的 2026-11-30。
+        assertEquals(endInclusive, searchInclusiveEndDate(Instant.parse("2026-11-30T16:00:00Z")))
+        assertEquals("2026-11-30", searchInclusiveEndText(Instant.parse("2026-11-30T16:00:00Z")))
+        // 往返：日期 -> 半开区间 -> 日期文本。
+        val window = assertNotNull(searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-01", "2026-11-30")) as SearchTimeWindow.Custom
+        assertEquals("2026-11-01" to "2026-11-30", searchCustomWindowDateTexts(window))
+    }
+
+    @Test
+    fun theCustomDateLabelsDropTechnicalTerms() {
+        assertEquals("开始日期", P8_SEARCH_CUSTOM_START_LABEL)
+        assertEquals("结束日期（含当天）", P8_SEARCH_CUSTOM_END_LABEL)
+        assertFalse(P8_SEARCH_CUSTOM_START_LABEL.contains("含"))
+        assertFalse(P8_SEARCH_CUSTOM_END_LABEL.contains("不含"))
+    }
+
+    @Test
+    fun theSubmittedFilterSummaryIsOneReadableLine() {
+        val tagCoffee = catalogItem("tag-coffee", active = true, tombstoned = false).copy(name = "咖啡")
+        val tagTrip = catalogItem("tag-trip", active = true, tombstoned = false).copy(name = "出行")
+        val merchantShop = catalogItem("merchant-shop", active = true, tombstoned = false, kind = CatalogItemKind.MERCHANT).copy(name = "街角小店")
+        val state =
+            P503AppState.Search(
+                overview = overview(),
+                window = SearchWindowChoice.CUSTOM,
+                customStartText = "2026-11-01",
+                customEndText = "2026-11-30",
+                keywordDraft = "拿铁",
+                tagIds = setOf(TagId("tag-coffee"), TagId("tag-trip")),
+                tagMatch = TagMerchantTagMatchMode.All,
+                merchantId = MerchantId("merchant-shop"),
+            )
+        val summary = searchFilterSummary(state, listOf(tagCoffee, tagTrip), listOf(merchantShop))
+        assertEquals(
+            "2026-11-01 至 2026-11-30 · 关键词「拿铁」 · 标签：出行、咖啡（全部） · 商家：街角小店",
+            summary,
+        )
+        // 没有任何可选筛选时只保留时间窗，不编造标签/商家。
+        val bare = P503AppState.Search(overview = overview(), window = SearchWindowChoice.CURRENT_MONTH)
+        assertEquals("本月", searchFilterSummary(bare, null, null))
+        // 自定义区间读不出日期时退回窗口名称。
+        assertEquals("自定义起止", searchWindowSummaryLabel(SearchWindowChoice.CUSTOM, "", ""))
+        // 旧草稿的 ISO 时刻文本仍可解析（向后兼容）。
+        assertNotNull(searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-01T00:00:00Z", "2026-11-30T00:00:00Z"))
+        assertNull(searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-30T00:00:00Z", "2026-11-01T00:00:00Z"))
     }
 
     @Test
@@ -258,6 +322,8 @@ class P503SearchPresentationTest {
                 P8_SEARCH_EMPTY_TEXT,
                 P8_SEARCH_CUSTOM_START_LABEL,
                 P8_SEARCH_CUSTOM_END_LABEL,
+                P8_SEARCH_EDIT_FILTERS_LABEL,
+                P8_SEARCH_COLLAPSE_FILTERS_LABEL,
                 "本月",
                 "近 90 天",
                 "自定义起止",

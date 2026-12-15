@@ -11,16 +11,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.ImportSessionListItem
+import com.unifiedledger.ui.C_TECHNICAL_INFO_COLLAPSE_LABEL
+import com.unifiedledger.ui.C_TECHNICAL_INFO_EXPAND_LABEL
 import com.unifiedledger.ui.ImportSessionManagementView
 import com.unifiedledger.ui.ImportSessionManagementWiring
 import com.unifiedledger.ui.ImportSessionUndoPhase
 import com.unifiedledger.ui.ImportSessionUndoWiring
+import com.unifiedledger.ui.importSessionDetailIsTechnicalLine
 import com.unifiedledger.ui.importSessionDetailLines
 import com.unifiedledger.ui.importSessionListItemLines
+import com.unifiedledger.ui.importSessionListItemTechnicalLines
 import com.unifiedledger.ui.importSessionManagementNoticeText
 import com.unifiedledger.ui.importSessionScopeText
 import com.unifiedledger.ui.importSessionUndoAuthorizationAllowed
@@ -34,7 +43,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** The panel's own sentences, each verbatim from the P8 panel/undo area (D-S4-4-3). */
 internal const val HIG_IMPORT_SESSION_TITLE: String = "导入会话"
-internal const val HIG_IMPORT_SESSION_REFRESH: String = "刷新会话"
+internal const val HIG_IMPORT_SESSION_REFRESH: String = "刷新"
 internal const val HIG_IMPORT_SESSION_COLLAPSE: String = "收起"
 internal const val HIG_IMPORT_SESSION_RETRY: String = "重试"
 internal const val HIG_IMPORT_SESSION_EMPTY: String = "当前账本还没有可恢复的导入会话"
@@ -76,6 +85,7 @@ internal fun HigImportSessionPanel(
     wiring: ImportSessionManagementWiring,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
+        val technicalExpanded = remember { mutableStateMapOf<String, Boolean>() }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
             verticalAlignment = Alignment.CenterVertically,
@@ -87,7 +97,6 @@ internal fun HigImportSessionPanel(
                 modifier = Modifier.weight(1f),
             )
             HigImportPrimaryButton(text = HIG_IMPORT_SESSION_REFRESH, onClick = wiring.refresh)
-            HigImportTextKey(text = HIG_IMPORT_SESSION_COLLAPSE, onClick = wiring.close)
         }
         management.notice?.let { notice ->
             HigImportStandaloneLine(
@@ -118,7 +127,11 @@ internal fun HigImportSessionPanel(
                             .padding(horizontal = HIG_IMPORT_ROW_HORIZONTAL, vertical = HIG_IMPORT_ROW_VERTICAL),
                 ) {
                     if (openedDetail != null) {
-                        importSessionDetailLines(openedDetail).forEachIndexed { index, line ->
+                        val allLines = importSessionDetailLines(openedDetail)
+                        val primaryLines = allLines.filterNot(::importSessionDetailIsTechnicalLine)
+                        val technicalLines = allLines.filter(::importSessionDetailIsTechnicalLine)
+                        val detailTechnicalExpanded = technicalExpanded[openedHandle] ?: false
+                        primaryLines.forEachIndexed { index, line ->
                             Text(
                                 text = line,
                                 style = if (index == 0) MiuixTheme.textStyles.body1 else MiuixTheme.textStyles.body2,
@@ -129,6 +142,21 @@ internal fun HigImportSessionPanel(
                                         MiuixTheme.colorScheme.onSurfaceVariantSummary
                                     },
                             )
+                        }
+                        if (technicalLines.isNotEmpty()) {
+                            HigImportTextKey(
+                                text = if (detailTechnicalExpanded) C_TECHNICAL_INFO_COLLAPSE_LABEL else C_TECHNICAL_INFO_EXPAND_LABEL,
+                                onClick = { technicalExpanded[openedHandle] = !detailTechnicalExpanded },
+                            )
+                            if (detailTechnicalExpanded) {
+                                technicalLines.forEach { line ->
+                                    Text(
+                                        text = line,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                            }
                         }
                     } else {
                         Text(
@@ -193,7 +221,8 @@ private fun HigImportSessionRow(
     onOpen: () -> Unit,
     showDivider: Boolean,
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    var technicalExpanded by remember(item.inputRef) { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Column(
             modifier =
                 Modifier
@@ -211,6 +240,7 @@ private fun HigImportSessionRow(
                         } else {
                             MiuixTheme.colorScheme.onSurfaceVariantSummary
                         },
+                    maxLines = 1,
                 )
             }
             Text(
@@ -218,6 +248,19 @@ private fun HigImportSessionRow(
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.primary,
             )
+            HigImportTextKey(
+                text = if (technicalExpanded) C_TECHNICAL_INFO_COLLAPSE_LABEL else C_TECHNICAL_INFO_EXPAND_LABEL,
+                onClick = { technicalExpanded = !technicalExpanded },
+            )
+            if (technicalExpanded) {
+                importSessionListItemTechnicalLines(item).forEach { line ->
+                    Text(
+                        text = line,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
         }
         if (showDivider) MiuixRowDivider()
     }

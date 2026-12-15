@@ -15,10 +15,17 @@ import org.junit.runner.RunWith
 /** One logcat tag per case, so a shard's evidence can grep this case's readings out of the stream. */
 private const val TAG = "ULImportReviewPaging"
 
-/** D-376 三步 HIG 导入：入口页的格式区标记、已导入账单面板与自助会话行前缀。 */
+/** D-376 三步 HIG 导入：入口页的格式区标记、已导入账单面板与自助会话行文案。 */
 private const val IMPORT_ENTRY_MARKER = "选择账单文件"
 private const val IMPORTED_BILLS_PANEL = "已导入的账单"
-private const val SESSION_ROW_PREFIX = "会话 "
+
+/**
+ * The paging fixture writes no `import_session` header (only real intake source rows), so the
+ * management list renders it as a header-less row: the unknown format/time line and the known
+ * source-row count line. The old 「会话 <inputRef>」 handle line is no longer rendered.
+ */
+private const val SESSION_ROW_FORMAT_LINE = "账单 · 时间未解析 导入"
+private val SESSION_ROW_COUNT_LINE = "已知 $IMPORT_REVIEW_PAGING_CANDIDATES 行 · 已入账 0 笔"
 
 /** HIG 明细预览页的下一页触发词（`HigImportPreviewScreen.kt` 的 `HIG_IMPORT_PREVIEW_LOAD_MORE`）。 */
 private const val LOAD_MORE_TEXT = "加载更多明细"
@@ -59,8 +66,8 @@ private const val WALK_SCAN_LIMIT = 4000
  * cursor). This case crosses two page boundaries and then reads the completion state.
  *
  * D-376 navigation (Android is always HIG): the drawer's 导入账单 opens the three-step entry page;
- * the seeded session is reached through the collapsible 已导入的账单 panel's session-management row
- * (`导入会话` → `会话 <inputRef>` → `打开该会话（清单按该会话筛选）`), which lands on step 2's preview
+ * the seeded session is reached through the collapsible 已导入的账单 panel's header-less session row
+ * (`账单 · 时间未解析 导入` / `已知 150 行 · 已入账 0 笔`), which lands on step 2's preview
  * list. The old P8 「刷新清单」 title bar and 「加载更多导入候选」 button were replaced by the HIG
  * preview's near-bottom 「加载更多明细」 footer; the page-count title 「共 N 笔明细」 is the observable
  * growth signal.
@@ -118,9 +125,9 @@ class ImportReviewPagingInstrumentedTest {
         // ---- D-376: entry -> the imported-bills panel -> the seeded session -> step 2 preview
         revealTarget(ui, IMPORTED_BILLS_PANEL)
         ui.click(IMPORTED_BILLS_PANEL)
-        val sessionRow = SESSION_ROW_PREFIX + IMPORT_REVIEW_PAGING_INPUT_REF
-        revealTarget(ui, sessionRow)
-        ui.click(sessionRow)
+        revealTarget(ui, SESSION_ROW_FORMAT_LINE)
+        assertTrue("the header-less session row must state its known source-row count", ui.has(SESSION_ROW_COUNT_LINE))
+        ui.click(SESSION_ROW_FORMAT_LINE)
         ui.await(COMPLETION_WAIT_MILLIS) { loadedRowCount(ui) == pageSize }
         assertEquals("A3: the preview title must state the session total from the first page", candidates, previewTitleCount(ui))
         log("preview first page rows=${loadedRowCount(ui)} pageSize=$pageSize")

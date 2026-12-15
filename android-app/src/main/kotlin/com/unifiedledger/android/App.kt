@@ -352,7 +352,10 @@ fun app() {
                     P503App(
                         facade,
                         onExit = { activity?.finish() },
-                        backHandler = { enabled, onBack -> BackHandler(enabled, onBack) },
+                        backHandler = { enabled, onBack ->
+                            val modalBackDispatcher = com.unifiedledger.ui.LocalHigModalBackDispatcher.current
+                            BackHandler(enabled || modalBackDispatcher.hasHandlers, onBack)
+                        },
                         // P7-09 09.0 (spec sections 2.1/2.2; D-225 Q19): the process-scoped
                         // inbound-navigation channel, so the shared host subscribes and routes the
                         // neutral requests the Activity's share intake delivers.

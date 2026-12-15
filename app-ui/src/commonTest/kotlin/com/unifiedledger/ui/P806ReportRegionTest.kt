@@ -220,7 +220,7 @@ class P806ReportRegionTest {
         assertEquals("-92233720368547758.08", p806MinorUnitsText(Long.MIN_VALUE, 2))
         assertEquals("-9223372036854775808", p806MinorUnitsText(Long.MIN_VALUE, 0))
         assertEquals("-922337203685477.5808", p806MinorUnitsText(Long.MIN_VALUE, 4))
-        assertEquals("-92233720368547758.07", formatMinorUnits(Long.MIN_VALUE, 2))
+        assertEquals("-92233720368547758.08", formatMinorUnits(Long.MIN_VALUE, 2))
     }
 
     // ---------------------------------------------------------------- the per-currency 2x2 (T2)
@@ -270,7 +270,7 @@ class P806ReportRegionTest {
                 ),
             )
         assertEquals(
-            "最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY、USD；读取时点 2026-11-18T02:00:00Z）",
+            "最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY、USD；读取时点 2026-11-18 10:00）",
             text,
         )
         // Nothing landed yet: no claim at all.
@@ -299,7 +299,7 @@ class P806ReportRegionTest {
         val switched = loaded(kind = P806PeriodKind.YEAR, loading = true)
         assertEquals("年：读取中", p806ReportPeriodLabel(switched))
         assertEquals(
-            "最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY；读取时点 2026-11-18T02:00:00Z）",
+            "最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY；读取时点 2026-11-18 10:00）",
             p806ReportLastSuccessContextText(switched),
         )
         // The same selection after the read failed keeps the same separation.

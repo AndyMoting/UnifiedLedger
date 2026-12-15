@@ -408,7 +408,7 @@ class P503LedgerViewPresentationTest {
         val names = mapOf(AccountId("account-asset") to "资产-现金", AccountId("account-receivable") to "资产-应收")
         val label = flowRowContentDescription(row, names)
         assertTrue(label.contains("LEND"))
-        assertTrue(label.contains("统计时间 2026-03-05T02:00:00Z"))
+        assertTrue(label.contains("统计时间 2026-03-05 10:00"))
         assertTrue(label.contains("备注 lend note"))
         assertTrue(label.contains("资产-现金 -100.00 CNY"))
         assertTrue(label.contains("资产-应收 100.00 CNY"))
@@ -420,9 +420,8 @@ class P503LedgerViewPresentationTest {
 
     @Test
     fun theDrilldownRowFormatterRendersTheLongMinimumEndExactlyInVisibleAndSemanticText() {
-        // V-12: a balanced posting set may carry Long.MIN_VALUE. The legacy formatter is off by one
-        // there; the P806 drilldown routes BOTH its visible line and its TalkBack label through
-        // p806MinorUnitsText, while every other caller keeps the legacy digits.
+        // V-12: a balanced posting set may carry Long.MIN_VALUE. The shared exact formatter renders
+        // the true signed minimum on every path (visible line and TalkBack label included).
         val extreme = AccountId("account-extreme")
         val ordinary = AccountId("account-ordinary")
         val row =
@@ -440,7 +439,7 @@ class P503LedgerViewPresentationTest {
                     ),
             )
         val names = mapOf(extreme to "极端", ordinary to "普通")
-        // The visible-format helper is the exact one: the true signed minimum, not the legacy
+        // The visible-format helper is the exact one: the true signed minimum, not a clamped
         // MAX_VALUE substitution (-92233720368547758.07).
         assertEquals("-92233720368547758.08", p806MinorUnitsText(Long.MIN_VALUE, 2))
         assertEquals("极端 -92233720368547758.08 CNY", flowRowPostingLineText("极端", Long.MIN_VALUE, 2, "CNY", ::p806MinorUnitsText))
@@ -452,9 +451,8 @@ class P503LedgerViewPresentationTest {
         // An ordinary signed amount is identical through either formatter, so the injected path only
         // changes the extreme end.
         assertTrue(flowRowContentDescription(row, names).contains("普通 -100.00 CNY"))
-        // The default path stays behaviour-identical for callers outside the drilldown row: the
-        // legacy formatter still substitutes Long.MAX_VALUE at the extreme end.
-        assertTrue(flowRowContentDescription(row, names).contains("极端 -92233720368547758.07 CNY"))
+        // The default path also keeps the exact minimum now that the shared formatter is exact.
+        assertTrue(flowRowContentDescription(row, names).contains("极端 -92233720368547758.08 CNY"))
     }
 
     @Test

@@ -9,8 +9,11 @@ import com.unifiedledger.application.DEFAULT_HIDDEN_EXPENSE_ACCOUNT_ID
 import com.unifiedledger.application.DEFAULT_MANAGEABLE_ACCOUNT_ID
 import com.unifiedledger.application.TransactionDetail
 import com.unifiedledger.application.TransactionDetailLeg
+import com.unifiedledger.application.buildImportDisplayNote
 import com.unifiedledger.application.export.readable.READABLE_EXPORT_HEADERS
 import com.unifiedledger.application.export.readable.readableExportAmountText
+import com.unifiedledger.application.import.selfentry.SelfEntryRowResult
+import com.unifiedledger.application.import.selfentry.SelfEntryXlsxParser
 import com.unifiedledger.application.import.wechat.BoundedXlsxReader
 import com.unifiedledger.application.presentationAmountText
 import com.unifiedledger.application.presentationTimes
@@ -50,12 +53,12 @@ import kotlin.time.Instant
  *    authorization page's 确认入账（1 项） must land exactly ONE transaction (3 transactions /
  *    6 postings, the exact balances, one confirmed candidate beside the still-pending seed one).
  * 4. Search by the confirmed DATE: leaving the import surface, the home search capsule opens the
- *    search surface; the custom window (2026-11-01T00:00:00Z .. 2026-11-03T00:00:00Z) that only
- *    the imported row falls in is typed into the two custom fields, and 提交搜索 must answer
- *    exactly one row. Opening it must show the ledger-consistent detail (发生/统计 time, 备注,
+ *    search surface; the custom window (the P1-10 date fields 2026-11-01 .. 2026-11-03, end day
+ *    inclusive) that only the imported row falls in is typed into the two custom fields, and 提交搜索
+ *    must answer exactly one row. Opening it must show the ledger-consistent detail (交易时间/计入统计时间,
  *    类型, the exact signed amount and every leg line derived from the ledger's own detail read),
  *    and 返回 must land back on the same result surface (原路返回). A SECOND window
- *    (2026-10-01T00:00:00Z .. 2026-10-20T00:00:00Z) then brackets both seeded rows and excludes
+ *    (2026-10-01 .. 2026-10-20, end day inclusive) then brackets both seeded rows and excludes
  *    the imported one: its 共 2 笔 is the only observation that can prove the window's upper end is
  *    applied, because a surface that ignored it would also carry the November row (共 3 笔) while
  *    the first window's single row lies inside every plausible bound.
@@ -261,7 +264,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
             afterConfirmation.balances,
         )
         // UI evidence for the SAME fact: the HIG case lands back on the session's preview list
-        // (the completion sheet is acknowledged by 好的). The session scope holds exactly the one
+        // (the completion sheet is acknowledged by 完成). The session scope holds exactly the one
         // imported row, now carrying its confirmed badge and its unique 7.77 CNY amount.
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the batch surface must return to the import preview surface",
@@ -302,10 +305,20 @@ class P807Q2ImportSearchExportInstrumentedTest {
             Instant.parse(P807Q2Flow1Facts.IMPORTED_OCCURRED_AT_INSTANT),
             detail.occurredAt,
         )
+        // P0-5: OrdinaryFlowFormalFactory writes the import source's display note
+        // (buildImportDisplayNote over the persisted ImportReadableFields) into transaction_version.note.
+        // The self-entry sample's 备注 cell is blank and the format has no 商户/商品 text, so the
+        // production builder answers null and the factory stores the frozen empty string.
+        val correctRow =
+            SelfEntryXlsxParser
+                .parse(P807Q2Flow1Facts.CORRECT_FILE, p807Q2Flow1CorrectWorkbook())
+                .rows
+                .single() as SelfEntryRowResult.Accepted
+        val expectedNote = buildImportDisplayNote(correctRow.readableFields).orEmpty()
         assertEquals(
-            "${P807Q2Flow1Facts.PREFIX} the self-entry import confirm persists the domain's frozen empty-string note " +
-                "(AssetPaidOrdinaryExpenseCommand.note defaults to \"\", and OrdinaryFlowFormalFactory passes none)",
-            "",
+            "${P807Q2Flow1Facts.PREFIX} the self-entry import confirm persists the source's display note " +
+                "(buildImportDisplayNote over the row's ImportReadableFields; the sample's 备注 cell is blank)",
+            expectedNote,
             detail.note,
         )
         assertEquals("${P807Q2Flow1Facts.PREFIX} the imported expense carries exactly two legs", 2, detail.legs.size)
@@ -328,11 +341,11 @@ class P807Q2ImportSearchExportInstrumentedTest {
         )
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the custom window's lower bound must be typeable",
-            ui.setFieldText(2, P807Q2Flow1Facts.SEARCH_WINDOW_START),
+            ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_START_LABEL, P807Q2Flow1Facts.SEARCH_WINDOW_START),
         )
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the custom window's upper bound must be typeable",
-            ui.setFieldText(1, P807Q2Flow1Facts.SEARCH_WINDOW_END),
+            ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL, P807Q2Flow1Facts.SEARCH_WINDOW_END),
         )
         // The submit's own effect criterion is the result surface, with one logged retry (see
         // P807Q2Flow1Ui.submitSearch): the keyboard is dismissed by the window list, the button is
@@ -357,19 +370,18 @@ class P807Q2ImportSearchExportInstrumentedTest {
             "${P807Q2Flow1Facts.PREFIX} the detail headline must be the exact signed amount",
             ui.hasAppText(transactionHeadline(detail)),
         )
-        // The HIG detail (spec §10.3) prints each fact as a LABEL node and a VALUE node of one
-        // key-value row, so the P8 card's merged `标签：值` lines (`cTransactionDetailUserLines`) no
-        // longer exist on this surface. The SAME evidence is asserted node by node: the role-labelled
-        // `Asia/Shanghai` wall clock derived from this detail's raw stored instants (never the bare UTC
-        // instant), the Chinese business name, and each leg's exact account/amount/category.
+        // The HIG detail prints each fact as a LABEL node and a VALUE node of one key-value row; the
+        // time-row labels are the page's own plain-language words (交易时间 / 计入统计时间). The SAME
+        // evidence is asserted node by node in the page's own vertical order (类型 -> 交易时间 ->
+        // 计入统计时间 -> 分类 -> legs), so a seek never assumes an upward scroll.
         val times = presentationTimes(detail.occurredAt, detail.statisticsAt)
         listOf(
-            times.occurred.role.label,
-            times.occurred.text(),
-            times.statistics.role.label,
-            times.statistics.text(),
             "类型",
             transactionKindBusinessName(detail.kind),
+            P807Q2Flow1Facts.TRANSACTION_DETAIL_OCCURRED_LABEL,
+            times.occurred.text(),
+            P807Q2Flow1Facts.TRANSACTION_DETAIL_STATISTICS_LABEL,
+            times.statistics.text(),
         ).forEach { nodeText ->
             ui.seekApp(nodeText)
             assertTrue(
@@ -377,13 +389,22 @@ class P807Q2ImportSearchExportInstrumentedTest {
                 ui.hasAppText(nodeText),
             )
         }
-        // The confirmed self-entry row's note is the frozen empty string, and the HIG hero falls back to
-        // the business name when the note is blank, so this surface renders NO 备注 row at all. The P8
-        // assertion pinned that absence as the merged line `备注：无`; here it is pinned as the absence.
+        // The confirmed self-entry row's note is empty (see the display-note assertion above), and the
+        // HIG detail renders its 商户 / 备注 row only for a non-blank note, so this surface carries no
+        // such row at all.
         assertNull(
-            "${P807Q2Flow1Facts.PREFIX} a blank note must not invent a 备注 row",
-            ui.awaitNoAppText("备注"),
+            "${P807Q2Flow1Facts.PREFIX} a blank note must not invent a 商户 / 备注 row",
+            ui.awaitNoAppText(P807Q2Flow1Facts.TRANSACTION_DETAIL_NOTE_LABEL),
         )
+        detail.legs.forEach { leg ->
+            leg.categoryName?.let { name ->
+                ui.seekApp(name)
+                assertTrue(
+                    "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's category chip [$name]",
+                    ui.hasAppText(name),
+                )
+            }
+        }
         detail.legs.forEach { leg ->
             ui.seekApp(leg.accountName)
             assertTrue(
@@ -396,13 +417,6 @@ class P807Q2ImportSearchExportInstrumentedTest {
                 "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's exact amount [$amount]",
                 ui.hasAppText(amount),
             )
-            leg.categoryName?.let { name ->
-                ui.seekApp(name)
-                assertTrue(
-                    "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's category chip [$name]",
-                    ui.hasAppText(name),
-                )
-            }
         }
         ui.scrollBackTo(P807Q2Flow1Facts.TRANSACTION_DETAIL_BACK_LABEL)
         ui.clickApp(P807Q2Flow1Facts.TRANSACTION_DETAIL_BACK_LABEL)
@@ -415,11 +429,13 @@ class P807Q2ImportSearchExportInstrumentedTest {
         // imported November row, so only an applied upper end can answer 共 2 笔 (ignoring it would
         // answer 共 3 笔); the seed row is matched by the ledger's OWN row copy and the imported row
         // by the same text prefix as a bounded negative assertion. The detail return restores the
-        // TAP-TIME scroll position, so the condition form (both custom fields) can sit outside the
-        // LazyColumn's composed window: the form is scrolled back into the viewport and its presence
-        // is asserted BEFORE anything is typed into it, so a missing field fails with that cause
-        // instead of a silent setFieldText false.
-        ui.scrollBackTo(P807Q2Flow1Facts.SEARCH_WINDOW_HEADER)
+        // TAP-TIME scroll position and the submitted filter form stays COLLAPSED behind the summary
+        // bar, so the 「修改筛选」 key re-opens the draft condition form before the two custom fields
+        // can be typed again; the form is scrolled into the viewport and its presence is asserted
+        // BEFORE anything is typed into it, so a missing field fails with that cause instead of a
+        // silent setFieldText false.
+        ui.clickApp(P807Q2Flow1Facts.SEARCH_EDIT_FILTERS_LABEL)
+        ui.seekApp(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL)
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the seed window's form must be back in the viewport",
             ui.editableFieldCount() >= 2,
@@ -428,11 +444,11 @@ class P807Q2ImportSearchExportInstrumentedTest {
             ledger.read { facade -> p807Q2Flow1TransactionDetail(facade, P807Q2Flow1Facts.REFUNDABLE_EXPENSE_TRANSACTION_ID) }
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the seed window's lower bound must be typeable",
-            ui.setFieldText(2, P807Q2Flow1Facts.SEARCH_SEED_WINDOW_START),
+            ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_START_LABEL, P807Q2Flow1Facts.SEARCH_SEED_WINDOW_START),
         )
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the seed window's upper bound must be typeable",
-            ui.setFieldText(1, P807Q2Flow1Facts.SEARCH_SEED_WINDOW_END),
+            ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL, P807Q2Flow1Facts.SEARCH_SEED_WINDOW_END),
         )
         ui.submitSearch(P807Q2Flow1Facts.SEARCH_RESULTS_TWO)
         val seedRowText = searchRowText(seedExpense)

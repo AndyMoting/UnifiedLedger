@@ -46,7 +46,33 @@ sealed interface P503UiEvent {
     // ---- user-initiated events ----
     data object Exit : P503UiEvent
 
-    data object StartNewExpense : P503UiEvent
+    /**
+     * Opens a fresh expense editor from the overview. The bare object is the pre-P1-4 form (no
+     * prefill); calling it with optional parameters produces [StartNewExpensePrefill], which the
+     * host uses to prefill the current clock instant and the first sorted available payment
+     * account. Keeping the object lets every existing `P503UiEvent.StartNewExpense` test site
+     * compile and keep its original null-prefill behavior.
+     */
+    data object StartNewExpense : P503UiEvent {
+        operator fun invoke(
+            initialOccurredAt: Instant? = null,
+            initialAccountId: AccountId? = null,
+        ): P503UiEvent =
+            if (initialOccurredAt == null && initialAccountId == null) {
+                StartNewExpense
+            } else {
+                StartNewExpensePrefill(
+                    initialOccurredAt = initialOccurredAt,
+                    initialAccountId = initialAccountId,
+                )
+            }
+    }
+
+    /** P1-4: a new-expense start carrying the host-sampled clock instant and default account. */
+    data class StartNewExpensePrefill(
+        val initialOccurredAt: Instant? = null,
+        val initialAccountId: AccountId? = null,
+    ) : P503UiEvent
 
     /**
      * Switches the overview tab; valid only while the overview is on screen. P7-01.D: when the
@@ -1730,6 +1756,29 @@ sealed interface P503UiEvent {
     ) : P503UiEvent
 
     /**
+     * A1: 按真实槽位更新一条候选的会话草稿账户（资金/信用/转出/转入/资产腿）。
+     * 只改会话草稿，不触碰永久账户映射表。
+     */
+    data class HigInlineUpdateImportAccount(
+        val candidateId: ImportCandidateId,
+        val slot: com.unifiedledger.ui.ImportAccountSlot,
+        val accountId: AccountId,
+    ) : P503UiEvent
+
+    /** A1: 按槽位批量更新一组候选的会话草稿账户（草稿写入目标由槽位决定）。 */
+    data class HigBulkUpdateImportAccount(
+        val candidateIds: Set<ImportCandidateId>,
+        val slot: com.unifiedledger.ui.ImportAccountSlot,
+        val accountId: AccountId,
+    ) : P503UiEvent
+
+    /** A1: 按方向隔离后的候选集合批量写分类（只改会话草稿）。 */
+    data class HigBulkUpdateCategory(
+        val candidateIds: Set<ImportCandidateId>,
+        val categoryId: CategoryId,
+    ) : P503UiEvent
+
+    /**
      * A1: one account chosen for a set of session candidates (Step 1's unlinked group, Step 2's
      * unlinked rows, Step 3's missing-funding rows). Drafts only, same guarantee as
      * [HigInlineUpdateFundingAccount].
@@ -1745,6 +1794,45 @@ sealed interface P503UiEvent {
      */
     data class HigSelectAllImportCandidates(
         val selectAll: Boolean,
+    ) : P503UiEvent
+
+    /** A1: 用户请求「加载并导入全部」— 开始把当前筛选下剩余页拉完。 */
+    data object HigRequestImportAll : P503UiEvent
+
+    /** A1: 拉取全部过程中的进度（每次落页更新一次）。 */
+    data class HigImportAllProgress(
+        val loadedCount: Int,
+        val totalCount: Int?,
+        /** A1: 本轮全量拉取所属的会话范围轮次；null 表示调用方未跟踪轮次，旧轮次进度事件按此忽略。 */
+        val scopeEpoch: Long? = null,
+    ) : P503UiEvent
+
+    /**
+     * A1: 当前筛选下全部剩余页已拉回。成功时以完整 rows 替换并全选可导入行；
+     * 失败时保留当前 rows 并给出可重试提示。
+     */
+    data class HigImportAllPagesLanded(
+        val rows: List<com.unifiedledger.application.ImportReviewRow>,
+        val nextAfterCandidateId: String?,
+        val totalCount: Int? = null,
+        val scope: ImportReviewScope? = null,
+        val scopeEpoch: Long? = null,
+        val loadFailed: Boolean = false,
+        /** A1: 已触达单次全量加载上限，停止自动翻页并放行当前已加载明细。 */
+        val capReached: Boolean = false,
+    ) : P503UiEvent
+
+    /** A1: Step 2/3 的「＋ 新建账户」预置槽位账户类型并记住回填目标。 */
+    data class HigPrepareAccountCreateForImport(
+        val slot: com.unifiedledger.ui.ImportAccountSlot,
+        val candidateIds: Set<ImportCandidateId>,
+    ) : P503UiEvent
+
+    /** A1: 新建账户成功后一次性回填待补槽位并清空预置意图。 */
+    data class HigImportAccountCreated(
+        val accountId: AccountId,
+        /** A1: 新建账户的实际类型，用于与预置槽位类型做防御性校验。 */
+        val accountKind: AccountKind? = null,
     ) : P503UiEvent
 
     /**

@@ -21,6 +21,8 @@ sealed interface CatalogDialog {
     data class CreateAccount(
         val nameText: String = "",
         val kind: AccountKind = AccountKind.ASSET,
+        /** A1: 从导入槽位「＋ 新建账户」进入时锁定账户类型，不可切换。 */
+        val lockKind: Boolean = false,
     ) : CatalogDialog
 
     data class RenameAccount(
@@ -186,6 +188,6 @@ internal fun CatalogDialog.withSecondaryText(text: String): CatalogDialog =
 /** Kind selection update, meaningful for the create-account form. */
 internal fun CatalogDialog.withAccountKind(kind: AccountKind): CatalogDialog =
     when (this) {
-        is CatalogDialog.CreateAccount -> copy(kind = kind)
+        is CatalogDialog.CreateAccount -> if (lockKind) this else copy(kind = kind)
         else -> this
     }

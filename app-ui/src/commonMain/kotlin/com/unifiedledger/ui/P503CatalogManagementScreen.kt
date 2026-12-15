@@ -893,10 +893,10 @@ internal fun accountKindText(kind: AccountKind): String =
 // selector (picker port / use case / lastActiveLedgerId persistence) is a P7-05+ batch.
 
 /** The read-only current-ledger line; same 账本： copy family as the home tab (P503OverviewScreen). */
-internal fun catalogLedgerIdentityText(ledgerId: com.unifiedledger.domain.LedgerId): String = "账本：${ledgerId.value}"
+internal fun catalogLedgerIdentityText(ledgerId: com.unifiedledger.domain.LedgerId): String = "账本：${ledgerDisplayName(ledgerId)}"
 
 /** The accessibility label of the ledger-identity line (C04 style: one announced node). */
-internal fun catalogLedgerIdentityContentDescription(ledgerId: com.unifiedledger.domain.LedgerId): String = "当前账本：${ledgerId.value}"
+internal fun catalogLedgerIdentityContentDescription(ledgerId: com.unifiedledger.domain.LedgerId): String = "当前账本：${ledgerDisplayName(ledgerId)}"
 
 /** Whether the switch trigger is usable: `false` this batch — no ledger-list data source exists. */
 internal const val CATALOG_SWITCH_LEDGER_ENABLED: Boolean = false

@@ -24,8 +24,12 @@ import com.unifiedledger.ui.components.hig.higPercentHalfUp
 import com.unifiedledger.ui.components.hig.higProgressFraction
 import com.unifiedledger.ui.components.hig.higShareBarRows
 import com.unifiedledger.ui.components.hig.higShareFraction
+import com.unifiedledger.ui.components.hig.higTrendAxisTicks
 import com.unifiedledger.ui.components.hig.higTrendBarSeries
+import com.unifiedledger.ui.components.hig.higTrendHasMovement
 import com.unifiedledger.ui.components.hig.higTrendMagnitude
+import com.unifiedledger.ui.components.hig.higTrendMonthAxisLabel
+import com.unifiedledger.ui.components.hig.higTrendNiceStepCeil
 import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_CALENDAR_ROW_TITLE
 import com.unifiedledger.ui.hig.screens.HIG_ANALYSIS_MORE_HEADER
@@ -90,7 +94,7 @@ class HigAnalysisPresentationTest {
     fun theTrendAxisIsTheLedgerConfiguredCurrency() {
         val bars = higTrendBarSeries(trend(listOf(1_000L, 3_000L, 0L)), cny, masked = false)
         assertEquals(3, bars.size)
-        assertEquals(listOf("1", "2", "3"), bars.map { bar -> bar.label })
+        assertEquals(listOf("1月", "2月", "3月"), bars.map { bar -> bar.label })
         assertEquals(listOf(false, false, true), bars.map { bar -> bar.current })
         assertEquals(0f, bars[2].fraction)
     }
@@ -129,6 +133,51 @@ class HigAnalysisPresentationTest {
     fun theMagnitudeKeepsTheMinimumValueExact() {
         assertEquals(5L, higTrendMagnitude(-5L))
         assertEquals(Long.MAX_VALUE, higTrendMagnitude(Long.MIN_VALUE))
+    }
+
+    @Test
+    fun theTrendAxisLabelsCarryTheTwoDigitYearOnlyWhenTheWindowCrossesAYear() {
+        assertEquals("25/12", higTrendMonthAxisLabel(YearMonth(2025, 12), crossYear = true))
+        assertEquals("26/1", higTrendMonthAxisLabel(YearMonth(2026, 1), crossYear = true))
+        assertEquals("12月", higTrendMonthAxisLabel(YearMonth(2025, 12), crossYear = false))
+        val months =
+            listOf(
+                MonthlyActivity(ledgerId, YearMonth(2025, 12), listOf(cnyActivity(1_000L)), emptyList(), emptyList()),
+                MonthlyActivity(ledgerId, YearMonth(2026, 1), listOf(cnyActivity(2_000L)), emptyList(), emptyList()),
+            )
+        val bars = higTrendBarSeries(MonthlyTrend(ledgerId, months.map { it.month }, months), cny, masked = false)
+        assertEquals(listOf("25/12", "26/1"), bars.map { bar -> bar.label })
+    }
+
+    @Test
+    fun theAxisTicksUseExactLongMinorUnitsAndTheUnifiedFormatter() {
+        val ticks = higTrendAxisTicks(3_000L, precision = 2, masked = false)
+        assertEquals(listOf(0L, 1_000L, 2_000L, 3_000L), ticks.map { tick -> tick.value })
+        assertEquals(listOf("0.00", "10.00", "20.00", "30.00"), ticks.map { tick -> tick.text })
+        assertEquals(listOf(0f, 1f / 3f, 2f / 3f, 1f), ticks.map { tick -> tick.fraction })
+        val maskedTicks = higTrendAxisTicks(3_000L, precision = 2, masked = true)
+        assertEquals("••••", maskedTicks.last().text)
+        assertTrue(higTrendAxisTicks(0L, precision = 2, masked = false).isEmpty())
+    }
+
+    @Test
+    fun theAxisStepAndTicksSurviveTheLongExtremes() {
+        assertEquals(1L, higTrendNiceStepCeil(1L))
+        assertEquals(2L, higTrendNiceStepCeil(2L))
+        assertEquals(5L, higTrendNiceStepCeil(4L))
+        assertEquals(10L, higTrendNiceStepCeil(9L))
+        val extreme = higTrendAxisTicks(Long.MAX_VALUE, precision = 2, masked = false)
+        assertTrue(extreme.size in 2..4)
+        assertEquals(0L, extreme.first().value)
+        assertEquals(1f, extreme.last().fraction)
+        assertTrue(extreme.all { tick -> tick.value >= 0L })
+    }
+
+    @Test
+    fun aZeroWindowHasNoMovement() {
+        assertFalse(higTrendHasMovement(null))
+        assertFalse(higTrendHasMovement(trend(listOf(0L, 0L))))
+        assertTrue(higTrendHasMovement(trend(listOf(0L, 1_000L))))
     }
 
     // ---- §10.5 item 6's fallback: the frozen text line ----
@@ -334,7 +383,7 @@ class HigAnalysisPresentationTest {
         assertEquals("分类占比 · 支出", HIG_ANALYSIS_SHARE_TITLE)
         assertEquals("月度净支出", HIG_ANALYSIS_TREND_TITLE)
         assertEquals("更多分析", HIG_ANALYSIS_MORE_HEADER)
-        assertEquals("预算 · 2026-12", higAnalysisBudgetTitle("2026-12"))
+        assertEquals("预算", higAnalysisBudgetTitle())
     }
 
     // ---- fixtures ----

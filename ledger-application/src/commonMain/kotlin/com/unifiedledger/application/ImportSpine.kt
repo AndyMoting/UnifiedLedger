@@ -162,6 +162,69 @@ data class ImportReadableFields(
     val accountLinkKey: String? = null,
 )
 
+/** Maximum display length of the generated import note, counted in Unicode code points. */
+const val IMPORT_DISPLAY_NOTE_MAX_CODE_POINTS: Int = 120
+
+/**
+ * Builds the display-only note written into a confirmed transaction version: `商户 · 商品 · 备注`,
+ * keeping each distinct normalized segment once in priority order. Only the three display texts
+ * participate — [ImportReadableFields.paymentMethodText] and [ImportReadableFields.accountLinkKey]
+ * are never included. Blank text and placeholder-only values (`/`, `-`, `—`, whitespace runs) are
+ * dropped, internal whitespace (including newlines and tabs) collapses to one space, and the result
+ * is truncated on code-point boundaries so surrogate pairs are never split. Returns `null` when no
+ * segment remains. The value is display data only: it never enters content fingerprints, duplicate
+ * keys or idempotence comparisons.
+ */
+fun buildImportDisplayNote(readableFields: ImportReadableFields?): String? {
+    if (readableFields == null) return null
+    val parts =
+        listOf(
+            readableFields.counterpartyText,
+            readableFields.itemText,
+            readableFields.remarkText,
+        ).mapNotNull(::normalizeImportDisplayPart)
+            .distinct()
+    if (parts.isEmpty()) return null
+    return truncateImportDisplayNote(parts.joinToString(" · "))
+}
+
+private fun normalizeImportDisplayPart(raw: String?): String? {
+    if (raw == null) return null
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.all { it.isWhitespace() || it in IMPORT_DISPLAY_PLACEHOLDER_CHARS }) return null
+    val builder = StringBuilder(trimmed.length)
+    var pendingSpace = false
+    for (character in trimmed) {
+        if (character.isWhitespace()) {
+            if (builder.isNotEmpty()) pendingSpace = true
+        } else {
+            if (pendingSpace) {
+                builder.append(' ')
+                pendingSpace = false
+            }
+            builder.append(character)
+        }
+    }
+    return builder.toString().ifEmpty { null }
+}
+
+private val IMPORT_DISPLAY_PLACEHOLDER_CHARS: Set<Char> =
+    setOf('/', '\\', '-', '—', '–', '_', '－', '·')
+
+private fun truncateImportDisplayNote(text: String): String {
+    var codePoints = 0
+    var end = 0
+    while (end < text.length && codePoints < IMPORT_DISPLAY_NOTE_MAX_CODE_POINTS) {
+        val current = text[end]
+        val isHigh = current in '\uD800'..'\uDBFF'
+        val isLowNext = end + 1 < text.length && text[end + 1] in '\uDC00'..'\uDFFF'
+        end += if (isHigh && isLowNext) 2 else 1
+        codePoints++
+    }
+    return text.substring(0, end)
+}
+
 data class ImportSourceFacts(
     val amountMinor: Long,
     val currencyCode: String,
@@ -321,6 +384,11 @@ data class ImportCandidateDecisionSnapshot(
      * from an appended route. Null keeps every pre-route call site byte-identical.
      */
     val routeSequence: Int? = null,
+    /**
+     * Display-only import note carried into the formal transaction version. It is never part of
+     * the duplicate comparison, content fingerprint or confirm replay equivalence.
+     */
+    val displayNote: String? = null,
 )
 
 data class ImportCandidateConfirmRequest(
@@ -331,6 +399,11 @@ data class ImportCandidateConfirmRequest(
     val decisionFields: ImportConfirmDecisionFields,
     /** D-372: null when confirming without a route revision (the pre-route behaviour). */
     val routeSequence: Int? = null,
+    /**
+     * Display-only import note generated from the candidate's readable fields. It reaches the
+     * formal transaction version's note but never participates in fingerprints or replay equality.
+     */
+    val displayNote: String? = null,
 )
 
 data class ImportCandidateRejectRequest(
@@ -664,6 +737,11 @@ data class ImportCandidateFormalizationInput(
      * credit-refund variant (which carries the id inside its own decision fields).
      */
     val authorizedOriginalTransactionId: TransactionId? = null,
+    /**
+     * Display-only import note (see [buildImportDisplayNote]). Factories whose domain command
+     * supports a note pass it through verbatim; null keeps the frozen empty/null note contract.
+     */
+    val displayNote: String? = null,
 )
 
 fun interface ImportCandidateFormalFactory {
@@ -816,6 +894,7 @@ class ConfirmImportCandidate(
                 explicitConfirmedAt = request.explicitConfirmedAt,
                 confirmDecisionFields = request.decisionFields,
                 routeSequence = request.routeSequence,
+                displayNote = request.displayNote,
             )
         return commitPort.commitOnce(
             request.identity,

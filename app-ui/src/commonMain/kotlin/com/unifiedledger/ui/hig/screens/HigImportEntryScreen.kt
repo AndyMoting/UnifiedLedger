@@ -169,6 +169,13 @@ internal fun higImportChannelActionLabel(formatId: ImportFormatId): String = HIG
 /** The selected channel's one-line export tip. */
 internal fun higImportChannelTip(formatId: ImportFormatId): String = HIG_IMPORT_CHANNELS.firstOrNull { channel -> channel.descriptor.identifier == formatId }?.tip.orEmpty()
 
+/** A1: 渠道指引在窄屏上的自然换行展示（不改冻结原文，只插入可控换行，避免单字折行）。 */
+internal fun higImportChannelTipDisplay(tip: String): String =
+    tip
+        .replace(" → 服务 → 钱包", " → 服务\n钱包")
+        .replace(" → 常见问题 → 下载账单", " → 常见问题\n下载账单")
+        .replace(" → 右上角 … → 开具交易流水证明", " → 右上角 …\n开具交易流水证明")
+
 /**
  * The P8 group header's own counted sentence, kept as a projection so the count is never re-worded.
  */
@@ -341,7 +348,7 @@ internal fun HigImportEntryScreen(
                 MiuixGroupHeader(HIG_IMPORT_SECTION_FORMATS)
             }
             item(key = "import-channels") {
-                MiuixCardGroup(modifier = Modifier.selectableGroup()) {
+                MiuixCardGroup(modifier = Modifier.selectableGroup().padding(bottom = 12.dp)) {
                     HIG_IMPORT_CHANNELS.forEachIndexed { index, channel ->
                         if (index > 0) MiuixRowDivider()
                         HigImportChannelRow(
@@ -368,7 +375,7 @@ internal fun HigImportEntryScreen(
                 // platform cannot read it, so this item keeps only the template entry.
             }
             item(key = "import-only-expense-income") {
-                MiuixCardGroup {
+                MiuixCardGroup(modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)) {
                     Row(
                         modifier =
                             Modifier
@@ -395,7 +402,7 @@ internal fun HigImportEntryScreen(
                     text = selectedChannel.actionLabel,
                     onClick = { onStartFilePick(selectedChannel.descriptor.identifier) },
                     enabled = selectedAvailable,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 12.dp),
                 )
             }
             item(key = "import-imported-bills") {
@@ -437,7 +444,7 @@ private fun HigImportChannelRow(
             if (selected) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = channel.tip,
+                    text = higImportChannelTipDisplay(channel.tip),
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )

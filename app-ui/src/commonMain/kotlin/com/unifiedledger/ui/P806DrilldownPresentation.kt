@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.presentationWallClockText
 import com.unifiedledger.domain.CategoryId
 
 /*
@@ -102,5 +103,5 @@ internal fun p806DrilldownHeaderLabel(state: P503AppState.ReportDrilldown): Stri
             is ReportDrilldownTarget.Day -> "${target.date} 明细"
         }
     val asOf = state.landedAsOf ?: return base
-    return "$base · 读取时点 $asOf"
+    return "$base · 读取时点 ${presentationWallClockText(asOf)}"
 }

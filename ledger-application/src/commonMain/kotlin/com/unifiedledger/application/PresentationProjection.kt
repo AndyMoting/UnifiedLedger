@@ -67,8 +67,8 @@ enum class PresentationTimeRole(
 }
 
 /**
- * The `Asia/Shanghai` local wall-clock text of one instant (`2026-11-27T10:47`), never a bare UTC
- * instant.
+ * The `Asia/Shanghai` local wall-clock text of one instant (`2026-11-27 10:47`), never a bare UTC
+ * instant and never an ISO `T` separator.
  *
  * This is a pure formatter, not a business role: it constructs no OCCURRED/STATISTICS role. A read
  * instant or a stored audit instant therefore renders the same frozen reporting zone without
@@ -81,7 +81,7 @@ fun presentationWallClockText(instant: Instant): String {
     val day = local.dayOfMonth.toString().padStart(2, '0')
     val hour = local.hour.toString().padStart(2, '0')
     val minute = local.minute.toString().padStart(2, '0')
-    return "${local.year}-$month-${day}T$hour:$minute"
+    return "${local.year}-$month-$day $hour:$minute"
 }
 
 /**
@@ -97,7 +97,7 @@ data class PresentationTime(
 
     fun localDate(): LocalDate = localDateTime().date
 
-    /** The local wall-clock text (`2026-11-27T10:47`), never a bare UTC instant. */
+    /** The local wall-clock text (`2026-11-27 10:47`), never a bare UTC instant. */
     fun text(): String = presentationWallClockText(instant)
 }
 
@@ -164,6 +164,24 @@ fun presentationAmountText(
         }
     return (if (negative) "-" else "") + rendered + " " + currency.code
 }
+
+/**
+ * The conventional display precision of a well-known ISO currency code, or `null` for an unknown
+ * code (callers then keep the raw source precision). Major currencies such as CNY/USD/EUR display
+ * two decimals; zero-decimal currencies such as JPY/KRW display none; a few Gulf/Dinar codes use
+ * three and CLF/UYW use four. This is display metadata only and never rescales a stored amount.
+ */
+fun presentationCurrencyDisplayPrecision(currencyCode: String): Int? =
+    when (currencyCode.trim().uppercase()) {
+        "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF" -> 0
+        "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND" -> 3
+        "CLF", "UYW" -> 4
+        "AED", "ARS", "AUD", "BGN", "BDT", "BRL", "CAD", "CHF", "CNH", "CNY", "COP", "CZK", "DKK", "EGP", "EUR", "GBP",
+        "HKD", "HRK", "HUF", "IDR", "ILS", "INR", "KES", "LKR", "MAD", "MOP", "MXN", "MYR", "NGN", "NOK", "NPR", "NZD",
+        "PEN", "PHP", "PKR", "PLN", "QAR", "RON", "RUB", "SAR", "SEK", "SGD", "THB", "TRY", "TWD", "UAH", "USD", "ZAR",
+        -> 2
+        else -> null
+    }
 
 /** One exact amount value, retained as minor units so no later step has to parse the text back. */
 data class PresentationAmount(

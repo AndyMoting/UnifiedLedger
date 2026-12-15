@@ -470,6 +470,20 @@ data class ImportReviewView(
      * fakes); the preview title then falls back to the loaded row count.
      */
     val totalCount: Int? = null,
+    /**
+     * A1: 用户明确要求「加载并导入全部」— Step 2 主按钮或全选触发的拉完剩余页模式。
+     * 该模式下游标未耗尽前禁止生成批量快照，防止静默漏掉未加载页。
+     */
+    val importAllRequested: Boolean = false,
+    /** A1: 剩余页拉取正在进行中（带进度反馈）。 */
+    val importAllInProgress: Boolean = false,
+    /** A1: 已累计加载的可导入/候选数量，用于进度文案。 */
+    val importAllLoadedCount: Int = 0,
+    /**
+     * A1: 全量加载已触达单次上限（但仍留有游标）。为 true 时停止自动翻页并放行当前已加载明细，
+     * 否则「全选全部」形态会反复尝试全量加载而死循环。切换会话/筛选或重载预览页时归零。
+     */
+    val importAllCapReached: Boolean = false,
 )
 
 /** The host's post-review re-read payload of [P503UiEvent.ImportDuplicateReviewResult]. */

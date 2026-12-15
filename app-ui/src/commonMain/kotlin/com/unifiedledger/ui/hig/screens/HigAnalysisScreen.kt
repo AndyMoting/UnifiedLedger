@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -56,11 +55,13 @@ import com.unifiedledger.ui.components.hig.higBudgetProgressLineText
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.higShareBarRows
 import com.unifiedledger.ui.components.hig.higSummaryPresentation
+import com.unifiedledger.ui.components.hig.higTrendAxisTicks
 import com.unifiedledger.ui.components.hig.higTrendBarSeries
+import com.unifiedledger.ui.components.hig.higTrendHasMovement
+import com.unifiedledger.ui.components.hig.higTrendMagnitude
 import com.unifiedledger.ui.components.hig.summaryValueStyle
 import com.unifiedledger.ui.formatMinorUnits
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
+import com.unifiedledger.ui.ledgerDisplayName
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixGroupHeader
 import com.unifiedledger.ui.miuix.MiuixRowDivider
@@ -101,7 +102,7 @@ internal const val HIG_ANALYSIS_BUDGET_CONFIG_ROW_TITLE: String = "预算配置"
 /** §10.5 item 8's first entry row and §12.3's page word: 「商家」. */
 internal const val HIG_ANALYSIS_MERCHANT_ROW_TITLE: String = "商家"
 
-/** §10.5 item 7: the budget card's heading word; the period follows it (`预算 · {期间}`). */
+/** §10.5 item 7: the budget card's heading word; the period is no longer repeated in the title. */
 internal const val HIG_ANALYSIS_BUDGET_LABEL: String = "预算"
 
 /** §10.5 item 2's subtitle fallback when neither month cursor resolves (the P8 home's own word). */
@@ -110,8 +111,8 @@ internal const val HIG_ANALYSIS_DEFAULT_PERIOD: String = "本月"
 /** The existing empty-ledger line of the analysis page (`P503AnalysisScreen`), verbatim. */
 internal const val HIG_ANALYSIS_EMPTY_TEXT: String = "账本为空，还没有任何交易。"
 
-/** §10.5 item 7's heading: 「预算 · {期间}」. */
-internal fun higAnalysisBudgetTitle(periodLabel: String): String = "$HIG_ANALYSIS_BUDGET_LABEL · $periodLabel"
+/** §10.5 item 7's heading: 「预算」 (the selected month is already shown by the period switch above). */
+internal fun higAnalysisBudgetTitle(): String = HIG_ANALYSIS_BUDGET_LABEL
 
 /**
  * The §10.5 item 8 entry rows, each present only when the host wired its EXISTING route (no dead row):
@@ -375,12 +376,9 @@ internal fun HigAnalysisScreen(
         modifier =
             Modifier
                 .fillMaxSize()
-                .padding(top = MIUIX_SHELL_TOP_INSET)
-                .clipToBounds()
-                .verticalScroll(scrollState)
-                .padding(bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .verticalScroll(scrollState),
     ) {
-        HigLargeTitle(title = HIG_ANALYSIS_TITLE, subtitle = "${state.ledgerId.value} · $periodLabel")
+        HigLargeTitle(title = HIG_ANALYSIS_TITLE, subtitle = ledgerDisplayName(state.ledgerId))
         if (summary.totalTransactionCount == 0) {
             Text(
                 text = HIG_ANALYSIS_EMPTY_TEXT,
@@ -428,7 +426,7 @@ internal fun HigAnalysisScreen(
             // r1 P1-3/P2-4: the P8 budget region is NOT composed here (it reads no mask switch), so the
             // card is the budget surface of this page: the TOTAL progress face, or the existing state
             // sentence when no monitored total exists. The 预算配置 row below keeps the route.
-            HigAnalysisCard(title = higAnalysisBudgetTitle(periodLabel)) {
+            HigAnalysisCard(title = higAnalysisBudgetTitle()) {
                 val progress = higBudgetProgress(budgetView, masked)
                 if (progress != null) {
                     Text(
@@ -582,13 +580,29 @@ private fun HigAnalysisTrendCard(
         }
         return
     }
+    // An all-zero / empty window (empty ledger) keeps the page's concise empty state: no card and no
+    // twelve "该月无交易" rows. The multi-currency text fallback stays for real non-empty data only.
+    if (!higTrendHasMovement(trend)) return
     val bars =
         remember(trend, targetCurrency, masked, highlightMonth) {
             higTrendBarSeries(trend, targetCurrency, masked, highlightMonth)
         }
+    val axisTicks =
+        remember(bars, targetCurrency, masked) {
+            val currency = targetCurrency
+            if (currency == null || bars.isEmpty()) {
+                emptyList()
+            } else {
+                higTrendAxisTicks(
+                    peakMinorUnits = bars.maxOf { bar -> higTrendMagnitude(bar.minorUnits) },
+                    precision = currency.precision,
+                    masked = masked,
+                )
+            }
+        }
     HigAnalysisCard(title = HIG_ANALYSIS_TREND_TITLE) {
         if (bars.isNotEmpty()) {
-            HigTrendBars(bars = bars)
+            HigTrendBars(bars = bars, axisTicks = axisTicks)
         } else {
             trend?.months?.forEach { month ->
                 HigTrendMonthFallbackLine(month = month, masked = masked)

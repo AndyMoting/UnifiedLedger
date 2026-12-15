@@ -2,7 +2,6 @@ package com.unifiedledger.ui.hig.entry
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -53,6 +54,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.unifiedledger.application.CollectDraft
@@ -71,6 +74,7 @@ import com.unifiedledger.application.PaymentAccountOption
 import com.unifiedledger.application.RefundReceiptDraft
 import com.unifiedledger.application.TransferDraft
 import com.unifiedledger.application.TypedEntryDraft
+import com.unifiedledger.application.presentationWallClockText
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CounterpartyId
@@ -142,11 +146,16 @@ internal const val HIG_ENTRY_SHEET_HEIGHT_FRACTION: Float = MIUIX_SHEET_HEIGHT_F
 /** 顶栏右列主按钮沿用既有「继续」文案（D-S3-1：不改既有产品文案）. */
 internal const val HIG_ENTRY_CONTINUE_LABEL: String = "继续"
 
-/** 账户叠层的关闭文案由 `HigAccountPicker` 自带（沿用既有「关闭」）. */
-private const val HIG_ENTRY_ABSENT_VALUE = "—"
+/** 账户尚未选择或账本暂无账户时的中性占位，绝不渲染「—」. */
+internal const val HIG_ENTRY_ACCOUNT_PLACEHOLDER: String = "选择支付账户"
+
+/** 发生时间缺失时的中性占位. */
+internal const val HIG_ENTRY_TIME_PLACEHOLDER: String = "选择时间"
+
+private const val HIG_ENTRY_COUNTERPARTY_PLACEHOLDER = "选择往来对象"
+private const val HIG_ENTRY_REFUND_ORIGINAL_PLACEHOLDER = "选择原交易"
 
 private const val HIG_ENTRY_OCCURRED_AT_LABEL = "发生时间"
-private const val HIG_ENTRY_OCCURRED_AT_PICK_LABEL = "选择"
 private const val HIG_ENTRY_NOTE_LABEL = "备注（可选）"
 private const val HIG_ENTRY_FEE_LABEL = "手续费"
 private const val HIG_ENTRY_PRINCIPAL_LABEL = "本金"
@@ -210,6 +219,50 @@ internal fun higEntrySaveEnabled(
     amountText: String,
     currencyPrecision: Int,
 ): Boolean = !errors.hasErrors && higEntryAmountIsPositive(amountText, currencyPrecision)
+
+/** 哪些字段已被用户操作过，以及是否点过「继续」；用来推迟错误红字/红框的出现时机. */
+internal data class HigEntryFieldTouched(
+    val amount: Boolean = false,
+    val occurredAt: Boolean = false,
+    val account: Boolean = false,
+    val attempted: Boolean = false,
+)
+
+/** 此刻每个字段是否该显示为错误态；按钮启用态仍由 [higEntrySaveEnabled] 独立决定. */
+internal data class HigEntryErrorDisplay(
+    val amount: Boolean,
+    val account: Boolean,
+    val occurredAt: Boolean,
+    val originalTransaction: Boolean = false,
+)
+
+/**
+ * 把校验结果与交互状态拆成两层：刚打开弹窗时（所有 touched 为 false、未点过「继续」）一律不标红，
+ * 只有用户动过对应字段或尝试提交后才展示该字段的错误提示。
+ */
+internal fun higEntryErrorDisplay(
+    errors: P503DraftErrors,
+    touched: HigEntryFieldTouched,
+): HigEntryErrorDisplay =
+    HigEntryErrorDisplay(
+        amount =
+            (touched.amount || touched.attempted) &&
+                (errors.missingAmount || errors.amountFormatError != null),
+        account =
+            (touched.account || touched.attempted) &&
+                (errors.missingPaymentAccount || errors.missingDestinationAccount),
+        occurredAt = (touched.occurredAt || touched.attempted) && errors.missingOccurredAt,
+        originalTransaction = touched.attempted && errors.missingOriginalTransaction,
+    )
+
+/** 交易类型宫格的列数：固定 2 行 × 3 列，六种类型首屏完整可见. */
+internal const val HIG_ENTRY_TYPE_SEGMENT_COLUMNS: Int = 3
+
+/** 把类型标签按每行 3 个分组；6 个类型得到 2×3，5 个类型得到 3+2. */
+internal fun higEntryTypeSegmentRows(items: List<String>): List<List<String>> = items.chunked(HIG_ENTRY_TYPE_SEGMENT_COLUMNS)
+
+/** 时间入口的展示文案：`yyyy-MM-dd HH:mm`（无 T）；缺失时显示中性「选择时间」. */
+internal fun higEntryOccurredAtDisplayText(occurredAt: Instant?): String = occurredAt?.let(::presentationWallClockText) ?: HIG_ENTRY_TIME_PLACEHOLDER
 
 /** Which per-type callback the sheet's amount field writes through (E-1's main amount field). */
 internal enum class HigEntryAmountField {
@@ -284,18 +337,21 @@ internal fun higEntrySheetTitle(draft: TypedEntryDraft): String =
         is RefundReceiptDraft -> "新增退款到账"
     }
 
-/** The amount frame's label, verbatim per type (the same strings the P8 editor's amount fields carry). */
+/** The amount frame's label, verbatim per type; 无账户币种时回退到不带括号的简洁标签. */
 internal fun higEntryAmountLabel(
     draft: TypedEntryDraft,
-    currencyCode: String,
-): String =
-    when (draft) {
-        is TransferDraft -> "到账本金（$currencyCode）"
-        is LendDraft -> "借出金额（$currencyCode）"
-        is CollectDraft -> "实收总额（$currencyCode）"
-        is RefundReceiptDraft -> "退款金额（$currencyCode）"
-        is ExpenseDraft, is IncomeDraft -> "金额（$currencyCode）"
-    }
+    currencyCode: String?,
+): String {
+    val base =
+        when (draft) {
+            is TransferDraft -> "到账本金"
+            is LendDraft -> "借出金额"
+            is CollectDraft -> "实收总额"
+            is RefundReceiptDraft -> "退款金额"
+            is ExpenseDraft, is IncomeDraft -> "金额"
+        }
+    return if (currencyCode.isNullOrBlank()) base else "$base（$currencyCode）"
+}
 
 /**
  * The entry sheet's one wiring bundle: every callback the P8 editor passes, so the HIG sheet drives the
@@ -382,11 +438,13 @@ internal fun HigEntrySheet(
     val choices = entryTypeChoices(refundEntryAvailable)
     val currencyCode = higEntryCurrencyCode(draft, options, incomeOptions, transferOptions, lendingOptions)
     var openPicker by remember { mutableStateOf<HigEntryPicker?>(null) }
-    var occurredAtParseError by remember { mutableStateOf(false) }
+    var occurredAtParseError by remember(draft.entryType) { mutableStateOf(false) }
     var datePickerOpen by remember { mutableStateOf(false) }
     var timePickerOpen by remember { mutableStateOf(false) }
     var pickedLocalDate by remember { mutableStateOf<LocalDate?>(null) }
     var expressionText by remember { mutableStateOf("") }
+    // 新草稿/重新打开时重置 touched/attempted，只有用户动过对应字段或点过「继续」才画错误态。
+    var touched by remember(draft.entryType) { mutableStateOf(HigEntryFieldTouched()) }
     // D-S3-3: the keypad owns this local shape; the draft only ever receives its parsed TEXT.
     var amountText by remember(draft.entryType) { mutableStateOf(draft.amountText) }
     var pushedText by remember(draft.entryType) { mutableStateOf(draft.amountText) }
@@ -398,6 +456,7 @@ internal fun HigEntrySheet(
     }
     val accumulator = HigAmountAccumulator.fromText(amountText)
     val masked = LocalAmountMask.current
+    val errorDisplay = higEntryErrorDisplay(errors, touched)
     val amountWrite: (String) -> Unit =
         when (higEntryAmountField(draft)) {
             HigEntryAmountField.Primary -> actions.onUpdateAmount
@@ -406,6 +465,7 @@ internal fun HigEntrySheet(
             HigEntryAmountField.CollectTotal -> actions.onUpdateCollectTotal
         }
     val pushAmount: (HigAmountAccumulator) -> Unit = { next ->
+        touched = touched.copy(amount = true)
         amountText = next.raw
         val candidate = next.amountText
         // F4: gate on THIS field's own parse — the probe draft blanks the other amount components, so a
@@ -419,10 +479,12 @@ internal fun HigEntrySheet(
     val dirty = higEntryIsDirty(draft, currency.precision)
     val continueAction: () -> Unit = {
         if (onContinue != null) {
+            touched = touched.copy(attempted = true)
             if (validation.occurredAtTextReconciles(occurredAtText, draft.occurredAt)) {
                 onContinue.invoke()
             } else {
                 occurredAtParseError = true
+                touched = touched.copy(occurredAt = true)
             }
         }
     }
@@ -454,9 +516,7 @@ internal fun HigEntrySheet(
                     banner?.let { bannerContent ->
                         Box(Modifier.padding(horizontal = 16.dp)) { bannerContent() }
                     }
-                    // F7 (§13 优先于 §9.16 的六列等分): six equal columns cannot hold their labels at
-                    // 1.3× on a 360dp screen, so the entry type switch is the scrollable variant with
-                    // intrinsic item widths. `HigSegmented` keeps the settings page's three items.
+                    // 交易类型改为固定 2 行 × 3 列宫格，六种类型首屏完整可见且不横向截断。
                     Box(Modifier.padding(horizontal = MIUIX_CARD_INSET)) {
                         HigEntryTypeSegment(
                             items = higEntryTypeSegmentLabels(refundEntryAvailable),
@@ -468,9 +528,9 @@ internal fun HigEntrySheet(
                         HigAmountField(
                             label = higEntryAmountLabel(draft, currencyCode),
                             text = higAmountDisplayText(accumulator.displayText, masked),
-                            currencyCode = currencyCode,
-                            isError = errors.missingAmount || errors.amountFormatError != null,
-                            supportingText = higEntryAmountSupportingText(draft, errors),
+                            currencyCode = currencyCode.orEmpty(),
+                            isError = errorDisplay.amount,
+                            supportingText = higEntryAmountSupportingText(draft, errors, errorDisplay.amount),
                         )
                     }
                     val chips = higEntryChips(draft, errors, options, incomeOptions, transferOptions, lendingOptions)
@@ -488,47 +548,22 @@ internal fun HigEntrySheet(
                         )
                     }
                     Box(Modifier.padding(top = 12.dp)) {
-                        HigEntryKeyValueSection(
+                        HigEntryCoreFieldsCard(
                             draft = draft,
+                            errors = errors,
+                            errorDisplay = errorDisplay,
                             options = options,
                             incomeOptions = incomeOptions,
                             transferOptions = transferOptions,
                             lendingOptions = lendingOptions,
                             refundCandidates = refundCandidates,
+                            occurredAtText = higEntryOccurredAtDisplayText(draft.occurredAt),
+                            occurredAtParseError = occurredAtParseError,
                             onOpenPicker = { openPicker = it },
+                            onAccountTouched = { touched = touched.copy(account = true) },
+                            onOpenTimePicker = { datePickerOpen = true },
+                            onUpdateNote = actions.onUpdateNote,
                         )
-                    }
-                    Box(Modifier.padding(start = MIUIX_CARD_INSET, end = MIUIX_CARD_INSET, top = 12.dp)) {
-                        HigFloatingField(
-                            label = HIG_ENTRY_OCCURRED_AT_LABEL,
-                            text = occurredAtText,
-                            onTextChange = { newText ->
-                                onOccurredAtTextChange(newText)
-                                val parsed = parseOccurredAt.parse(newText, ledgerClock)
-                                occurredAtParseError =
-                                    parsed is ParseManualExpenseOccurredAt.Result.Invalid &&
-                                    newText.isNotBlank()
-                                if (parsed is ParseManualExpenseOccurredAt.Result.Valid) {
-                                    onUpdateOccurredAt(parsed.instant)
-                                }
-                            },
-                            isError = occurredAtParseError || errors.missingOccurredAt,
-                            supportingText = higEntryOccurredAtSupportingText(occurredAtParseError, errors),
-                            trailing = {
-                                // F9: the P8 entry carries `contentDescription = "选择发生时间"`; the HIG
-                                // face restores that exact announcement on its own picker entry.
-                                HigEntryOccurredAtPickButton(onClick = { datePickerOpen = true })
-                            },
-                        )
-                    }
-                    if (draft !is RefundReceiptDraft) {
-                        Box(Modifier.padding(start = MIUIX_CARD_INSET, end = MIUIX_CARD_INSET, top = 12.dp)) {
-                            HigFloatingField(
-                                label = HIG_ENTRY_NOTE_LABEL,
-                                text = draft.note,
-                                onTextChange = actions.onUpdateNote,
-                            )
-                        }
                     }
                     HigEntryExtraFields(
                         draft = draft,
@@ -574,21 +609,27 @@ internal fun HigEntrySheet(
         onDatePickerOpenChange = { datePickerOpen = it },
         onTimePickerOpenChange = { timePickerOpen = it },
         onOccurredAtTextChange = onOccurredAtTextChange,
-        onUpdateOccurredAt = onUpdateOccurredAt,
-        onOccurredAtParseError = { occurredAtParseError = it },
+        onUpdateOccurredAt = { instant ->
+            touched = touched.copy(occurredAt = true)
+            onUpdateOccurredAt(instant)
+        },
+        onOccurredAtParseError = { failed ->
+            if (failed) touched = touched.copy(occurredAt = true)
+            occurredAtParseError = failed
+        },
         counterpartyDialog = counterpartyDialog,
         actions = actions,
     )
 }
 
-/** The currency of the selected account, derived exactly as the P8 body derives it (never free text). */
+/** The currency of the selected account, or `null` when no account is chosen (never the old 「—」). */
 internal fun higEntryCurrencyCode(
     draft: TypedEntryDraft,
     options: ManualExpenseOptions,
     incomeOptions: ManualIncomeOptions,
     transferOptions: ManualTransferOptions,
     lendingOptions: ManualLendingOptions,
-): String =
+): String? =
     when (draft) {
         is IncomeDraft -> incomeOptions.receivingAccounts.firstOrNull { it.accountId == draft.primaryAccountId }
         is TransferDraft -> transferOptions.ownedAssetAccounts.firstOrNull { it.accountId == draft.sourceAccountId }
@@ -596,39 +637,40 @@ internal fun higEntryCurrencyCode(
         is LendDraft -> lendingOptions.ownedAssetAccounts.firstOrNull { it.accountId == draft.fundingAccountId }
         is CollectDraft -> lendingOptions.ownedAssetAccounts.firstOrNull { it.accountId == draft.destinationAccountId }
         is ExpenseDraft -> options.paymentAccounts.firstOrNull { it.accountId == draft.primaryAccountId }
-    }?.currency?.code ?: HIG_ENTRY_ABSENT_VALUE
+    }?.currency?.code
 
-/** The amount frame's supporting copy, verbatim per type (the P8 editor's own strings). */
+/** 金额框的辅助说明：只有把错误层打开后才显示红字错误，否则保持中性示例说明. */
 private fun higEntryAmountSupportingText(
     draft: TypedEntryDraft,
     errors: P503DraftErrors,
+    showError: Boolean,
 ): String? =
     when (draft) {
         is TransferDraft -> "转出金额 = 到账本金 + 手续费"
         is RefundReceiptDraft ->
             when {
-                errors.missingAmount -> "请输入金额"
-                errors.amountFormatError != null -> "金额格式无效"
+                showError && errors.missingAmount -> "请输入金额"
+                showError && errors.amountFormatError != null -> "金额格式无效"
                 else -> "退款金额不超过原交易的支出金额与剩余可退金额"
             }
         is ExpenseDraft, is IncomeDraft ->
             when {
-                errors.missingAmount -> "请输入金额"
-                errors.amountFormatError != null -> "金额格式无效"
+                showError && errors.missingAmount -> "请输入金额"
+                showError && errors.amountFormatError != null -> "金额格式无效"
                 else -> "金额示例：11、35.8 或 35.80"
             }
         is LendDraft, is CollectDraft -> null
     }
 
-/** The occurred-at field's supporting copy, verbatim from the P8 editor. */
+/** 时间行的辅助说明：只在选了非法时间或错误层打开时给红字. */
 private fun higEntryOccurredAtSupportingText(
     parseError: Boolean,
-    errors: P503DraftErrors,
-): String =
+    showMissingError: Boolean,
+): String? =
     when {
-        parseError -> "无法识别的时间格式，示例：2026-09-15 08:30 或 2026-09-15T00:30:00Z"
-        errors.missingOccurredAt -> "请输入发生时间"
-        else -> "示例：2026-09-15 08:30 或 2026-09-15T00:30:00Z"
+        parseError -> "无法识别的时间，请重新选择"
+        showMissingError -> "请选择发生时间"
+        else -> null
     }
 
 /** The type's §4.3 chip row: the category choice that type actually offers (D-S3-4). */
@@ -655,137 +697,288 @@ internal fun higEntryChips(
         is LendDraft, is RefundReceiptDraft -> emptyList()
     }
 
+/** 卡片列表行的统一最小行高. */
+private val HIG_ENTRY_CARD_ROW_MIN_HEIGHT = 52.dp
+
 /**
- * 记一笔正文的键值区：每个类型自己那几行，每行打开 §9.15 的第二层。2026-12-12 外观迁移（D-375）：
- * 旧族的分组列表换成一张组件库里那张卡片 + 组件库行，行尾是既有的值（单行、超长按原样截断）和导航
- * 雪佛龙；点击仍只打开对应的选择层，行的顺序与文案不变。
+ * 记一笔正文的账户 / 时间 / 备注卡片：三者放进同一张圆角卡片，共享相同的行高、左右内边距、
+ * 标签/值字号与细分隔线。账户行与时间行整行可点打开选择器；备注是同一容器里的干净输入行，
+ * 不再使用与列表割裂的浮动外框。
  */
 @Composable
-private fun HigEntryKeyValueSection(
+private fun HigEntryCoreFieldsCard(
     draft: TypedEntryDraft,
+    errors: P503DraftErrors,
+    errorDisplay: HigEntryErrorDisplay,
     options: ManualExpenseOptions,
     incomeOptions: ManualIncomeOptions,
     transferOptions: ManualTransferOptions,
     lendingOptions: ManualLendingOptions,
     refundCandidates: ManualRefundCandidatesResult?,
+    occurredAtText: String,
+    occurredAtParseError: Boolean,
     onOpenPicker: (HigEntryPicker) -> Unit,
+    onAccountTouched: () -> Unit,
+    onOpenTimePicker: () -> Unit,
+    onUpdateNote: (String) -> Unit,
 ) {
     MiuixCardGroup {
-        when (draft) {
-            is ExpenseDraft ->
-                HigEntryPickerRow(
-                    title = higEntryAccountRowLabel(draft),
-                    value = higEntryAccountOptionLabel(options.paymentAccounts, draft.primaryAccountId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.PrimaryAccount) },
-                )
-            is IncomeDraft ->
-                HigEntryPickerRow(
-                    title = higEntryAccountRowLabel(draft),
-                    value = higEntryAccountOptionLabel(incomeOptions.receivingAccounts, draft.primaryAccountId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.PrimaryAccount) },
-                )
-            is TransferDraft -> {
-                HigEntryPickerRow(
-                    title = "转出账户",
-                    value = higEntryAccountOptionLabel(transferOptions.ownedAssetAccounts, draft.sourceAccountId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.PrimaryAccount) },
-                )
-                MiuixRowDivider()
-                HigEntryPickerRow(
-                    title = "转入账户",
-                    value = higEntryAccountOptionLabel(transferOptions.ownedAssetAccounts, draft.destinationAccountId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.SecondaryAccount) },
-                )
+        Column {
+            when (draft) {
+                is ExpenseDraft -> {
+                    val accountError = errorDisplay.account && errors.missingPaymentAccount
+                    HigEntryValueRow(
+                        label = higEntryAccountRowLabel(draft),
+                        value = higEntryAccountOptionLabel(options.paymentAccounts, draft.primaryAccountId?.value),
+                        onClick = {
+                            onAccountTouched()
+                            onOpenPicker(HigEntryPicker.PrimaryAccount)
+                        },
+                        isError = accountError,
+                        supportingText = if (accountError) "请选择${higEntryAccountRowLabel(draft)}" else null,
+                    )
+                }
+                is IncomeDraft -> {
+                    val accountError = errorDisplay.account && errors.missingPaymentAccount
+                    HigEntryValueRow(
+                        label = higEntryAccountRowLabel(draft),
+                        value = higEntryAccountOptionLabel(incomeOptions.receivingAccounts, draft.primaryAccountId?.value),
+                        onClick = {
+                            onAccountTouched()
+                            onOpenPicker(HigEntryPicker.PrimaryAccount)
+                        },
+                        isError = accountError,
+                        supportingText = if (accountError) "请选择${higEntryAccountRowLabel(draft)}" else null,
+                    )
+                }
+                is TransferDraft -> {
+                    val sourceError = errorDisplay.account && errors.missingPaymentAccount
+                    HigEntryValueRow(
+                        label = "转出账户",
+                        value = higEntryAccountOptionLabel(transferOptions.ownedAssetAccounts, draft.sourceAccountId?.value),
+                        onClick = {
+                            onAccountTouched()
+                            onOpenPicker(HigEntryPicker.PrimaryAccount)
+                        },
+                        isError = sourceError,
+                        supportingText = if (sourceError) "请选择转出账户" else null,
+                    )
+                    MiuixRowDivider()
+                    val destinationError = errorDisplay.account && errors.missingDestinationAccount
+                    HigEntryValueRow(
+                        label = "转入账户",
+                        value = higEntryAccountOptionLabel(transferOptions.ownedAssetAccounts, draft.destinationAccountId?.value),
+                        onClick = {
+                            onAccountTouched()
+                            onOpenPicker(HigEntryPicker.SecondaryAccount)
+                        },
+                        isError = destinationError,
+                        supportingText = if (destinationError) "请选择转入账户" else null,
+                    )
+                }
+                is LendDraft -> {
+                    HigEntryValueRow(
+                        label = HIG_ENTRY_COUNTERPARTY_LABEL,
+                        value = higEntryCounterpartyName(lendingOptions, draft.counterpartyId?.value),
+                        onClick = { onOpenPicker(HigEntryPicker.Counterparty) },
+                    )
+                    MiuixRowDivider()
+                    val accountError = errorDisplay.account && errors.missingPaymentAccount
+                    HigEntryValueRow(
+                        label = "出资账户",
+                        value = higEntryAccountOptionLabel(lendingOptions.ownedAssetAccounts, draft.fundingAccountId?.value),
+                        onClick = {
+                            onAccountTouched()
+                            onOpenPicker(HigEntryPicker.PrimaryAccount)
+                        },
+                        isError = accountError,
+                        supportingText = if (accountError) "请选择出资账户" else null,
+                    )
+                }
+                is CollectDraft -> {
+                    HigEntryValueRow(
+                        label = HIG_ENTRY_COUNTERPARTY_LABEL,
+                        value = higEntryCounterpartyName(lendingOptions, draft.counterpartyId?.value),
+                        onClick = { onOpenPicker(HigEntryPicker.Counterparty) },
+                    )
+                    MiuixRowDivider()
+                    val accountError = errorDisplay.account && errors.missingPaymentAccount
+                    HigEntryValueRow(
+                        label = "到账账户",
+                        value = higEntryAccountOptionLabel(lendingOptions.ownedAssetAccounts, draft.destinationAccountId?.value),
+                        onClick = {
+                            onAccountTouched()
+                            onOpenPicker(HigEntryPicker.PrimaryAccount)
+                        },
+                        isError = accountError,
+                        supportingText = if (accountError) "请选择到账账户" else null,
+                    )
+                }
+                is RefundReceiptDraft -> {
+                    val originalError = errorDisplay.originalTransaction && errors.missingOriginalTransaction
+                    HigEntryValueRow(
+                        label = HIG_ENTRY_ORIGINAL_TRANSACTION_LABEL,
+                        value = higEntryRefundOriginalLabel(draft, refundCandidates),
+                        onClick = { onOpenPicker(HigEntryPicker.RefundOriginal) },
+                        isError = originalError,
+                        supportingText = if (originalError) "请选择原交易" else null,
+                    )
+                    MiuixRowDivider()
+                    val accountError = errorDisplay.account && errors.missingDestinationAccount
+                    HigEntryValueRow(
+                        label = "到账账户",
+                        value = higEntryAccountOptionLabel(transferOptions.ownedAssetAccounts, draft.destinationAccountId?.value),
+                        onClick = {
+                            onAccountTouched()
+                            onOpenPicker(HigEntryPicker.PrimaryAccount)
+                        },
+                        isError = accountError,
+                        supportingText = if (accountError) "请选择到账账户" else null,
+                    )
+                }
             }
-            is LendDraft -> {
-                HigEntryPickerRow(
-                    title = HIG_ENTRY_COUNTERPARTY_LABEL,
-                    value = higEntryCounterpartyName(lendingOptions, draft.counterpartyId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.Counterparty) },
-                )
+            MiuixRowDivider()
+            HigEntryValueRow(
+                label = HIG_ENTRY_OCCURRED_AT_LABEL,
+                value = occurredAtText,
+                onClick = onOpenTimePicker,
+                isError = occurredAtParseError || errorDisplay.occurredAt,
+                supportingText = higEntryOccurredAtSupportingText(occurredAtParseError, errorDisplay.occurredAt),
+            )
+            if (draft !is RefundReceiptDraft) {
                 MiuixRowDivider()
-                HigEntryPickerRow(
-                    title = "出资账户",
-                    value = higEntryAccountOptionLabel(lendingOptions.ownedAssetAccounts, draft.fundingAccountId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.PrimaryAccount) },
-                )
-            }
-            is CollectDraft -> {
-                HigEntryPickerRow(
-                    title = HIG_ENTRY_COUNTERPARTY_LABEL,
-                    value = higEntryCounterpartyName(lendingOptions, draft.counterpartyId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.Counterparty) },
-                )
-                MiuixRowDivider()
-                HigEntryPickerRow(
-                    title = "到账账户",
-                    value = higEntryAccountOptionLabel(lendingOptions.ownedAssetAccounts, draft.destinationAccountId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.PrimaryAccount) },
-                )
-            }
-            is RefundReceiptDraft -> {
-                HigEntryPickerRow(
-                    title = HIG_ENTRY_ORIGINAL_TRANSACTION_LABEL,
-                    value = higEntryRefundOriginalLabel(draft, refundCandidates),
-                    onClick = { onOpenPicker(HigEntryPicker.RefundOriginal) },
-                )
-                MiuixRowDivider()
-                HigEntryPickerRow(
-                    title = "到账账户",
-                    value = higEntryAccountOptionLabel(transferOptions.ownedAssetAccounts, draft.destinationAccountId?.value),
-                    onClick = { onOpenPicker(HigEntryPicker.PrimaryAccount) },
+                HigEntryNoteRow(
+                    label = HIG_ENTRY_NOTE_LABEL,
+                    text = draft.note,
+                    onTextChange = onUpdateNote,
                 )
             }
         }
     }
 }
 
-/**
- * 一行「标签 + 右侧值 + 雪佛龙」的选择入口：整行可点（打开对应的选择层），值单行显示、超长按原样截断
- * （与旧族行的 `maxLines = 1` 一致），行尾的雪佛龙只是「这里还能往里走」的指示。
- */
+/** 卡片内的一行「标签 + 右侧值 + 雪佛龙」：统一的行高、内边距与字号，整行可点打开选择层. */
 @Composable
-private fun HigEntryPickerRow(
-    title: String,
+private fun HigEntryValueRow(
+    label: String,
     value: String,
     onClick: () -> Unit,
+    isError: Boolean = false,
+    supportingText: String? = null,
 ) {
-    BasicComponent(
-        title = title,
-        titleColor = BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.onBackground),
-        onClick = onClick,
-        endActions = {
+    val labelColor = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onBackground
+    val valueColor = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = label, onClick = onClick)
+                .heightIn(min = HIG_ENTRY_CARD_ROW_MIN_HEIGHT)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MiuixTheme.textStyles.body1,
+                color = labelColor,
+            )
+            Spacer(Modifier.width(12.dp))
             Text(
                 text = value,
                 style = MiuixTheme.textStyles.body1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                color = valueColor,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(6.dp))
             Icon(
                 imageVector = MiuixIcons.ChevronForward,
                 contentDescription = null,
-                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                tint = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantActions,
                 modifier = Modifier.size(16.dp),
             )
-        },
-    )
+        }
+        if (supportingText != null) {
+            Text(
+                text = supportingText,
+                style = MiuixTheme.textStyles.body2,
+                color = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
 }
 
-/** One account option's `label（CODE）`; an unresolved selection reads the absent placeholder. */
+/** 同一张卡片里的备注输入行：无独立外框与异色底，只保留与相邻行一致的排版. */
+@Composable
+private fun HigEntryNoteRow(
+    label: String,
+    text: String,
+    onTextChange: (String) -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = HIG_ENTRY_CARD_ROW_MIN_HEIGHT)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MiuixTheme.textStyles.body1,
+            color = MiuixTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.width(12.dp))
+        BasicTextField(
+            value = text,
+            onValueChange = onTextChange,
+            modifier = Modifier.weight(1f),
+            textStyle =
+                MiuixTheme.textStyles.body1.copy(
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    textAlign = TextAlign.End,
+                ),
+            singleLine = true,
+            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+            decorationBox = { innerTextField ->
+                Box(Modifier.fillMaxWidth()) {
+                    if (text.isEmpty()) {
+                        Text(
+                            text = "添加备注",
+                            style = MiuixTheme.textStyles.body1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.6f),
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    innerTextField()
+                }
+            },
+        )
+    }
+}
+
+/** One account option's `label（CODE）`; 未选或暂无账户时返回中性「选择支付账户」. */
 internal fun higEntryAccountOptionLabel(
     options: List<PaymentAccountOption>,
     selectedId: String?,
 ): String {
-    val option = options.firstOrNull { it.accountId.value == selectedId } ?: return HIG_ENTRY_ABSENT_VALUE
+    val option = options.firstOrNull { it.accountId.value == selectedId } ?: return HIG_ENTRY_ACCOUNT_PLACEHOLDER
     return "${option.label}（${option.currency.code}）"
 }
 
-/** The selected counterparty's display name; an unresolved one reads the absent placeholder. */
+/** The selected counterparty's display name; an unresolved one reads a neutral placeholder. */
 internal fun higEntryCounterpartyName(
     lendingOptions: ManualLendingOptions,
     selectedId: String?,
-): String = lendingOptions.counterparties.firstOrNull { it.counterpartyId.value == selectedId }?.name ?: HIG_ENTRY_ABSENT_VALUE
+): String = lendingOptions.counterparties.firstOrNull { it.counterpartyId.value == selectedId }?.name ?: HIG_ENTRY_COUNTERPARTY_PLACEHOLDER
 
 /** The refund's selected original-transaction line, else the candidate page's own notice. */
 internal fun higEntryRefundOriginalLabel(
@@ -797,7 +990,7 @@ internal fun higEntryRefundOriginalLabel(
         val row = view.rows.firstOrNull { it.transactionId == draft.originalTransactionId }
         if (row != null) return refundCandidateRowText(row)
     }
-    return refundCandidatesNotice(view) ?: HIG_ENTRY_ABSENT_VALUE
+    return refundCandidatesNotice(view) ?: HIG_ENTRY_REFUND_ORIGINAL_PLACEHOLDER
 }
 
 /** The type-specific fields the primary chain does not cover, in the P8 editor's own copy. */
@@ -1286,25 +1479,16 @@ private val HIG_ENTRY_SEGMENT_RADIUS = 10.dp
 private val HIG_ENTRY_SEGMENT_GAP = 2.dp
 private val HIG_ENTRY_SEGMENT_ITEM_HEIGHT = 32.dp
 private val HIG_ENTRY_SEGMENT_ITEM_RADIUS = 8.dp
-private val HIG_ENTRY_SEGMENT_ITEM_PADDING = 12.dp
+private val HIG_ENTRY_SEGMENT_ITEM_PADDING = 6.dp
 
 /** §9.16 选中项的字重 600 与 `0 1px 3px rgba(0,0,0,.14)` 投影（与 `HigSegmented` 同值）. */
 private val HIG_ENTRY_SEGMENT_SELECTED_WEIGHT: FontWeight = FontWeight.SemiBold
 private val HIG_ENTRY_SEGMENT_SELECTED_ELEVATION = 3.dp
 private const val HIG_ENTRY_SEGMENT_SELECTED_SHADOW_ALPHA = 0.14f
 
-/** F9: 既有「选择发生时间」的朗读文案（P8 编辑器同源）. */
-private const val HIG_ENTRY_OCCURRED_AT_PICK_DESCRIPTION = "选择发生时间"
-
 /**
- * F7 (§13 的可读性优先于 §9.16 的「六列等分」): the entry sheet's type switch.
- *
- * Six equal columns cannot hold their own labels at 1.3× font scale on a 360dp screen — the last label
- * collapses into a vertical stack, which is the same defect the P8 six-type row already worked around.
- * So the sheet's switch is a horizontally scrollable `fill3` trough with INTRINSIC item widths: the
- * items keep their §9.16 height, radius, selected pill and shadow, the labels never shrink (`subhead`,
- * `maxLines = 1`), and the row scrolls when the labels do not fit. `HigSegmented` keeps its equal-width
- * form for the settings page, whose three items always fit.
+ * 交易类型宫格：固定 2 行 × 3 列（只有 5 种时最后一行 2 个，空位用等宽占位补齐），
+ * 每组内 3 个等宽分段按钮。六种类型首屏全部可见，360dp 宽屏与 1.3× 字体下都不横向截断。
  */
 @Composable
 private fun HigEntryTypeSegment(
@@ -1316,6 +1500,7 @@ private fun HigEntryTypeSegment(
     val activeIndex = if (selectedIndex in items.indices) selectedIndex else -1
     val troughShape = RoundedCornerShape(HIG_ENTRY_SEGMENT_RADIUS)
     val itemShape = RoundedCornerShape(HIG_ENTRY_SEGMENT_ITEM_RADIUS)
+    val rows = remember(items) { higEntryTypeSegmentRows(items) }
     Box(
         modifier =
             Modifier
@@ -1323,81 +1508,70 @@ private fun HigEntryTypeSegment(
                 .clip(troughShape)
                 .background(tokens.fill3),
     ) {
-        Row(
+        Column(
             modifier =
                 Modifier
-                    .horizontalScroll(rememberScrollState())
                     .padding(HIG_ENTRY_SEGMENT_OUTER_PADDING)
                     .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(HIG_ENTRY_SEGMENT_GAP),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(HIG_ENTRY_SEGMENT_GAP),
         ) {
-            items.forEachIndexed { index, label ->
-                val selected = index == activeIndex
-                Box(
-                    modifier =
-                        Modifier
-                            .heightIn(min = HIG_ENTRY_SEGMENT_ITEM_HEIGHT)
-                            .then(
-                                if (selected) {
-                                    Modifier.shadow(
-                                        elevation = HIG_ENTRY_SEGMENT_SELECTED_ELEVATION,
-                                        shape = itemShape,
-                                        ambientColor = Color.Black.copy(alpha = HIG_ENTRY_SEGMENT_SELECTED_SHADOW_ALPHA),
-                                        spotColor = Color.Black.copy(alpha = HIG_ENTRY_SEGMENT_SELECTED_SHADOW_ALPHA),
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            ).clip(itemShape)
-                            .background(if (selected) tokens.grouped2 else Color.Transparent)
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(index) },
-                            ).padding(horizontal = HIG_ENTRY_SEGMENT_ITEM_PADDING)
-                            .semantics { contentDescription = label },
-                    contentAlignment = Alignment.Center,
+            var rowStartIndex = 0
+            rows.forEach { rowLabels ->
+                val startIndex = rowStartIndex
+                rowStartIndex += rowLabels.size
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(HIG_ENTRY_SEGMENT_GAP),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = label,
-                        style =
-                            if (selected) {
-                                tokens.type.subhead.copy(fontWeight = HIG_ENTRY_SEGMENT_SELECTED_WEIGHT)
-                            } else {
-                                tokens.type.subhead
-                            },
-                        color = if (selected) tokens.tintInk else tokens.label,
-                        maxLines = 1,
-                    )
+                    rowLabels.forEachIndexed { column, label ->
+                        val index = startIndex + column
+                        val selected = index == activeIndex
+                        Box(
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = HIG_ENTRY_SEGMENT_ITEM_HEIGHT)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.shadow(
+                                                elevation = HIG_ENTRY_SEGMENT_SELECTED_ELEVATION,
+                                                shape = itemShape,
+                                                ambientColor = Color.Black.copy(alpha = HIG_ENTRY_SEGMENT_SELECTED_SHADOW_ALPHA),
+                                                spotColor = Color.Black.copy(alpha = HIG_ENTRY_SEGMENT_SELECTED_SHADOW_ALPHA),
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    ).clip(itemShape)
+                                    .background(if (selected) tokens.grouped2 else Color.Transparent)
+                                    .selectable(
+                                        selected = selected,
+                                        role = Role.RadioButton,
+                                        onClick = { onSelect(index) },
+                                    ).padding(horizontal = HIG_ENTRY_SEGMENT_ITEM_PADDING)
+                                    .semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style =
+                                    if (selected) {
+                                        tokens.type.subhead.copy(fontWeight = HIG_ENTRY_SEGMENT_SELECTED_WEIGHT)
+                                    } else {
+                                        tokens.type.subhead
+                                    },
+                                color = if (selected) tokens.tintInk else tokens.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    repeat(HIG_ENTRY_TYPE_SEGMENT_COLUMNS - rowLabels.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
-    }
-}
-
-/**
- * F9: the occurred-at picker entry, carrying the P8 editor's exact announcement
- * (`选择发生时间`) on a target that is itself a text button saying 选择 — visible copy and description
- * come from the same frozen pair the P8 field uses.
- */
-@Composable
-private fun HigEntryOccurredAtPickButton(onClick: () -> Unit) {
-    val tokens = LocalUiTokens.current
-    Box(
-        modifier =
-            Modifier
-                .heightIn(min = tokens.sizes.touchLowerBound)
-                .clickable(onClickLabel = HIG_ENTRY_OCCURRED_AT_PICK_DESCRIPTION, onClick = onClick)
-                .padding(horizontal = tokens.spacing.s8)
-                .semantics { contentDescription = HIG_ENTRY_OCCURRED_AT_PICK_DESCRIPTION },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = HIG_ENTRY_OCCURRED_AT_PICK_LABEL,
-            style = tokens.type.footnote,
-            color = tokens.tintInk,
-            maxLines = 1,
-        )
     }
 }

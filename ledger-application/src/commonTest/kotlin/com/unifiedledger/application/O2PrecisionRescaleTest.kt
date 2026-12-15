@@ -180,6 +180,67 @@ class O2PrecisionRescaleTest {
     }
 
     @Test
+    fun factoriesWriteTheDisplayOnlyNoteIntoSupportedDomainCommands() {
+        val catalog = fixtureCatalog()
+        val expense =
+            assertIs<DomainResult.Success<ImportFormalCommit>>(
+                OrdinaryFlowFormalFactory(catalog).create(
+                    ImportCandidateFormalizationInput(
+                        LedgerId("ledger"),
+                        source(amountMinor = 99L, precision = 0, direction = "out"),
+                        ImportConfirmDecisionFields.OrdinaryFlow(CategoryId("category-food"), AccountId("asset")),
+                        displayNote = "某商户 · 早餐",
+                    ),
+                    ids("note-expense", 2),
+                ),
+            ).value
+        assertEquals(
+            "某商户 · 早餐",
+            expense.transaction.versions
+                .single()
+                .note,
+        )
+
+        val income =
+            assertIs<DomainResult.Success<ImportFormalCommit>>(
+                OrdinaryFlowFormalFactory(catalog).create(
+                    ImportCandidateFormalizationInput(
+                        LedgerId("ledger"),
+                        source(amountMinor = 99L, precision = 0, direction = "in"),
+                        ImportConfirmDecisionFields.OrdinaryFlow(CategoryId("category-income"), AccountId("asset")),
+                        displayNote = "工资",
+                    ),
+                    ids("note-income", 2),
+                ),
+            ).value
+        assertEquals(
+            "工资",
+            income.transaction.versions
+                .single()
+                .note,
+        )
+
+        val transfer =
+            assertIs<DomainResult.Success<ImportFormalCommit>>(
+                TransferFlowFormalFactory(catalog, AccountId("asset")).create(
+                    ImportCandidateFormalizationInput(
+                        LedgerId("ledger"),
+                        source(amountMinor = 99L, precision = 0, direction = "out"),
+                        ImportConfirmDecisionFields.TransferFlow(AccountId("asset"), AccountId("asset-2")),
+                        displayNote = "某商户 · 转账",
+                    ),
+                    ids("note-transfer", 2),
+                ),
+            ).value
+        assertEquals(
+            "某商户 · 转账",
+            transfer.transaction.versions
+                .single()
+                .note,
+        )
+    }
+
+    @Test
     fun malformedOccurredAtIsReturnedAsTypedFactoryFailure() {
         val catalog = fixtureCatalog()
         val malformed = source(amountMinor = 99L, precision = 0).copy(occurredAt = "not-an-instant")

@@ -27,6 +27,7 @@ import com.unifiedledger.application.ImportIntakeCommitPort
 import com.unifiedledger.application.ImportIntakeIds
 import com.unifiedledger.application.ImportIntakeResult
 import com.unifiedledger.application.ImportIntakeSnapshot
+import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRecordKind
 import com.unifiedledger.application.ImportRefundRouting
@@ -41,6 +42,7 @@ import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
+import com.unifiedledger.application.buildImportDisplayNote
 import com.unifiedledger.application.importRefundRouteGateViolated
 import com.unifiedledger.application.importRouteDecisionShape
 import com.unifiedledger.application.importRouteDirectionMismatch
@@ -1101,6 +1103,14 @@ class SqlDelightImportSpineStore private constructor(
                         resolved = resolved,
                         decisionFields = decisionFields,
                         authorizedOriginalTransactionId = authorizedOriginal,
+                        displayNote =
+                            snapshot.displayNote ?: buildImportDisplayNote(
+                                ImportReadableFields(
+                                    counterpartyText = source.counterparty_text,
+                                    itemText = source.item_text,
+                                    remarkText = source.remark_text,
+                                ),
+                            ),
                     )
                 val allocatedIds = allocateIds()
                 // Shape gate (spec 4.2 / T-54; D-108 section 4.2): allocated posting IDs

@@ -1173,8 +1173,12 @@ class P503ImportSessionManagementTest {
 
         val headerlessItem = listItem("session-legacy", headerBacked = false)
         val itemLines = importSessionListItemLines(headerlessItem)
-        assertTrue(itemLines.any { it.contains("无会话表头") }, itemLines.toString())
-        assertTrue(itemLines.any { it.contains("仅显示已提交来源行 2 条") }, itemLines.toString())
+        assertEquals(2, itemLines.size)
+        assertFalse(itemLines.joinToString().contains("session-legacy"))
+        assertFalse(itemLines.joinToString().contains("T00:00"))
+        val technicalLines = importSessionListItemTechnicalLines(headerlessItem)
+        assertTrue(technicalLines.any { it.contains("无会话表头") }, technicalLines.toString())
+        assertTrue(technicalLines.any { it.contains("仅显示已提交来源行 2 条") }, technicalLines.toString())
         assertFalse(itemLines.any { it.contains("创建于") }, itemLines.toString())
     }
 

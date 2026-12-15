@@ -4,8 +4,8 @@
 package com.unifiedledger.ui.miuix.liquid
 
 // 2026-12-11 UnifiedLedger 界面修订：在 Miuix 示例的 LiquidGlassNavigationBar 基础上重写。
-// 与示例的差别：只保留点按切换（示例的拖动切换会把选中指示器拖出胶囊，本版本删除）；
-// 指示器随选中项滑动；三格固定宽度；底部留白 12dp；玻璃参数与示例一致。
+// 2026-12-15 修订：底栏改为实底不透明区域（壳层铺页面底色），不再对正文做实时透明折射/模糊，
+// 胶囊保留圆角、细边与投影；系统导航栏留白统一由 MiuixShell 处理。
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,15 +20,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,9 +50,6 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.theme.HigMotion
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NavigationItem
-import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.blur
-import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** dock 的固定宽度：三格各 84，内 padding 4 → 内容 244。 */
@@ -79,18 +71,15 @@ private const val MIUIX_DOCK_PRESS_MS = 120
 private const val MIUIX_DOCK_INDICATOR_MS = HigMotion.TAB_FADE_IN_MS
 
 /**
- * 悬浮玻璃 dock：三个 Tab（首页、账户、分析），常驻展开，滚动时不收起、不变形。
+ * 实底 dock：三个 Tab（首页、账户、分析），常驻展开，滚动时不收起、不变形。
  *
- * 点按切换，选中指示器随选中项滑动。玻璃用 `drawBackdrop`（饱和度 + 模糊 + 折射）加自绘 1dp 细边光；
- * 设备不支持时退回实色面。
+ * 点按切换，选中指示器随选中项滑动。胶囊用不透明实色面 + 1dp 细边 + 投影，不再采样下方正文。
  */
 @Composable
 internal fun MiuixDock(
     items: List<NavigationItem>,
     selectedIndex: Int,
     onItemClick: (Int) -> Unit,
-    backdrop: LayerBackdrop?,
-    isBlurActive: Boolean,
     modifier: Modifier = Modifier,
 ) {
     require(items.isNotEmpty()) { "the dock needs at least one item" }
@@ -98,20 +87,10 @@ internal fun MiuixDock(
     val pillShape = remember { CircleShape }
     val accent = MiuixTheme.colorScheme.primary
     val onSurface = MiuixTheme.colorScheme.onSurface
-    val containerColor =
-        if (isBlurActive && backdrop != null) {
-            MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.4f)
-        } else {
-            MiuixTheme.colorScheme.surfaceContainer
-        }
-    val navigationBarBottom =
-        WindowInsets.navigationBars
-            .only(WindowInsetsSides.Bottom)
-            .asPaddingValues()
-            .calculateBottomPadding()
+    val containerColor = MiuixTheme.colorScheme.surfaceContainer
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
-            modifier = Modifier.padding(bottom = MIUIX_DOCK_BOTTOM_MARGIN + navigationBarBottom).fillMaxWidth(),
+            modifier = Modifier.padding(bottom = MIUIX_DOCK_BOTTOM_MARGIN).fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
             BoxWithConstraints(
@@ -122,24 +101,8 @@ internal fun MiuixDock(
                         .dropShadow(
                             shape = pillShape,
                             shadow = Shadow(radius = 10.dp, color = Color.Black, alpha = if (isDark) 0.2f else 0.1f),
-                        ).then(
-                            if (isBlurActive && backdrop != null) {
-                                Modifier.drawBackdrop(
-                                    backdrop = backdrop,
-                                    shape = { pillShape },
-                                    effects = {
-                                        padding = maxOf(padding, 40.dp.toPx())
-                                        vibrancy()
-                                        blur(4.dp.toPx(), 4.dp.toPx())
-                                        lens(refractionHeight = 24.dp.toPx(), refractionAmount = 24.dp.toPx())
-                                    },
-                                    highlight = null,
-                                    onDrawSurface = { drawRect(containerColor) },
-                                )
-                            } else {
-                                Modifier.background(containerColor, pillShape)
-                            },
-                        ).border(width = 1.dp, brush = miuixRimBrush(isDark), shape = pillShape),
+                        ).background(containerColor, pillShape)
+                        .border(width = 1.dp, brush = miuixRimBrush(isDark), shape = pillShape),
             ) {
                 val itemWidth = (maxWidth - MIUIX_DOCK_INSET * 2) / items.size
                 val indicatorX by animateDpAsState(

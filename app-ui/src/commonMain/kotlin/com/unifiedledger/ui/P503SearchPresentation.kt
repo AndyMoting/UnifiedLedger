@@ -1,10 +1,17 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.SearchCondition
 import com.unifiedledger.application.SearchFailureCode
 import com.unifiedledger.application.SearchTimeWindow
 import com.unifiedledger.application.TagMerchantTagMatchMode
 import com.unifiedledger.domain.CatalogItem
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.minus
+import kotlinx.datetime.plus
+import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
 
 // P8-02 i2a (spec `2026-11-11-p8-02-search-filter-design.md` sections 2.1/2.4/2.5; D7-1..D7-7)
@@ -38,9 +45,17 @@ internal const val P8_SEARCH_WINDOW_HEADER = "时间窗"
 internal const val P8_SEARCH_TAG_HEADER = "标签（可多选）"
 internal const val P8_SEARCH_MERCHANT_HEADER = "商家（可选）"
 internal const val P8_SEARCH_NO_MERCHANT_LABEL = "不关联商家"
-internal const val P8_SEARCH_CUSTOM_START_LABEL = "开始（含）"
-internal const val P8_SEARCH_CUSTOM_END_LABEL = "结束（不含）"
-internal const val P8_SEARCH_CUSTOM_INVALID_TEXT = "自定义起止无效：开始必须早于结束。"
+internal const val P8_SEARCH_CUSTOM_START_LABEL = "开始日期"
+internal const val P8_SEARCH_CUSTOM_END_LABEL = "结束日期（含当天）"
+internal const val P8_SEARCH_CUSTOM_INVALID_TEXT = "请填写有效日期，且开始日期不能晚于结束日期。"
+
+/** 已提交筛选的折叠摘要行操作：展开草稿继续调整 / 收回到结果列表。 */
+internal const val P8_SEARCH_EDIT_FILTERS_LABEL = "修改筛选"
+internal const val P8_SEARCH_COLLAPSE_FILTERS_LABEL = "收起筛选"
+
+/** 筛选摘要的分隔符与自定义区间连接词。 */
+internal const val P8_SEARCH_SUMMARY_SEPARATOR = " · "
+internal const val P8_SEARCH_SUMMARY_RANGE_WORD = " 至 "
 internal const val P8_SEARCH_RESULTS_HEADER = "搜索结果"
 internal const val P8_SEARCH_LOADING_TEXT = "正在搜索…"
 internal const val P8_SEARCH_TAG_MATCH_ANY_LABEL = "任一标签（或）"
@@ -95,15 +110,55 @@ internal fun searchWindowOf(
     when (choice) {
         SearchWindowChoice.CURRENT_MONTH -> SearchTimeWindow.CurrentMonth
         SearchWindowChoice.LAST_NINETY_DAYS -> SearchTimeWindow.LastNinetyDays
-        SearchWindowChoice.CUSTOM -> {
-            val start = parseSearchInstant(customStartText)
-            val end = parseSearchInstant(customEndText)
-            if (start == null || end == null || start >= end) null else SearchTimeWindow.Custom(start, end)
-        }
+        SearchWindowChoice.CUSTOM -> searchCustomWindow(customStartText, customEndText)
     }
+
+/**
+ * P1-10: 自定义区间在界面上按「含当天」的日期展示与编辑，底层仍提交半开区间
+ * `[开始日 00:00, 结束日次日 00:00)`（报表固定时区 [MonthlyBuckets.REPORT_TIME_ZONE]，
+ * 不手写偏移，跨时区零点准确无偏差）。开始日期晚于结束日期时返回 `null`（禁用搜索）；
+ * 同一天是合法的一天区间。纯函数，便于单测。
+ */
+internal fun searchCustomWindow(
+    customStartText: String,
+    customEndText: String,
+): SearchTimeWindow? {
+    val startDate = parseSearchDate(customStartText)
+    val endDate = parseSearchDate(customEndText)
+    if (startDate != null && endDate != null) {
+        if (startDate > endDate) return null
+        return SearchTimeWindow.Custom(searchStartInstant(startDate), searchExclusiveEndInstant(endDate))
+    }
+    // 兼容旧草稿：仍接受 ISO-8601 时刻文本（严格递增），既有事件回放与单测不变。
+    val start = parseSearchInstant(customStartText)
+    val end = parseSearchInstant(customEndText)
+    return if (start != null && end != null && start < end) SearchTimeWindow.Custom(start, end) else null
+}
+
+/** 开始日期 -> 当地零点（含）的查询下界。 */
+internal fun searchStartInstant(startDate: LocalDate): Instant = startDate.atStartOfDayIn(MonthlyBuckets.REPORT_TIME_ZONE)
+
+/** 结束日期（含当天）-> 次日零点的排他上界（`+1 day` 零点）。 */
+internal fun searchExclusiveEndInstant(endDateInclusive: LocalDate): Instant = endDateInclusive.plus(1, DateTimeUnit.DAY).atStartOfDayIn(MonthlyBuckets.REPORT_TIME_ZONE)
+
+/** 已有排他上界 -> 界面回显的「含当天」结束日期（当地日期前一天）。 */
+internal fun searchInclusiveEndDate(exclusiveEnd: Instant): LocalDate = exclusiveEnd.toLocalDateTime(MonthlyBuckets.REPORT_TIME_ZONE).date.minus(1, DateTimeUnit.DAY)
+
+/** 已有排他上界 -> 界面回显的结束日期文本（YYYY-MM-DD）。 */
+internal fun searchInclusiveEndText(exclusiveEnd: Instant): String = searchInclusiveEndDate(exclusiveEnd).toString()
+
+/** 已有自定义半开区间 -> 界面可编辑的一对日期文本「开始日期 / 结束日期（含当天）」。 */
+internal fun searchCustomWindowDateTexts(window: SearchTimeWindow.Custom): Pair<String, String> =
+    window.startInclusive
+        .toLocalDateTime(MonthlyBuckets.REPORT_TIME_ZONE)
+        .date
+        .toString() to searchInclusiveEndText(window.endExclusive)
 
 /** The ISO-8601 instant the user typed, or `null` when the text is not one. */
 private fun parseSearchInstant(text: String): Instant? = runCatching { Instant.parse(text.trim()) }.getOrNull()
+
+/** The YYYY-MM-DD local date the user typed, or `null` when the text is not one. */
+internal fun parseSearchDate(text: String): LocalDate? = runCatching { LocalDate.parse(text.trim()) }.getOrNull()
 
 /**
  * Whether the surface may submit the current draft: never while a page read is in flight
@@ -132,6 +187,55 @@ internal fun P503AppState.Search.toSearchCondition(): SearchCondition? {
         tagMatch = tagMatch,
         merchantFilterId = merchantId,
     )
+}
+
+// ------------------------------------------------------------------ submitted filter summary
+
+/** 当前草稿的时间窗摘要文本：自定义区间按界面日期展示，读不出日期时退回窗口名称。 */
+internal fun searchWindowSummaryLabel(
+    choice: SearchWindowChoice,
+    customStartText: String,
+    customEndText: String,
+): String =
+    when (choice) {
+        SearchWindowChoice.CUSTOM -> {
+            val start = parseSearchDate(customStartText)
+            val end = parseSearchDate(customEndText)
+            if (start != null && end != null) {
+                "$start$P8_SEARCH_SUMMARY_RANGE_WORD$end"
+            } else {
+                searchWindowLabel(choice)
+            }
+        }
+        else -> searchWindowLabel(choice)
+    }
+
+/**
+ * 已提交筛选的一行摘要（关键词 / 时间窗 / 标签 / 商家），折叠后让结果列表直接进入可视区。
+ * 纯函数：标签与商家名从目录选项里取，缺目录时只报数量/不展示名称，不编造内容。
+ */
+internal fun searchFilterSummary(
+    state: P503AppState.Search,
+    tagOptions: List<CatalogItem>?,
+    merchantOptions: List<CatalogItem>?,
+): String {
+    val parts = ArrayList<String>()
+    parts += searchWindowSummaryLabel(state.window, state.customStartText, state.customEndText)
+    val keyword = state.keywordDraft.trim()
+    if (keyword.isNotEmpty()) parts += "关键词「$keyword」"
+    if (state.tagIds.isNotEmpty()) {
+        val namesById = tagOptions.orEmpty().associate { it.id to it.name }
+        val names = state.tagIds.mapNotNull { namesById[it.value] }.sorted()
+        val mode = if (state.tagMatch == TagMerchantTagMatchMode.All) "全部" else "任一"
+        val tagText = if (names.isEmpty()) "标签 ${state.tagIds.size} 个" else "标签：${names.joinToString("、")}"
+        parts += "$tagText（$mode）"
+    }
+    val merchantId = state.merchantId
+    if (merchantId != null) {
+        val merchantName = merchantOptions.orEmpty().firstOrNull { it.id == merchantId.value }?.name
+        parts += if (merchantName == null) "商家已选" else "商家：$merchantName"
+    }
+    return parts.joinToString(P8_SEARCH_SUMMARY_SEPARATOR)
 }
 
 // ------------------------------------------------------------------ the body face
@@ -238,4 +342,6 @@ internal fun p8SearchAffordanceLabels(): List<String> =
         P8_SEARCH_EMPTY_TEXT,
         P8_SEARCH_CUSTOM_START_LABEL,
         P8_SEARCH_CUSTOM_END_LABEL,
+        P8_SEARCH_EDIT_FILTERS_LABEL,
+        P8_SEARCH_COLLAPSE_FILTERS_LABEL,
     ) + SearchWindowChoice.entries.map(::searchWindowLabel) + P8_SEARCH_DISABLED_CHIPS

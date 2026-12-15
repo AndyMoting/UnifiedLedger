@@ -1030,7 +1030,7 @@ class P806ReportReducerTest {
         assertEquals(listOf(cny), old.currencies.map { row -> row.currency })
         assertEquals(readInstant, slot.landedAsOf)
         assertEquals(P806PeriodKind.MONTH, slot.landedKind)
-        assertEquals("最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY；读取时点 2026-11-18T02:00:00Z）", p806ReportLastSuccessContextText(slot))
+        assertEquals("最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY；读取时点 2026-11-18 10:00）", p806ReportLastSuccessContextText(slot))
         // The failure is retryable: the face offers the explicit retry, which reads the same period.
         val retried = assertIs<P503AppState.OverviewEmpty>(reducer.reduce(failed, P503UiEvent.RetryReportPeriod(requestToken = 7L)))
         assertTrue(assertNotNull(retried.reportRegion).loading)

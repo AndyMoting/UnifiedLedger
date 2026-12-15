@@ -210,10 +210,10 @@ class HigLendingPositionsTest {
             )
         val totals = higLendingLentTotals(positions, masked = false)
         assertEquals(listOf("CNY", "USD"), totals.map { total -> total.currencyCode })
-        assertEquals("CNY 124.00", totals[0].amountText)
-        assertEquals("USD 7.00", totals[1].amountText)
+        assertEquals("124.00 CNY", totals[0].amountText)
+        assertEquals("7.00 USD", totals[1].amountText)
         // The one sentence joins the currencies without ever merging them.
-        assertEquals("CNY 124.00 · USD 7.00", higLendingTotalsText(totals))
+        assertEquals("124.00 CNY · 7.00 USD", higLendingTotalsText(totals))
     }
 
     @Test
@@ -255,9 +255,9 @@ class HigLendingPositionsTest {
         val presentation = higLendingPositionsPresentation(listOf(position(name = "张三", minorUnits = 20_000L)), masked = false)
         val row = presentation.positions.single()
         assertEquals("counterparty-1", row.counterpartyId)
-        assertEquals("张三 · CNY 200.00", row.title)
-        assertEquals("CNY 200.00", row.balanceText)
-        assertEquals("张三 · CNY 200.00", higLendingCounterpartyTitle("张三", "CNY 200.00"))
+        assertEquals("张三 · 200.00 CNY", row.title)
+        assertEquals("200.00 CNY", row.balanceText)
+        assertEquals("张三 · 200.00 CNY", higLendingCounterpartyTitle("张三", "200.00 CNY"))
     }
 
     @Test
@@ -270,9 +270,9 @@ class HigLendingPositionsTest {
         val rows = higLendingHistoryRows(history, cny, masked = false)
         assertEquals(listOf("entry-1", "entry-2"), rows.map { row -> row.key })
         assertEquals("2026-12-10 · 借出", rows[0].label)
-        assertEquals("CNY 300.00 · 余额 CNY 300.00", rows[0].value)
+        assertEquals("300.00 CNY · 余额 300.00 CNY", rows[0].value)
         assertEquals("2026-12-10 · 收回", rows[1].label)
-        assertEquals("CNY 100.00 · 余额 CNY 200.00", rows[1].value)
+        assertEquals("100.00 CNY · 余额 200.00 CNY", rows[1].value)
         // The port's frozen order is never re-sorted by the UI.
         val reversed = higLendingHistoryRows(history.reversed(), cny, masked = false)
         assertEquals(listOf("entry-2", "entry-1"), reversed.map { row -> row.key })
@@ -288,10 +288,10 @@ class HigLendingPositionsTest {
                 masked = true,
             )
         val maskedToken = maskAmountText("1")
-        assertEquals("CNY $maskedToken", presentation.lentTotals.single().amountText)
+        assertEquals("$maskedToken CNY", presentation.lentTotals.single().amountText)
         val row = presentation.positions.single()
-        assertEquals("张三 · CNY $maskedToken", row.title)
-        assertEquals("CNY $maskedToken", row.balanceText)
+        assertEquals("张三 · $maskedToken CNY", row.title)
+        assertEquals("$maskedToken CNY", row.balanceText)
         val historyRow = row.history.single()
         assertEquals("2026-12-10 · 借出", historyRow.label)
         assertTrue(historyRow.value.contains(maskedToken))
@@ -299,7 +299,7 @@ class HigLendingPositionsTest {
         assertFalse(historyRow.value.contains("1234.56"))
         // Nothing is masked when the setting is off (the desktop/test default).
         assertEquals(
-            "CNY 1234.56",
+            "1234.56 CNY",
             higLendingPositionsPresentation(listOf(position(minorUnits = 123_456L)), masked = false).lentTotals.single().amountText,
         )
     }

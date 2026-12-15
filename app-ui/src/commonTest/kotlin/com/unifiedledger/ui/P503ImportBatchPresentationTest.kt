@@ -67,6 +67,7 @@ class P503ImportBatchPresentationTest {
         fundingState: com.unifiedledger.application.ImportFundingState = com.unifiedledger.application.ImportFundingState.SETTLED,
         usedForReconciliation: Boolean = false,
         fundingRuleId: String? = null,
+        readableFields: com.unifiedledger.application.ImportReadableFields? = null,
     ): ImportReviewRow =
         ImportReviewRow(
             candidateId = ImportCandidateId(candidateId),
@@ -94,6 +95,7 @@ class P503ImportBatchPresentationTest {
             candidateRule = candidateRule,
             usedForReconciliation = usedForReconciliation,
             fundingRuleId = fundingRuleId,
+            readableFields = readableFields,
         )
 
     private val stubCatalog: LedgerCatalog =
@@ -297,6 +299,30 @@ class P503ImportBatchPresentationTest {
         // Q09.4: the authorization clock sample is the explicitConfirmedAt of EVERY kind.
         assertEquals(confirmedAt, submit.request.explicitConfirmedAt)
         assertEquals(wiredUseCases.ordinaryFlow, submit.useCase)
+    }
+
+    @Test
+    fun anAdmissibleItemCarriesTheDisplayNoteFromTheRowReadableFields() {
+        val readable =
+            com.unifiedledger.application.ImportReadableFields(
+                counterpartyText = "某商户",
+                itemText = "早餐",
+                paymentMethodText = "某支付方式",
+                remarkText = "备注",
+            )
+        val admission =
+            admitImportBatchItem(
+                item = batchItem("c-1", "request-batch-note"),
+                rows = ImportReviewRowsResult.Rows(listOf(row("c-1", readableFields = readable))),
+                drafts = mapOf(ImportCandidateId("c-1") to completeOrdinaryDraft()),
+                confirmedAt = confirmedAt,
+                useCases = wiredUseCases,
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+            )
+        val submit = assertIs<ImportBatchItemAdmission.Submit>(admission)
+        assertEquals("某商户 · 早餐 · 备注", submit.request.displayNote)
     }
 
     @Test
