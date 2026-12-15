@@ -70,31 +70,27 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** The §10.3 toolbar title and the two group headers, taken from the spec's own words. */
+/** The pushed page title. */
 internal const val HIG_DETAIL_TITLE: String = "详情"
-internal const val HIG_DETAIL_FACTS_HEADER: String = "账务事实"
-internal const val HIG_DETAIL_AUDIT_HEADER: String = "来源与审计"
+
+/** The collapsible block that keeps version history, source words and technical identifiers. */
+internal const val HIG_DETAIL_MORE_INFO_HEADER: String = "更多信息"
+internal const val HIG_DETAIL_MODIFICATION_HISTORY_LABEL: String = "修改记录"
 
 /**
- * The two data blocks the §10.3 enumeration does not name but §10's preamble requires the screen to keep
- * ("数据与文案完全沿用既有投影"; r1 P2-11). Their titles are the existing P8 block titles word for word.
+ * The two data blocks §10.3 does not enumerate but §10's preamble requires the screen to keep
+ * ("数据与文案完全沿用既有投影"; r1 P2-11). Their titles use the plain-language wording.
  */
-internal const val HIG_DETAIL_RECONCILIATION_HEADER: String = "资金腿对账"
-internal const val HIG_DETAIL_ANNOTATION_HEADER: String = "标签与商家历史"
-internal const val HIG_DETAIL_ANNOTATION_EMPTY_TEXT: String = "该交易没有注释历史。"
+internal const val HIG_DETAIL_RECONCILIATION_HEADER: String = "账户核对"
+internal const val HIG_DETAIL_ANNOTATION_HEADER: String = "备注与标签变更"
 internal const val HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL: String = "对账汇总"
-
-/**
- * The ineligible leg's status word — the frozen copy `reconciliationLegContentDescription` already uses
- * (`P503LedgerViewPresentation`), reused verbatim so the two surfaces cannot phrase it differently.
- */
-internal const val HIG_DETAIL_RECONCILIATION_INELIGIBLE_TEXT: String = "—（无对账资格）"
 
 /** The existing detail-entry words of the P8 page (`P503LedgerView`'s two buttons). */
 internal const val HIG_DETAIL_CORRECTION_TEXT: String = "修正"
 internal const val HIG_DETAIL_VOID_TEXT: String = "作废"
 
-/** The 「分类」 row label of the facts card: the existing word the old cell already painted. */
+/** The main information card row labels. */
+private const val HIG_DETAIL_NOTE_LABEL: String = "商户 / 备注"
 private const val HIG_DETAIL_CATEGORY_LABEL: String = "分类"
 
 /** 动作组前的 12dp 间隔、动作列 gap 10 与外边距 16. */
@@ -129,9 +125,9 @@ internal fun higDetailAmountInk(kind: TransactionKind): HigDetailAmountInk =
     }
 
 /**
- * The §10.3 「账务事实」 rows: the business type and both persisted times, each through the existing
- * frozen projections. The 分类 cell and the per-leg rows are separate widgets below (a chip row and one
- * exact line per leg), so this list stays a plain key-value projection.
+ * The main information card's rows: the business type and both persisted times, each through the existing
+ * frozen projections. The 商户 / 备注 cell, the 分类 cell and the per-leg rows are separate widgets below,
+ * so this list stays a plain key-value projection.
  */
 internal fun higDetailFactRows(
     detail: TransactionDetail,
@@ -139,8 +135,8 @@ internal fun higDetailFactRows(
 ): List<HigDetailRow> =
     listOf(
         HigDetailRow("类型", cBusinessKindText(detail.kind, profile)),
-        HigDetailRow(PresentationTimeRole.OCCURRED.label, cBusinessTimeText(detail.occurredAt, PresentationTimeRole.OCCURRED, profile)),
-        HigDetailRow(PresentationTimeRole.STATISTICS.label, cBusinessTimeText(detail.statisticsAt, PresentationTimeRole.STATISTICS, profile)),
+        HigDetailRow("交易时间", cBusinessTimeText(detail.occurredAt, PresentationTimeRole.OCCURRED, profile)),
+        HigDetailRow("计入统计时间", cBusinessTimeText(detail.statisticsAt, PresentationTimeRole.STATISTICS, profile)),
     )
 
 /**
@@ -240,39 +236,34 @@ internal fun higDetailOriginTab(returnTo: TransactionDetailReturnTo?): P503Tab =
  */
 internal fun higDetailBackLabel(returnTo: TransactionDetailReturnTo?): String = higDetailBackLabelFor(higDetailOriginTab(returnTo))
 
+/** The plain-language status word for one reconciliation status (`待对账` reads as 「还没核对」). */
+internal fun higReconciliationStatusText(status: P408ReconciliationStatus?): String = if (status == null || status == P408ReconciliationStatus.PENDING) "还没核对" else status.label
+
 /**
- * The 「资金腿对账」 rows (r1 P2-11): one line per leg stating that account's eligibility/status, plus the
- * rollup row. The status words are the existing frozen ones (`P408ReconciliationStatus.label` and the
- * ineligible 「—（无对账资格）」 of `reconciliationLegContentDescription`); the rollup's `null` state is the
- * same frozen 无对账资格 word through [presentationValueText]. Nothing here computes a status.
+ * The 「账户核对」 rows: one line per eligible leg stating that account's status, plus the rollup row when
+ * one exists. An ineligible leg is omitted entirely, and a transaction with no eligible leg returns an
+ * empty list so the screen renders no reconciliation card at all.
  */
 internal fun higReconciliationRows(detail: TransactionDetail): List<HigDetailRow> {
-    val rows = ArrayList<HigDetailRow>(detail.reconciliation.legs.size + 1)
-    detail.reconciliation.legs.forEach { leg ->
-        val status =
-            if (leg.eligible) {
-                leg.status?.label ?: P408ReconciliationStatus.PENDING.label
-            } else {
-                HIG_DETAIL_RECONCILIATION_INELIGIBLE_TEXT
-            }
-        rows.add(HigDetailRow(label = leg.leg.accountName, value = status))
+    val eligibleLegs = detail.reconciliation.legs.filter { leg -> leg.eligible }
+    if (eligibleLegs.isEmpty()) return emptyList()
+    val rows = ArrayList<HigDetailRow>(eligibleLegs.size + 1)
+    eligibleLegs.forEach { leg ->
+        rows.add(HigDetailRow(label = leg.leg.accountName, value = higReconciliationStatusText(leg.status)))
     }
-    rows.add(
-        HigDetailRow(
-            label = HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL,
-            value = detail.reconciliation.rollup?.label ?: presentationValueText(PresentationValue.NotEligible),
-        ),
-    )
+    detail.reconciliation.rollup?.let { rollup ->
+        rows.add(HigDetailRow(label = HIG_DETAIL_RECONCILIATION_ROLLUP_LABEL, value = higReconciliationStatusText(rollup)))
+    }
     return rows
 }
 
 /**
- * The 「标签与商家历史」 lines (r1 P2-11): the same user lines the P8 detail renders, one per revision.
+ * The 「备注与标签变更」 lines: the same user lines the P8 detail renders, one per revision.
  *
- * `null` (an unwired or unreadable history read) means NO block at all — the surface never fabricates an
- * empty history; an EMPTY list is the honest 「从未标注」 and states [HIG_DETAIL_ANNOTATION_EMPTY_TEXT];
- * otherwise every revision keeps its existing line (`cTransactionAnnotationUserLine`), which already folds
- * the technical ids into the collapsed area on the Android profile.
+ * An unreadable history (`null`) or an empty one renders NO block at all — the surface never fabricates an
+ * empty history or an empty-history sentence; every actual revision keeps its existing line
+ * (`cTransactionAnnotationUserLine`), which already folds the technical ids into the collapsed area on
+ * the Android profile.
  */
 internal fun higAnnotationHistoryLines(
     annotationHistory: List<TransactionAnnotationHistoryEntry>?,
@@ -280,10 +271,35 @@ internal fun higAnnotationHistoryLines(
     profile: UiPresentationProfile,
 ): List<String> =
     when {
-        annotationHistory == null -> emptyList()
-        annotationHistory.isEmpty() -> listOf(HIG_DETAIL_ANNOTATION_EMPTY_TEXT)
+        annotationHistory.isNullOrEmpty() -> emptyList()
         else -> annotationHistory.map { entry -> cTransactionAnnotationUserLine(entry, tagNameOf, profile) }
     }
+
+/**
+ * The rows of the collapsed 「更多信息」 block: the audit rows (source, version and revision edges) followed
+ * by the technical identifiers. Both stay out of the normal page rows and appear only when expanded.
+ */
+internal fun higMoreInfoRows(
+    detail: TransactionDetail,
+    versionHistory: TransactionVersionHistoryResult?,
+    profile: UiPresentationProfile,
+): List<HigDetailRow> =
+    higDetailAuditRows(detail, versionHistory, profile) +
+        cTransactionDetailTechnicalRows(detail).map { row -> HigDetailRow(label = row.label, value = row.value) }
+
+/**
+ * The 「更多信息」 disclosure title. Only a readable chain with more than one version names its
+ * 「修改记录」 nature in the title; a single version keeps the plain word.
+ */
+internal fun higMoreInfoTitle(versionHistory: TransactionVersionHistoryResult?): String {
+    val history = (versionHistory as? TransactionVersionHistoryResult.Success)?.history
+    val hasMultipleVersions = history != null && history.versions.size > 1
+    return if (hasMultipleVersions) {
+        "$HIG_DETAIL_MORE_INFO_HEADER · $HIG_DETAIL_MODIFICATION_HISTORY_LABEL"
+    } else {
+        HIG_DETAIL_MORE_INFO_HEADER
+    }
+}
 
 /**
  * The transaction detail, moved onto the component-library pushed-page pattern (D-375): the page has
@@ -295,9 +311,10 @@ internal fun higAnnotationHistoryLines(
  * Every value comes from the existing frozen projections — `transactionDetailHeadlineAmount`,
  * `transactionDetailHeadlineSubLine`, `cBusinessKindText`, `cBusinessTimeText`,
  * `cTransactionDetailTechnicalRows`, `reconciliationLegContentDescription`'s status words and
- * `cTransactionAnnotationUserLine` — so the two design families state the same facts. The two data
- * blocks §10.3 does not enumerate (资金腿对账 and 标签与商家历史) still render between the two named
- * groups, and the collapsed 技术信息 area keeps its identifiers.
+ * `cTransactionAnnotationUserLine` — so the two design families state the same facts. The main card
+ * states the transaction facts and the note, the 「账户核对」 card appears only with eligible legs, the
+ * 「备注与标签变更」 block appears only with real revisions, and the collapsed 「更多信息」 block keeps the
+ * version history and every identifier.
  *
  * D-S3-2-7: every AMOUNT on this page goes through [higMaskedAmount] at the render site — the hero and
  * each leg. The reconciliation block states statuses only (the leg amounts are the ones the 逐腿 rows
@@ -340,11 +357,14 @@ internal fun HigTransactionDetailScreen(
             is TransactionDetailResult.Success -> {
                 val data = detail.detail
                 DetailHeroCard(data = data, profile = profile, masked = masked)
-                MiuixGroupHeader(HIG_DETAIL_FACTS_HEADER)
                 MiuixCardGroup {
                     higDetailFactRows(data, profile).forEachIndexed { index, row ->
                         if (index > 0) MiuixRowDivider()
                         MiuixDetailValueRow(label = row.label, value = row.value)
+                    }
+                    data.note?.takeIf { note -> note.isNotBlank() }?.let { note ->
+                        MiuixRowDivider()
+                        MiuixDetailValueRow(label = HIG_DETAIL_NOTE_LABEL, value = note)
                     }
                     MiuixRowDivider()
                     MiuixDetailValueRow(
@@ -360,12 +380,14 @@ internal fun HigTransactionDetailScreen(
                         )
                     }
                 }
-                // r1 P2-11 (§10 preamble: the existing projections are kept, §10.3 only re-groups them).
-                MiuixGroupHeader(HIG_DETAIL_RECONCILIATION_HEADER)
-                MiuixCardGroup {
-                    higReconciliationRows(data).forEachIndexed { index, row ->
-                        if (index > 0) MiuixRowDivider()
-                        MiuixDetailValueRow(label = row.label, value = row.value)
+                val reconciliationRows = higReconciliationRows(data)
+                if (reconciliationRows.isNotEmpty()) {
+                    MiuixGroupHeader(HIG_DETAIL_RECONCILIATION_HEADER)
+                    MiuixCardGroup {
+                        reconciliationRows.forEachIndexed { index, row ->
+                            if (index > 0) MiuixRowDivider()
+                            MiuixDetailValueRow(label = row.label, value = row.value)
+                        }
                     }
                 }
                 val annotationLines = higAnnotationHistoryLines(annotationHistory, tagNameOf, profile)
@@ -378,16 +400,14 @@ internal fun HigTransactionDetailScreen(
                         }
                     }
                 }
-                MiuixGroupHeader(HIG_DETAIL_AUDIT_HEADER)
-                MiuixCardGroup {
-                    higDetailAuditRows(data, versionHistory, profile).forEachIndexed { index, row ->
-                        if (index > 0) MiuixRowDivider()
-                        MiuixDetailValueRow(label = row.label, value = row.value)
-                    }
-                    val technicalRows = cTransactionDetailTechnicalRows(data)
-                    if (technicalRows.isNotEmpty()) {
-                        MiuixRowDivider()
-                        MiuixTechnicalDisclosure(rows = technicalRows, toggleKey = data.transactionId)
+                val moreInfoRows = higMoreInfoRows(data, versionHistory, profile)
+                if (moreInfoRows.isNotEmpty()) {
+                    MiuixCardGroup {
+                        MiuixMoreInfoDisclosure(
+                            title = higMoreInfoTitle(versionHistory),
+                            rows = moreInfoRows,
+                            toggleKey = data.transactionId,
+                        )
                     }
                 }
                 val affordances =
@@ -525,6 +545,53 @@ internal fun MiuixCardText(
         color = color,
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
     )
+}
+
+/**
+ * The collapsed-by-default 「更多信息」 block of the detail page: the audit rows and the technical identifiers
+ * live only here. The toggle row states its title and speaks the same expanded/collapsed state as the row
+ * shows; every row keeps its exact stored value when expanded.
+ */
+@Composable
+internal fun MiuixMoreInfoDisclosure(
+    title: String,
+    rows: List<HigDetailRow>,
+    toggleKey: Any,
+) {
+    if (rows.isEmpty()) return
+    var expanded by remember(toggleKey) { mutableStateOf(false) }
+    val toggleLabel = if (expanded) "收起$title" else "展开$title"
+    val spokenText = if (expanded) "$title，共 ${rows.size} 项" else "$title，已收起，共 ${rows.size} 项"
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClickLabel = toggleLabel) { expanded = !expanded }
+                    .semantics(mergeDescendants = true) { contentDescription = spokenText }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (expanded) HIG_TECHNICAL_COLLAPSE_GLYPH else HIG_TECHNICAL_EXPAND_GLYPH,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+        if (expanded) {
+            rows.forEach { row ->
+                MiuixRowDivider()
+                MiuixDetailValueRow(label = row.label, value = row.value)
+            }
+        }
+    }
 }
 
 /**

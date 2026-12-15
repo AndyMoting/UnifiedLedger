@@ -45,6 +45,7 @@ import com.unifiedledger.ui.accountFlowOldContextText
 import com.unifiedledger.ui.accountFlowRowAmountText
 import com.unifiedledger.ui.accountFlowRowContentDescription
 import com.unifiedledger.ui.accountFlowRowHeadlineText
+import com.unifiedledger.ui.accountFlowRowSubtitleText
 import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
@@ -321,6 +322,7 @@ private fun HigAccountFlowRow(
     onSelectTransaction: ((TransactionId) -> Unit)?,
 ) {
     val headline = accountFlowRowHeadlineText(row, profile)
+    val subtitle = accountFlowRowSubtitleText(row, profile)
     // D-S4-3-5 / r1 P1-1: the mask reaches the AMOUNT RUN only. The date, the note and the account name
     // keep their digits — exactly as the headline above shows them — so the visible line and the
     // announced sentence stay the same sentence with the same masked number (§13 同源).
@@ -340,6 +342,7 @@ private fun HigAccountFlowRow(
                 .padding(horizontal = 16.dp, vertical = HIG_FLOW_ROW_VERTICAL),
     ) {
         Text(text = headline, style = MiuixTheme.textStyles.body1, color = MiuixTheme.colorScheme.onBackground)
+        Text(text = subtitle, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         Text(text = amountLine, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }

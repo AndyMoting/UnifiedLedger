@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,7 +21,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.ImportAccountLinkSummary
@@ -38,8 +38,7 @@ import com.unifiedledger.ui.components.hig.HigPickerAction
 import com.unifiedledger.ui.components.hig.HigPickerOption
 import com.unifiedledger.ui.components.hig.HigPickerSpec
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
-import com.unifiedledger.ui.miuix.MIUIX_DRAWER_BUTTON_TOP_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
 import com.unifiedledger.ui.miuix.MiuixBackLink
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixGroupHeader
@@ -56,7 +55,8 @@ internal const val HIG_IMPORT_ACCOUNT_LINK_TITLE: String = "关联账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_SUBTITLE: String = "为账单里的每个账户选择本机账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_SOURCE_HEADER: String = "账单中的账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_LOCAL_HEADER: String = "本机账户"
-internal const val HIG_IMPORT_ACCOUNT_LINK_UNMAPPED: String = "首次导入需关联账户"
+internal const val HIG_IMPORT_ACCOUNT_LINK_UNMAPPED: String = "暂未关联（可稍后指定）"
+internal const val HIG_IMPORT_ACCOUNT_LINK_CHOOSE: String = "选择账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_CREATE: String = "＋ 新建账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_LOADING: String = "正在识别账户……"
 internal const val HIG_IMPORT_ACCOUNT_LINK_EMPTY: String = "这份账单没有需要关联的账户。"
@@ -72,7 +72,16 @@ internal const val HIG_IMPORT_ACCOUNT_LINK_REQUIRED: String = "请先为每个�
 internal const val HIG_IMPORT_ACCOUNT_LINK_NEXT: String = "下一步"
 internal const val HIG_IMPORT_ACCOUNT_LINK_BACK: String = "返回"
 internal const val HIG_IMPORT_ACCOUNT_LINK_UNLINKED_HEADER: String = "未标明支付方式的记录"
-internal const val HIG_IMPORT_ACCOUNT_LINK_UNLINKED_DEFAULT: String = "未指定（可稍后指定）"
+internal const val HIG_IMPORT_ACCOUNT_LINK_UNLINKED_DEFAULT: String = "暂未关联（可稍后指定）"
+
+/** A1: 「下一步」的真实可用门 — 加载中或仍有未关联账户时禁用。 */
+internal fun higAccountLinkCanProceed(
+    loading: Boolean,
+    unmappedCount: Int,
+): Boolean = !loading && unmappedCount == 0
+
+/** A1: 未关联时的常驻原因说明。 */
+internal fun higAccountLinkBlockedReason(unmappedCount: Int): String? = if (unmappedCount > 0) "还有 $unmappedCount 个账户未关联，关联后才能继续" else null
 
 internal fun higAccountLinkUnlinkedHeader(count: Int): String = "$HIG_IMPORT_ACCOUNT_LINK_UNLINKED_HEADER（$count 笔）"
 
@@ -131,7 +140,6 @@ internal fun HigImportAccountLinkScreen(
 ) {
     var pickingKey by remember { mutableStateOf<String?>(null) }
     var pickingUnlinked by remember { mutableStateOf(false) }
-    var showUnmappedNotice by remember { mutableStateOf(false) }
     val accountsById = catalogAccounts.associateBy { it.accountId }
     val activeChoices =
         catalogAccounts
@@ -143,13 +151,15 @@ internal fun HigImportAccountLinkScreen(
                 )
             }
     val unmappedCount = links.count { link -> link.mappedAccountId == null || accountsById[link.mappedAccountId]?.active != true }
+    val canProceed = higAccountLinkCanProceed(loading, unmappedCount)
 
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
                 .background(MiuixTheme.colorScheme.surface)
-                .padding(top = MIUIX_DRAWER_BUTTON_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET)
+                .padding(top = MIUIX_PAGE_TOP_INSET)
+                .navigationBarsPadding()
                 .clipToBounds(),
     ) {
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -241,36 +251,45 @@ internal fun HigImportAccountLinkScreen(
                                         style = MiuixTheme.textStyles.body1,
                                         color = MiuixTheme.colorScheme.onBackground,
                                     )
-                                    Text(
-                                        text = HIG_IMPORT_ACCOUNT_LINK_UNLINKED_DEFAULT,
-                                        style = MiuixTheme.textStyles.body2,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    )
                                 }
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = "→",
                                     style = MiuixTheme.textStyles.body2,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    modifier = Modifier.width(20.dp),
                                 )
-                                Text(
-                                    text = HIG_IMPORT_ACCOUNT_LINK_UNMAPPED,
-                                    style = MiuixTheme.textStyles.body1,
-                                    color = MiuixTheme.colorScheme.primary,
-                                    textAlign = TextAlign.End,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = HIG_IMPORT_ACCOUNT_LINK_UNMAPPED,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.error,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = HIG_IMPORT_ACCOUNT_LINK_CHOOSE,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        Column(modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface)) {
-            if (showUnmappedNotice && unmappedCount > 0) {
-                MiuixNoticeLine(text = HIG_IMPORT_ACCOUNT_LINK_REQUIRED, tone = MiuixNoticeTone.Error)
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .background(MiuixTheme.colorScheme.surface)
+                    .padding(bottom = 12.dp),
+        ) {
+            higAccountLinkBlockedReason(unmappedCount)?.let { reason ->
+                MiuixNoticeLine(text = reason, tone = MiuixNoticeTone.Error)
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
@@ -285,15 +304,8 @@ internal fun HigImportAccountLinkScreen(
                 Spacer(Modifier.width(8.dp))
                 MiuixPrimaryButton(
                     text = HIG_IMPORT_ACCOUNT_LINK_NEXT,
-                    onClick = {
-                        if (unmappedCount > 0) {
-                            showUnmappedNotice = true
-                        } else {
-                            showUnmappedNotice = false
-                            onProceed()
-                        }
-                    },
-                    enabled = !loading,
+                    onClick = { if (canProceed) onProceed() },
+                    enabled = canProceed,
                 )
             }
         }
@@ -390,21 +402,30 @@ private fun HigImportAccountLinkRow(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
+        Spacer(Modifier.width(8.dp))
         Text(
             text = "→",
             style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.padding(horizontal = 10.dp),
+            modifier = Modifier.width(20.dp),
         )
-        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
             Text(
                 text = mappedName ?: HIG_IMPORT_ACCOUNT_LINK_UNMAPPED,
                 style = MiuixTheme.textStyles.body1,
-                color = if (mappedName != null) MiuixTheme.colorScheme.onBackground else MiuixTheme.colorScheme.primary,
-                textAlign = TextAlign.End,
+                color = if (mappedName != null) MiuixTheme.colorScheme.onBackground else MiuixTheme.colorScheme.error,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (mappedName == null) {
+                Text(
+                    text = HIG_IMPORT_ACCOUNT_LINK_CHOOSE,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -51,6 +51,9 @@ internal const val HIG_SUMMARY_ABSENCE_TEXT: String = "—"
 /** The existing reload affordance word (`P8SummaryCard` 的「重新加载该月」). */
 internal const val HIG_SUMMARY_RELOAD_TEXT: String = "重新加载该月"
 
+/** The concise empty-month summary line (no repeated year-month). */
+internal const val HIG_SUMMARY_EMPTY_MONTH_TEXT: String = "这个月还没有交易"
+
 /**
  * One currency's three §9.9 values, already formatted by the display contract. [currencyCode] is kept
  * so a caller can tell which currency a block belongs to; the three texts each carry the code too
@@ -76,6 +79,8 @@ internal data class HigSummaryPresentation(
     val rows: List<HigSummaryRow>,
     val placeholder: String?,
     val showsReload: Boolean,
+    /** True for a loaded month that simply has no transactions yet (empty-month copy, no month repeat). */
+    val showsEmptyMonth: Boolean = false,
 )
 
 /** Builds the card's projection; pure, so the summary rows are asserted without a composition. */
@@ -112,6 +117,7 @@ internal fun higSummaryPresentation(
                 null
             },
         showsReload = reloadRequired && reloadPossible,
+        showsEmptyMonth = region == MonthlyRegionState.EMPTY_MONTH,
     )
 }
 
@@ -168,7 +174,11 @@ internal fun HigSummaryCard(
                     Spacer(Modifier.height(tokens.spacing.s12))
                     HorizontalDivider(thickness = 1.dp, color = tokens.separator)
                     Spacer(Modifier.height(tokens.spacing.s12))
-                    Text(text = placeholder, style = tokens.type.footnote, color = tokens.label2)
+                    Text(
+                        text = if (presentation.showsEmptyMonth) HIG_SUMMARY_EMPTY_MONTH_TEXT else placeholder,
+                        style = tokens.type.footnote,
+                        color = tokens.label2,
+                    )
                 }
             } else {
                 presentation.rows.forEachIndexed { index, row ->

@@ -210,6 +210,22 @@ class P806AccountFlowReadTest {
     }
 
     @Test
+    fun theRowProjectsCleanDateKindAndSignedAmountWithoutATrailingDot() {
+        val row = posting()
+        assertEquals("2026-03-15 · 工作午餐", accountFlowRowHeadlineText(row, UiPresentationProfile.ANDROID))
+        assertEquals("支出", accountFlowRowSubtitleText(row, UiPresentationProfile.ANDROID))
+        assertEquals("-35.80 CNY", accountFlowRowAmountText(row, "默认支付账户"))
+        // A blank note leaves no trailing separator dot.
+        val blank = row.copy(note = "   ")
+        assertEquals("2026-03-15", accountFlowRowHeadlineText(blank, UiPresentationProfile.ANDROID))
+        val label = accountFlowRowContentDescription(blank, "默认支付账户", UiPresentationProfile.ANDROID)
+        assertTrue(label.contains("默认支付账户"))
+        assertTrue(label.contains("-35.80 CNY"))
+        assertTrue(label.contains("支出"))
+        assertTrue(!label.contains("备注"))
+    }
+
+    @Test
     fun theReadCapturesTheRequestTheLeaseGenerationAndTheQueryCatalogVersion() {
         val setup = sessionSetup()
         val read = readP806AccountPage(Seam(generation = 3, facade = setup.facade), identity(token = 5))

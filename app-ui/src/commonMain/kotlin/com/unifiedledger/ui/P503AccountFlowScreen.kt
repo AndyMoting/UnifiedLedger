@@ -290,11 +290,10 @@ private fun AccountFlowRetryFace(
 }
 
 /**
- * One posting row of the account surface (the canvas-06 行 = 资金发生日期 + 备注/类目 + 该账户腿
- * 金额). The visible line carries 「资金发生日期」 and the occurred-at Shanghai local day — the same
- * axis the page is sorted by (D-343 section 3.2.2) — the note (else the effective kind) and this
- * account's exact signed leg amount. TalkBack reads the same values through
- * [accountFlowRowContentDescription].
+ * One posting row of the account surface: the clean Shanghai local day (plus the note only when it is
+ * non-blank), the transaction kind as its subtitle, and this account's exact signed leg amount. The
+ * date is the same axis the page is sorted by (D-343 section 3.2.2). TalkBack reads the same values
+ * through [accountFlowRowContentDescription], which keeps the account name.
  *
  * P8-06 typed returnTo 批 1 (D-360/D-361): the row opens the transaction's read-only detail (the
  * [LedgerEntryFlowRow] click shape, the 「查看交易详情」 label) when the host wired
@@ -332,6 +331,11 @@ private fun P8AccountFlowRow(
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
+            accountFlowRowSubtitleText(row, presentationProfile),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.onSurfaceVariant,
+        )
+        Text(
             accountFlowRowAmountText(row, accountName),
             style = MaterialTheme.typography.bodySmall,
             color = if (row.amount.minorUnits < 0L) palette.expense else palette.onSurface,
@@ -351,28 +355,39 @@ internal fun accountBalanceText(
 ): String = presentationAmountText(minorUnits, currency)
 
 /**
- * The one source of the posting row's account-and-amount text: the account name, the exact signed
- * posting amount at the posting's own precision and the currency code, in the same unified
- * `金额 + 空格 + 币种代码` shape as the home/detail/import surfaces. The visible line and
- * [accountFlowRowContentDescription] both read this, so what is shown and what TalkBack announces
- * cannot drift (V-8: shown amount = the account posting amount).
+ * The posting row's amount text: the exact signed posting amount at the posting's own precision and
+ * the currency code, in the same unified `金额 + 空格 + 币种代码` shape as the balance headline and the
+ * home/detail/import surfaces. The visible line and [accountFlowRowContentDescription] both read this,
+ * so what is shown and what TalkBack announces cannot drift (V-8: shown amount = the account posting
+ * amount). The account name parameter stays for the [HigAccountFlowScreen] call site.
  */
 internal fun accountFlowRowAmountText(
     row: P806AccountPostingRow,
-    accountName: String,
-): String = "$accountName ${presentationAmountText(row.amount.minorUnits, row.amount.currency)}"
-
-/** The visible headline of one posting row: 「资金发生日期」 + the Shanghai local day + the note/kind. */
-internal fun accountFlowRowHeadlineText(
-    row: P806AccountPostingRow,
-    profile: UiPresentationProfile = UiPresentationProfile.LEGACY,
-): String =
-    "资金发生日期 " + occurredAtLocalDateText(row.occurredAt) + " · " +
-        (row.note ?: cBusinessKindText(row.kind, profile))
+    @Suppress("UNUSED_PARAMETER") accountName: String,
+): String = presentationAmountText(row.amount.minorUnits, row.amount.currency)
 
 /**
- * The posting row's accessibility label: effective kind, the SAME 「资金发生日期」 + Shanghai local
- * day as the visible line, the note and the exact signed leg amount with the account name, sign and
+ * The visible headline of one posting row: the clean Shanghai local day (`2026-12-07`), plus the
+ * trimmed note only when it is non-blank — never a trailing separator dot.
+ */
+internal fun accountFlowRowHeadlineText(
+    row: P806AccountPostingRow,
+    @Suppress("UNUSED_PARAMETER") profile: UiPresentationProfile = UiPresentationProfile.LEGACY,
+): String {
+    val date = occurredAtLocalDateText(row.occurredAt)
+    val cleanNote = row.note?.trim()?.takeIf { note -> note.isNotEmpty() }
+    return if (cleanNote != null) "$date · $cleanNote" else date
+}
+
+/** The visible subtitle of one posting row: the transaction kind in the current profile's words. */
+internal fun accountFlowRowSubtitleText(
+    row: P806AccountPostingRow,
+    profile: UiPresentationProfile = UiPresentationProfile.LEGACY,
+): String = cBusinessKindText(row.kind, profile)
+
+/**
+ * The posting row's accessibility label: effective kind, the same clean Shanghai local day as the
+ * visible line, the trimmed note and the exact signed leg amount with the account name, sign and
  * currency code (the [flowRowContentDescription] family shape).
  */
 internal fun accountFlowRowContentDescription(
@@ -380,8 +395,16 @@ internal fun accountFlowRowContentDescription(
     accountName: String,
     profile: UiPresentationProfile = UiPresentationProfile.LEGACY,
 ): String {
-    val head = "${cBusinessKindText(row.kind, profile)}，资金发生日期 " + occurredAtLocalDateText(row.occurredAt) + (row.note?.let { "，备注 $it" } ?: "")
-    val leg = accountFlowRowAmountText(row, accountName)
+    val date = occurredAtLocalDateText(row.occurredAt)
+    val cleanNote = row.note?.trim()?.takeIf { note -> note.isNotEmpty() }
+    val head =
+        buildString {
+            append(cBusinessKindText(row.kind, profile))
+            append("，")
+            append(date)
+            if (cleanNote != null) append("，备注 $cleanNote")
+        }
+    val leg = "$accountName ${accountFlowRowAmountText(row, accountName)}"
     return "$head；$leg"
 }
 

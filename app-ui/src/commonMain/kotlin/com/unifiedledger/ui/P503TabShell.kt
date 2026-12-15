@@ -97,6 +97,8 @@ fun P503TabShell(
     // D-S3-3-3: the ACCOUNTS tab's 「＋」, wired by the host to the existing `OpenAccountCreateDialog`
     // event. The Miuix shell paints it as a floating button on the accounts tab only.
     onAddAccount: (() -> Unit)? = null,
+    // A1: 显式控制左上角悬浮「≡」：导入 Step 1/2 与 Step 3 隐藏，Step 0 和普通页保留。
+    showDrawerButton: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     // D-S2-1 (spec §3.2): the shell dispatches on the design family INSIDE itself and keeps its
@@ -113,6 +115,7 @@ fun P503TabShell(
             shellPage = shellPage,
             pendingReconciliationCount = pendingReconciliationCount,
             onAddAccount = onAddAccount,
+            showDrawerButton = showDrawerButton,
             drawerState = drawerState,
             drawerContent = drawerContent,
             content = content,

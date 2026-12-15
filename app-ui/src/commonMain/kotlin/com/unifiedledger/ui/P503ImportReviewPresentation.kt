@@ -532,7 +532,16 @@ internal fun importOccurredAtText(
 ): String =
     runCatching { Instant.parse(raw.trim()) }.getOrNull()?.let { instant ->
         cBusinessTimeText(instant, PresentationTimeRole.OCCURRED, profile)
-    } ?: raw
+    } ?: "时间未解析"
+
+/** 无 `T` 的本地墙钟时间文本；无法解析时显示「时间未解析」，绝不回显原始 ISO。 */
+internal fun importLocalTimeText(raw: String?): String {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return "时间未解析"
+    return runCatching { Instant.parse(text) }.getOrNull()?.let { instant ->
+        com.unifiedledger.application.presentationWallClockText(instant)
+    } ?: "时间未解析"
+}
 
 /**
  * The Chinese business label of one persisted candidate kind token (the store's `candidate_kind`

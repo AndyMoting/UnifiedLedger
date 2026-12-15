@@ -4,15 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -69,8 +64,6 @@ import com.unifiedledger.ui.flowFooterState
 import com.unifiedledger.ui.flowRowsForDisplay
 import com.unifiedledger.ui.homeRowAndroidPresentationFor
 import com.unifiedledger.ui.ledgerDisplayName
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.miuix.MiuixTextKey
 import com.unifiedledger.ui.monthStepEdges
 import com.unifiedledger.ui.monthlyRegionState
@@ -357,27 +350,17 @@ internal fun HigHomeScreen(
                     !emptyLedger &&
                     monthlyRegionState(monthlyActivity, reloadRequired = monthlyReloadRequired) == MonthlyRegionState.EMPTY_MONTH,
         )
-    val navigationBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         state = listState,
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .padding(top = MIUIX_SHELL_TOP_INSET)
-                .clipToBounds(),
-        // §6.1 page edge 16 is owned ONCE, by each element (r1 P2-2): the list reserves only the vertical
-        // chrome (the Tab-bar/FAB clearance at the bottom; the top inset is the clipped root padding
-        // above), and every row/card/header applies its own §9/§10 side margin, so a page edge stays 16
-        // instead of stacking to 32/40.
-        contentPadding =
-            PaddingValues(
-                bottom = MIUIX_SHELL_BOTTOM_INSET + navigationBarBottom,
-            ),
+        modifier = Modifier.fillMaxSize(),
+        // 顶部页头、底部 dock 与首页记一笔留白都由 MiuixShell 统一占位，页面只负责自身内容。
+        // §6.1 page edge 16 is owned ONCE, by each element (r1 P2-2): every row/card/header applies
+        // its own §9/§10 side margin, so a page edge stays 16 instead of stacking to 32/40.
     ) {
         item(key = "large-title") {
             HigLargeTitle(
                 title = HIG_HOME_TITLE,
-                subtitle = "${ledgerDisplayName(state.ledgerId)} · $monthLabel",
+                subtitle = ledgerDisplayName(state.ledgerId),
                 onSubtitleClick = onOpenLedgerPicker,
             )
         }

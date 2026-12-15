@@ -19,6 +19,7 @@ import com.unifiedledger.application.ImportRefundRouting
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteProjection
+import com.unifiedledger.application.ImportSessionListItem
 import com.unifiedledger.application.IncomeCategoryOption
 import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.domain.AccountId
@@ -31,6 +32,8 @@ import com.unifiedledger.ui.hig.screens.HIG_IMPORT_COMPLETION_DONE
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_COMPLETION_INCOMPLETE
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_COMPLETION_PARTIAL
 import com.unifiedledger.ui.hig.screens.HigImportPreviewFilter
+import com.unifiedledger.ui.hig.screens.higAccountLinkBlockedReason
+import com.unifiedledger.ui.hig.screens.higAccountLinkCanProceed
 import com.unifiedledger.ui.hig.screens.higAccountLinkCountText
 import com.unifiedledger.ui.hig.screens.higAccountLinkKeyLabel
 import com.unifiedledger.ui.hig.screens.higAccountLinkUnlinkedHeader
@@ -38,26 +41,31 @@ import com.unifiedledger.ui.hig.screens.higImportCandidateTechnicalLines
 import com.unifiedledger.ui.hig.screens.higImportChannelActionLabel
 import com.unifiedledger.ui.hig.screens.higImportChannelAvailable
 import com.unifiedledger.ui.hig.screens.higImportChannelTip
+import com.unifiedledger.ui.hig.screens.higImportChannelTipDisplay
 import com.unifiedledger.ui.hig.screens.higImportCompletionBody
 import com.unifiedledger.ui.hig.screens.higImportCompletionMonthIsSelectable
 import com.unifiedledger.ui.hig.screens.higImportCompletionTechnicalToggle
 import com.unifiedledger.ui.hig.screens.higImportCompletionTitle
 import com.unifiedledger.ui.hig.screens.higImportDuplicateKindLabel
 import com.unifiedledger.ui.hig.screens.higImportDuplicateStatusLabel
+import com.unifiedledger.ui.hig.screens.higImportPreviewAccountIdForSlot
 import com.unifiedledger.ui.hig.screens.higImportPreviewAccountName
 import com.unifiedledger.ui.hig.screens.higImportPreviewBadges
 import com.unifiedledger.ui.hig.screens.higImportPreviewBatchAssignText
 import com.unifiedledger.ui.hig.screens.higImportPreviewCategoryLabel
 import com.unifiedledger.ui.hig.screens.higImportPreviewCounts
+import com.unifiedledger.ui.hig.screens.higImportPreviewDisplayTitle
 import com.unifiedledger.ui.hig.screens.higImportPreviewFilterLabel
 import com.unifiedledger.ui.hig.screens.higImportPreviewFilterRows
 import com.unifiedledger.ui.hig.screens.higImportPreviewImportLabel
 import com.unifiedledger.ui.hig.screens.higImportPreviewLoadedSelectionText
 import com.unifiedledger.ui.hig.screens.higImportPreviewReadableText
+import com.unifiedledger.ui.hig.screens.higImportPreviewSections
 import com.unifiedledger.ui.hig.screens.higImportPreviewSelectionText
 import com.unifiedledger.ui.hig.screens.higImportPreviewSummaryText
 import com.unifiedledger.ui.hig.screens.higImportPreviewTitle
 import com.unifiedledger.ui.hig.screens.higImportPreviewUnlinkedRowIds
+import com.unifiedledger.ui.hig.screens.higImportShortenLongToken
 import com.unifiedledger.ui.hig.screens.higImportStoredRouteLegsReadable
 import com.unifiedledger.ui.hig.screens.higImportedBillsHasPendingHint
 import com.unifiedledger.ui.hig.screens.higLatestImportHintMonth
@@ -207,7 +215,7 @@ class D376Batch3PresentationTest {
         val unlinked = higImportPreviewUnlinkedRowIds(rows, links, emptyMap(), listOf(wallet))
         assertEquals(setOf(ImportCandidateId("candidate-unlinked")), unlinked)
         val counts = higImportPreviewCounts(rows, unlinkedAccounts = unlinked.size)
-        assertEquals("可导入 2（1 笔未关联账户） · 退款 0 · 疑似重复 0", higImportPreviewSummaryText(counts))
+        assertEquals("可导入 2 笔 · 其中 1 笔未关联账户", higImportPreviewSummaryText(counts))
         assertEquals("为 1 笔未关联记录统一指定账户", higImportPreviewBatchAssignText(1))
         assertEquals("已加载 50 / 150 笔 · 已选 2 笔", higImportPreviewLoadedSelectionText(50, 150, 2))
         assertEquals("全部", higImportPreviewFilterLabel(HigImportPreviewFilter.ALL))
@@ -239,7 +247,7 @@ class D376Batch3PresentationTest {
         assertEquals(2, counts.importable)
         assertEquals(1, counts.refund)
         assertEquals(1, counts.suspectedDuplicate)
-        assertEquals("可导入 2 · 退款 1 · 疑似重复 1", higImportPreviewSummaryText(counts))
+        assertEquals("可导入 2 笔", higImportPreviewSummaryText(counts))
         assertEquals("共 3 笔明细", higImportPreviewTitle(3))
         assertEquals("已选 2 笔", higImportPreviewSelectionText(2))
         assertEquals("导入 2 笔", higImportPreviewImportLabel(2))
@@ -536,6 +544,185 @@ class D376Batch3PresentationTest {
                 fundingAccountName = "零钱",
             ),
         )
+    }
+
+    // ---- A1: pagination, unified counts, history copy, skip-action copy, short order numbers ----
+
+    @Test
+    fun accountLinkNextGateRefusesOnlyWhileLoadingOrUnmappedAndAllowsNoLinksWithUnlinkedRows() {
+        assertFalse(higAccountLinkCanProceed(loading = true, unmappedCount = 0))
+        assertFalse(higAccountLinkCanProceed(loading = false, unmappedCount = 1))
+        assertTrue(higAccountLinkCanProceed(loading = false, unmappedCount = 0))
+        // links empty + unlinkedRowCount > 0 => unmappedCount == 0 => next allowed.
+        assertEquals("还有 2 个账户未关联，关联后才能继续", higAccountLinkBlockedReason(2))
+        assertNull(higAccountLinkBlockedReason(0))
+    }
+
+    @Test
+    fun nonImportableRowsNeverPolluteUnlinkedCountsAndMoveOutOfTheMainList() {
+        val rows =
+            listOf(
+                row("candidate-unlinked"),
+                row("candidate-blocked", duplicateStatus = ImportDuplicateStatus.CONFIRMED_DUPLICATE),
+            )
+        val links = emptyList<ImportAccountLinkSummary>()
+        val unlinked = higImportPreviewUnlinkedRowIds(rows, links, emptyMap(), listOf(wallet))
+        assertEquals(setOf(ImportCandidateId("candidate-unlinked")), unlinked)
+        val sections = higImportPreviewSections(rows, HigImportPreviewFilter.ALL, unlinked)
+        assertEquals(listOf("candidate-unlinked"), sections.importable.map { it.candidateId.value })
+        assertEquals(listOf("candidate-blocked"), sections.nonImportable.map { it.candidateId.value })
+        val counts = higImportPreviewCounts(sections.importable, unlinkedAccounts = unlinked.size)
+        assertEquals("可导入 1 笔 · 其中 1 笔未关联账户", higImportPreviewSummaryText(counts))
+        // Defensive: even an over-reported unlinked count can never exceed importable.
+        assertEquals(
+            "可导入 1 笔 · 其中 1 笔未关联账户",
+            higImportPreviewSummaryText(higImportPreviewCounts(sections.importable, unlinkedAccounts = 9)),
+        )
+    }
+
+    @Test
+    fun onlyExpenseAndIncomeFilterExcludesInternalTransferKinds() {
+        assertTrue(importExpenseAndIncomeFilterIncludes(row(candidateKind = "ordinary_flow")))
+        assertTrue(importExpenseAndIncomeFilterIncludes(row(candidateKind = "credit_expense")))
+        assertTrue(importExpenseAndIncomeFilterIncludes(row(candidateKind = "transfer_flow_missing_leg")))
+        assertFalse(importExpenseAndIncomeFilterIncludes(row(candidateKind = "transfer_flow")))
+        assertFalse(importExpenseAndIncomeFilterIncludes(row(candidateKind = "credit_repayment")))
+        assertFalse(importExpenseAndIncomeFilterIncludes(row(candidateKind = "mixed_payment")))
+    }
+
+    @Test
+    fun previewImportActionNamesLoadAllOnlyForAllLoadedMode() {
+        assertEquals("导入 2 笔", higImportPreviewImportLabel(2))
+        assertEquals(
+            "加载并导入全部 497 笔",
+            higImportPreviewImportLabel(
+                selected = 49,
+                nextAfterCandidateId = "cursor-1",
+                totalCount = 497,
+                allLoadedSelected = true,
+            ),
+        )
+        assertEquals(
+            "导入 10 笔",
+            higImportPreviewImportLabel(
+                selected = 10,
+                nextAfterCandidateId = "cursor-1",
+                totalCount = 497,
+                allLoadedSelected = false,
+            ),
+        )
+        assertEquals(
+            "正在加载全部明细（100 / 497）……",
+            higImportPreviewImportLabel(
+                selected = 49,
+                nextAfterCandidateId = "cursor-1",
+                totalCount = 497,
+                importAllInProgress = true,
+                loadedCount = 100,
+            ),
+        )
+    }
+
+    @Test
+    fun historyListItemsAreTwoConsumerLinesWithoutUuidOrIsoInstant() {
+        val item =
+            ImportSessionListItem(
+                inputRef = "session-uuid-1234",
+                formatId = "wechat-xlsx",
+                expectedRecordCount = 530L,
+                createdAt = "2026-12-07T09:15:00Z",
+                recordedItemCount = 45,
+                sourceRecordCount = 530,
+                headerBacked = true,
+            )
+        val lines = importSessionListItemLines(item)
+        assertEquals(listOf("微信账单 · 2026-12-07 17:15 导入", "共 530 行 · 已入账 45 笔"), lines)
+        assertFalse(lines.joinToString().contains("session-uuid-1234"))
+        assertFalse(lines.joinToString().contains("wechat-xlsx"))
+        assertFalse(lines.joinToString().contains("T09:15"))
+        val technical = importSessionListItemTechnicalLines(item)
+        assertTrue(technical.any { it.contains("解析物理行 530") })
+        assertTrue(technical.any { it.contains("已提交来源行 530 条") })
+        // An unparseable time shows 时间未解析, never the raw ISO.
+        val broken = item.copy(createdAt = "not-a-time")
+        assertTrue(importSessionListItemLines(broken).first().contains("时间未解析"))
+        assertFalse(importSessionListItemLines(broken).first().contains("not-a-time"))
+    }
+
+    @Test
+    fun stepThreeSkipActionCopyFollowsTheActualGroupComposition() {
+        val pending = ImportBatchConfirmItem(ImportCandidateId("c-needs"), row("c-needs"), ImportDecisionDraft())
+        val absent = ImportBatchConfirmItem(ImportCandidateId("c-absent"), null, ImportDecisionDraft())
+        val needsOnly =
+            ImportBatchConfirmGroups(emptyList(), listOf(pending), emptyList(), listOf(pending))
+        assertEquals("暂不处理这 1 笔", importBatchConfirmSkipActionText(needsOnly))
+        val autoOnly =
+            ImportBatchConfirmGroups(emptyList(), emptyList(), listOf(absent), listOf(absent))
+        assertEquals("移除不可入账项（1 笔）", importBatchConfirmSkipActionText(autoOnly))
+        val both =
+            ImportBatchConfirmGroups(emptyList(), listOf(pending), listOf(absent), listOf(pending, absent))
+        assertEquals("全部暂不入账（2 笔）", importBatchConfirmSkipActionText(both))
+        assertNull(importBatchConfirmSkipActionText(ImportBatchConfirmGroups(emptyList(), emptyList(), emptyList(), emptyList())))
+    }
+
+    @Test
+    fun longOrderNumbersAreShortenedInsteadOfHardWrapping() {
+        assertEquals("尾号 5678", higImportShortenLongToken("62220212345678905678"))
+        assertEquals("尾号 7890", higImportShortenLongToken("202612071234567890"))
+        val orderRow =
+            row(
+                readableFields =
+                    ImportReadableFields(
+                        itemText = "商品 62220212345678905678",
+                        counterpartyText = "某商户",
+                    ),
+            )
+        val title = higImportPreviewDisplayTitle(orderRow)
+        assertTrue(title.contains("尾号 5678"), title)
+        assertFalse(title.contains("62220212345678905678"), title)
+        assertEquals("早餐 · 某商户", higImportPreviewDisplayTitle(row(readableFields = ImportReadableFields(itemText = "早餐", counterpartyText = "某商户"))))
+    }
+
+    @Test
+    fun accountPickerSelectedIdReadsTheSlotFieldDirectlyAndMultiSlotShowsMissingCount() {
+        val walletId = AccountId("asset-wallet")
+        val creditId = AccountId("liability-card")
+        val creditRow = row(candidateKind = "credit_expense")
+        val draft =
+            ImportDecisionDraft(
+                categoryId = CategoryId("category-food"),
+                creditLiabilityAccountId = creditId,
+            )
+        assertEquals(creditId, higImportPreviewAccountIdForSlot(creditRow, ImportAccountSlot.Credit, draft, emptyList()))
+        assertNull(higImportPreviewAccountIdForSlot(creditRow, ImportAccountSlot.Funding, draft, emptyList()))
+        val mixed = row(candidateKind = "mixed_payment")
+        val display =
+            com.unifiedledger.ui.hig.screens.higImportPreviewAccountDisplay(
+                row = mixed,
+                draft = ImportDecisionDraft(assetAccountId = walletId, creditLiabilityAccountId = creditId),
+                links = emptyList(),
+                catalogAccounts = listOf(wallet, ManageableAccountView(creditId, "信用卡", AccountKind.LIABILITY, cny, true, null)),
+            )
+        assertEquals("信用卡 · 零钱", display.text)
+        assertTrue(display.missingSlots.isEmpty())
+        val emptyDisplay =
+            com.unifiedledger.ui.hig.screens.higImportPreviewAccountDisplay(
+                row = mixed,
+                draft = ImportDecisionDraft(),
+                links = emptyList(),
+                catalogAccounts = emptyList(),
+            )
+        assertEquals("还缺 2 个账户", emptyDisplay.text)
+        assertEquals(2, emptyDisplay.missingSlots.size)
+    }
+
+    @Test
+    fun channelTipsWrapAtNaturalSeparators() {
+        val wrapped = higImportChannelTipDisplay(HIG_IMPORT_CHANNELS.first().tip)
+        assertTrue(wrapped.contains("\n"))
+        assertTrue(wrapped.endsWith("下载账单"))
+        // Frozen raw tip is unchanged.
+        assertEquals("微信 → 我 → 服务 → 钱包 → 账单 → 常见问题 → 下载账单", HIG_IMPORT_CHANNELS.first().tip)
     }
 
     private fun completion(

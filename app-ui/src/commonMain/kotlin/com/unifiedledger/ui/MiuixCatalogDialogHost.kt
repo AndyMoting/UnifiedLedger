@@ -64,6 +64,7 @@ internal fun MiuixCatalogDialogHost(
     onEvent: (P503UiEvent) -> Unit,
     onSubmit: (CatalogDialog) -> Unit,
 ) {
+    HigModalBackHandler(enabled = dialog != CatalogDialog.None) { onEvent(P503UiEvent.DismissCatalogDialog) }
     when (dialog) {
         CatalogDialog.None -> Unit
         is CatalogDialog.CreateAccount ->

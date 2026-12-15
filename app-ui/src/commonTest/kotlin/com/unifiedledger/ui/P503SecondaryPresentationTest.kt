@@ -539,14 +539,16 @@ class P503SecondaryPresentationTest {
     @Test
     fun accountFlowRowBranchesByProfileWithTheShanghaiDayAndTheExactLeg() {
         val row = flowRow()
-        assertEquals("资金发生日期 2026-11-28 · ACCOUNT_TRANSFER", accountFlowRowHeadlineText(row, UiPresentationProfile.LEGACY))
-        assertEquals("资金发生日期 2026-11-28 · 转账", accountFlowRowHeadlineText(row, UiPresentationProfile.ANDROID))
+        assertEquals("2026-11-28", accountFlowRowHeadlineText(row, UiPresentationProfile.LEGACY))
+        assertEquals("2026-11-28", accountFlowRowHeadlineText(row, UiPresentationProfile.ANDROID))
+        assertEquals("ACCOUNT_TRANSFER", accountFlowRowSubtitleText(row, UiPresentationProfile.LEGACY))
+        assertEquals("转账", accountFlowRowSubtitleText(row, UiPresentationProfile.ANDROID))
         assertEquals(
-            "ACCOUNT_TRANSFER，资金发生日期 2026-11-28；现金账户 -12.34 CNY",
+            "ACCOUNT_TRANSFER，2026-11-28；现金账户 -12.34 CNY",
             accountFlowRowContentDescription(row, "现金账户", UiPresentationProfile.LEGACY),
         )
         assertEquals(
-            "转账，资金发生日期 2026-11-28；现金账户 -12.34 CNY",
+            "转账，2026-11-28；现金账户 -12.34 CNY",
             accountFlowRowContentDescription(row, "现金账户", UiPresentationProfile.ANDROID),
         )
     }
@@ -869,7 +871,7 @@ class P503SecondaryPresentationTest {
     fun importCandidateMetaEchoesNullFieldsUnknownTokensAndAnUnparseableTime() {
         val unknown = importRow(occurredAt = "未提供时间", statusToken = "trade_success")
         assertEquals(
-            "类型 普通收支；发生 未提供时间；方向 支出；状态 trade_success；重复 无",
+            "类型 普通收支；发生 时间未解析；方向 支出；状态 trade_success；重复 无",
             importCandidateMetaText(unknown, UiPresentationProfile.ANDROID),
         )
         val missingTime = importRow(occurredAt = null)

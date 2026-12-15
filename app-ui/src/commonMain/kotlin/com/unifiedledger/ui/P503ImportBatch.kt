@@ -321,6 +321,23 @@ internal fun P503ImportBatchConfirmScreen(
     onUpdateFundingAccount: (ImportCandidateId, com.unifiedledger.domain.AccountId) -> Unit = { _, _ -> },
     onAssignFundingAccount: (Set<ImportCandidateId>, com.unifiedledger.domain.AccountId) -> Unit = { _, _ -> },
     onUpdateCategory: (ImportCandidateId, com.unifiedledger.domain.CategoryId) -> Unit = { _, _ -> },
+    onUpdateAccount: (ImportCandidateId, ImportAccountSlot, com.unifiedledger.domain.AccountId) -> Unit = { candidateId, slot, accountId ->
+        if (slot == ImportAccountSlot.Funding) onUpdateFundingAccount(candidateId, accountId)
+    },
+    onAssignAccount: (Set<ImportCandidateId>, ImportAccountSlot, com.unifiedledger.domain.AccountId) -> Unit = { candidateIds, slot, accountId ->
+        if (slot == ImportAccountSlot.Funding) onAssignFundingAccount(candidateIds, accountId)
+    },
+    onBulkUpdateCategory: (Set<ImportCandidateId>, com.unifiedledger.domain.CategoryId) -> Unit = { candidateIds, categoryId ->
+        candidateIds.forEach { candidateId -> onUpdateCategory(candidateId, categoryId) }
+    },
+    onOpenCandidate: (ImportCandidateId) -> Unit = {},
+    onPrepareAccountCreate: (ImportAccountSlot, Set<ImportCandidateId>) -> Unit = { _, _ -> },
+    catalogDialog: CatalogDialog = CatalogDialog.None,
+    catalogNotice: CatalogNotice? = null,
+    catalogLoadError: String? = null,
+    onRetryCatalogLoad: (() -> Unit)? = null,
+    onCatalogEvent: (P503UiEvent) -> Unit = {},
+    onCatalogSubmit: (CatalogDialog) -> Unit = {},
 ) {
     // D-S4-4-1 (spec §10.7): the family dispatches inside the screen, so the P8 body below stays
     // byte-identical and the desktop root and every existing test keep their current output.
@@ -340,6 +357,17 @@ internal fun P503ImportBatchConfirmScreen(
             onUpdateFundingAccount = onUpdateFundingAccount,
             onAssignFundingAccount = onAssignFundingAccount,
             onUpdateCategory = onUpdateCategory,
+            onUpdateAccount = onUpdateAccount,
+            onAssignAccount = onAssignAccount,
+            onBulkUpdateCategory = onBulkUpdateCategory,
+            onOpenCandidate = onOpenCandidate,
+            onPrepareAccountCreate = onPrepareAccountCreate,
+            catalogDialog = catalogDialog,
+            catalogNotice = catalogNotice,
+            catalogLoadError = catalogLoadError,
+            onRetryCatalogLoad = onRetryCatalogLoad,
+            onCatalogEvent = onCatalogEvent,
+            onCatalogSubmit = onCatalogSubmit,
         )
         return
     }
@@ -373,17 +401,20 @@ internal fun P503ImportBatchConfirmScreen(
                 if (groups.nonReady.isNotEmpty()) {
                     item(key = "problem-header") {
                         Text(
-                            "需补决策 / 将跳过（${groups.nonReady.size} 项）",
+                            "待补 / 将跳过（${groups.nonReady.size} 项）",
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
-                    item(key = "skip-all") {
-                        TextButton(
-                            onClick = { onExcludeNonReadyItems(groups.nonReady.map { it.candidateId }.toSet()) },
-                            modifier = Modifier.semantics { contentDescription = "跳过全部不可入账项" },
-                        ) {
-                            Text("跳过全部不可入账项")
+                    val skipAction = importBatchConfirmSkipActionText(groups)
+                    if (skipAction != null) {
+                        item(key = "skip-all") {
+                            TextButton(
+                                onClick = { onExcludeNonReadyItems(groups.nonReady.map { it.candidateId }.toSet()) },
+                                modifier = Modifier.semantics { contentDescription = skipAction },
+                            ) {
+                                Text(skipAction)
+                            }
                         }
                     }
                     items(groups.nonReady, key = { "problem-${it.candidateId.value}" }) { entry ->
@@ -559,7 +590,7 @@ internal fun P503ImportBatchSubmittingScreen(
                 item(key = "pending-header") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "待派发（${remainingPending.size} 项）",
+                            "等待入账（${remainingPending.size} 项）",
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f),
                         )
@@ -567,7 +598,7 @@ internal fun P503ImportBatchSubmittingScreen(
                             onClick = { pendingExpanded = !pendingExpanded },
                             modifier =
                                 Modifier.semantics {
-                                    contentDescription = if (pendingExpanded) "收起待派发项" else "展开待派发项"
+                                    contentDescription = if (pendingExpanded) "收起等待入账项" else "展开等待入账项"
                                 },
                         ) {
                             Text(if (pendingExpanded) "收起" else "展开")

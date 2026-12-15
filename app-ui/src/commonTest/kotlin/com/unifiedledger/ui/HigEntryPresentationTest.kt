@@ -21,17 +21,22 @@ import com.unifiedledger.ui.components.hig.higSheetDismissByDrag
 import com.unifiedledger.ui.components.hig.higSheetIsDrag
 import com.unifiedledger.ui.hig.entry.HIG_ENTRY_CONTINUE_LABEL
 import com.unifiedledger.ui.hig.entry.HigEntryAmountField
+import com.unifiedledger.ui.hig.entry.HigEntryFieldTouched
+import com.unifiedledger.ui.hig.entry.higEntryAccountOptionLabel
 import com.unifiedledger.ui.hig.entry.higEntryAccountRowLabel
 import com.unifiedledger.ui.hig.entry.higEntryAmountField
 import com.unifiedledger.ui.hig.entry.higEntryAmountIsPositive
 import com.unifiedledger.ui.hig.entry.higEntryAmountLabel
 import com.unifiedledger.ui.hig.entry.higEntryAmountProbeDraft
+import com.unifiedledger.ui.hig.entry.higEntryErrorDisplay
 import com.unifiedledger.ui.hig.entry.higEntryIsDirty
 import com.unifiedledger.ui.hig.entry.higEntryNeedsDiscardConfirm
+import com.unifiedledger.ui.hig.entry.higEntryOccurredAtDisplayText
 import com.unifiedledger.ui.hig.entry.higEntrySaveEnabled
 import com.unifiedledger.ui.hig.entry.higEntrySheetTitle
 import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentIndex
 import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentLabels
+import com.unifiedledger.ui.hig.entry.higEntryTypeSegmentRows
 import com.unifiedledger.ui.theme.UiDesignFamily
 import com.unifiedledger.ui.theme.categorySlot
 import kotlin.test.Test
@@ -90,6 +95,67 @@ class HigEntryPresentationTest {
         // claim the selection (`HigSegmented` paints nothing as selected for a -1 index).
         assertEquals(-1, higEntryTypeSegmentIndex(refund(), refundEntryAvailable = false))
         assertEquals(5, higEntryTypeSegmentIndex(refund(), refundEntryAvailable = true))
+    }
+
+    @Test
+    fun theTypeGridLaysSixTypesOutInTwoRowsOfThree() {
+        val six = higEntryTypeSegmentLabels(refundEntryAvailable = true)
+        val rows = higEntryTypeSegmentRows(six)
+        assertEquals(2, rows.size)
+        assertEquals(listOf(3, 3), rows.map { it.size })
+        assertEquals(six, rows.flatten(), "分组不丢项、不改顺序")
+        val fiveRows = higEntryTypeSegmentRows(higEntryTypeSegmentLabels(refundEntryAvailable = false))
+        assertEquals(listOf(3, 2), fiveRows.map { it.size })
+    }
+
+    // ---- P1-4 error reveal timing ----
+
+    @Test
+    fun requiredErrorsStayHiddenUntilTouchedOrContinueIsTried() {
+        val errors =
+            P503DraftErrors(
+                missingAmount = true,
+                missingPaymentAccount = true,
+                missingCategory = true,
+                missingOccurredAt = true,
+                amountFormatError = ManualExpenseAmountFormatError.INVALID_FORMAT,
+            )
+        val fresh = higEntryErrorDisplay(errors, HigEntryFieldTouched())
+        assertFalse(fresh.amount, "刚打开时不标红金额")
+        assertFalse(fresh.account, "刚打开时不标红账户")
+        assertFalse(fresh.occurredAt, "刚打开时不标红时间")
+
+        val amountTouched = higEntryErrorDisplay(errors, HigEntryFieldTouched(amount = true))
+        assertTrue(amountTouched.amount)
+        assertFalse(amountTouched.account)
+        assertFalse(amountTouched.occurredAt)
+
+        val timeTouched = higEntryErrorDisplay(errors, HigEntryFieldTouched(occurredAt = true))
+        assertTrue(timeTouched.occurredAt)
+        assertFalse(timeTouched.amount)
+
+        val attempted = higEntryErrorDisplay(errors, HigEntryFieldTouched(attempted = true))
+        assertTrue(attempted.amount)
+        assertTrue(attempted.account)
+        assertTrue(attempted.occurredAt)
+
+        val cleanAfterTouch = higEntryErrorDisplay(cleanErrors, HigEntryFieldTouched(amount = true, occurredAt = true, account = true, attempted = true))
+        assertFalse(cleanAfterTouch.amount)
+        assertFalse(cleanAfterTouch.account)
+        assertFalse(cleanAfterTouch.occurredAt)
+    }
+
+    @Test
+    fun unselectedAccountsAndTimesUseNeutralPlaceholdersInsteadOfDashes() {
+        assertEquals("选择支付账户", higEntryAccountOptionLabel(emptyList(), null))
+        assertEquals("选择支付账户", higEntryAccountOptionLabel(emptyList(), accountId.value))
+        assertEquals("金额", higEntryAmountLabel(expense(), null))
+        assertEquals("金额", higEntryAmountLabel(expense(), ""))
+        assertEquals("选择时间", higEntryOccurredAtDisplayText(null))
+        // Asia/Shanghai wall clock: 00:30Z is 08:30 local, with no ISO T separator.
+        assertEquals("2026-01-15 08:30", higEntryOccurredAtDisplayText(occurredAt))
+        assertFalse(higEntryAccountOptionLabel(emptyList(), null).contains("—"))
+        assertFalse(higEntryOccurredAtDisplayText(null).contains("—"))
     }
 
     // ---- §9.14 save gate ----

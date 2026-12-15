@@ -169,14 +169,15 @@ class P8B3SecondaryNavPresentationTest {
     fun theRowHeadlineCarriesTheFundsDateInShanghaiLocalTime() {
         // 2026-11-05T18:30:00Z is 2026-11-06 02:30 in Asia/Shanghai: the row must show the local
         // funding day, not the UTC day — the same axis the P806 account page is sorted by.
-        assertEquals("资金发生日期 2026-11-06 · 工作午餐", accountFlowRowHeadlineText(flowRow()))
-        assertEquals("资金发生日期 2026-11-06 · EXPENSE", accountFlowRowHeadlineText(flowRow(note = null)))
+        assertEquals("2026-11-06 · 工作午餐", accountFlowRowHeadlineText(flowRow()))
+        assertEquals("2026-11-06", accountFlowRowHeadlineText(flowRow(note = null)))
+        assertEquals("2026-11-06", accountFlowRowHeadlineText(flowRow(note = "   ")))
     }
 
     @Test
     fun theRowAccessibilityLabelUsesTheSameFundsDateAxisAndTheExactLegAmount() {
         val label = accountFlowRowContentDescription(flowRow(), "默认支付账户")
-        assertTrue(label.startsWith("EXPENSE，资金发生日期 2026-11-06，备注 工作午餐；"))
+        assertTrue(label.startsWith("EXPENSE，2026-11-06，备注 工作午餐；"))
         assertTrue(label.contains("默认支付账户 -32.00 CNY"))
         // The bare account id never reaches TalkBack when the name is known.
         assertFalse(label.contains("asset"))
@@ -189,13 +190,13 @@ class P8B3SecondaryNavPresentationTest {
         // posting amount ...58.08 in the visible line's text and in its contentDescription (V-8:
         // the shown amount equals the account posting amount).
         val extreme = flowRow(amountMinor = Long.MIN_VALUE)
-        assertEquals("默认支付账户 -92233720368547758.08 CNY", accountFlowRowAmountText(extreme, "默认支付账户"))
+        assertEquals("-92233720368547758.08 CNY", accountFlowRowAmountText(extreme, "默认支付账户"))
         assertEquals(
-            "EXPENSE，资金发生日期 2026-11-06，备注 工作午餐；默认支付账户 -92233720368547758.08 CNY",
+            "EXPENSE，2026-11-06，备注 工作午餐；默认支付账户 -92233720368547758.08 CNY",
             accountFlowRowContentDescription(extreme, "默认支付账户"),
         )
         // Ordinary output is the control: every other value is unchanged.
-        assertEquals("默认支付账户 -32.00 CNY", accountFlowRowAmountText(flowRow(), "默认支付账户"))
+        assertEquals("-32.00 CNY", accountFlowRowAmountText(flowRow(), "默认支付账户"))
     }
 
     @Test

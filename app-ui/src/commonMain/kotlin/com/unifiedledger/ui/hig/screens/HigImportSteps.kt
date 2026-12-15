@@ -29,9 +29,14 @@ import com.unifiedledger.ui.CatalogDialog
 import com.unifiedledger.ui.CatalogNotice
 import com.unifiedledger.ui.HigImportCompletionSummary
 import com.unifiedledger.ui.HigImportStage
+import com.unifiedledger.ui.HigModalBackHandler
+import com.unifiedledger.ui.ImportAccountSlot
 import com.unifiedledger.ui.ImportReviewView
 import com.unifiedledger.ui.ImportSessionManagementWiring
 import com.unifiedledger.ui.P503UiEvent
+import com.unifiedledger.ui.components.hig.HigButton
+import com.unifiedledger.ui.components.hig.HigButtonSize
+import com.unifiedledger.ui.components.hig.HigButtonVariant
 import com.unifiedledger.ui.components.hig.HigSheet
 import com.unifiedledger.ui.components.hig.HigSheetScrim
 import com.unifiedledger.ui.components.hig.HigSheetVariant
@@ -49,6 +54,7 @@ internal const val HIG_IMPORT_COMPLETION_CHECK: String = "需要核对"
 internal const val HIG_IMPORT_COMPLETION_VIEW_MONTH: String = "查看该月流水"
 internal const val HIG_IMPORT_COMPLETION_OPEN_BILLS: String = "打开已导入的账单"
 internal const val HIG_IMPORT_COMPLETION_OK: String = "好的"
+internal const val HIG_IMPORT_COMPLETION_FINISH: String = "完成"
 internal const val HIG_IMPORT_COMPLETION_TECHNICAL: String = "查看技术详情"
 internal const val HIG_IMPORT_COMPLETION_TECHNICAL_COLLAPSE: String = "收起技术详情"
 
@@ -100,6 +106,16 @@ internal class HigImportStepsWiring(
     val onUpdateFundingAccount: (ImportCandidateId, AccountId) -> Unit = { _, _ -> },
     /** A1: one account for a set of session candidates (session drafts only). */
     val onAssignFundingAccount: (Set<ImportCandidateId>, AccountId) -> Unit = { _, _ -> },
+    /** A1: one row's inline slot account choice (session draft only). */
+    val onUpdateAccount: (ImportCandidateId, ImportAccountSlot, AccountId) -> Unit = { _, _, _ -> },
+    /** A1: one slot account across a candidate set (session draft only). */
+    val onAssignAccount: (Set<ImportCandidateId>, ImportAccountSlot, AccountId) -> Unit = { _, _, _ -> },
+    /** A1: direction-isolated bulk category (session draft only). */
+    val onBulkUpdateCategory: (Set<ImportCandidateId>, CategoryId) -> Unit = { _, _ -> },
+    /** A1: Step 2 「＋ 新建账户」预置槽位并记住回填目标. */
+    val onPrepareAccountCreateForImport: (ImportAccountSlot, Set<ImportCandidateId>) -> Unit = { _, _ -> },
+    /** A1: Step 2 「加载并导入全部」. */
+    val onImportAll: () -> Unit = {},
 )
 
 /** The honest completion title from the per-outcome counts. */
@@ -216,6 +232,16 @@ internal fun HigImportStepsScreen(
                     onUpdateCategory = wiring.onUpdateCategory,
                     onUpdateFundingAccount = wiring.onUpdateFundingAccount,
                     onAssignFundingAccount = wiring.onAssignFundingAccount,
+                    onUpdateAccount = wiring.onUpdateAccount,
+                    onAssignAccount = wiring.onAssignAccount,
+                    onBulkUpdateCategory = wiring.onBulkUpdateCategory,
+                    onPrepareAccountCreate = wiring.onPrepareAccountCreateForImport,
+                    onImportAll = wiring.onImportAll,
+                    onlyExpenseAndIncome = wiring.importOnlyExpenseAndIncome,
+                    catalogDialog = wiring.catalogDialog,
+                    catalogNotice = wiring.catalogNotice,
+                    onCatalogEvent = wiring.onCatalogEvent,
+                    onCatalogSubmit = wiring.onCatalogSubmit,
                     onSelectAll = wiring.onSelectAll,
                     onCancel = { wiring.onSetStage(previousStage) },
                     onRequestBatchConfirm = onRequestBatchConfirm,
@@ -250,14 +276,16 @@ private fun HigImportCompletionDialog(
     onDismiss: () -> Unit,
 ) {
     var technicalExpanded by remember(completion) { mutableStateOf(false) }
+    // A1: 弹窗打开时冻结可点月的可用态，避免异步刷新导致按钮闪烁/空白。
+    val frozenSelectableMonths = remember(completion) { selectableMonths }
+    HigModalBackHandler(enabled = true, onBack = onDismiss)
     Box(modifier = Modifier.fillMaxSize()) {
         HigSheetScrim(Modifier.fillMaxSize())
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             HigSheet(
                 title = higImportCompletionTitle(completion),
                 variant = HigSheetVariant.Medium,
-                cancelLabel = "关闭",
-                onCancel = onDismiss,
+                onCancel = null,
             ) {
                 Column(
                     modifier =
@@ -270,6 +298,27 @@ private fun HigImportCompletionDialog(
                         style = MiuixTheme.textStyles.body1,
                         color = MiuixTheme.colorScheme.onBackground,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    MiuixPrimaryButton(
+                        text = HIG_IMPORT_COMPLETION_FINISH,
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    // Review B5: the action only exists when the month is real AND selectable (frozen).
+                    completion.importedMonth
+                        ?.takeIf { month -> higImportCompletionMonthIsSelectable(month, frozenSelectableMonths) }
+                        ?.let { month ->
+                            Spacer(Modifier.height(8.dp))
+                            HigButton(
+                                text = HIG_IMPORT_COMPLETION_VIEW_MONTH,
+                                onClick = { onViewImportedMonth(month) },
+                                variant = HigButtonVariant.Tinted,
+                                size = HigButtonSize.Medium,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    Spacer(Modifier.height(8.dp))
+                    MiuixTextKey(text = HIG_IMPORT_COMPLETION_OPEN_BILLS, onClick = onOpenImportedBills)
                     if (completion.technicalLines.isNotEmpty()) {
                         MiuixTextKey(
                             text = higImportCompletionTechnicalToggle(technicalExpanded),
@@ -285,18 +334,6 @@ private fun HigImportCompletionDialog(
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    // Review B5: the action only exists when the month is real AND selectable.
-                    completion.importedMonth?.takeIf { month -> higImportCompletionMonthIsSelectable(month, selectableMonths) }?.let { month ->
-                        MiuixPrimaryButton(
-                            text = HIG_IMPORT_COMPLETION_VIEW_MONTH,
-                            onClick = { onViewImportedMonth(month) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(4.dp))
-                    }
-                    MiuixTextKey(text = HIG_IMPORT_COMPLETION_OPEN_BILLS, onClick = onOpenImportedBills)
-                    MiuixTextKey(text = HIG_IMPORT_COMPLETION_OK, onClick = onDismiss)
                 }
             }
         }

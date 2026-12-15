@@ -45,7 +45,7 @@ internal fun dispatchCatalogOutcomeIfOverview(
     event: P503UiEvent,
     dispatch: (P503UiEvent) -> Unit,
 ): Boolean {
-    if (currentState !is P503AppState.OverviewEmpty) return false
+    if (currentState !is P503AppState.OverviewEmpty && currentState !is P503AppState.ImportBatchConfirm) return false
     dispatch(event)
     return true
 }

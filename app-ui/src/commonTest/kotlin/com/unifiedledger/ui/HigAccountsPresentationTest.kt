@@ -5,12 +5,15 @@ import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_EMPTY_ASSETS_TEXT
+import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_EMPTY_LIABILITIES_TEXT
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_LENDING_POSITION_SUBTITLE
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_MANAGEMENT_SUBTITLE
 import com.unifiedledger.ui.hig.screens.HIG_ACCOUNTS_MANAGEMENT_TITLE
 import com.unifiedledger.ui.hig.screens.HigAccountsGroup
 import com.unifiedledger.ui.hig.screens.HigAccountsPresentation
 import com.unifiedledger.ui.hig.screens.HigAccountsRowAction
+import com.unifiedledger.ui.hig.screens.higAccountsEmptyGroupText
 import com.unifiedledger.ui.hig.screens.higAccountsPresentation
 import com.unifiedledger.ui.hig.screens.higAccountsRowClick
 import com.unifiedledger.ui.hig.screens.higNegatedMinorUnits
@@ -234,6 +237,14 @@ class HigAccountsPresentationTest {
         assertTrue(presentation.showsEmptyAccounts)
         assertEquals(4, presentation.groups.size)
         assertEquals("资产 · 0 个账户", presentation.groups[0].header)
+    }
+
+    @Test
+    fun anEmptyAssetOrLiabilityGroupStatesItsOwnEmptyLine() {
+        assertEquals(HIG_ACCOUNTS_EMPTY_ASSETS_TEXT, higAccountsEmptyGroupText(HigAccountsGroup.ASSETS))
+        assertEquals(HIG_ACCOUNTS_EMPTY_LIABILITIES_TEXT, higAccountsEmptyGroupText(HigAccountsGroup.LIABILITIES))
+        assertNull(higAccountsEmptyGroupText(HigAccountsGroup.LENDING))
+        assertNull(higAccountsEmptyGroupText(HigAccountsGroup.MANAGEMENT))
     }
 
     @Test

@@ -27,7 +27,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -53,8 +52,6 @@ import com.unifiedledger.ui.ledgerDisplayName
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
 import com.unifiedledger.ui.miuix.MIUIX_CARD_RADIUS
 import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.miuix.MiuixNoticeLine
 import com.unifiedledger.ui.miuix.MiuixNoticeTone
 import com.unifiedledger.ui.miuix.MiuixTextKey
@@ -98,6 +95,8 @@ internal const val HIG_ACCOUNTS_MANAGEMENT_SUBTITLE: String = "新增、改名�
 
 /** The existing empty/loading voice of the accounts surface (`P503CatalogManagementScreen`), verbatim. */
 internal const val HIG_ACCOUNTS_EMPTY_TEXT: String = "还没有可管理的账户。"
+internal const val HIG_ACCOUNTS_EMPTY_ASSETS_TEXT: String = "还没有资产账户。"
+internal const val HIG_ACCOUNTS_EMPTY_LIABILITIES_TEXT: String = "还没有负债账户。"
 internal const val HIG_ACCOUNTS_LOADING_TEXT: String = "正在读取目录…"
 internal const val HIG_ACCOUNTS_RETRY_TEXT: String = "重试"
 
@@ -360,10 +359,20 @@ internal fun higAccountsGroupHeader(
     count: Int,
 ): String = "$title · $count 个账户"
 
+/** The concise empty-group line under a loaded catalog (assets / liabilities only). */
+internal fun higAccountsEmptyGroupText(group: HigAccountsGroup): String? =
+    when (group) {
+        HigAccountsGroup.ASSETS -> HIG_ACCOUNTS_EMPTY_ASSETS_TEXT
+        HigAccountsGroup.LIABILITIES -> HIG_ACCOUNTS_EMPTY_LIABILITIES_TEXT
+        HigAccountsGroup.LENDING,
+        HigAccountsGroup.MANAGEMENT,
+        -> null
+    }
+
 /**
- * The §10.2 accounts tab: the large title 「账户」 over the active ledger's IDENTITY (`ledgerId.value` —
- * this batch has no ledger display-name source, the S3-2 home page's precedent), the signed net-worth
- * summary card, then the four groups (资产 / 负债 / 借贷 / 管理).
+ * The §10.2 accounts tab: the large title 「账户」 over the active ledger's display name
+ * (`ledgerDisplayName`), the signed net-worth summary card, then the four groups
+ * (资产 / 负债 / 借贷 / 管理).
  *
  * Data is the SAME snapshot × balances the P8 region reads; the only interactions are the existing ones
  * — an account row opens the account flow through the host's wired callback (an unwired host keeps the
@@ -417,10 +426,7 @@ internal fun HigAccountsScreen(
         modifier =
             modifier
                 .fillMaxSize()
-                .padding(top = MIUIX_SHELL_TOP_INSET)
-                .clipToBounds()
-                .verticalScroll(listScrollState)
-                .padding(bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .verticalScroll(listScrollState),
     ) {
         HigLargeTitle(title = HIG_ACCOUNTS_TITLE, subtitle = ledgerDisplayName(state.state.ledgerId))
         state.catalogNotice?.let { notice ->
@@ -513,7 +519,20 @@ private fun HigAccountsGroupSection(
                 )
             }
         }
-        if (group.rows.isEmpty()) return@Column
+        if (group.rows.isEmpty()) {
+            higAccountsEmptyGroupText(group.group)?.let { emptyText ->
+                Text(
+                    text = emptyText,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = MIUIX_SECTION_INSET, end = MIUIX_SECTION_INSET, top = 4.dp, bottom = 12.dp),
+                )
+            }
+            return@Column
+        }
         Card(
             modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
             cornerRadius = MIUIX_CARD_RADIUS,

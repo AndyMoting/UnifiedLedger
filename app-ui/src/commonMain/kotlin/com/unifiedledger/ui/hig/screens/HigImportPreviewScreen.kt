@@ -1,6 +1,8 @@
 package com.unifiedledger.ui.hig.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,11 +12,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -27,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
@@ -39,29 +45,39 @@ import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.IncomeCategoryOption
 import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.domain.AccountId
-import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.ui.CatalogDialog
+import com.unifiedledger.ui.CatalogDialogHost
+import com.unifiedledger.ui.CatalogNotice
+import com.unifiedledger.ui.ImportAccountSlot
 import com.unifiedledger.ui.ImportCandidateClass
 import com.unifiedledger.ui.ImportDecisionDraft
 import com.unifiedledger.ui.ImportReviewView
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalUiPresentationProfile
+import com.unifiedledger.ui.P503UiEvent
 import com.unifiedledger.ui.UiPresentationProfile
+import com.unifiedledger.ui.accountIdForSlot
+import com.unifiedledger.ui.bulkPickLabel
 import com.unifiedledger.ui.classifyImportCandidate
 import com.unifiedledger.ui.components.hig.HigAccountPicker
 import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.components.hig.HigPickerAction
 import com.unifiedledger.ui.components.hig.HigPickerOption
 import com.unifiedledger.ui.components.hig.HigPickerSpec
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.importBatchCanPreAppendSelect
+import com.unifiedledger.ui.importCandidateAccountSlots
 import com.unifiedledger.ui.importCandidateAmountText
 import com.unifiedledger.ui.importDecisionCategoryOptions
+import com.unifiedledger.ui.importExpenseAndIncomeFilterIncludes
 import com.unifiedledger.ui.importOccurredAtText
+import com.unifiedledger.ui.importPreviewBulkTargets
+import com.unifiedledger.ui.importReviewImportableRows
 import com.unifiedledger.ui.importReviewNoticeText
 import com.unifiedledger.ui.importReviewRowFlagBadges
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
-import com.unifiedledger.ui.miuix.MIUIX_DRAWER_BUTTON_TOP_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
+import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
 import com.unifiedledger.ui.miuix.MiuixBackLink
 import com.unifiedledger.ui.miuix.MiuixCardGroup
 import com.unifiedledger.ui.miuix.MiuixNoticeLine
@@ -69,6 +85,7 @@ import com.unifiedledger.ui.miuix.MiuixNoticeTone
 import com.unifiedledger.ui.miuix.MiuixPageLine
 import com.unifiedledger.ui.miuix.MiuixPrimaryButton
 import com.unifiedledger.ui.miuix.MiuixTextKey
+import com.unifiedledger.ui.pickActionLabel
 import com.unifiedledger.ui.selectable
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -96,6 +113,12 @@ internal const val HIG_IMPORT_PREVIEW_FILTER_NOT_IMPORTED: String = "未入账"
 internal const val HIG_IMPORT_PREVIEW_FILTER_UNLINKED: String = "未关联账户"
 internal const val HIG_IMPORT_PREVIEW_BATCH_ASSIGN_PREFIX: String = "为 "
 internal const val HIG_IMPORT_PREVIEW_BATCH_ASSIGN_SUFFIX: String = " 笔未关联记录统一指定账户"
+internal const val HIG_IMPORT_PREVIEW_FILTER_LOADED_HINT: String = "仅筛选已加载记录"
+internal const val HIG_IMPORT_PREVIEW_NON_IMPORTABLE_PREFIX: String = "另有 "
+internal const val HIG_IMPORT_PREVIEW_NON_IMPORTABLE_SUFFIX: String = " 笔不可导入"
+internal const val HIG_IMPORT_PREVIEW_EXPAND: String = "展开"
+internal const val HIG_IMPORT_PREVIEW_COLLAPSE: String = "收起"
+internal const val HIG_IMPORT_PREVIEW_CREATE_ACCOUNT: String = "＋ 新建账户"
 
 /** A1: the three lightweight in-memory preview filters (never changes paging or the read contract). */
 internal enum class HigImportPreviewFilter {
@@ -125,23 +148,25 @@ internal data class HigImportPreviewCounts(
 internal fun higImportPreviewCounts(
     rows: List<ImportReviewRow>,
     unlinkedAccounts: Int = 0,
-): HigImportPreviewCounts =
-    HigImportPreviewCounts(
-        importable = rows.count { row -> classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row) },
+): HigImportPreviewCounts {
+    val importableRows = importReviewImportableRows(rows)
+    return HigImportPreviewCounts(
+        importable = importableRows.size,
         refund = rows.count { row -> "退款" in importReviewRowFlagBadges(row) },
         suspectedDuplicate = rows.count { row -> classifyImportCandidate(row) == ImportCandidateClass.SUSPECTED_DUPLICATE_PENDING_REVIEW },
-        unlinkedAccounts = unlinkedAccounts,
+        // 可导入行里缺任何所需账户的笔数；永远不超过可导入总数。
+        unlinkedAccounts = unlinkedAccounts.coerceIn(0, importableRows.size),
     )
+}
 
-/** The summary strip's one sentence. */
+/** The summary strip's one sentence (无歧义：未关联账户只可能是可导入行的子集). */
 internal fun higImportPreviewSummaryText(counts: HigImportPreviewCounts): String {
-    val importable =
-        if (counts.unlinkedAccounts > 0) {
-            "${counts.importable}（${counts.unlinkedAccounts} 笔未关联账户）"
-        } else {
-            counts.importable.toString()
-        }
-    return "可导入 $importable · 退款 ${counts.refund} · 疑似重复 ${counts.suspectedDuplicate}"
+    val unlinked = counts.unlinkedAccounts.coerceIn(0, counts.importable)
+    return if (unlinked > 0) {
+        "可导入 ${counts.importable} 笔 · 其中 $unlinked 笔未关联账户"
+    } else {
+        "可导入 ${counts.importable} 笔"
+    }
 }
 
 /** The header's exact loaded count. */
@@ -157,18 +182,36 @@ internal fun higImportPreviewLoadedSelectionText(
     selected: Int,
 ): String = "已加载 $loaded / $total 笔 · 已选 $selected 笔"
 
-/** A1: the row ids whose account column currently reads 未关联账户. */
+/** A1: the row ids whose account column currently reads 未关联账户 (only importable rows). */
 internal fun higImportPreviewUnlinkedRowIds(
     rows: List<ImportReviewRow>,
     links: List<ImportAccountLinkSummary>,
     drafts: Map<ImportCandidateId, ImportDecisionDraft>,
     catalogAccounts: List<ManageableAccountView>,
 ): Set<ImportCandidateId> =
-    rows
-        .filter { row ->
-            higImportPreviewAccountName(row, drafts[row.candidateId], links, catalogAccounts) == HIG_IMPORT_PREVIEW_NO_ACCOUNT
-        }.map { row -> row.candidateId }
+    importReviewImportableRows(rows)
+        .filter { row -> higImportPreviewAccountDisplay(row, drafts[row.candidateId], links, catalogAccounts).missingSlots.isNotEmpty() }
+        .map { row -> row.candidateId }
         .toSet()
+
+/** A1: 当前筛选范围内的可导入行 / 不可导入行分区（不可导入行不占首屏主列表）。 */
+internal data class HigImportPreviewSections(
+    val importable: List<ImportReviewRow>,
+    val nonImportable: List<ImportReviewRow>,
+)
+
+internal fun higImportPreviewSections(
+    rows: List<ImportReviewRow>,
+    filter: HigImportPreviewFilter,
+    unlinkedIds: Set<ImportCandidateId>,
+    onlyExpenseAndIncome: Boolean = false,
+): HigImportPreviewSections {
+    val filtered = higImportPreviewFilterRows(rows, filter, unlinkedIds)
+    val scoped = if (onlyExpenseAndIncome) filtered.filter(::importExpenseAndIncomeFilterIncludes) else filtered
+    val importable = scoped.filter { row -> classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row) }
+    val nonImportable = scoped.filter { row -> classifyImportCandidate(row).selectable.not() && !importBatchCanPreAppendSelect(row) }
+    return HigImportPreviewSections(importable = importable, nonImportable = nonImportable)
+}
 
 /** A1: the in-memory filter over the already-loaded rows only. */
 internal fun higImportPreviewFilterRows(
@@ -182,8 +225,22 @@ internal fun higImportPreviewFilterRows(
         HigImportPreviewFilter.UNLINKED -> rows.filter { row -> row.candidateId in unlinkedIds }
     }
 
-/** The bottom action's counted label. */
-internal fun higImportPreviewImportLabel(selected: Int): String = "导入 $selected 笔"
+/** The bottom action's counted label; when unloaded pages exist in 全选 mode names the load-all action. */
+internal fun higImportPreviewImportLabel(
+    selected: Int,
+    nextAfterCandidateId: String? = null,
+    totalCount: Int? = null,
+    importAllInProgress: Boolean = false,
+    loadedCount: Int = 0,
+    allLoadedSelected: Boolean = false,
+): String =
+    when {
+        importAllInProgress ->
+            if (totalCount != null) "正在加载全部明细（$loadedCount / $totalCount）……" else "正在加载剩余明细……"
+        nextAfterCandidateId != null && (allLoadedSelected || selected == 0) ->
+            if (totalCount != null) "加载并导入全部 $totalCount 笔" else "加载并导入全部剩余明细"
+        else -> "导入 $selected 笔"
+    }
 
 /**
  * The compact badges of one preview row: the readable source markers (红包 / 退款 / route flags) plus
@@ -248,6 +305,111 @@ internal fun higImportPreviewAccountName(
 }
 
 /**
+ * A1: the real account id for one row's slot — draft field first, then Step 1's source-key mapping
+ * for the funding slot only (never name lookup).
+ */
+internal fun higImportPreviewAccountIdForSlot(
+    row: ImportReviewRow,
+    slot: ImportAccountSlot,
+    draft: ImportDecisionDraft?,
+    links: List<ImportAccountLinkSummary>,
+): AccountId? {
+    val fromDraft = draft?.accountIdForSlot(slot)
+    if (fromDraft != null) return fromDraft
+    if (slot == ImportAccountSlot.Funding) {
+        val key = row.readableFields?.accountLinkKey
+        return key?.let { sourceKey -> links.firstOrNull { link -> link.accountLinkKey == sourceKey }?.mappedAccountId }
+    }
+    return null
+}
+
+/** A1: one row's account capsule display across all its required slots. */
+internal data class HigImportPreviewAccountDisplay(
+    val text: String,
+    val missingSlots: List<ImportAccountSlot>,
+    val resolvedSlots: List<Pair<ImportAccountSlot, AccountId>>,
+)
+
+internal fun higImportPreviewAccountDisplay(
+    row: ImportReviewRow,
+    draft: ImportDecisionDraft?,
+    links: List<ImportAccountLinkSummary>,
+    catalogAccounts: List<ManageableAccountView>,
+): HigImportPreviewAccountDisplay {
+    val slots = importCandidateAccountSlots(row)
+    if (slots.isEmpty()) {
+        val legacyName = higImportPreviewAccountName(row, draft, links, catalogAccounts)
+        return HigImportPreviewAccountDisplay(
+            text = legacyName,
+            missingSlots = emptyList(),
+            resolvedSlots = emptyList(),
+        )
+    }
+    val resolved =
+        slots.mapNotNull { slot ->
+            val id = higImportPreviewAccountIdForSlot(row, slot, draft, links)
+            if (id != null && catalogAccounts.any { it.accountId == id && it.active }) slot to id else null
+        }
+    val resolvedById = resolved.toMap()
+    val missingSlots = slots.filter { it !in resolvedById }
+    val text =
+        when {
+            missingSlots.size > 1 -> "还缺 ${missingSlots.size} 个账户"
+            missingSlots.size == 1 -> HIG_IMPORT_PREVIEW_NO_ACCOUNT
+            else ->
+                resolved
+                    .mapNotNull { (_, id) -> catalogAccounts.firstOrNull { it.accountId == id && it.active }?.name }
+                    .joinToString(" · ")
+                    .ifEmpty { HIG_IMPORT_PREVIEW_NO_ACCOUNT }
+        }
+    return HigImportPreviewAccountDisplay(text = text, missingSlots = missingSlots, resolvedSlots = resolved)
+}
+
+/** A1: importable rows whose Funding slot is still missing (bulk funding action target only). */
+internal fun higImportPreviewMissingSlotRowIds(
+    rows: List<ImportReviewRow>,
+    slot: ImportAccountSlot,
+    links: List<ImportAccountLinkSummary>,
+    drafts: Map<ImportCandidateId, ImportDecisionDraft>,
+): Set<ImportCandidateId> =
+    importReviewImportableRows(rows)
+        .filter { row ->
+            slot in importCandidateAccountSlots(row) &&
+                higImportPreviewAccountIdForSlot(row, slot, drafts[row.candidateId], links) == null
+        }.map { it.candidateId }
+        .toSet()
+
+/** A1: shorten long numeric/order tokens so a narrow title column never wraps one digit per line. */
+internal fun higImportShortenLongToken(
+    token: String,
+    maxLength: Int = 14,
+): String {
+    val text = token.trim()
+    if (text.length <= maxLength) return text
+    val digits = text.count { it.isDigit() }
+    return when {
+        digits == text.length -> "尾号 ${text.takeLast(4)}"
+        digits >= 10 -> "${text.take(4)}…${text.takeLast(4)}"
+        else -> text
+    }
+}
+
+/** A1: the readable row title with long order/number tokens shortened (merchant/item prefers first). */
+internal fun higImportPreviewDisplayTitle(row: ImportReviewRow): String {
+    val fields = row.readableFields
+    val parts =
+        listOfNotNull(fields?.itemText, fields?.counterpartyText)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "/" }
+            .distinct()
+    if (parts.isEmpty()) return HIG_IMPORT_PREVIEW_NO_READABLE
+    return parts
+        .joinToString(" · ") { part ->
+            part.split(" ").joinToString(" ") { token -> higImportShortenLongToken(token) }
+        }
+}
+
+/**
  * D-376 batch 3B: step 2 — the session's loaded candidates as clean consumer rows: a selection box,
  * an inline category chip, the readable source description with its time and compact badges, and the
  * exact amount with its mapped local account. The row itself opens the candidate detail for deep
@@ -273,6 +435,22 @@ internal fun HigImportPreviewScreen(
     onUpdateCategory: (ImportCandidateId, CategoryId) -> Unit,
     onUpdateFundingAccount: (ImportCandidateId, AccountId) -> Unit = { _, _ -> },
     onAssignFundingAccount: (Set<ImportCandidateId>, AccountId) -> Unit = { _, _ -> },
+    onUpdateAccount: (ImportCandidateId, ImportAccountSlot, AccountId) -> Unit = { candidateId, slot, accountId ->
+        if (slot == ImportAccountSlot.Funding) onUpdateFundingAccount(candidateId, accountId)
+    },
+    onAssignAccount: (Set<ImportCandidateId>, ImportAccountSlot, AccountId) -> Unit = { candidateIds, slot, accountId ->
+        if (slot == ImportAccountSlot.Funding) onAssignFundingAccount(candidateIds, accountId)
+    },
+    onBulkUpdateCategory: (Set<ImportCandidateId>, CategoryId) -> Unit = { candidateIds, categoryId ->
+        candidateIds.forEach { candidateId -> onUpdateCategory(candidateId, categoryId) }
+    },
+    onPrepareAccountCreate: (ImportAccountSlot, Set<ImportCandidateId>) -> Unit = { _, _ -> },
+    onImportAll: () -> Unit = {},
+    onlyExpenseAndIncome: Boolean = false,
+    catalogDialog: CatalogDialog = CatalogDialog.None,
+    catalogNotice: CatalogNotice? = null,
+    onCatalogEvent: (P503UiEvent) -> Unit = {},
+    onCatalogSubmit: (CatalogDialog) -> Unit = {},
     onSelectAll: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onRequestBatchConfirm: () -> Unit,
@@ -280,27 +458,45 @@ internal fun HigImportPreviewScreen(
     val masked = LocalAmountMask.current
     val profile = LocalUiPresentationProfile.current
     val rows = view?.rows.orEmpty()
+    val drafts = view?.decisionDrafts.orEmpty()
     val selectedIds = view?.selectedCandidateIds.orEmpty()
-    val eligibleRows = rows.filter { row -> classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row) }
-    val allSelected = eligibleRows.isNotEmpty() && eligibleRows.all { row -> row.candidateId in selectedIds }
+    val eligibleLoaded = remember(rows, onlyExpenseAndIncome) { importReviewImportableRows(rows, onlyExpenseAndIncome) }
+    val allSelected = eligibleLoaded.isNotEmpty() && eligibleLoaded.all { row -> row.candidateId in selectedIds }
     val unlinkedIds =
         remember(rows, links, view?.decisionDrafts, catalogAccounts) {
             higImportPreviewUnlinkedRowIds(rows, links, view?.decisionDrafts.orEmpty(), catalogAccounts)
         }
-    val counts = remember(rows, unlinkedIds) { higImportPreviewCounts(rows, unlinkedAccounts = unlinkedIds.size) }
-    var pickingCategoryFor by remember { mutableStateOf<ImportReviewRow?>(null) }
-    var pickingAccountFor by remember { mutableStateOf<ImportReviewRow?>(null) }
-    var assigningUnlinked by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(HigImportPreviewFilter.ALL) }
-    val visibleRows = remember(rows, filter, unlinkedIds) { higImportPreviewFilterRows(rows, filter, unlinkedIds) }
+    val sections =
+        remember(rows, filter, unlinkedIds, onlyExpenseAndIncome) {
+            higImportPreviewSections(rows, filter, unlinkedIds, onlyExpenseAndIncome)
+        }
+    val importableInView = remember(sections) { sections.importable }
+    val unlinkedInView = remember(importableInView, unlinkedIds) { importableInView.count { it.candidateId in unlinkedIds } }
+    val counts = remember(importableInView, unlinkedInView) { higImportPreviewCounts(importableInView, unlinkedAccounts = unlinkedInView) }
+    val bulkTargets =
+        remember(rows, selectedIds, view?.decisionDrafts, links, catalogAccounts) {
+            importPreviewBulkTargets(rows, selectedIds, drafts, links, catalogAccounts)
+        }
+    var pickingCategoryFor by remember { mutableStateOf<ImportReviewRow?>(null) }
+    var pickingBulkCategoryIncome by remember { mutableStateOf<Boolean?>(null) }
+    var pickingAccount by remember { mutableStateOf<HigPreviewAccountPick?>(null) }
+    var nonImportableExpanded by remember { mutableStateOf(false) }
     val totalCount = view?.totalCount
     val showProgress = totalCount != null && totalCount > rows.size
+    val allLoadedSelected = eligibleLoaded.isNotEmpty() && eligibleLoaded.all { row -> row.candidateId in selectedIds }
+    val importAllInProgress = view?.importAllInProgress == true
+    val manualTouched = view?.userTouchedCandidateIds?.isNotEmpty() == true
+    val loadAllMode =
+        view?.nextAfterCandidateId != null &&
+            (allLoadedSelected || selectedIds.isEmpty() || view?.importAllRequested == true || !manualTouched)
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
                 .background(MiuixTheme.colorScheme.surface)
-                .padding(top = MIUIX_DRAWER_BUTTON_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .padding(top = MIUIX_PAGE_TOP_INSET)
+                .navigationBarsPadding(),
     ) {
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             MiuixBackLink(label = HIG_IMPORT_PREVIEW_BACK, onClick = onBack)
@@ -321,40 +517,75 @@ internal fun HigImportPreviewScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp),
             )
-            if (unlinkedIds.isNotEmpty()) {
-                Row(
+            catalogNotice?.let { notice ->
+                MiuixNoticeLine(
+                    text = notice.message,
+                    tone = if (notice.error) MiuixNoticeTone.Error else MiuixNoticeTone.Info,
+                )
+            }
+            if (bulkTargets.accountSlots.isNotEmpty() || bulkTargets.expenseCategoryIds.isNotEmpty() || bulkTargets.incomeCategoryIds.isNotEmpty()) {
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
-                    horizontalArrangement = Arrangement.Start,
                 ) {
-                    MiuixTextKey(
-                        text = higImportPreviewBatchAssignText(unlinkedIds.size),
-                        onClick = {
-                            pickingAccountFor = null
-                            assigningUnlinked = true
-                        },
-                    )
+                    bulkTargets.accountSlots.toList().sortedBy { it.first.ordinal }.forEach { (slot, ids) ->
+                        if (ids.isNotEmpty()) {
+                            MiuixTextKey(
+                                text = slot.bulkPickLabel(ids.size),
+                                onClick = {
+                                    pickingAccount = HigPreviewAccountPick(row = null, slot = slot, candidateIds = ids)
+                                },
+                            )
+                        }
+                    }
+                    if (bulkTargets.expenseCategoryIds.isNotEmpty()) {
+                        MiuixTextKey(
+                            text = "为 ${bulkTargets.expenseCategoryIds.size} 笔支出统一选择分类",
+                            onClick = { pickingBulkCategoryIncome = false },
+                        )
+                    }
+                    if (bulkTargets.incomeCategoryIds.isNotEmpty()) {
+                        MiuixTextKey(
+                            text = "为 ${bulkTargets.incomeCategoryIds.size} 笔收入统一选择分类",
+                            onClick = { pickingBulkCategoryIncome = true },
+                        )
+                    }
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 2.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MIUIX_CARD_INSET, vertical = 2.dp)
+                        .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HigImportPreviewFilter.entries.forEach { option ->
                     val selected = option == filter
+                    val shape = RoundedCornerShape(12.dp)
                     Text(
                         text = higImportPreviewFilterLabel(option),
                         style = MiuixTheme.textStyles.body2,
                         color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier =
                             Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (selected) MiuixTheme.colorScheme.surfaceContainer else MiuixTheme.colorScheme.surface,
-                                ).clickable { filter = option }
+                                .clip(shape)
+                                .background(if (selected) MiuixTheme.colorScheme.surfaceContainer else MiuixTheme.colorScheme.surface)
+                                .border(
+                                    BorderStroke(1.dp, if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine),
+                                    shape,
+                                ).selectable(selected = selected, role = Role.Tab, onClick = { filter = option })
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         maxLines = 1,
                     )
                 }
+            }
+            if (view?.nextAfterCandidateId != null) {
+                Text(
+                    text = HIG_IMPORT_PREVIEW_FILTER_LOADED_HINT,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 2.dp),
+                )
             }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -396,23 +627,18 @@ internal fun HigImportPreviewScreen(
                                 MiuixNoticeLine(text = importReviewNoticeText(notice), tone = MiuixNoticeTone.Error)
                             }
                         }
-                        items(items = visibleRows, key = { row -> row.candidateId.value }) { row ->
+                        items(items = sections.importable, key = { row -> "importable-${row.candidateId.value}" }) { row ->
+                            val display = higImportPreviewAccountDisplay(row, drafts[row.candidateId], links, catalogAccounts)
                             HigImportPreviewRow(
                                 row = row,
                                 selected = row.candidateId in selectedIds,
                                 masked = masked,
                                 profile = profile,
-                                accountName =
-                                    higImportPreviewAccountName(
-                                        row = row,
-                                        draft = view.decisionDrafts[row.candidateId],
-                                        links = links,
-                                        catalogAccounts = catalogAccounts,
-                                    ),
+                                accountName = display.text,
                                 categoryLabel =
                                     higImportPreviewCategoryLabel(
                                         row = row,
-                                        draft = view.decisionDrafts[row.candidateId],
+                                        draft = drafts[row.candidateId],
                                         incomeCategories = incomeCategories,
                                         expenseCategories = expenseCategories,
                                     ),
@@ -420,10 +646,54 @@ internal fun HigImportPreviewScreen(
                                 onSelectCandidate = onSelectCandidate,
                                 onPickCategory = { pickingCategoryFor = row },
                                 onPickAccount = {
-                                    assigningUnlinked = false
-                                    pickingAccountFor = row
+                                    val slots = importCandidateAccountSlots(row)
+                                    val slot = display.missingSlots.firstOrNull() ?: slots.firstOrNull() ?: ImportAccountSlot.Funding
+                                    pickingAccount = HigPreviewAccountPick(row = row, slot = slot, candidateIds = setOf(row.candidateId))
                                 },
                             )
+                        }
+                        if (sections.nonImportable.isNotEmpty()) {
+                            item(key = "preview-non-importable-header") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "$HIG_IMPORT_PREVIEW_NON_IMPORTABLE_PREFIX${sections.nonImportable.size}$HIG_IMPORT_PREVIEW_NON_IMPORTABLE_SUFFIX",
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    MiuixTextKey(
+                                        text = if (nonImportableExpanded) HIG_IMPORT_PREVIEW_COLLAPSE else HIG_IMPORT_PREVIEW_EXPAND,
+                                        onClick = { nonImportableExpanded = !nonImportableExpanded },
+                                    )
+                                }
+                            }
+                            if (nonImportableExpanded) {
+                                items(items = sections.nonImportable, key = { row -> "non-importable-${row.candidateId.value}" }) { row ->
+                                    val display = higImportPreviewAccountDisplay(row, drafts[row.candidateId], links, catalogAccounts)
+                                    HigImportPreviewRow(
+                                        row = row,
+                                        selected = false,
+                                        masked = masked,
+                                        profile = profile,
+                                        accountName = display.text,
+                                        categoryLabel =
+                                            higImportPreviewCategoryLabel(
+                                                row = row,
+                                                draft = drafts[row.candidateId],
+                                                incomeCategories = incomeCategories,
+                                                expenseCategories = expenseCategories,
+                                            ),
+                                        onToggleSelection = {},
+                                        onSelectCandidate = onSelectCandidate,
+                                        onPickCategory = {},
+                                        onPickAccount = {},
+                                        interactive = false,
+                                    )
+                                }
+                            }
                         }
                         if (view.nextAfterCandidateId != null) {
                             item(key = "preview-load-more") {
@@ -442,7 +712,13 @@ internal fun HigImportPreviewScreen(
                 }
             }
         }
-        Column(modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface)) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .background(MiuixTheme.colorScheme.surface)
+                    .padding(bottom = 12.dp),
+        ) {
             HorizontalDivider(
                 modifier = Modifier.fillMaxWidth(),
                 thickness = 0.5.dp,
@@ -462,7 +738,7 @@ internal fun HigImportPreviewScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = HIG_IMPORT_PREVIEW_SELECT_ALL,
+                        text = if (view?.nextAfterCandidateId != null) "全选已加载" else HIG_IMPORT_PREVIEW_SELECT_ALL,
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onBackground,
                         maxLines = 1,
@@ -472,9 +748,23 @@ internal fun HigImportPreviewScreen(
                 MiuixTextKey(text = HIG_IMPORT_PREVIEW_CANCEL, onClick = onCancel)
                 Spacer(Modifier.width(4.dp))
                 MiuixPrimaryButton(
-                    text = higImportPreviewImportLabel(selectedIds.size),
-                    onClick = onRequestBatchConfirm,
-                    enabled = selectedIds.isNotEmpty(),
+                    text =
+                        higImportPreviewImportLabel(
+                            selected = selectedIds.size,
+                            nextAfterCandidateId = view?.nextAfterCandidateId,
+                            totalCount = totalCount,
+                            importAllInProgress = importAllInProgress,
+                            loadedCount = view?.importAllLoadedCount ?: 0,
+                            allLoadedSelected = loadAllMode,
+                        ),
+                    onClick = {
+                        if (loadAllMode && view?.nextAfterCandidateId != null) {
+                            onImportAll()
+                        } else {
+                            onRequestBatchConfirm()
+                        }
+                    },
+                    enabled = !importAllInProgress && (loadAllMode || selectedIds.isNotEmpty()),
                 )
             }
         }
@@ -514,38 +804,64 @@ internal fun HigImportPreviewScreen(
             onDismiss = { pickingCategoryFor = null },
         )
     }
-    val pickingAccount = pickingAccountFor
-    if (pickingAccount != null || assigningUnlinked) {
+    val pickingBulkIncome = pickingBulkCategoryIncome
+    if (pickingBulkIncome != null) {
+        val options =
+            importDecisionCategoryOptions(
+                "ordinary_flow",
+                if (pickingBulkIncome) "in" else "out",
+                incomeCategories,
+                expenseCategories,
+            )
+        HigAccountPicker(
+            spec =
+                HigPickerSpec(
+                    title = HIG_IMPORT_PREVIEW_PICK_CATEGORY,
+                    options = options.map { option -> HigPickerOption(id = option.categoryId.value, label = option.label) },
+                    selectedId = null,
+                    onSelect = { categoryId ->
+                        val targetIds =
+                            if (pickingBulkIncome) bulkTargets.incomeCategoryIds else bulkTargets.expenseCategoryIds
+                        pickingBulkCategoryIncome = null
+                        if (targetIds.isNotEmpty()) onBulkUpdateCategory(targetIds, CategoryId(categoryId))
+                    },
+                    notice =
+                        if (options.isEmpty()) {
+                            if (catalogLoading) HIG_IMPORT_PREVIEW_CATALOG_LOADING else HIG_IMPORT_PREVIEW_CATALOG_EMPTY
+                        } else {
+                            null
+                        },
+                ),
+            onDismiss = { pickingBulkCategoryIncome = null },
+        )
+    }
+    val activeAccountPick = pickingAccount
+    if (activeAccountPick != null) {
+        val slot = activeAccountPick.slot
         val accountOptions =
             catalogAccounts
-                .filter { account -> account.active && (account.kind == AccountKind.ASSET || account.kind == AccountKind.LIABILITY) }
-                .map { account ->
-                    HigPickerOption(
-                        id = account.accountId.value,
-                        label = account.name,
-                    )
-                }
+                .filter { account -> account.active && account.kind == slot.accountKind }
+                .map { account -> HigPickerOption(id = account.accountId.value, label = account.name) }
         val selectedId =
-            pickingAccount?.let { row ->
-                higImportPreviewAccountName(row, view?.decisionDrafts?.get(row.candidateId), links, catalogAccounts)
-                    .takeIf { it != HIG_IMPORT_PREVIEW_NO_ACCOUNT }
-                    ?.let { name -> catalogAccounts.firstOrNull { it.name == name && it.active }?.accountId?.value }
+            activeAccountPick.row?.let { row ->
+                higImportPreviewAccountIdForSlot(row, slot, drafts[row.candidateId], links)?.value
             }
         HigAccountPicker(
             spec =
                 HigPickerSpec(
-                    title = HIG_IMPORT_PREVIEW_PICK_ACCOUNT,
+                    title = slot.pickActionLabel(),
                     options = accountOptions,
                     selectedId = selectedId,
                     onSelect = { accountId ->
-                        val chosenRow = pickingAccountFor
-                        val assignAllUnlinked = assigningUnlinked
-                        pickingAccountFor = null
-                        assigningUnlinked = false
-                        if (assignAllUnlinked) {
-                            onAssignFundingAccount(unlinkedIds, AccountId(accountId))
-                        } else if (chosenRow != null) {
-                            onUpdateFundingAccount(chosenRow.candidateId, AccountId(accountId))
+                        val pick = pickingAccount
+                        pickingAccount = null
+                        if (pick != null) {
+                            val chosen = AccountId(accountId)
+                            if (pick.row != null) {
+                                onUpdateAccount(pick.row.candidateId, pick.slot, chosen)
+                            } else {
+                                onAssignAccount(pick.candidateIds, pick.slot, chosen)
+                            }
                         }
                     },
                     notice =
@@ -554,14 +870,35 @@ internal fun HigImportPreviewScreen(
                         } else {
                             null
                         },
+                    headerAction =
+                        HigPickerAction(
+                            label = HIG_IMPORT_PREVIEW_CREATE_ACCOUNT,
+                            onClick = {
+                                val pick = pickingAccount
+                                pickingAccount = null
+                                if (pick != null) onPrepareAccountCreate(pick.slot, pick.candidateIds)
+                            },
+                        ),
                 ),
-            onDismiss = {
-                pickingAccountFor = null
-                assigningUnlinked = false
-            },
+            onDismiss = { pickingAccount = null },
+        )
+    }
+    if (catalogDialog != CatalogDialog.None) {
+        CatalogDialogHost(
+            dialog = catalogDialog,
+            onEvent = onCatalogEvent,
+            onSubmit = onCatalogSubmit,
+            useMiuixStyle = true,
         )
     }
 }
+
+/** A1: one account-picker intent (single row or a slot batch). */
+private data class HigPreviewAccountPick(
+    val row: ImportReviewRow?,
+    val slot: ImportAccountSlot,
+    val candidateIds: Set<ImportCandidateId>,
+)
 
 /** One preview row: selection box, category chip, readable facts and badges, exact amount + account. */
 @Composable
@@ -576,6 +913,7 @@ private fun HigImportPreviewRow(
     onSelectCandidate: (ImportCandidateId) -> Unit,
     onPickCategory: () -> Unit,
     onPickAccount: () -> Unit,
+    interactive: Boolean = true,
 ) {
     val selectable = classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row)
     val badges = remember(row) { higImportPreviewBadges(row) }
@@ -604,7 +942,7 @@ private fun HigImportPreviewRow(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(MiuixTheme.colorScheme.surfaceContainer)
-                            .clickable(onClick = onPickCategory)
+                            .clickable(enabled = interactive, onClick = onPickCategory)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -620,7 +958,7 @@ private fun HigImportPreviewRow(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = higImportPreviewReadableText(row),
+                    text = higImportPreviewDisplayTitle(row),
                     style = MiuixTheme.textStyles.body1,
                     color = MiuixTheme.colorScheme.onBackground,
                     maxLines = 2,
@@ -658,14 +996,14 @@ private fun HigImportPreviewRow(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(MiuixTheme.colorScheme.surfaceContainer)
-                            .clickable(onClick = onPickAccount)
+                            .clickable(enabled = interactive, onClick = onPickAccount)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = accountName,
                         style = MiuixTheme.textStyles.body2,
-                        color = if (accountName == HIG_IMPORT_PREVIEW_NO_ACCOUNT) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        color = if (accountName == HIG_IMPORT_PREVIEW_NO_ACCOUNT || accountName.startsWith("还缺")) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

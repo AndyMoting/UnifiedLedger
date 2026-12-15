@@ -1,19 +1,25 @@
 package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -27,9 +33,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.AccountCurrencyBalance
 import com.unifiedledger.application.CategoryTreeView
@@ -51,7 +59,6 @@ import com.unifiedledger.ui.catalogLedgerIdentityContentDescription
 import com.unifiedledger.ui.catalogLedgerIdentityText
 import com.unifiedledger.ui.catalogManagementScreenTitle
 import com.unifiedledger.ui.components.hig.HIG_ACTION_MENU_TRIGGER
-import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.higTopBarBackText
 import com.unifiedledger.ui.formatMinorUnits
@@ -59,8 +66,6 @@ import com.unifiedledger.ui.higShellBackLabel
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
 import com.unifiedledger.ui.miuix.MIUIX_CARD_RADIUS
 import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
-import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.tagMerchantAuditItems
 import com.unifiedledger.ui.tagMerchantLiveItems
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -82,6 +87,8 @@ internal const val HIG_CATALOG_CREATE_GROUP: String = "新建一级分类"
 internal const val HIG_CATALOG_CREATE_TAG: String = "新建标签"
 internal const val HIG_CATALOG_CREATE_MERCHANT: String = "新建商家"
 internal const val HIG_CATALOG_EMPTY_ACCOUNTS: String = "还没有可管理的账户。"
+internal const val HIG_CATALOG_EMPTY_EXPENSE_CATEGORIES: String = "还没有支出分类。"
+internal const val HIG_CATALOG_EMPTY_INCOME_CATEGORIES: String = "还没有收入分类。"
 internal const val HIG_CATALOG_EMPTY_ITEMS: String = "还没有任何条目。"
 
 /** D-375 第 13 条：加载文案只陈述状态，不写操作说明（与账户页的「正在读取目录…」同句）. */
@@ -283,62 +290,91 @@ internal fun HigCatalogManagementScreen(
         }
     }
     val snapshot = state.catalogSnapshot
+    val title = catalogManagementScreenTitle(profile, managementRouteActive)
+    // 作为全屏推入页渲染（壳层 chrome 隐藏）：自己处理状态栏/导航栏留白，只保留一条固定顶栏
+    // （返回 + 标题 + 刷新），正文在顶栏与导航栏之间滚动并由视口自然裁切。
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(top = MIUIX_SHELL_TOP_INSET, bottom = MIUIX_SHELL_BOTTOM_INSET),
+                .background(MiuixTheme.colorScheme.surface)
+                .navigationBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = MIUIX_SECTION_INSET, end = MIUIX_SECTION_INSET),
-            verticalAlignment = Alignment.CenterVertically,
+        // 顶栏：铺页面底色、独立不透明，位于状态栏下方。
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .background(MiuixTheme.colorScheme.surface)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .height(56.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            // The route's own 返回 (the system Back closes the same route in the reducer).
-            HigCatalogTextButton(
-                text = higCatalogManagementBackText(),
-                onClick = { onEvent(P503UiEvent.CloseCatalogManagement) },
-            )
-            Spacer(Modifier.weight(1f))
-            HigCatalogTextButton(text = HIG_CATALOG_REFRESH, onClick = onRefresh)
-        }
-        HigLargeTitle(title = catalogManagementScreenTitle(profile, managementRouteActive))
-        HigCatalogLedgerIdentity(ledgerId = state.state.ledgerId)
-        state.catalogNotice?.let { notice ->
-            HigCatalogNotice(message = notice.message, error = notice.error) {
-                onEvent(P503UiEvent.DismissCatalogNotice)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_SECTION_INSET),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // The route's own 返回 (the system Back closes the same route in the reducer).
+                HigCatalogTextButton(
+                    text = higCatalogManagementBackText(),
+                    onClick = { onEvent(P503UiEvent.CloseCatalogManagement) },
+                )
+                Text(
+                    text = title,
+                    style = MiuixTheme.textStyles.body1,
+                    color = MiuixTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                HigCatalogTextButton(text = HIG_CATALOG_REFRESH, onClick = onRefresh)
             }
         }
-        if (snapshot == null) {
-            HigCatalogStateLine(text = HIG_CATALOG_LOADING_TEXT)
-            return@Column
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clipToBounds()
+                    .verticalScroll(scrollState),
+        ) {
+            HigCatalogLedgerIdentity(ledgerId = state.state.ledgerId)
+            state.catalogNotice?.let { notice ->
+                HigCatalogNotice(message = notice.message, error = notice.error) {
+                    onEvent(P503UiEvent.DismissCatalogNotice)
+                }
+            }
+            if (snapshot == null) {
+                HigCatalogStateLine(text = HIG_CATALOG_LOADING_TEXT)
+                return@Column
+            }
+            HigCatalogAccountSection(
+                accounts = snapshot.manageableAccounts,
+                balances = state.state.balances,
+                pinnedTargets = state.pinnedTargets,
+                ledgerId = state.state.ledgerId,
+                masked = masked,
+                onEvent = onEvent,
+            )
+            HigCatalogCategoriesSection(
+                categories = snapshot.categories,
+                kind = CategoryKind.EXPENSE,
+                title = HIG_CATALOG_EXPENSE_SECTION,
+                pinnedTargets = state.pinnedTargets,
+                ledgerId = state.state.ledgerId,
+                onEvent = onEvent,
+            )
+            HigCatalogCategoriesSection(
+                categories = snapshot.categories,
+                kind = CategoryKind.INCOME,
+                title = HIG_CATALOG_INCOME_SECTION,
+                pinnedTargets = state.pinnedTargets,
+                ledgerId = state.state.ledgerId,
+                onEvent = onEvent,
+            )
+            HigCatalogTagMerchantSections(authority = tagMerchantAuthority, onEvent = onEvent)
+            Spacer(Modifier.height(24.dp))
         }
-        HigCatalogAccountSection(
-            accounts = snapshot.manageableAccounts,
-            balances = state.state.balances,
-            pinnedTargets = state.pinnedTargets,
-            ledgerId = state.state.ledgerId,
-            masked = masked,
-            onEvent = onEvent,
-        )
-        HigCatalogCategoriesSection(
-            categories = snapshot.categories,
-            kind = CategoryKind.EXPENSE,
-            title = HIG_CATALOG_EXPENSE_SECTION,
-            pinnedTargets = state.pinnedTargets,
-            ledgerId = state.state.ledgerId,
-            onEvent = onEvent,
-        )
-        HigCatalogCategoriesSection(
-            categories = snapshot.categories,
-            kind = CategoryKind.INCOME,
-            title = HIG_CATALOG_INCOME_SECTION,
-            pinnedTargets = state.pinnedTargets,
-            ledgerId = state.state.ledgerId,
-            onEvent = onEvent,
-        )
-        HigCatalogTagMerchantSections(authority = tagMerchantAuthority, onEvent = onEvent)
-        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -631,6 +667,7 @@ private fun HigCatalogCategoriesSection(
         title = title,
         createLabel = HIG_CATALOG_CREATE_GROUP,
         onCreate = { onEvent(P503UiEvent.OpenCategoryGroupDialog(kind)) },
+        emptyText = if (groups.isEmpty()) higCatalogEmptyCategoriesText(kind) else null,
     )
     if (groups.isEmpty()) return
     // One flat row list per section: a level-1 group row followed by its level-2 children (D-024: the
@@ -670,6 +707,13 @@ private fun HigCatalogCategoriesSection(
         }
     }
 }
+
+/** The concise empty-group line of one category kind under a loaded catalog. */
+internal fun higCatalogEmptyCategoriesText(kind: CategoryKind): String =
+    when (kind) {
+        CategoryKind.EXPENSE -> HIG_CATALOG_EMPTY_EXPENSE_CATEGORIES
+        CategoryKind.INCOME -> HIG_CATALOG_EMPTY_INCOME_CATEGORIES
+    }
 
 /** One card row of a section: its visible title and the action menu the row's ⋯ trigger expands. */
 private data class HigCatalogRow(

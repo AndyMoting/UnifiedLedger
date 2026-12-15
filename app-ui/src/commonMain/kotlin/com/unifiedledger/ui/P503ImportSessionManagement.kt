@@ -272,25 +272,53 @@ internal fun loadImportSessionDetail(
     }
 }
 
+/** 渠道码 → 中文渠道名（绝不向用户回显原始渠道码）。 */
+internal fun higImportFormatLabel(formatId: String?): String =
+    when (formatId) {
+        "wechat-xlsx" -> "微信账单"
+        "alipay-csv" -> "支付宝账单"
+        "cmb-csv" -> "招商银行账单"
+        "ccb-xls" -> "建设银行账单"
+        "self-entry-xlsx" -> "自填模板"
+        else -> "账单"
+    }
+
 /**
- * The display lines of one management-list row. A headed session shows what the header recorded; a
- * header-less pick shows only the source rows that exist and says outright that its format and
- * physical-row total are unknown, so the row is never read as a complete session.
+ * The display lines of one management-list row: two concise consumer lines, never the session
+ * handle/UUID or a raw ISO timestamp.
  */
 internal fun importSessionListItemLines(item: ImportSessionListItem): List<String> =
-    buildList {
-        add("会话 ${item.inputRef}")
+    listOf(
+        "${higImportFormatLabel(item.formatId)} · ${importLocalTimeText(item.createdAt)} 导入",
         if (item.headerBacked) {
-            add(
-                "格式 ${item.formatId ?: "未知"} · 解析物理行 ${item.expectedRecordCount?.toString() ?: "未知"} · " +
-                    "创建于 ${item.createdAt ?: "未知"}",
-            )
-            add("已存会话行 ${item.recordedItemCount} 条 · 已提交来源行 ${item.sourceRecordCount} 条")
+            val rows = item.expectedRecordCount?.toString() ?: "未知"
+            "共 $rows 行 · 已入账 ${item.recordedItemCount} 笔"
+        } else {
+            "已知 ${item.sourceRecordCount} 行 · 已入账 0 笔"
+        },
+    )
+
+/** 折叠在「技术信息」里的原始事实（解析物理行/来源行等），不进主列表文案。 */
+internal fun importSessionListItemTechnicalLines(item: ImportSessionListItem): List<String> =
+    buildList {
+        if (item.headerBacked) {
+            add("解析物理行 ${item.expectedRecordCount?.toString() ?: "未知"} · 渠道 ${higImportFormatLabel(item.formatId)}")
+            add("已提交来源行 ${item.sourceRecordCount} 条")
         } else {
             add("无会话表头：格式与解析物理行总数未知，仅显示已提交来源行 ${item.sourceRecordCount} 条")
             add("未持久化的行无法恢复，本会话不声称完整")
         }
     }
+
+/** 哪些详情行属于技术信息，默认折叠，不占主视图。 */
+internal fun importSessionDetailIsTechnicalLine(line: String): Boolean =
+    line.contains("解析物理行") ||
+        line.contains("无法证明") ||
+        line.contains("已提交来源行") ||
+        line.contains("不声称") ||
+        line.contains("无会话表头") ||
+        line.contains("全部物理行") ||
+        line.contains("未定位")
 
 /**
  * The opened session's authoritative counts, in the order the user has to act on them.
@@ -310,7 +338,7 @@ internal fun importSessionDetailLines(detail: ImportSessionDetail): List<String>
         is ImportSessionDetail.Recorded -> recordedSessionDetailLines(detail.recovery)
         is ImportSessionDetail.Aggregated ->
             buildList {
-                add("已打开会话 ${detail.inputRef}（无会话表头）")
+                add("已打开会话（无会话表头）")
                 add("已知行 ${detail.items.size} 条：由来源行与其回执证明")
                 add("无法证明 ${detail.unprovenRows.size} 条：来源存在，回执不能证明提交")
                 add("解析物理行总数未知：本视图只显示已知事实，不声称完整")
@@ -319,7 +347,7 @@ internal fun importSessionDetailLines(detail: ImportSessionDetail): List<String>
 
 private fun recordedSessionDetailLines(recovery: ImportSessionRecovery): List<String> =
     buildList {
-        add("已打开会话 ${recovery.inputRef} · 格式 ${recovery.formatId}")
+        add("格式 ${higImportFormatLabel(recovery.formatId)}")
         add(importSessionConfirmedCountLine(recovery))
         add("待明确授权 ${recovery.awaitingAuthorizationCount} 条：重开不会自动入账，须再次明确授权")
         val proxyPaymentCount = importSessionProxyPaymentCount(recovery)
@@ -395,7 +423,7 @@ internal fun importSessionUndoWithheldNotice(detail: ImportSessionDetail?): Stri
     }
 
 /** The one line above the filtered review list: which session is open, and how to leave it. */
-internal fun importSessionScopeText(inputRef: String): String = "已筛选会话 $inputRef：清单只显示该会话的候选，直到「切回全部」。"
+internal fun importSessionScopeText(inputRef: String): String = "已筛选到所选导入会话：清单只显示该会话的候选，直到「切回全部」。"
 
 /**
  * The ONE admission gate of the explicit whole-batch confirmation, shared by the host and the

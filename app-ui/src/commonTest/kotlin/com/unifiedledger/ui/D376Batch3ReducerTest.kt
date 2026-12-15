@@ -35,7 +35,8 @@ import kotlin.test.assertTrue
 class D376Batch3ReducerTest {
     private val ledgerId = LedgerId("ledger-local-test")
     private val cny = CurrencyUnit("CNY", 2)
-    private val reducer: P503Reducer = P503ReducerImpl(ParseManualExpenseAmount(), cny)
+    private val parseAmount = ParseManualExpenseAmount()
+    private val reducer: P503Reducer = P503ReducerImpl(parseAmount, cny)
     private val emptyState = LedgerCurrentState(ledgerId, transactions = emptyList(), balances = emptyList())
 
     private fun row(
@@ -482,6 +483,183 @@ class D376Batch3ReducerTest {
         // B5: only the confirmed row (September) contributes a month.
         assertEquals("2026-09", summary.importedMonth)
         assertEquals("2026-09", landed.latestImportMonth)
+        // A1: the technical details carry readable outcomes, never raw request/candidate UUIDs.
+        assertTrue(summary.technicalLines.any { it.contains("授权时间") })
+        assertTrue(summary.technicalLines.none { it.contains("request-1") || it.contains("candidate-confirmed") })
+    }
+
+    @Test
+    fun unloadedPagesBlockThePartialSnapshotOnlyInAllLoadedSelectionMode() {
+        val rows = listOf(row("candidate-1"), row("candidate-2"))
+        val view =
+            ImportReviewView(
+                rows = rows,
+                selectedCandidateIds = rows.map { it.candidateId }.toSet(),
+                nextAfterCandidateId = "cursor-1",
+                totalCount = 10,
+            )
+        val allSelected = rows.map { it.candidateId }.toSet()
+        val allLoaded = overview(stage = HigImportStage.PREVIEW, importReview = view, selection = allSelected)
+        assertTrue(importBatchSelectionCoversAllLoaded(view.copy(selectedCandidateIds = allSelected)))
+        assertTrue(importBatchNeedsAllPages(view.copy(selectedCandidateIds = allSelected)))
+        // RequestImportBatchConfirm refuses while the cursor still has unloaded pages.
+        assertSame(allLoaded, reducer.reduce(allLoaded, P503UiEvent.RequestImportBatchConfirm))
+        // A manual partial selection keeps the normal behavior.
+        val partialView = view.copy(selectedCandidateIds = setOf(ImportCandidateId("candidate-1")))
+        val partial = overview(stage = HigImportStage.PREVIEW, importReview = partialView, selection = partialView.selectedCandidateIds)
+        assertFalse(importBatchNeedsAllPages(partialView))
+        assertIs<P503AppState.ImportBatchConfirm>(reducer.reduce(partial, P503UiEvent.RequestImportBatchConfirm))
+        // AuthorizeImportBatch also refuses a snapshot while import-all is pending with a live cursor.
+        val pendingView = view.copy(selectedCandidateIds = allSelected, importAllRequested = true, importAllInProgress = true)
+        val confirm =
+            P503AppState.ImportBatchConfirm(
+                overview(stage = HigImportStage.PREVIEW, importReview = pendingView, selection = allSelected),
+            )
+        val requestIds = rows.associate { it.candidateId to com.unifiedledger.application.ImportRequestId("req-${it.candidateId.value}") }
+        assertSame(
+            confirm,
+            reducer.reduce(
+                confirm,
+                P503UiEvent.AuthorizeImportBatch(
+                    "2026-12-14T00:00:00Z",
+                    requestIds,
+                    emptyMap<ImportCandidateId, com.unifiedledger.application.ImportRequestId>(),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun importAllPagesLandingSelectsAllImportableRowsAndClearsTheWait() {
+        val rows = listOf(row("candidate-1"), row("candidate-2"), row("candidate-3", duplicateStatus = ImportDuplicateStatus.CONFIRMED_DUPLICATE))
+        val state =
+            overview(
+                stage = HigImportStage.PREVIEW,
+                importReview =
+                    ImportReviewView(
+                        rows = emptyList(),
+                        nextAfterCandidateId = "cursor-1",
+                        importAllRequested = true,
+                        importAllInProgress = true,
+                    ),
+            )
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    state,
+                    P503UiEvent.HigImportAllPagesLanded(
+                        rows = rows,
+                        nextAfterCandidateId = null,
+                        totalCount = 3,
+                        scope = null,
+                        scopeEpoch = 0L,
+                    ),
+                ),
+            )
+        assertEquals(rows, landed.importReview?.rows)
+        assertNull(landed.importReview?.nextAfterCandidateId)
+        assertEquals(
+            setOf(ImportCandidateId("candidate-1"), ImportCandidateId("candidate-2")),
+            landed.importReview?.selectedCandidateIds,
+        )
+        assertFalse(landed.importReview?.importAllRequested ?: true)
+        assertFalse(landed.importReview?.importAllInProgress ?: true)
+    }
+
+    @Test
+    fun inlineAccountWritesTheRealSlotAndCreditAccountMovesTheItemToReady() {
+        val creditRow = row("candidate-credit", candidateKind = "credit_expense")
+        val state =
+            overview(
+                stage = HigImportStage.PREVIEW,
+                importReview = ImportReviewView(rows = listOf(creditRow)),
+            )
+        val categoryId = CategoryId("category-food")
+        val liabilityId = AccountId("liability-1")
+        val afterCategory =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(state, P503UiEvent.HigBulkUpdateCategory(setOf(creditRow.candidateId), categoryId)),
+            )
+        val beforeCredit =
+            importBatchConfirmEntryStatus(
+                ImportBatchConfirmItem(
+                    creditRow.candidateId,
+                    creditRow,
+                    afterCategory.importReview!!.decisionDrafts[creditRow.candidateId] ?: ImportDecisionDraft(),
+                ),
+                parseAmount,
+                cny,
+            )
+        assertIs<ImportBatchConfirmEntryStatus.NeedsDecision>(beforeCredit)
+        val afterCredit =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    afterCategory,
+                    P503UiEvent.HigInlineUpdateImportAccount(creditRow.candidateId, ImportAccountSlot.Credit, liabilityId),
+                ),
+            )
+        val draft = afterCredit.importReview!!.decisionDrafts[creditRow.candidateId]!!
+        assertEquals(liabilityId, draft.creditLiabilityAccountId)
+        assertNull(draft.fundingAccountId)
+        assertEquals(
+            ImportBatchConfirmEntryStatus.Ready,
+            importBatchConfirmEntryStatus(
+                ImportBatchConfirmItem(creditRow.candidateId, creditRow, draft),
+                parseAmount,
+                cny,
+            ),
+        )
+    }
+
+    @Test
+    fun bulkCategoryTargetsStayIsolatedByDirection() {
+        val incomeRow = row("candidate-income").copy(directionToken = "in")
+        val expenseRow = row("candidate-expense").copy(directionToken = "out")
+        val entries =
+            listOf(
+                ImportBatchConfirmItem(incomeRow.candidateId, incomeRow, ImportDecisionDraft()),
+                ImportBatchConfirmItem(expenseRow.candidateId, expenseRow, ImportDecisionDraft()),
+            )
+        val groups = importBatchConfirmGroups(entries, parseAmount, cny)
+        val targets = importBatchConfirmMissingCategoryTargets(groups, parseAmount, cny)
+        assertEquals(setOf(expenseRow.candidateId), targets.expense)
+        assertEquals(setOf(incomeRow.candidateId), targets.income)
+        // Step 2 bulk targets use the same direction mapping for selected rows.
+        val previewTargets =
+            importPreviewBulkTargets(
+                rows = listOf(incomeRow, expenseRow),
+                selectedIds = setOf(incomeRow.candidateId, expenseRow.candidateId),
+                drafts = emptyMap(),
+            )
+        assertEquals(setOf(expenseRow.candidateId), previewTargets.expenseCategoryIds)
+        assertEquals(setOf(incomeRow.candidateId), previewTargets.incomeCategoryIds)
+        assertEquals(setOf(incomeRow.candidateId, expenseRow.candidateId), previewTargets.accountSlots[ImportAccountSlot.Funding])
+    }
+
+    @Test
+    fun stepThreeCreditSlotBulkTargetAndMultiSlotMissingCount() {
+        val mixed = row("candidate-mixed", candidateKind = "mixed_payment")
+        val credit = row("candidate-credit", candidateKind = "credit_expense")
+        val entries =
+            listOf(
+                ImportBatchConfirmItem(mixed.candidateId, mixed, ImportDecisionDraft(categoryId = CategoryId("category-food"))),
+                ImportBatchConfirmItem(credit.candidateId, credit, ImportDecisionDraft(categoryId = CategoryId("category-food"))),
+            )
+        val groups = importBatchConfirmGroups(entries, parseAmount, cny)
+        assertEquals(
+            setOf(mixed.candidateId, credit.candidateId),
+            importBatchConfirmMissingSlotIds(groups, ImportAccountSlot.Credit, parseAmount, cny),
+        )
+        assertTrue(importBatchConfirmMissingSlotIds(groups, ImportAccountSlot.Funding, parseAmount, cny).isEmpty())
+        // Step 2 multi-account display reports 「还缺 N 个账户」 when several slots are missing.
+        val display =
+            com.unifiedledger.ui.hig.screens.higImportPreviewAccountDisplay(
+                row = mixed,
+                draft = ImportDecisionDraft(),
+                links = emptyList(),
+                catalogAccounts = emptyList(),
+            )
+        assertEquals("还缺 2 个账户", display.text)
     }
 
     @Test

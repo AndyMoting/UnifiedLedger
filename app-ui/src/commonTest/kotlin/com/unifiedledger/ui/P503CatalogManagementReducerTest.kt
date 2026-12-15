@@ -414,6 +414,53 @@ class P503CatalogManagementReducerTest {
     }
 
     @Test
+    fun managementRouteRetainsOriginTabAndBackClosesDialogFirstThenRoute() {
+        val home = P503AppState.OverviewEmpty(overview, P503Tab.HOME)
+        val opened = assertIs<P503AppState.OverviewEmpty>(reduceFrom(home, P503UiEvent.OpenCatalogManagement))
+        assertTrue(opened.catalogManagementSurface)
+        assertEquals(P503Tab.HOME, opened.selectedTab)
+
+        val withDialog =
+            assertIs<P503AppState.OverviewEmpty>(
+                reduceFrom(opened, P503UiEvent.OpenAccountCreateDialog()),
+            )
+        val dialogClosed = assertIs<P503AppState.OverviewEmpty>(reduceFrom(withDialog, P503UiEvent.Back))
+        assertEquals(CatalogDialog.None, dialogClosed.catalogDialog)
+        assertTrue(dialogClosed.catalogManagementSurface)
+        assertEquals(P503Tab.HOME, dialogClosed.selectedTab)
+
+        val routeClosed = assertIs<P503AppState.OverviewEmpty>(reduceFrom(dialogClosed, P503UiEvent.Back))
+        assertFalse(routeClosed.catalogManagementSurface)
+        assertEquals(P503Tab.HOME, routeClosed.selectedTab)
+    }
+
+    @Test
+    fun lateCatalogSnapshotFillsExpenseDefaultAccountOnceWithoutOverwritingUserChoice() {
+        val editing =
+            assertIs<P503AppState.Editing>(
+                reduceFrom(P503AppState.OverviewEmpty(overview, P503Tab.HOME), P503UiEvent.StartNewExpense),
+            )
+        assertNull(editing.draft.primaryAccountId)
+
+        val filled =
+            assertIs<P503AppState.Editing>(
+                reduceFrom(editing, P503UiEvent.CatalogSnapshotLoaded(snapshot())),
+            )
+        assertEquals(accountId, filled.draft.primaryAccountId)
+
+        val other = AccountId("asset-payment-other")
+        val manual =
+            assertIs<P503AppState.Editing>(
+                reduceFrom(filled, P503UiEvent.UpdatePaymentAccount(other)),
+            )
+        val kept =
+            assertIs<P503AppState.Editing>(
+                reduceFrom(manual, P503UiEvent.CatalogSnapshotLoaded(snapshot(version = 2L))),
+            )
+        assertEquals(other, kept.draft.primaryAccountId)
+    }
+
+    @Test
     fun backOnPlainHomeOverviewStillFailsFast() {
         assertFailsWith<IllegalStateException> {
             reduceFrom(P503AppState.OverviewEmpty(overview, P503Tab.HOME), P503UiEvent.Back)

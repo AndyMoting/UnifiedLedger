@@ -18,12 +18,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.P806CalendarDayView
 import com.unifiedledger.application.P806CalendarView
 import com.unifiedledger.ui.UiPresentationProfile
 import com.unifiedledger.ui.calendarDayCountText
+import com.unifiedledger.ui.calendarDayShowsAmounts
 import com.unifiedledger.ui.calendarVisibleCurrencyRows
+import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.p806CalendarCurrencyText
 import com.unifiedledger.ui.p806CalendarGrid
 import com.unifiedledger.ui.p806CalendarIntensityLevel
@@ -39,6 +42,9 @@ private val HIG_CALENDAR_CELL_RADIUS = 8.dp
 
 /** §9.22 金额分级色阶：四档，逐档加深 10%（只混 `tint` 与 `grouped2`，不新增颜色语义）. */
 private const val HIG_CALENDAR_CELL_ALPHA_STEP = 0.10f
+
+/** 紧凑金额格内的等宽数字特性. */
+private const val HIG_CALENDAR_TABULAR_FIGURES = "tnum"
 
 /** The one missing-value sentence of an empty cell (the P8 grid's own words, verbatim). */
 internal const val HIG_CALENDAR_CELL_EMPTY_TEXT: String = "无数据"
@@ -56,6 +62,8 @@ internal data class HigCalendarCellPresentation(
     val date: LocalDate,
     val day: P806CalendarDayView?,
     val amountLines: List<String>,
+    /** 格内第二行的单个带符号紧凑金额（如 `-173.20`、`+50.00`），多币种为「多币种」，零收支天为 null. */
+    val compactAmountText: String?,
     val countText: String?,
     val level: Int,
     val description: String,
@@ -89,6 +97,7 @@ internal fun higCalendarWeeks(
                         ?.let { present -> calendarVisibleCurrencyRows(present, profile) }
                         .orEmpty()
                         .map { row -> higMaskedAmount(p806CalendarCurrencyText(row), masked) },
+                compactAmountText = day?.let { present -> higCalendarCompactAmountText(present, masked) },
                 countText = day?.let { present -> calendarDayCountText(present, profile) },
                 level = day?.let { present -> higCalendarCellLevel(present, monthMaxExpense) } ?: 0,
                 description =
@@ -101,6 +110,43 @@ internal fun higCalendarWeeks(
         }
     }
 }
+
+/**
+ * The compact in-cell amount line: one signed value per day (income positive, net expense negative,
+ * e.g. `-173.20` / `+50.00`), with no currency code and no 「支出/收入」 wording. Multiple active
+ * currencies collapse to 「多币种」 (never stacked lines), and a day with no movement yields `null`
+ * so a zero day shows no fabricated `0.00`. `Long.MIN_VALUE` stays exact through the string-based
+ * subtraction guard below.
+ */
+internal fun higCalendarCompactAmountText(
+    day: P806CalendarDayView,
+    masked: Boolean,
+): String? {
+    if (!calendarDayShowsAmounts(day)) return null
+    val activeRows =
+        day.currencies.filter { row ->
+            row.netExpenseMinorUnits != 0L || row.ordinaryIncomeMinorUnits != 0L
+        }
+    if (activeRows.isEmpty()) return null
+    if (activeRows.size > 1) return HIG_MULTI_CURRENCY_TEXT
+    val row = activeRows.single()
+    val signed = higCalendarSignedNetMinorUnits(row.ordinaryIncomeMinorUnits, row.netExpenseMinorUnits)
+    val raw = formatMinorUnits(signed, row.currency.precision)
+    val signedText = if (signed > 0L) "+$raw" else raw
+    return higMaskedAmount(signedText, masked)
+}
+
+/** `income - netExpense` with explicit saturation guards so no extreme `Long` pair overflows. */
+internal fun higCalendarSignedNetMinorUnits(
+    ordinaryIncomeMinorUnits: Long,
+    netExpenseMinorUnits: Long,
+): Long =
+    when {
+        netExpenseMinorUnits == 0L -> ordinaryIncomeMinorUnits
+        netExpenseMinorUnits > 0L && ordinaryIncomeMinorUnits < Long.MIN_VALUE + netExpenseMinorUnits -> Long.MIN_VALUE
+        netExpenseMinorUnits < 0L && ordinaryIncomeMinorUnits > Long.MAX_VALUE + netExpenseMinorUnits -> Long.MAX_VALUE
+        else -> ordinaryIncomeMinorUnits - netExpenseMinorUnits
+    }
 
 /**
  * One cell's 0..4 intensity level over the month's largest positive net expense. It mirrors the P8
@@ -225,12 +271,31 @@ private fun HigCalendarDayCell(
             text = cell.date.dayOfMonth.toString(),
             style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onBackground,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
         )
-        cell.amountLines.forEach { line ->
-            Text(text = line, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        cell.compactAmountText?.let { amount ->
+            Text(
+                text = amount,
+                style = MiuixTheme.textStyles.footnote2.copy(fontFeatureSettings = HIG_CALENDAR_TABULAR_FIGURES),
+                color = MiuixTheme.colorScheme.onBackground,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         cell.countText?.let { count ->
-            Text(text = count, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Text(
+                text = count,
+                style = MiuixTheme.textStyles.footnote2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

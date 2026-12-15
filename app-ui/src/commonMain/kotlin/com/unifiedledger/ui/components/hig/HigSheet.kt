@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.HigModalBackHandler
 import com.unifiedledger.ui.miuix.MIUIX_SHEET_CORNER
 import com.unifiedledger.ui.theme.HigMotion
 import kotlinx.coroutines.launch
@@ -294,6 +295,8 @@ internal fun HigSheet(
             val action = onCancel
             { closeAfterExit(action) }
         }
+    // A1: 系统返回键优先关闭最顶层 Sheet（选择器/完成弹窗），不改变下面的向导步骤、选择集或草稿。
+    HigModalBackHandler(enabled = cancelRequest != null) { cancelRequest?.invoke() }
     Box(
         modifier =
             modifier

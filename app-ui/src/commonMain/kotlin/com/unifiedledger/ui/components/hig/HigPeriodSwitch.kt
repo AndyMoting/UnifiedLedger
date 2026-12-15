@@ -13,7 +13,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
@@ -22,16 +21,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.components.hig.icons.HigIcons
 import com.unifiedledger.ui.theme.LocalUiTokens
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** §9.10 周期切换行：高 44、左右缩进 8；左/右 44×44 圆钮. */
 private val HIG_PERIOD_ROW_HEIGHT = 44.dp
 private val HIG_PERIOD_SIDE_INSET = 12.dp
 private val HIG_PERIOD_BUTTON = 44.dp
 private val HIG_PERIOD_ICON = 26.dp
-
-/** §9.10 到头禁用时 `opacity .3`. */
-private const val HIG_PERIOD_DISABLED_ALPHA = 0.3f
 
 /**
  * The two frozen month-step words of the existing selector (`P503LedgerView.kt` 的「上一月」/「下一月」)
@@ -49,10 +44,11 @@ internal const val HIG_PERIOD_CALENDAR_DESCRIPTION: String = "收支日历"
  * the optional calendar carrier as one more 44×44 round control.
  *
  * Every affordance is a host-owned callback this component never invents: a null step callback paints
- * the button at `opacity .3` and inert (the frozen `monthStepEdges` decision — an edge that the reducer
- * would absorb is never presented as live), and a null calendar callback renders no control at all (no
- * dead entry). Motion (the 320ms ±18dp shift of §8.1) is the caller's: the label swap belongs to the
- * screen that owns the month cursor, so a recomposed label never animates two competing values here.
+ * the button in the muted `label3` ink and inert (the frozen `monthStepEdges` decision — an edge that
+ * the reducer would absorb is never presented as live), and a null calendar callback renders no control
+ * at all (no dead entry). Motion (the 320ms ±18dp shift of §8.1) is the caller's: the label swap belongs
+ * to the screen that owns the month cursor, so a recomposed label never animates two competing values
+ * here.
  */
 @Composable
 fun HigPeriodSwitch(
@@ -98,7 +94,7 @@ fun HigPeriodSwitch(
     }
 }
 
-/** One 44×44 round step control; [onClick] null is the disabled edge (§9.10 `opacity .3`, inert). */
+/** One 44×44 round step control; [onClick] null is the disabled edge (muted `label3` ink, inert). */
 @Composable
 private fun PeriodStepButton(
     icon: ImageVector,
@@ -111,7 +107,6 @@ private fun PeriodStepButton(
         modifier =
             modifier
                 .size(HIG_PERIOD_BUTTON)
-                .alpha(if (onClick == null) HIG_PERIOD_DISABLED_ALPHA else 1f)
                 .clip(CircleShape)
                 .then(
                     if (onClick != null) {
@@ -127,7 +122,7 @@ private fun PeriodStepButton(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MiuixTheme.colorScheme.primary,
+            tint = if (onClick == null) tokens.label3 else tokens.tintInk,
             modifier = Modifier.size(HIG_PERIOD_ICON),
         )
     }

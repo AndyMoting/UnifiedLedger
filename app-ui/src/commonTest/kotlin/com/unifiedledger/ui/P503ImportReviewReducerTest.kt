@@ -1749,7 +1749,8 @@ class P503ImportReviewReducerTest {
 
     @Test
     fun selectImportCandidateIsAbsorbedOutsideTheOverview() {
-        val states = everyStateExcept(overview())
+        // A1: Step 3 的「去候选补全」 also enters the detail from ImportBatchConfirm.
+        val states = everyStateExcept(overview(), P503AppState.ImportBatchConfirm(overview()))
         states.forEach { state ->
             assertSame(state, reducer.reduce(state, P503UiEvent.SelectImportCandidate(ImportCandidateId("candidate-pending"), detailResult(pendingRow), ImportDuplicateReviewsResult.NoDuplicates)))
         }

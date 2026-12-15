@@ -26,10 +26,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /** §10.7 设置页标题. */
 internal const val HIG_SETTINGS_TITLE: String = "外观与显示"
 
-/** §10.7 分段项（跟随系统 / 浅 / 深），顺序即 [AppearanceMode] 的声明顺序. */
+/** §10.7 分段项（跟随系统 / 浅色 / 深色），顺序即 [AppearanceMode] 的声明顺序. */
 internal const val HIG_SETTINGS_APPEARANCE_FOLLOW_SYSTEM: String = "跟随系统"
-internal const val HIG_SETTINGS_APPEARANCE_LIGHT: String = "浅"
-internal const val HIG_SETTINGS_APPEARANCE_DARK: String = "深"
+internal const val HIG_SETTINGS_APPEARANCE_LIGHT: String = "浅色"
+internal const val HIG_SETTINGS_APPEARANCE_DARK: String = "深色"
 
 /** §9.18 开关行的文案. */
 internal const val HIG_SETTINGS_AMOUNT_MASK_LABEL: String = "金额掩码"
@@ -57,7 +57,7 @@ internal fun higAppearanceModeIndex(mode: AppearanceMode): Int = HIG_APPEARANCE_
  * The §10.7 settings page (`外观与显示`), a HIG push-in surface (D-S2-3/D-S2-4).
  *
  * Two settings and nothing else:
- * 1. the appearance segmented control (跟随系统 / 浅 / 深) — §10.7's first row;
+ * 1. the appearance segmented control (跟随系统 / 浅色 / 深色) — §10.7's first row;
  * 2. the `金额掩码` switch with its display-only explanation (D-S2-8: masking never changes a stored
  *    amount, an export or copied text).
  *
