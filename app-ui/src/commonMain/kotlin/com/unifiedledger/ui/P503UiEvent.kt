@@ -1803,6 +1803,8 @@ sealed interface P503UiEvent {
     data class HigImportAllProgress(
         val loadedCount: Int,
         val totalCount: Int?,
+        /** A1: 本轮全量拉取所属的会话范围轮次；旧轮次进度事件按此忽略。 */
+        val scopeEpoch: Long = 0L,
     ) : P503UiEvent
 
     /**
@@ -1816,6 +1818,8 @@ sealed interface P503UiEvent {
         val scope: ImportReviewScope? = null,
         val scopeEpoch: Long? = null,
         val loadFailed: Boolean = false,
+        /** A1: 已触达单次全量加载上限，停止自动翻页并放行当前已加载明细。 */
+        val capReached: Boolean = false,
     ) : P503UiEvent
 
     /** A1: Step 2/3 的「＋ 新建账户」预置槽位账户类型并记住回填目标。 */
@@ -1827,6 +1831,8 @@ sealed interface P503UiEvent {
     /** A1: 新建账户成功后一次性回填待补槽位并清空预置意图。 */
     data class HigImportAccountCreated(
         val accountId: AccountId,
+        /** A1: 新建账户的实际类型，用于与预置槽位类型做防御性校验。 */
+        val accountKind: AccountKind? = null,
     ) : P503UiEvent
 
     /**

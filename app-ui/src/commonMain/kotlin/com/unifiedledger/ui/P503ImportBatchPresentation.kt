@@ -537,18 +537,27 @@ internal fun importReviewEligibleLoadedIds(
  * 「全选全部」模式：游标还没耗尽，并且当前勾选已经覆盖了已加载页里全部可导入行。
  * 这种形态下若直接生成批量快照，会把未加载的剩余行静默漏掉。
  */
-internal fun importBatchSelectionCoversAllLoaded(view: ImportReviewView?): Boolean {
+internal fun importBatchSelectionCoversAllLoaded(
+    view: ImportReviewView?,
+    onlyExpenseAndIncome: Boolean = false,
+): Boolean {
     val current = view ?: return false
     if (current.nextAfterCandidateId == null) return false
-    val eligible = importReviewEligibleLoadedIds(current)
+    val eligible = importReviewEligibleLoadedIds(current, onlyExpenseAndIncome = onlyExpenseAndIncome)
     return eligible.isNotEmpty() && current.selectedCandidateIds.containsAll(eligible)
 }
 
-/** 处于「全选全部 / 正在拉完剩余页」且游标未耗尽：禁止静默生成残缺快照。 */
-internal fun importBatchNeedsAllPages(view: ImportReviewView?): Boolean {
+/** 处于「全选全部 / 正在拉完剩余页」且游标未耗尽：禁止静默生成残缺快照。已达单次全量加载上限时放行当前已加载明细。 */
+internal fun importBatchNeedsAllPages(
+    view: ImportReviewView?,
+    onlyExpenseAndIncome: Boolean = false,
+): Boolean {
     val current = view ?: return false
+    if (current.importAllCapReached) return false
     if (current.nextAfterCandidateId == null) return false
-    return current.importAllRequested || current.importAllInProgress || importBatchSelectionCoversAllLoaded(current)
+    return current.importAllRequested ||
+        current.importAllInProgress ||
+        importBatchSelectionCoversAllLoaded(current, onlyExpenseAndIncome)
 }
 
 /** 拉完全部剩余页后应当勾选的候选：当前筛选范围内全部可导入行。 */

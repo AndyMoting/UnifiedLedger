@@ -55,7 +55,7 @@ internal const val HIG_IMPORT_ACCOUNT_LINK_TITLE: String = "关联账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_SUBTITLE: String = "为账单里的每个账户选择本机账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_SOURCE_HEADER: String = "账单中的账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_LOCAL_HEADER: String = "本机账户"
-internal const val HIG_IMPORT_ACCOUNT_LINK_UNMAPPED: String = "暂未关联（可稍后指定）"
+internal const val HIG_IMPORT_ACCOUNT_LINK_UNMAPPED: String = "尚未关联"
 internal const val HIG_IMPORT_ACCOUNT_LINK_CHOOSE: String = "选择账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_CREATE: String = "＋ 新建账户"
 internal const val HIG_IMPORT_ACCOUNT_LINK_LOADING: String = "正在识别账户……"
@@ -84,6 +84,12 @@ internal fun higAccountLinkCanProceed(
 internal fun higAccountLinkBlockedReason(unmappedCount: Int): String? = if (unmappedCount > 0) "还有 $unmappedCount 个账户未关联，关联后才能继续" else null
 
 internal fun higAccountLinkUnlinkedHeader(count: Int): String = "$HIG_IMPORT_ACCOUNT_LINK_UNLINKED_HEADER（$count 笔）"
+
+/**
+ * Review WARNING 4: the unlinked-row picker writes `ImportAccountSlot.Funding`, which only accepts
+ * ASSET accounts — so keep the active filter and drop LIABILITY choices.
+ */
+internal fun higImportUnlinkedAccountChoices(accounts: List<ManageableAccountView>): List<ManageableAccountView> = accounts.filter { account -> account.active && account.kind == AccountKind.ASSET }
 
 /** The humanized name of one source account key (the bank formats share the `statement` key). */
 internal fun higAccountLinkKeyLabel(accountLinkKey: String): String =
@@ -144,12 +150,13 @@ internal fun HigImportAccountLinkScreen(
     val activeChoices =
         catalogAccounts
             .filter { account -> account.active && (account.kind == AccountKind.ASSET || account.kind == AccountKind.LIABILITY) }
-            .map { account ->
-                HigPickerOption(
-                    id = account.accountId.value,
-                    label = account.name + " · " + higAccountKindLabel(account.kind),
-                )
-            }
+            .map { account -> higAccountPickerOption(account) }
+    val pickerChoices =
+        if (pickingUnlinked) {
+            higImportUnlinkedAccountChoices(catalogAccounts).map { account -> higAccountPickerOption(account) }
+        } else {
+            activeChoices
+        }
     val unmappedCount = links.count { link -> link.mappedAccountId == null || accountsById[link.mappedAccountId]?.active != true }
     val canProceed = higAccountLinkCanProceed(loading, unmappedCount)
 
@@ -261,9 +268,10 @@ internal fun HigImportAccountLinkScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = HIG_IMPORT_ACCOUNT_LINK_UNMAPPED,
+                                        // Review WARNING 5: this row is optional; keep it visually neutral.
+                                        text = HIG_IMPORT_ACCOUNT_LINK_UNLINKED_DEFAULT,
                                         style = MiuixTheme.textStyles.body2,
-                                        color = MiuixTheme.colorScheme.error,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -316,7 +324,7 @@ internal fun HigImportAccountLinkScreen(
             spec =
                 HigPickerSpec(
                     title = HIG_IMPORT_ACCOUNT_LINK_LOCAL_HEADER,
-                    options = activeChoices,
+                    options = pickerChoices,
                     selectedId = links.firstOrNull { link -> link.accountLinkKey == picking }?.mappedAccountId?.value,
                     onSelect = { accountId ->
                         val chosenKey = pickingKey
@@ -333,9 +341,9 @@ internal fun HigImportAccountLinkScreen(
                         when {
                             // A diagnosed load failure is neither the genuine empty state nor a
                             // silent loading window: show the reason (and retry below).
-                            catalogLoadError != null && activeChoices.isEmpty() -> catalogLoadFailureMessage(catalogLoadError)
-                            activeChoices.isEmpty() && catalogLoading -> HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING
-                            activeChoices.isEmpty() -> HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS
+                            catalogLoadError != null && pickerChoices.isEmpty() -> catalogLoadFailureMessage(catalogLoadError)
+                            pickerChoices.isEmpty() && catalogLoading -> HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING
+                            pickerChoices.isEmpty() -> HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS
                             else -> null
                         },
                     retry =
@@ -429,6 +437,13 @@ private fun HigImportAccountLinkRow(
         }
     }
 }
+
+/** One picker row for a local account: name plus its kind word. */
+private fun higAccountPickerOption(account: ManageableAccountView): HigPickerOption =
+    HigPickerOption(
+        id = account.accountId.value,
+        label = account.name + " · " + higAccountKindLabel(account.kind),
+    )
 
 /** The picker's per-row kind word (asset / liability). */
 private fun higAccountKindLabel(kind: AccountKind): String =

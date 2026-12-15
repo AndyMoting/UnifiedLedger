@@ -62,6 +62,7 @@ import com.unifiedledger.ui.hig.screens.higImportPreviewLoadedSelectionText
 import com.unifiedledger.ui.hig.screens.higImportPreviewReadableText
 import com.unifiedledger.ui.hig.screens.higImportPreviewSections
 import com.unifiedledger.ui.hig.screens.higImportPreviewSelectionText
+import com.unifiedledger.ui.hig.screens.higImportPreviewShouldLoadAll
 import com.unifiedledger.ui.hig.screens.higImportPreviewSummaryText
 import com.unifiedledger.ui.hig.screens.higImportPreviewTitle
 import com.unifiedledger.ui.hig.screens.higImportPreviewUnlinkedRowIds
@@ -577,6 +578,127 @@ class D376Batch3PresentationTest {
         assertEquals(
             "可导入 1 笔 · 其中 1 笔未关联账户",
             higImportPreviewSummaryText(higImportPreviewCounts(sections.importable, unlinkedAccounts = 9)),
+        )
+    }
+
+    @Test
+    fun confirmedRowsStayInTheMainListAndNeverCountAsNonImportableOrUnlinked() {
+        val rows =
+            listOf(
+                row("candidate-unlinked"),
+                row("candidate-confirmed", candidateStatus = "confirmed"),
+                row("candidate-blocked", duplicateStatus = ImportDuplicateStatus.CONFIRMED_DUPLICATE),
+            )
+        val links = emptyList<ImportAccountLinkSummary>()
+        val unlinked = higImportPreviewUnlinkedRowIds(rows, links, emptyMap(), listOf(wallet))
+        // 已确认行不是未关联账户的可导入子集。
+        assertEquals(setOf(ImportCandidateId("candidate-unlinked")), unlinked)
+        val sections = higImportPreviewSections(rows, HigImportPreviewFilter.ALL, unlinked)
+        assertEquals(listOf("candidate-unlinked"), sections.importable.map { it.candidateId.value })
+        // 已确认（已入账）行留在主列表，绝不进入「另有 N 笔不可导入」折叠区。
+        assertEquals(listOf("candidate-confirmed"), sections.confirmed.map { it.candidateId.value })
+        assertEquals(listOf("candidate-blocked"), sections.nonImportable.map { it.candidateId.value })
+        val counts = higImportPreviewCounts(sections.importable, unlinkedAccounts = unlinked.size)
+        assertEquals(1, counts.importable)
+        assertEquals(1, counts.unlinkedAccounts)
+        assertEquals("可导入 1 笔 · 其中 1 笔未关联账户", higImportPreviewSummaryText(counts))
+        // 「未入账」和「未关联账户」筛选下已确认行自然不显示；未放行的不可导入行仍留在未入账结果里，
+        // 随后由分区归入不可导入折叠区。
+        assertEquals(
+            listOf("candidate-unlinked", "candidate-blocked"),
+            higImportPreviewFilterRows(rows, HigImportPreviewFilter.NOT_IMPORTED, unlinked).map { it.candidateId.value },
+        )
+        assertEquals(
+            listOf("candidate-unlinked"),
+            higImportPreviewFilterRows(rows, HigImportPreviewFilter.UNLINKED, unlinked).map { it.candidateId.value },
+        )
+        // 真正的不可导入行在「未入账」下仍归入折叠区，不污染计数。
+        val notImportedSections = higImportPreviewSections(rows, HigImportPreviewFilter.NOT_IMPORTED, unlinked)
+        assertEquals(listOf("candidate-unlinked"), notImportedSections.importable.map { it.candidateId.value })
+        assertTrue(notImportedSections.confirmed.isEmpty())
+        assertEquals(listOf("candidate-blocked"), notImportedSections.nonImportable.map { it.candidateId.value })
+    }
+
+    @Test
+    fun onlyExpenseAndIncomeBatchSelectionIgnoresExcludedRows() {
+        val ordinary = row("candidate-ordinary")
+        val transfer = row("candidate-transfer", candidateKind = "transfer_flow")
+        val view =
+            ImportReviewView(
+                rows = listOf(ordinary, transfer),
+                selectedCandidateIds = setOf(ordinary.candidateId),
+                nextAfterCandidateId = "cursor-1",
+                totalCount = 10,
+            )
+        assertTrue(importBatchSelectionCoversAllLoaded(view, onlyExpenseAndIncome = true))
+        assertTrue(importBatchNeedsAllPages(view, onlyExpenseAndIncome = true))
+        assertFalse(importBatchSelectionCoversAllLoaded(view))
+        assertFalse(importBatchNeedsAllPages(view))
+    }
+
+    @Test
+    fun importAllCapReachedReleasesLoadedBatchWithoutWaitingForRemainingPages() {
+        val rows = listOf(row("candidate-1"), row("candidate-2"))
+        val view =
+            ImportReviewView(
+                rows = rows,
+                selectedCandidateIds = rows.map { it.candidateId }.toSet(),
+                nextAfterCandidateId = "cursor-1",
+                importAllRequested = true,
+                importAllCapReached = true,
+            )
+        assertFalse(importBatchNeedsAllPages(view))
+        assertFalse(importBatchNeedsAllPages(view, onlyExpenseAndIncome = true))
+    }
+
+    @Test
+    fun previewLoadAllModeStopsWhenSelectionClearedOrCapReached() {
+        assertTrue(
+            higImportPreviewShouldLoadAll(
+                nextAfterCandidateId = "cursor-1",
+                selectedCount = 2,
+                eligibleLoadedCount = 2,
+                allLoadedSelected = true,
+                importAllRequested = false,
+                manualTouched = true,
+                importAllCapReached = false,
+            ),
+        )
+        // 已加载页有可导入行但用户手动取消全选：不再引导加载全部。
+        assertFalse(
+            higImportPreviewShouldLoadAll(
+                nextAfterCandidateId = "cursor-1",
+                selectedCount = 0,
+                eligibleLoadedCount = 2,
+                allLoadedSelected = false,
+                importAllRequested = false,
+                manualTouched = true,
+                importAllCapReached = false,
+            ),
+        )
+        // 已达单次全量加载上限：放行当前已加载明细。
+        assertFalse(
+            higImportPreviewShouldLoadAll(
+                nextAfterCandidateId = "cursor-1",
+                selectedCount = 2,
+                eligibleLoadedCount = 2,
+                allLoadedSelected = true,
+                importAllRequested = true,
+                manualTouched = true,
+                importAllCapReached = true,
+            ),
+        )
+        // 已加载页没有任何可导入行：仍引导加载剩余页。
+        assertTrue(
+            higImportPreviewShouldLoadAll(
+                nextAfterCandidateId = "cursor-1",
+                selectedCount = 0,
+                eligibleLoadedCount = 0,
+                allLoadedSelected = false,
+                importAllRequested = false,
+                manualTouched = true,
+                importAllCapReached = false,
+            ),
         )
     }
 

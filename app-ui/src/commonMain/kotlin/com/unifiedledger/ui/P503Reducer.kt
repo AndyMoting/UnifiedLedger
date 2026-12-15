@@ -1176,6 +1176,13 @@ class P503ReducerImpl(
         if (state is P503AppState.OverviewEmpty) return false
         // A1: the confirm page edits the carried overview's session drafts in place.
         if (state is P503AppState.ImportBatchConfirm && higImportBatchConfirmEvent(event)) return false
+        // A1: the candidate detail may be open while the full-load coroutine runs; its progress and
+        // final landing still update the carried overview's importReview so the loading flag clears.
+        if (state is P503AppState.ImportCandidateDetail &&
+            (event is P503UiEvent.HigImportAllProgress || event is P503UiEvent.HigImportAllPagesLanded)
+        ) {
+            return false
+        }
         return when (event) {
             is P503UiEvent.ToggleImportOnlyExpenseAndIncome,
             is P503UiEvent.HigBeginImportSession,
@@ -2023,7 +2030,12 @@ class P503ReducerImpl(
             is P503UiEvent.UpdateCatalogFormSecondaryText ->
                 state.copy(catalogDialog = state.catalogDialog.withSecondaryText(event.text))
             is P503UiEvent.UpdateCatalogFormKind ->
-                state.copy(catalogDialog = state.catalogDialog.withAccountKind(event.kind))
+                // A1: 从导入槽位新建账户时类型已锁定，忽略任何切换尝试。
+                if ((state.catalogDialog as? CatalogDialog.CreateAccount)?.lockKind == true) {
+                    state
+                } else {
+                    state.copy(catalogDialog = state.catalogDialog.withAccountKind(event.kind))
+                }
             P503UiEvent.DismissCatalogDialog ->
                 state.copy(catalogDialog = CatalogDialog.None)
             P503UiEvent.DismissCatalogNotice ->
@@ -2153,13 +2165,14 @@ class P503ReducerImpl(
                 )
             is P503UiEvent.HigPrepareAccountCreateForImport ->
                 state.copy(
-                    catalogDialog = CatalogDialog.CreateAccount(kind = event.slot.accountKind),
+                    catalogDialog = CatalogDialog.CreateAccount(kind = event.slot.accountKind, lockKind = true),
                     catalogNotice = null,
                     higPendingAccountLinkKey = null,
                     higPendingAccountCreateSlot = event.slot,
                     higPendingAccountCreateCandidateIds = event.candidateIds,
                 )
-            is P503UiEvent.HigImportAccountCreated -> reduceHigImportAccountCreated(state, event.accountId)
+            is P503UiEvent.HigImportAccountCreated ->
+                reduceHigImportAccountCreated(state, event.accountId, event.accountKind)
             P503UiEvent.HigProceedFromAccountLinks ->
                 state.copy(higImportStage = HigImportStage.PREVIEW, higAccountLinkLoading = false)
             is P503UiEvent.HigInlineUpdateCategory -> reduceHigInlineUpdateCategory(state, event)
@@ -2315,8 +2328,10 @@ class P503ReducerImpl(
             // affordance also restricts, but the reducer holds the gate).
             P503UiEvent.RequestImportBatchConfirm ->
                 state.importReview
-                    ?.takeIf { it.selectedCandidateIds.isNotEmpty() && !importBatchNeedsAllPages(it) }
-                    ?.let { P503AppState.ImportBatchConfirm(overview = state) }
+                    ?.takeIf {
+                        it.selectedCandidateIds.isNotEmpty() &&
+                            !importBatchNeedsAllPages(it, onlyExpenseAndIncome = state.higImportFilterActive())
+                    }?.let { P503AppState.ImportBatchConfirm(overview = state) }
                     ?: state
             // The authorize action, per-item results, the resume/abandon exits and the check
             // events all live in their own states; on the overview the check intent keeps the
@@ -4094,13 +4109,6 @@ class P503ReducerImpl(
     }
 
     /**
-     * D-376 batch 3A: true only inside the HIG steps (never on the P8 import surface, whose stage
-     * stays ENTRY). This is what keeps the HIG-only hidden-row projection from touching P8's
-     * ordinary list or its selection seeding.
-     */
-    private fun P503AppState.OverviewEmpty.higImportFilterActive(): Boolean = importOnlyExpenseAndIncome && higImportStage != HigImportStage.ENTRY
-
-    /**
      * D-376 batch 3A: the toggle updates the flag and prunes only the loaded, excluded selection.
      * Review M4: it also advances the session scope epoch, so a filtered page read already in
      * flight under the previous projection is dropped instead of landing its stale window on the
@@ -4117,6 +4125,7 @@ class P503ReducerImpl(
                 importAllRequested = false,
                 importAllInProgress = false,
                 importAllLoadedCount = 0,
+                importAllCapReached = false,
             )
         if (!enabled) {
             return state.copy(
@@ -4184,6 +4193,7 @@ class P503ReducerImpl(
                     importAllRequested = false,
                     importAllInProgress = false,
                     importAllLoadedCount = 0,
+                    importAllCapReached = false,
                     openSessionInputRef = event.inputRef,
                     // Every scope entry advances the epoch (the A→B→A rule).
                     sessionScopeEpoch = view.sessionScopeEpoch + 1L,
@@ -4208,6 +4218,7 @@ class P503ReducerImpl(
                 importAllRequested = false,
                 importAllInProgress = false,
                 importAllLoadedCount = 0,
+                importAllCapReached = false,
                 openSessionInputRef = null,
                 sessionScopeEpoch =
                     if (view.openSessionInputRef == null) view.sessionScopeEpoch else view.sessionScopeEpoch + 1L,
@@ -4395,8 +4406,18 @@ class P503ReducerImpl(
     private fun reduceHigImportAccountCreated(
         state: P503AppState.OverviewEmpty,
         accountId: AccountId,
+        accountKind: AccountKind? = null,
     ): P503AppState.OverviewEmpty {
         val slot = state.higPendingAccountCreateSlot ?: return state
+        val createdKind = accountKind ?: resolveHigCreatedAccountKind(state, accountId)
+        if (createdKind != null && createdKind != slot.accountKind) {
+            // A1: 防御性校验：新建账户类型与槽位不匹配时绝不自动填入草稿，只清理预置并提示。
+            return state.copy(
+                higPendingAccountCreateSlot = null,
+                higPendingAccountCreateCandidateIds = emptySet(),
+                catalogNotice = CatalogNotice(HIG_ACCOUNT_KIND_MISMATCH_NOTICE, error = true),
+            )
+        }
         val targetIds = state.higPendingAccountCreateCandidateIds
         val applied = reduceHigBulkUpdateImportAccount(state, targetIds, slot, accountId)
         return applied.copy(
@@ -4415,6 +4436,7 @@ class P503ReducerImpl(
                     importAllRequested = true,
                     importAllInProgress = true,
                     importAllLoadedCount = view.rows.size,
+                    importAllCapReached = false,
                 ),
         )
     }
@@ -4422,9 +4444,11 @@ class P503ReducerImpl(
     private fun reduceHigImportAllProgress(
         state: P503AppState.OverviewEmpty,
         event: P503UiEvent.HigImportAllProgress,
-    ): P503AppState {
+    ): P503AppState.OverviewEmpty {
         val view = state.importReview ?: return state
         if (!view.importAllInProgress) return state
+        // A1: 旧轮次的进度事件直接忽略，避免串改新范围/新筛选的进度数字。
+        if (event.scopeEpoch != 0L && event.scopeEpoch != view.sessionScopeEpoch) return state
         return state.copy(
             importReview =
                 view.copy(
@@ -4442,7 +4466,7 @@ class P503ReducerImpl(
     private fun reduceHigImportAllPagesLanded(
         state: P503AppState.OverviewEmpty,
         event: P503UiEvent.HigImportAllPagesLanded,
-    ): P503AppState {
+    ): P503AppState.OverviewEmpty {
         val view = state.importReview ?: return state
         if (!view.importAllInProgress && !view.importAllRequested) return state
         if (!event.scope.admits(view, event.scopeEpoch)) return state
@@ -4454,6 +4478,7 @@ class P503ReducerImpl(
                         importAllRequested = false,
                         importAllInProgress = false,
                         importAllLoadedCount = 0,
+                        importAllCapReached = false,
                     ),
             )
         }
@@ -4470,6 +4495,7 @@ class P503ReducerImpl(
                     importAllRequested = false,
                     importAllInProgress = false,
                     importAllLoadedCount = 0,
+                    importAllCapReached = event.capReached,
                 ),
         )
     }
@@ -4591,6 +4617,7 @@ class P503ReducerImpl(
                             importAllRequested = false,
                             importAllInProgress = false,
                             importAllLoadedCount = 0,
+                            importAllCapReached = false,
                             // D-372 batch 2c: a successful refresh keeps the user's edits and
                             // re-applies the authoritative default only to untouched rows of the
                             // current session; an explicit deselection is never re-selected.
@@ -4773,6 +4800,7 @@ class P503ReducerImpl(
                     importAllRequested = false,
                     importAllInProgress = false,
                     importAllLoadedCount = 0,
+                    importAllCapReached = false,
                     openSessionInputRef = inputRef,
                     // The epoch advances on EVERY scope entry, including a re-entry of the same
                     // handle: that is what makes the abandoned visit's pages land nowhere (A→B→A).
@@ -4816,6 +4844,7 @@ class P503ReducerImpl(
                     importAllRequested = false,
                     importAllInProgress = false,
                     importAllLoadedCount = 0,
+                    importAllCapReached = false,
                     openSessionInputRef = null,
                     sessionScopeEpoch = view.sessionScopeEpoch + 1L,
                     sessionManagement = nextManagement,
@@ -5147,6 +5176,7 @@ class P503ReducerImpl(
                     importAllRequested = false,
                     importAllInProgress = false,
                     importAllLoadedCount = 0,
+                    importAllCapReached = false,
                 ),
         )
     }
@@ -5687,9 +5717,19 @@ class P503ReducerImpl(
             // to a non-empty selection too (the SelectTransaction precedent).
             P503UiEvent.RequestImportBatchConfirm ->
                 state.overview.importReview
-                    ?.takeIf { it.selectedCandidateIds.isNotEmpty() && !importBatchNeedsAllPages(it) }
-                    ?.let { P503AppState.ImportBatchConfirm(overview = closeImportCandidateDetail(state)) }
+                    ?.takeIf {
+                        it.selectedCandidateIds.isNotEmpty() &&
+                            !importBatchNeedsAllPages(
+                                it,
+                                onlyExpenseAndIncome = state.overview.higImportFilterActive(),
+                            )
+                    }?.let { P503AppState.ImportBatchConfirm(overview = closeImportCandidateDetail(state)) }
                     ?: state
+            // A1: 全量拉取期间进入候选详情，进度与最终落盘仍更新承载的 overview，避免卡在加载中。
+            is P503UiEvent.HigImportAllProgress ->
+                state.copy(overview = reduceHigImportAllProgress(state.overview, event))
+            is P503UiEvent.HigImportAllPagesLanded ->
+                state.copy(overview = reduceHigImportAllPagesLanded(state.overview, event))
             // The host-channel pick events, the pick pipeline result and the list refresh events
             // are absorbed here (table 6.2a; 清单经详情关闭后刷新).
             P503UiEvent.OpenImportSurface,
@@ -5929,7 +5969,7 @@ class P503ReducerImpl(
                 state.copy(
                     overview =
                         state.overview.copy(
-                            catalogDialog = CatalogDialog.CreateAccount(kind = event.slot.accountKind),
+                            catalogDialog = CatalogDialog.CreateAccount(kind = event.slot.accountKind, lockKind = true),
                             catalogNotice = null,
                             higPendingAccountLinkKey = null,
                             higPendingAccountCreateSlot = event.slot,
@@ -5937,13 +5977,18 @@ class P503ReducerImpl(
                         ),
                 )
             is P503UiEvent.HigImportAccountCreated ->
-                state.copy(overview = reduceHigImportAccountCreated(state.overview, event.accountId))
+                state.copy(overview = reduceHigImportAccountCreated(state.overview, event.accountId, event.accountKind))
             is P503UiEvent.UpdateCatalogFormText ->
                 state.copy(overview = state.overview.copy(catalogDialog = state.overview.catalogDialog.withPrimaryText(event.text)))
             is P503UiEvent.UpdateCatalogFormSecondaryText ->
                 state.copy(overview = state.overview.copy(catalogDialog = state.overview.catalogDialog.withSecondaryText(event.text)))
             is P503UiEvent.UpdateCatalogFormKind ->
-                state.copy(overview = state.overview.copy(catalogDialog = state.overview.catalogDialog.withAccountKind(event.kind)))
+                // A1: 从导入槽位新建账户时类型已锁定，忽略任何切换尝试。
+                if ((state.overview.catalogDialog as? CatalogDialog.CreateAccount)?.lockKind == true) {
+                    state
+                } else {
+                    state.copy(overview = state.overview.copy(catalogDialog = state.overview.catalogDialog.withAccountKind(event.kind)))
+                }
             P503UiEvent.DismissCatalogDialog ->
                 state.copy(overview = state.overview.copy(catalogDialog = CatalogDialog.None))
             is P503UiEvent.CatalogCommandCompleted ->
@@ -5983,7 +6028,7 @@ class P503ReducerImpl(
                 )
             is P503UiEvent.AuthorizeImportBatch ->
                 state.overview.importReview?.let { view ->
-                    if (importBatchNeedsAllPages(view)) return@let state
+                    if (importBatchNeedsAllPages(view, onlyExpenseAndIncome = state.overview.higImportFilterActive())) return@let state
                     val candidateIds = importBatchSnapshotCandidateIds(view)
                     if (candidateIds.any { it !in event.requestIds }) {
                         // Defensive: an unminted selected id never enters a half-snapshot state.
@@ -9163,3 +9208,28 @@ private fun TypedEntryDraft.withCollectInterest(text: String): TypedEntryDraft =
 
 /** P7-02.C collect interest category; absorbed on non-collect drafts. */
 private fun TypedEntryDraft.withCollectInterestCategory(categoryId: CategoryId): TypedEntryDraft = if (this is CollectDraft) copy(interestCategoryId = categoryId) else this
+
+/** A1: 新建账户类型与当前导入槽位不匹配时的简明提示。 */
+internal const val HIG_ACCOUNT_KIND_MISMATCH_NOTICE: String = "新建账户类型与当前槽位不匹配，未自动填入"
+
+/**
+ * D-376 batch 3A: true only inside the HIG steps (never on the P8 import surface, whose stage
+ * stays ENTRY). This is what keeps the HIG-only hidden-row projection from touching P8's
+ * ordinary list or its selection seeding. Top-level so the host can pass the same filter flag to
+ * the batch presentation helpers.
+ */
+internal fun P503AppState.OverviewEmpty.higImportFilterActive(): Boolean = importOnlyExpenseAndIncome && higImportStage != HigImportStage.ENTRY
+
+/**
+ * A1: 解析新建账户的实际类型（优先最新目录快照中的账户，其次仍打开的建户表单）。
+ * 无法解析时返回 null，由调用方按无法确认处理。
+ */
+internal fun resolveHigCreatedAccountKind(
+    overview: P503AppState.OverviewEmpty,
+    accountId: AccountId,
+): AccountKind? =
+    overview.catalogSnapshot
+        ?.manageableAccounts
+        ?.firstOrNull { it.accountId == accountId }
+        ?.kind
+        ?: (overview.catalogDialog as? CatalogDialog.CreateAccount)?.kind

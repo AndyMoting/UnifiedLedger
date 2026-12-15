@@ -194,11 +194,15 @@ internal fun higImportPreviewUnlinkedRowIds(
         .map { row -> row.candidateId }
         .toSet()
 
-/** A1: 当前筛选范围内的可导入行 / 不可导入行分区（不可导入行不占首屏主列表）。 */
+/** A1: 当前筛选范围内的可导入行 / 已确认（已入账）行 / 真正不可导入行分区（不可导入行不占首屏主列表）。 */
 internal data class HigImportPreviewSections(
     val importable: List<ImportReviewRow>,
+    val confirmed: List<ImportReviewRow>,
     val nonImportable: List<ImportReviewRow>,
 )
+
+/** 已确认（已入账）的行：在「全部」下留在主列表展示，不归入不可导入折叠区，也不计入可导入/未关联账户。 */
+internal fun importPreviewRowIsConfirmed(row: ImportReviewRow): Boolean = row.candidateStatus == "confirmed"
 
 internal fun higImportPreviewSections(
     rows: List<ImportReviewRow>,
@@ -208,9 +212,35 @@ internal fun higImportPreviewSections(
 ): HigImportPreviewSections {
     val filtered = higImportPreviewFilterRows(rows, filter, unlinkedIds)
     val scoped = if (onlyExpenseAndIncome) filtered.filter(::importExpenseAndIncomeFilterIncludes) else filtered
-    val importable = scoped.filter { row -> classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row) }
-    val nonImportable = scoped.filter { row -> classifyImportCandidate(row).selectable.not() && !importBatchCanPreAppendSelect(row) }
-    return HigImportPreviewSections(importable = importable, nonImportable = nonImportable)
+    val importablePredicate = { row: ImportReviewRow -> classifyImportCandidate(row).selectable || importBatchCanPreAppendSelect(row) }
+    val importable = scoped.filter(importablePredicate)
+    val confirmed = scoped.filter { row -> !importablePredicate(row) && importPreviewRowIsConfirmed(row) }
+    val nonImportable = scoped.filter { row -> !importablePredicate(row) && !importPreviewRowIsConfirmed(row) }
+    return HigImportPreviewSections(importable = importable, confirmed = confirmed, nonImportable = nonImportable)
+}
+
+/** 已达单次全量加载上限时 Step 2 的提示文案。 */
+internal const val HIG_IMPORT_PREVIEW_CAP_REACHED: String = "已达单次全量加载上限 10,000 笔，可先导入当前已加载明细"
+
+/**
+ * Step 2 主按钮是否进入「加载并导入全部」模式：还有未加载页、当前没有因「已加载页存在可导入行却手动
+ * 取消全选」而清空选择，且未达到单次全量加载上限。已达上限时放行当前已加载明细直接批量确认。
+ */
+internal fun higImportPreviewShouldLoadAll(
+    nextAfterCandidateId: String?,
+    selectedCount: Int,
+    eligibleLoadedCount: Int,
+    allLoadedSelected: Boolean,
+    importAllRequested: Boolean,
+    manualTouched: Boolean,
+    importAllCapReached: Boolean,
+): Boolean {
+    if (importAllCapReached) return false
+    if (nextAfterCandidateId == null) return false
+    return allLoadedSelected ||
+        (selectedCount == 0 && eligibleLoadedCount == 0) ||
+        importAllRequested ||
+        !manualTouched
 }
 
 /** A1: the in-memory filter over the already-loaded rows only. */
@@ -484,12 +514,21 @@ internal fun HigImportPreviewScreen(
     var nonImportableExpanded by remember { mutableStateOf(false) }
     val totalCount = view?.totalCount
     val showProgress = totalCount != null && totalCount > rows.size
+    val nextCursor = view?.nextAfterCandidateId
     val allLoadedSelected = eligibleLoaded.isNotEmpty() && eligibleLoaded.all { row -> row.candidateId in selectedIds }
     val importAllInProgress = view?.importAllInProgress == true
     val manualTouched = view?.userTouchedCandidateIds?.isNotEmpty() == true
+    val importAllCapReached = view?.importAllCapReached == true
     val loadAllMode =
-        view?.nextAfterCandidateId != null &&
-            (allLoadedSelected || selectedIds.isEmpty() || view?.importAllRequested == true || !manualTouched)
+        higImportPreviewShouldLoadAll(
+            nextAfterCandidateId = nextCursor,
+            selectedCount = selectedIds.size,
+            eligibleLoadedCount = eligibleLoaded.size,
+            allLoadedSelected = allLoadedSelected,
+            importAllRequested = view?.importAllRequested == true,
+            manualTouched = manualTouched,
+            importAllCapReached = importAllCapReached,
+        )
     Column(
         modifier =
             Modifier
@@ -521,6 +560,12 @@ internal fun HigImportPreviewScreen(
                 MiuixNoticeLine(
                     text = notice.message,
                     tone = if (notice.error) MiuixNoticeTone.Error else MiuixNoticeTone.Info,
+                )
+            }
+            if (importAllCapReached) {
+                MiuixNoticeLine(
+                    text = HIG_IMPORT_PREVIEW_CAP_REACHED,
+                    tone = MiuixNoticeTone.Info,
                 )
             }
             if (bulkTargets.accountSlots.isNotEmpty() || bulkTargets.expenseCategoryIds.isNotEmpty() || bulkTargets.incomeCategoryIds.isNotEmpty()) {
@@ -622,7 +667,7 @@ internal fun HigImportPreviewScreen(
                         }
                     }
                     else -> {
-                        view?.notice?.let { notice ->
+                        view.notice?.let { notice ->
                             item(key = "preview-notice") {
                                 MiuixNoticeLine(text = importReviewNoticeText(notice), tone = MiuixNoticeTone.Error)
                             }
@@ -650,6 +695,28 @@ internal fun HigImportPreviewScreen(
                                     val slot = display.missingSlots.firstOrNull() ?: slots.firstOrNull() ?: ImportAccountSlot.Funding
                                     pickingAccount = HigPreviewAccountPick(row = row, slot = slot, candidateIds = setOf(row.candidateId))
                                 },
+                            )
+                        }
+                        items(items = sections.confirmed, key = { row -> "confirmed-${row.candidateId.value}" }) { row ->
+                            val display = higImportPreviewAccountDisplay(row, drafts[row.candidateId], links, catalogAccounts)
+                            HigImportPreviewRow(
+                                row = row,
+                                selected = false,
+                                masked = masked,
+                                profile = profile,
+                                accountName = display.text,
+                                categoryLabel =
+                                    higImportPreviewCategoryLabel(
+                                        row = row,
+                                        draft = drafts[row.candidateId],
+                                        incomeCategories = incomeCategories,
+                                        expenseCategories = expenseCategories,
+                                    ),
+                                onToggleSelection = {},
+                                onSelectCandidate = onSelectCandidate,
+                                onPickCategory = {},
+                                onPickAccount = {},
+                                interactive = false,
                             )
                         }
                         if (sections.nonImportable.isNotEmpty()) {
@@ -712,62 +779,20 @@ internal fun HigImportPreviewScreen(
                 }
             }
         }
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .background(MiuixTheme.colorScheme.surface)
-                    .padding(bottom = 12.dp),
-        ) {
-            HorizontalDivider(
-                modifier = Modifier.fillMaxWidth(),
-                thickness = 0.5.dp,
-                color = MiuixTheme.colorScheme.dividerLine,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f).clickable { onSelectAll(!allSelected) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        state = ToggleableState(allSelected),
-                        onClick = { onSelectAll(!allSelected) },
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (view?.nextAfterCandidateId != null) "全选已加载" else HIG_IMPORT_PREVIEW_SELECT_ALL,
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                MiuixTextKey(text = HIG_IMPORT_PREVIEW_CANCEL, onClick = onCancel)
-                Spacer(Modifier.width(4.dp))
-                MiuixPrimaryButton(
-                    text =
-                        higImportPreviewImportLabel(
-                            selected = selectedIds.size,
-                            nextAfterCandidateId = view?.nextAfterCandidateId,
-                            totalCount = totalCount,
-                            importAllInProgress = importAllInProgress,
-                            loadedCount = view?.importAllLoadedCount ?: 0,
-                            allLoadedSelected = loadAllMode,
-                        ),
-                    onClick = {
-                        if (loadAllMode && view?.nextAfterCandidateId != null) {
-                            onImportAll()
-                        } else {
-                            onRequestBatchConfirm()
-                        }
-                    },
-                    enabled = !importAllInProgress && (loadAllMode || selectedIds.isNotEmpty()),
-                )
-            }
-        }
+        HigImportPreviewBottomBar(
+            allSelected = allSelected,
+            nextCursor = nextCursor,
+            selectedCount = selectedIds.size,
+            totalCount = totalCount,
+            importAllInProgress = importAllInProgress,
+            loadedCount = view?.importAllLoadedCount ?: 0,
+            loadAllMode = loadAllMode,
+            importAllCapReached = importAllCapReached,
+            onSelectAll = onSelectAll,
+            onCancel = onCancel,
+            onImportAll = onImportAll,
+            onRequestBatchConfirm = onRequestBatchConfirm,
+        )
     }
     val picking = pickingCategoryFor
     if (picking != null) {
@@ -890,6 +915,80 @@ internal fun HigImportPreviewScreen(
             onSubmit = onCatalogSubmit,
             useMiuixStyle = true,
         )
+    }
+}
+
+/** Step 2 底部操作区：全选、取消与主按钮（加载全部 / 批量确认）。 */
+@Composable
+private fun HigImportPreviewBottomBar(
+    allSelected: Boolean,
+    nextCursor: String?,
+    selectedCount: Int,
+    totalCount: Int?,
+    importAllInProgress: Boolean,
+    loadedCount: Int,
+    loadAllMode: Boolean,
+    importAllCapReached: Boolean,
+    onSelectAll: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+    onImportAll: () -> Unit,
+    onRequestBatchConfirm: () -> Unit,
+) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .background(MiuixTheme.colorScheme.surface)
+                .padding(bottom = 12.dp),
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.fillMaxWidth(),
+            thickness = 0.5.dp,
+            color = MiuixTheme.colorScheme.dividerLine,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f).clickable { onSelectAll(!allSelected) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    state = ToggleableState(allSelected),
+                    onClick = { onSelectAll(!allSelected) },
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (nextCursor != null) "全选已加载" else HIG_IMPORT_PREVIEW_SELECT_ALL,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            MiuixTextKey(text = HIG_IMPORT_PREVIEW_CANCEL, onClick = onCancel)
+            Spacer(Modifier.width(4.dp))
+            MiuixPrimaryButton(
+                text =
+                    higImportPreviewImportLabel(
+                        selected = selectedCount,
+                        nextAfterCandidateId = if (importAllCapReached) null else nextCursor,
+                        totalCount = totalCount,
+                        importAllInProgress = importAllInProgress,
+                        loadedCount = loadedCount,
+                        allLoadedSelected = loadAllMode,
+                    ),
+                onClick = {
+                    if (loadAllMode && nextCursor != null) {
+                        onImportAll()
+                    } else {
+                        onRequestBatchConfirm()
+                    }
+                },
+                enabled = !importAllInProgress && (loadAllMode || selectedCount > 0),
+            )
+        }
     }
 }
 

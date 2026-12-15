@@ -5945,7 +5945,8 @@ private fun P503AppContent(
      */
     fun authorizeImportBatch() {
         val confirmState = latestState.value as? P503AppState.ImportBatchConfirm ?: return
-        if (importBatchNeedsAllPages(confirmState.overview.importReview)) return
+        val needsAllPages = importBatchNeedsAllPages(confirmState.overview.importReview, onlyExpenseAndIncome = confirmState.overview.higImportFilterActive())
+        if (needsAllPages) return
         val selected = confirmState.overview.importReview?.selectedCandidateIds ?: emptySet()
         if (selected.isEmpty()) return
         val requestIdSource = ledger.importConfirmRequestIdSource ?: return
@@ -6275,7 +6276,7 @@ private fun P503AppContent(
         if (!overview.importSurface) return
         // A1: Step 2/3 的「＋ 新建账户」回填到对应槽位（草稿），不改永久映射表。
         if (overview.higPendingAccountCreateSlot != null) {
-            dispatch(P503UiEvent.HigImportAccountCreated(createdAccountId))
+            dispatchHigImportAccountCreated(overview, createdAccountId, ::dispatch)
             return
         }
         val pendingKey = overview.higPendingAccountLinkKey ?: return
@@ -10230,6 +10231,31 @@ private fun P503InfrastructureFailureSlot(
     }
 }
 
+private fun activeImportReview(state: P503AppState): ImportReviewView? =
+    when (state) {
+        is P503AppState.OverviewEmpty -> state.importReview
+        is P503AppState.ImportCandidateDetail -> state.overview.importReview
+        else -> null
+    }
+
+/**
+ * A1: 新建账户成功后的槽位回填着陆点。先校验新账户类型与预置槽位一致；不匹配时不自动写入
+ * 草稿槽位，由 reducer 清理预置并给出简明提示。
+ */
+private fun dispatchHigImportAccountCreated(
+    overview: P503AppState.OverviewEmpty,
+    createdAccountId: AccountId,
+    dispatch: (P503UiEvent) -> Unit,
+) {
+    val slot = overview.higPendingAccountCreateSlot ?: return
+    val createdKind = resolveHigCreatedAccountKind(overview, createdAccountId)
+    if (createdKind != null && createdKind != slot.accountKind) {
+        dispatch(P503UiEvent.HigImportAccountCreated(createdAccountId, accountKind = createdKind))
+        return
+    }
+    dispatch(P503UiEvent.HigImportAccountCreated(createdAccountId, accountKind = createdKind))
+}
+
 private fun runImportAllHigImportCandidates(
     ledger: LedgerLeaseScope,
     scope: CoroutineScope,
@@ -10264,6 +10290,9 @@ private fun runImportAllHigImportCandidates(
         var failed = false
         var lastGeneration: Generation? = null
         while (cursor != null && allRows.size < com.unifiedledger.application.IMPORT_INTAKE_MAX_ACCEPTED_RECORDS) {
+            // A1: 每轮查库前确认会话/筛选轮次未变，旧轮次协程立即退出，不再继续查库。
+            val activeView = activeImportReview(latestState())
+            if (activeView == null || activeView.sessionScopeEpoch != reviewEpoch) return@launch
             val outcome =
                 ledger.leased { facade, generation ->
                     lastGeneration = generation
@@ -10295,12 +10324,15 @@ private fun runImportAllHigImportCandidates(
             total = page.totalCount ?: total
             cursor = page.nextAfterCandidateId
             val loaded = allRows.size
-            scope.launch { dispatch(P503UiEvent.HigImportAllProgress(loaded, total)) }
+            scope.launch { dispatch(P503UiEvent.HigImportAllProgress(loaded, total, scopeEpoch = reviewEpoch)) }
         }
+        val capReached =
+            cursor != null && allRows.size >= com.unifiedledger.application.IMPORT_INTAKE_MAX_ACCEPTED_RECORDS
         val generation = lastGeneration
         scope.launch {
             if (generation != null && !ledger.isCurrentGeneration(generation)) return@launch
-            val currentView = (latestState() as? P503AppState.OverviewEmpty)?.importReview
+            val currentState = latestState()
+            val currentView = activeImportReview(currentState)
             if (currentView == null || currentView.sessionScopeEpoch != reviewEpoch) return@launch
             dispatch(
                 P503UiEvent.HigImportAllPagesLanded(
@@ -10310,10 +10342,14 @@ private fun runImportAllHigImportCandidates(
                     scope = reviewScope,
                     scopeEpoch = reviewEpoch,
                     loadFailed = failed,
+                    capReached = capReached,
                 ),
             )
-            val landedView = (latestState() as? P503AppState.OverviewEmpty)?.importReview
-            if (!failed && landedView?.nextAfterCandidateId == null) requestImportBatchConfirm()
+            // A1: 上限已达成时保留在当前步骤，由导入页提示条说明；若用户已进入候选详情，
+            // 或处于上限放行模式，均不强行弹批量确认页。状态本身已干净落盘。
+            if (failed || capReached || currentState !is P503AppState.OverviewEmpty) return@launch
+            val landedView = activeImportReview(latestState())
+            if (landedView?.nextAfterCandidateId == null) requestImportBatchConfirm()
         }
     }
 }
