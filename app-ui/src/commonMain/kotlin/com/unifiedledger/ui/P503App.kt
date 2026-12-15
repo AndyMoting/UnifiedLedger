@@ -6000,9 +6000,6 @@ private fun P503AppContent(
     // inside ONE operation lease on the background dispatcher and returns null/false instead of
     // fabricating a result when the runtime is not Ready or the surface is unwired.
 
-    /** The session's distinct account-link keys (one bounded read), or null when unavailable. */
-    suspend fun loadImportSessionAccountLinks(inputRef: String): List<ImportAccountLinkSummary>? = loadImportSessionAccountLinkRead(inputRef)?.first
-
     /**
      * A1: one bounded read of the session's link summaries PLUS the count of rows with no
      * payment-method link key that still await a funding account.
@@ -6027,6 +6024,9 @@ private fun P503AppContent(
                 null
             }
         }
+
+    /** The session's distinct account-link keys (one bounded read), or null when unavailable. */
+    suspend fun loadImportSessionAccountLinks(inputRef: String): List<ImportAccountLinkSummary>? = loadImportSessionAccountLinkRead(inputRef)?.first
 
     /** The explicit account-mapping save for one format; false when no write was performed. */
     suspend fun saveImportAccountMappings(
