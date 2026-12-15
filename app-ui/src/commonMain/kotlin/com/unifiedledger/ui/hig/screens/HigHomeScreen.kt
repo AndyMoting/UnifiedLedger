@@ -456,18 +456,17 @@ internal fun HigHomeScreen(
         if (emptyLedger) {
             item(key = "empty") { HigEmptyLedger() }
         } else if (flow != null) {
-            // B1: an empty month already states 该月无交易 in the summary card; do not repeat a
-            // 「流水 · 共 0 笔」 heading under it.
+            // §10.1 does not list a 「流水 · 共 N 笔」 row, but the device ready contract does: the
+            // instrumentation suite proves the home rendered with `LedgerReadyCopy.PREFIXES`
+            // (账本为空 / 流水 · 共  / 当前交易（最近), which mirrors the Python guard's READY_MARKERS. The
+            // existing P8 line is therefore kept verbatim from `P503OverviewScreen` — even when the
+            // selected month has 0 rows in a non-empty ledger — so a non-empty HIG home on an empty
+            // month still satisfies the readiness probe instead of timing out. Registered as a
+            // deliberate deviation from §10.1's list.
+            item(key = "flow-header") {
+                HigFlowSectionHeader(text = "流水 · 共 ${flow.total} 笔")
+            }
             if (flow.rows.isNotEmpty()) {
-                // §10.1 does not list a 「流水 · 共 N 笔」 row, but the device ready contract does: the
-                // instrumentation suite proves the home rendered with `LedgerReadyCopy.PREFIXES`
-                // (账本为空 / 流水 · 共  / 当前交易（最近), which mirrors the Python guard's READY_MARKERS. The
-                // existing P8 line is therefore kept verbatim from `P503OverviewScreen` — no new copy — so a
-                // non-empty HIG home still satisfies the readiness probe instead of timing out. Registered as a
-                // deliberate deviation from §10.1's list.
-                item(key = "flow-header") {
-                    HigFlowSectionHeader(text = "流水 · 共 ${flow.total} 笔")
-                }
                 val hasMorePages = flow.nextCursor != null
                 dayGroups.forEachIndexed { index, group ->
                     item(key = "day-${group.date}") {
