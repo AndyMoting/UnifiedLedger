@@ -53,12 +53,12 @@ import kotlin.time.Instant
  *    authorization page's 确认入账（1 项） must land exactly ONE transaction (3 transactions /
  *    6 postings, the exact balances, one confirmed candidate beside the still-pending seed one).
  * 4. Search by the confirmed DATE: leaving the import surface, the home search capsule opens the
- *    search surface; the custom window (2026-11-01T00:00:00Z .. 2026-11-03T00:00:00Z) that only
- *    the imported row falls in is typed into the two custom fields, and 提交搜索 must answer
- *    exactly one row. Opening it must show the ledger-consistent detail (交易时间/计入统计时间,
+ *    search surface; the custom window (the P1-10 date fields 2026-11-01 .. 2026-11-03, end day
+ *    inclusive) that only the imported row falls in is typed into the two custom fields, and 提交搜索
+ *    must answer exactly one row. Opening it must show the ledger-consistent detail (交易时间/计入统计时间,
  *    类型, the exact signed amount and every leg line derived from the ledger's own detail read),
  *    and 返回 must land back on the same result surface (原路返回). A SECOND window
- *    (2026-10-01T00:00:00Z .. 2026-10-20T00:00:00Z) then brackets both seeded rows and excludes
+ *    (2026-10-01 .. 2026-10-20, end day inclusive) then brackets both seeded rows and excludes
  *    the imported one: its 共 2 笔 is the only observation that can prove the window's upper end is
  *    applied, because a surface that ignored it would also carry the November row (共 3 笔) while
  *    the first window's single row lies inside every plausible bound.
@@ -341,11 +341,11 @@ class P807Q2ImportSearchExportInstrumentedTest {
         )
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the custom window's lower bound must be typeable",
-            ui.setFieldText(2, P807Q2Flow1Facts.SEARCH_WINDOW_START),
+            ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_START_LABEL, P807Q2Flow1Facts.SEARCH_WINDOW_START),
         )
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the custom window's upper bound must be typeable",
-            ui.setFieldText(1, P807Q2Flow1Facts.SEARCH_WINDOW_END),
+            ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL, P807Q2Flow1Facts.SEARCH_WINDOW_END),
         )
         // The submit's own effect criterion is the result surface, with one logged retry (see
         // P807Q2Flow1Ui.submitSearch): the keyboard is dismissed by the window list, the button is
@@ -372,17 +372,16 @@ class P807Q2ImportSearchExportInstrumentedTest {
         )
         // The HIG detail prints each fact as a LABEL node and a VALUE node of one key-value row; the
         // time-row labels are the page's own plain-language words (交易时间 / 计入统计时间). The SAME
-        // evidence is asserted node by node: the `Asia/Shanghai` wall clock derived from this detail's
-        // raw stored instants (never the bare UTC instant), the Chinese business name, and each leg's
-        // exact account/amount/category.
+        // evidence is asserted node by node in the page's own vertical order (类型 -> 交易时间 ->
+        // 计入统计时间 -> 分类 -> legs), so a seek never assumes an upward scroll.
         val times = presentationTimes(detail.occurredAt, detail.statisticsAt)
         listOf(
+            "类型",
+            transactionKindBusinessName(detail.kind),
             P807Q2Flow1Facts.TRANSACTION_DETAIL_OCCURRED_LABEL,
             times.occurred.text(),
             P807Q2Flow1Facts.TRANSACTION_DETAIL_STATISTICS_LABEL,
             times.statistics.text(),
-            "类型",
-            transactionKindBusinessName(detail.kind),
         ).forEach { nodeText ->
             ui.seekApp(nodeText)
             assertTrue(
@@ -398,6 +397,15 @@ class P807Q2ImportSearchExportInstrumentedTest {
             ui.awaitNoAppText(P807Q2Flow1Facts.TRANSACTION_DETAIL_NOTE_LABEL),
         )
         detail.legs.forEach { leg ->
+            leg.categoryName?.let { name ->
+                ui.seekApp(name)
+                assertTrue(
+                    "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's category chip [$name]",
+                    ui.hasAppText(name),
+                )
+            }
+        }
+        detail.legs.forEach { leg ->
             ui.seekApp(leg.accountName)
             assertTrue(
                 "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's account [${leg.accountName}]",
@@ -409,13 +417,6 @@ class P807Q2ImportSearchExportInstrumentedTest {
                 "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's exact amount [$amount]",
                 ui.hasAppText(amount),
             )
-            leg.categoryName?.let { name ->
-                ui.seekApp(name)
-                assertTrue(
-                    "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's category chip [$name]",
-                    ui.hasAppText(name),
-                )
-            }
         }
         ui.scrollBackTo(P807Q2Flow1Facts.TRANSACTION_DETAIL_BACK_LABEL)
         ui.clickApp(P807Q2Flow1Facts.TRANSACTION_DETAIL_BACK_LABEL)
@@ -443,11 +444,11 @@ class P807Q2ImportSearchExportInstrumentedTest {
             ledger.read { facade -> p807Q2Flow1TransactionDetail(facade, P807Q2Flow1Facts.REFUNDABLE_EXPENSE_TRANSACTION_ID) }
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the seed window's lower bound must be typeable",
-            ui.setFieldText(2, P807Q2Flow1Facts.SEARCH_SEED_WINDOW_START),
+            ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_START_LABEL, P807Q2Flow1Facts.SEARCH_SEED_WINDOW_START),
         )
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the seed window's upper bound must be typeable",
-            ui.setFieldText(1, P807Q2Flow1Facts.SEARCH_SEED_WINDOW_END),
+            ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL, P807Q2Flow1Facts.SEARCH_SEED_WINDOW_END),
         )
         ui.submitSearch(P807Q2Flow1Facts.SEARCH_RESULTS_TWO)
         val seedRowText = searchRowText(seedExpense)
