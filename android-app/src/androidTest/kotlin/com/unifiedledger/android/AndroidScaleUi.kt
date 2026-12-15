@@ -22,18 +22,21 @@ private const val DRAWER_ROW_TIMEOUT_MS = 30_000L
 
 /**
  * D-349: the product's review-list page size, `IMPORT_REVIEW_PAGE_SIZE = 50L` (P503App.kt:5966). One
- * 「加载更多导入候选」 click loads this many rows, so it is also the traversal prefix's page size:
+ * 「加载更多明细」 click loads this many rows, so it is also the traversal prefix's page size:
  * D-352 loads `targetRows / this - 1` pages before the walk and proves the prefix once at the end.
  */
 internal const val IMPORT_REVIEW_PAGE_ROWS = 50
 
 /**
- * D-349: the review list's next-page affordance. It renders only while the read cursor is non-null
- * (`ImportReviewRenderItem.LoadMore`, gated on `view.nextAfterCandidateId`), and the button carries
- * this exact contentDescription (`P503ImportReview.kt:645`; its visible text is 「加载更多」), so the
- * walk matches the description and clicks the button itself.
+ * D-349/D-376: the HIG preview list's next-page affordance
+ * (`HigImportPreviewScreen.kt`: `HIG_IMPORT_PREVIEW_LOAD_MORE = "加载更多明细"`). It renders only
+ * while the read cursor is non-null (`view.nextAfterCandidateId`), and its visible text is this
+ * exact label, so the walk clicks the row itself.
  */
-private const val LOAD_MORE_AFFORDANCE = "加载更多导入候选"
+private const val LOAD_MORE_AFFORDANCE = "加载更多明细"
+
+/** D-376: the HIG preview page title (`higImportPreviewTitle`): 「共 N 笔明细」. */
+private val IMPORT_PREVIEW_TITLE_REGEX = Regex("^共 (\\d+) 笔明细$")
 
 /**
  * D-349: one page load's wait. A page is one keyset read of [IMPORT_REVIEW_PAGE_ROWS] rows through
@@ -125,7 +128,7 @@ internal class AndroidScaleUi(
     var traversalPages: Int = 0
         private set
 
-    /** D-349: how many 「加载更多导入候选」 clicks the last [collectTraversal] issued. Evidence only. */
+    /** D-349: how many 「加载更多明细」 clicks the last [collectTraversal] issued. Evidence only. */
     var traversalPageClicks: Int = 0
         private set
 
@@ -196,6 +199,8 @@ internal class AndroidScaleUi(
         }
 
     fun visibleTexts(root: AccessibilityNodeInfo?): List<String> = nodes(root).filter { it.isVisibleToUser }.flatMap { listOfNotNull(it.text?.toString(), it.contentDescription?.toString()) }
+
+    private fun hasImportPreviewTitle(): Boolean = visibleTexts(root()).any { IMPORT_PREVIEW_TITLE_REGEX.matches(it) }
 
     fun visibleNodeCount(root: AccessibilityNodeInfo?): Int = nodes(root).count { it.isVisibleToUser }
 
@@ -801,9 +806,10 @@ internal class AndroidScaleUi(
             }
         }
         val amount = Regex("^[0-9]+\\.[0-9]{2} CNY$")
-        // D-369 C: the Android kind line carries Chinese business labels and the Shanghai wall
-        // clock (the oracle's `ScaleRow.metaText` restates the same shape).
-        val meta = Regex("类型 普通收支；发生 [0-9T:+\\-]+；方向 支出；状态 交易成功；重复 ")
+        // D-369 C / P2-1: the Android kind line carries Chinese business labels and the Shanghai
+        // wall clock without a `T` (`yyyy-MM-dd HH:mm`; the oracle's `ScaleRow.metaText` restates
+        // the same shape).
+        val meta = Regex("类型 普通收支；发生 [^；]+；方向 支出；状态 交易成功；重复 ")
         val roots = ArrayList<AccessibilityNodeInfo>()
         for (text in nodes(root())) {
             if (!text.isVisibleToUser || !amount.matches(text.text?.toString() ?: "")) continue
@@ -1052,7 +1058,7 @@ internal class AndroidScaleUi(
         // imports" header and the candidate groups; any of these markers (or
         // the caller's own readiness predicate) proves the review surface is
         // live.
-        await { has("刷新清单") || has("待确认——缺用户决策", prefix = true) || ready() }
+        await { hasImportPreviewTitle() || has("刷新清单") || has("待确认——缺用户决策", prefix = true) || ready() }
         var scans = 0
         var sawTargetRow = false
         var clickAttempts = 0
@@ -1146,8 +1152,8 @@ internal class AndroidScaleUi(
                     Log.i("ULScaleWalk", "open click attempt=$attempt step=$steps clicks=$clickAttempts opened=$opened targetVisible=${has(target)}")
                     if (opened && has(target)) return target
                     if (opened) {
-                        click("返回")
-                        await { has("刷新清单") }
+                        click("‹ 返回")
+                        await { hasImportPreviewTitle() || has("刷新清单") }
                     }
                 }
                 // Advance and detect the stationary bottom exactly like
@@ -1234,8 +1240,8 @@ internal class AndroidScaleUi(
      *
      * D-349 — the walk covers a bounded contiguous PREFIX, because the maximum
      * profile's list is paged: [IMPORT_REVIEW_PAGE_ROWS] rows per page, the next
-     * page behind the 「加载更多导入候选」 button (P503ImportReview.kt:645,
-     * `onLoadMore = requestMoreImportReview`, P503App.kt:2646). A scroll-only walk
+     * page behind the 「加载更多明细」 footer (`HigImportPreviewScreen.kt`:
+     * `HIG_IMPORT_PREVIEW_LOAD_MORE`, `onLoadMore = requestMoreImportReview`, P503App.kt:2646). A scroll-only walk
      * therefore parks at the end of page one; run 44111466778 collected exactly 50
      * rows, parked, and failed the old `sawAnchor` gate, whose unique-session row
      * sits at rank 61,000. Measured on that run: 1.01s per scan at 0.78 rows per
@@ -1297,7 +1303,8 @@ internal class AndroidScaleUi(
         // die there. Return to the review list with a verified click, then
         // run the top walk.
         if (has("候选详情")) {
-            clickUntil("返回", "刷新清单")
+            click("‹ 返回")
+            await { hasImportPreviewTitle() || has("刷新清单") }
         }
         // D-217 round 4: the previous "do NOT rely on backward scrolling"
         // reasoning removed the top walk and left a downward-only walk
@@ -1345,8 +1352,8 @@ internal class AndroidScaleUi(
         // (ImportReviewRenderItem.TitleBar), visible only at the top; without this check a short trip
         // surfaces ~20 minutes later as "traversal prefix incomplete" or a multiset mismatch — the
         // wrong diagnosis for a viewport that never got back.
-        check(has("刷新清单")) {
-            "traversal top return failed: 「刷新清单」 not visible after the return-trip seek " +
+        check(hasImportPreviewTitle() || has("刷新清单")) {
+            "traversal top return failed: the preview title 「共 N 笔明细」 was not visible after the return-trip seek " +
                 "(pages=$traversalPages maxSteps=${targetRows / SEEK_TOP_ROWS_PER_SCROLL * 2}); the walk would start mid-list"
         }
         Log.i("ULScaleWalk", "collect loaded markerVisible=${has("刷新清单")} pages=$traversalPages rows=$targetRows clicks=$traversalPageClicks")
@@ -1608,7 +1615,7 @@ internal class AndroidScaleUi(
 
     /**
      * D-349: loads the review list's next page — one click on the
-     * 「加载更多导入候选」 affordance plus a bounded wait for the list to grow —
+     * 「加载更多明细」 affordance plus a bounded wait for the list to grow —
      * and returns with the viewport parked at the bottom of the list. The
      * click runs the product's own load-more path (`P503App.kt:2646` →
      * `queryPage(cursor)` → `AppendImportReviewPage`, which appends the page to

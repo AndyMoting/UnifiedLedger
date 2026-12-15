@@ -43,6 +43,10 @@ private const val DRAWER_IMPORT_ROW_TEXT = "导入账单"
 private const val DRAWER_MENU_WAIT_MILLIS = 30_000
 private const val DRAWER_ROW_WAIT_MILLIS = 30_000
 private const val CANDIDATE_CHECKBOX_DESC = "勾选候选"
+
+/** D-376 HIG preview list's row checkbox description (`HIG_IMPORT_PREVIEW_SELECT_ROW`). */
+private const val PREVIEW_SELECT_ROW_DESC = "选择这笔明细"
+private val CANDIDATE_ROW_CHECK_DESCRIPTIONS = setOf(CANDIDATE_CHECKBOX_DESC, PREVIEW_SELECT_ROW_DESC)
 private const val CURRENCY_SUFFIX = "CNY"
 private const val LAST_ITEM_ROW_INDEX = 1_000_000
 
@@ -70,16 +74,16 @@ private val STARTUP_FAILURE_PREFIXES = listOf("无法打开本地账本")
 // lines end the same way, so the check passed 8 ms after the tab tap, on the still-rendered HOME
 // screen (the device run's reading of that frame: amount rows present, checkboxes=0), the tab
 // transition was never confirmed, and the scrollable-container lookup that followed found nothing.
-// The predicate below matches only markers HOME does not carry: the import review header's
-// [IMPORT_SCREEN_REFRESH_TEXT] / [IMPORT_SCREEN_PICK_TEXT] affordances, or the candidate row's
-// [CANDIDATE_CHECKBOX_DESC] checkbox. The header items live inside the same lazy container as the
-// rows, so a scrolled list has neither of them - the checkbox branch is the tolerant fallback, and it
-// requires a candidate amount row in the SAME snapshot, which is what keeps a HOME-only snapshot
-// (transaction lines, zero checkboxes) from satisfying it.
-private const val IMPORT_SCREEN_REFRESH_TEXT = "刷新清单"
+// The predicate below matches only markers HOME does not carry: the HIG import preview title
+// [IMPORT_SCREEN_PREVIEW_TITLE_REGEX] / entry marker [IMPORT_SCREEN_PICK_TEXT], or the candidate
+// row's [CANDIDATE_CHECKBOX_DESC] / [PREVIEW_SELECT_ROW_DESC] checkbox. The header items live inside
+// the same lazy container as the rows, so a scrolled list has neither of them - the checkbox branch
+// is the tolerant fallback, and it requires a candidate amount row in the SAME snapshot, which is
+// what keeps a HOME-only snapshot (transaction lines, zero checkboxes) from satisfying it.
+private val IMPORT_SCREEN_PREVIEW_TITLE_REGEX = Regex("^共 \\d+ 笔明细$")
 private const val IMPORT_SCREEN_PICK_TEXT = "选择账单文件"
 private const val IMPORT_SCREEN_BRANCH_NONE = "none"
-private const val IMPORT_SCREEN_BRANCH_REFRESH = "headerRefreshText"
+private const val IMPORT_SCREEN_BRANCH_PREVIEW = "previewTitle"
 private const val IMPORT_SCREEN_BRANCH_PICK = "headerPickText"
 private const val IMPORT_SCREEN_BRANCH_CHECKBOX = "checkboxMarkerWithCandidateRow"
 private const val IMPORT_SCREEN_WAIT_MILLIS = 30_000
@@ -213,7 +217,7 @@ private const val B5_STATUS_LINE_PREFIX = "类型 "
 private const val B5_UNRESOLVED_AMOUNT = "金额未解"
 private const val B5_DETAIL_UNAVAILABLE = "无法读取候选详情（本地数据库不可用）。"
 private const val B5_DETAIL_ABSENT = "该候选不存在或不在当前账本。"
-private const val B5_BACK_LABEL = "返回"
+private const val B5_BACK_LABEL = "‹ 返回"
 private const val B5_POLL_TIMEOUT_MILLIS = 30_000
 private const val B5_BACK_WAIT_MILLIS = 5_000
 private const val B5_LEAVE_DETAIL_WAIT_MILLIS = 15_000
@@ -226,7 +230,7 @@ private const val ARG_AUTHORIZE = "authorize"
 private const val ARG_DETAIL_BACK = "detailBack"
 private const val DEFAULT_BATCH_ENTRY = "进入批量确认"
 private const val DEFAULT_AUTHORIZE = "授权逐项入账"
-private const val DEFAULT_DETAIL_BACK = "返回"
+private const val DEFAULT_DETAIL_BACK = "‹ 返回"
 private const val DEFAULT_FULL_CHAIN_WAIT_FOR_INTAKE_MILLIS = 900_000
 private const val DEFAULT_FULL_CHAIN_CARD_SCROLL_ACTIONS = 4_000
 private const val FULL_CHAIN_PREFIX = "fullChain:"
@@ -260,8 +264,8 @@ private const val ARG_REFRESH_LABEL = "refreshLabel"
 private const val ARG_INTAKE_TIMEOUT_MILLIS = "intakeTimeoutMillis"
 private const val DEFAULT_FIXTURE_NAME = "alipay-d01-dup200.csv"
 private const val DEFAULT_FORMAT_LABEL = "支付宝账单（CSV）"
-private const val DEFAULT_PICK_LABEL = "选择文件"
-private const val DEFAULT_REFRESH_LABEL = "刷新清单"
+private const val DEFAULT_PICK_LABEL = "导入支付宝账单"
+private const val DEFAULT_REFRESH_LABEL = "重试"
 private const val DEFAULT_COUNT_PROBE_INTAKE_TIMEOUT_MILLIS = 300_000
 private const val COUNT_PROBE_PREFIX = "countProbe:"
 private const val IMPORT_CANDIDATE_TABLE = "import_candidate"
@@ -431,7 +435,7 @@ private const val DUPLICATE_STATUS_HISTOGRAM_SQL =
  *   continuous session. Args `target` (default 整组标记为重复), `maxForwardActions` (default 30000),
  *   `settleMillis` (default 120), `stallChecks` (default 20), `cardScrollActions` (default 4000),
  *   `confirmTimeoutMillis` (default 3600000), `waitForIntakeMillis` (default 900000), `batchEntry`
- *   (default 进入批量确认), `authorize` (default 授权逐项入账) and `detailBack` (default 返回). In order:
+ *   (default 进入批量确认), `authorize` (default 授权逐项入账) and `detailBack` (default ‹ 返回). In order:
  *   the host-driven intake phase ([awaitHostIntake], before the first automation call), [reachImportReview],
  *   the candidate detail phase ([runFullChainDetailPhase]), the traversal plus the group card open and
  *   confirmation, the batch phase ([runFullChainBatchPhase]) with the authoritative `ledger_transaction`
@@ -442,12 +446,12 @@ private const val DUPLICATE_STATUS_HISTOGRAM_SQL =
  *   (A) the rendered list genuinely does not include the candidates imported in this session until
  *   something refreshes it, (B) `collectionInfo` is a stale snapshot a re-read would fix - are
  *   undistinguished. Args `fixtureName` (default `alipay-d01-dup200.csv`), `formatLabel` (default
- *   支付宝账单（CSV）), `pickLabel` (default 选择文件), `refreshLabel` (default 刷新清单), `settleMillis`
+ *   支付宝账单（CSV）), `pickLabel` (default 导入支付宝账单), `refreshLabel` (default 重试), `settleMillis`
  *   (default 120) and `intakeTimeoutMillis` (default 300000). It reads `rowCount` and the authoritative
  *   `import_candidate` count at three points - baseline, right after an in-session SAF import the mode
- *   drives ITSELF (see the paragraph below), and after clicking 刷新清单 - and closes with a mechanical
+ *   drives ITSELF (see the paragraph below), and after clicking 重试 - and closes with a mechanical
  *   `interpretation` line. It asserts only the genuine preconditions (the review screen reachable, the
- *   list rendered, a scrollable container, the format label and the `选择文件` nodes); every other
+ *   list rendered, a scrollable container, the format label and the selected-channel action nodes); every other
  *   outcome, including an intake that never stabilizes and a picker that never appears, is a logged
  *   FINDING. Every line carries the `countProbe:` prefix.
  * - `talkBackFocusProbe`: TalkBack inspection ONLY. Arg `query` (required: the exact node text of the
@@ -571,7 +575,7 @@ private const val DUPLICATE_STATUS_HISTOGRAM_SQL =
  * elapsedMs=8`) on the still-rendered HOME frame (amount rows present, `checkboxes=0`), so the
  * screen switch was never confirmed, the scrollable-container lookup found nothing (`scrollable nodes: 0`)
  * and the mode asserted before any reading was taken. The screen half of the predicate is now
- * [readImportScreen] - exact text [IMPORT_SCREEN_REFRESH_TEXT], exact text [IMPORT_SCREEN_PICK_TEXT] or
+ * [readImportScreen] - the preview title [IMPORT_SCREEN_PREVIEW_TITLE_REGEX], exact text [IMPORT_SCREEN_PICK_TEXT] or
  * contentDescription [CANDIDATE_CHECKBOX_DESC] in ONE snapshot - and the success condition of
  * [reachImportReview] is that predicate AND a candidate row, awaited as two bounded halves
  * (`import screen present=<bool> branch=<branch> elapsedMs=<n>` for [IMPORT_SCREEN_WAIT_MILLIS], then
@@ -589,9 +593,9 @@ private const val DUPLICATE_STATUS_HISTOGRAM_SQL =
  * holds a `UiAutomation` connection, so a host-driven import could only ever complete BEFORE the mode's
  * first automation call - which is exactly the state the 完整计数 vector already has (a pre-existing
  * library) and cannot separate reading (A) from reading (B). The mode therefore navigates the product
- * picker through the accessibility tree: it clicks the 支付宝 CSV row's 选择文件 (the `选择文件` node whose
- * vertical centre is closest to the `支付宝账单（CSV）` label's, which is what identifies that row among the
- * four format rows), waits for the system picker window (the first interactive window whose root package
+ * picker through the accessibility tree: on HIG Step 0 it selects the `支付宝账单（CSV）` channel row, then
+ * taps the full-width action labelled `导入支付宝账单` (the label follows the selected channel), waits for
+ * the system picker window (the first interactive window whose root package
  * is not [TARGET_PACKAGE] and whose subtree holds the fixture file name), clicks that row through
  * `ACTION_CLICK` - and issues ONE bounded coordinate tap at the row's centre as an explicit LAST RESORT
  * when every clickable level refuses that accessibility click (a registered deviation from the
@@ -1900,7 +1904,7 @@ class ImportScaleTraversalInstrumentedTest {
      * The 完整计数 vector of plan section 10.3 (D-162 item 3(i), D-164 item 4(c), D-165 item 4), run as
      * one bounded session: read the candidate list's `collectionInfo.rowCount` and the authoritative
      * `import_candidate` count (step 1, baseline), import the fixture file through the PRODUCT picker that
-     * this mode drives itself (step 2, below), re-read both with NO refresh (step 3), click 刷新清单 and
+     * this mode drives itself (step 2, below), re-read both with NO refresh (step 3), click 重试 and
      * re-read both (step 4), and close with the mechanical interpretation line (step 5). The activity is
      * deliberately NOT finished, like every other mode.
      *
@@ -1910,7 +1914,7 @@ class ImportScaleTraversalInstrumentedTest {
      *
      * The assertions are the genuine preconditions only: the review screen is reachable and the candidate
      * list rendered ([reachImportReview]), a scrollable container exists (the vector is a reading of that
-     * container's `collectionInfo`), and the format label and `选择文件` nodes exist (without them no
+     * container's `collectionInfo`), and the format row and its channel action label exist (without them no
      * in-session import can be started). Everything after the baseline read - a picker that never appears,
      * a fixture row that cannot be clicked, an intake that never stabilizes, a refresh that cannot be
      * found, an unreadable `rowCount` - is a logged FINDING and the mode continues with whatever it can
@@ -1970,35 +1974,46 @@ class ImportScaleTraversalInstrumentedTest {
             "baseline rowCount=${countText(baselineRowCount)} dbCandidates=${countText(dbBaseline)} " +
                 "listCandidates=${countText(baselineRowCount)} listCandidatesNote=rowCountMinusNonCandidateItemCountUnknown",
         )
-        // Step 2a: the 支付宝 CSV row among the four format rows, identified as the 选择文件 node whose
-        // vertical centre is closest to the format label's.
+        // Step 2a (HIG Step 0): select the channel row whose display name is [formatLabel], then tap
+        // the full-width action whose label names the selected channel ([pickLabel]).
         val formatNode = findByText(appRoot(), formatLabel)
         assertTrue(
-            "no node whose text is exactly $formatLabel on the import review screen, so the 支付宝 CSV row cannot be identified; " +
+            "no node whose text is exactly $formatLabel on the import entry screen, so the channel row cannot be identified; " +
                 "observed: ${observedState()}",
             formatNode != null,
         )
-        val pickNodes = collectNodes(appRoot()) { node -> nodeText(node) == pickLabel }
-        assertTrue(
-            "no node whose text is exactly $pickLabel on the import review screen, so no file pick can be started; " +
-                "observed: ${observedState()}",
-            pickNodes.isNotEmpty(),
-        )
-        if (formatNode == null || pickNodes.isEmpty()) {
+        if (formatNode == null) {
             log("end")
             return
         }
-        val formatCenterY = boundsOf(formatNode).centerY()
-        val pickNode = pickNodes.minByOrNull { node -> abs(boundsOf(node).centerY() - formatCenterY) }
+        val formatBounds = boundsOf(formatNode)
+        val formatClickAccepted = clickNode(formatNode)
+        log("picker row: format row $formatLabel click accepted=$formatClickAccepted bounds=$formatBounds")
+        var pickNode = findByText(appRoot(), pickLabel)
         if (pickNode == null) {
-            log("FINDING: none of the ${pickNodes.size} $pickLabel node(s) could be resolved to a row; the in-session import is skipped")
+            waitFor({ findByText(appRoot(), pickLabel) != null }, CLICK_WAIT_MILLIS, POLL_MILLIS)
+            pickNode = findByText(appRoot(), pickLabel)
+        }
+        var actionScrolls = 0
+        while (pickNode == null && actionScrolls < 3) {
+            val scrollNode = scrollableNodes(appRoot()).firstOrNull() ?: break
+            if (!scrollNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
+            actionScrolls += 1
+            sleepQuietly(settleMillis.toLong())
+            pickNode = findByText(appRoot(), pickLabel)
+        }
+        assertTrue(
+            "no node whose text is exactly $pickLabel after selecting $formatLabel on the import entry screen, so no file pick can be started; " +
+                "observed: ${observedState()}",
+            pickNode != null,
+        )
+        if (pickNode == null) {
             log("end")
             return
         }
-        val pickBounds = boundsOf(pickNode)
         log(
-            "picker row: formatNode bounds=${boundsOf(formatNode)} centerY=$formatCenterY pickLabelCandidates=${pickNodes.size} " +
-                "chosen bounds=$pickBounds centerY=${pickBounds.centerY()} verticalDistance=${abs(pickBounds.centerY() - formatCenterY)}",
+            "picker row: formatNode bounds=$formatBounds formatClickAccepted=$formatClickAccepted actionScrolls=$actionScrolls " +
+                "action bounds=${boundsOf(pickNode)}",
         )
         val pickClickAccepted = clickNode(pickNode)
         log("picker row: $pickLabel click accepted=$pickClickAccepted")
@@ -2506,7 +2521,12 @@ class ImportScaleTraversalInstrumentedTest {
         } else {
             log("detail: $CANDIDATE_CHECKBOX_DESC node ${describeNode(checkbox)} click accepted=${clickNode(checkbox)}")
         }
-        val entryPresent = waitFor({ findByContentDescription(appRoot(), batchEntry) != null }, FULL_CHAIN_ENTRY_WAIT_MILLIS, POLL_MILLIS)
+        val entryPresent =
+            waitFor(
+                { findByContentDescription(appRoot(), batchEntry) != null || findByText(appRoot(), batchEntry) != null },
+                FULL_CHAIN_ENTRY_WAIT_MILLIS,
+                POLL_MILLIS,
+            )
         log("detail: $batchEntry entry present=$entryPresent elapsedMs=${elapsedMillis(startNanos)}")
         if (!entryPresent) {
             log("FINDING: the $batchEntry entry did not appear within $FULL_CHAIN_ENTRY_WAIT_MILLIS ms; the selection may not have registered")
@@ -2533,7 +2553,9 @@ class ImportScaleTraversalInstrumentedTest {
         log: (String) -> Unit,
     ): BatchCommitReading {
         val startNanos = System.nanoTime()
-        val entry = findByContentDescription(appRoot(), batchEntry) ?: scrollToBatchEntry(cardScrollActions, settleMillis, batchEntry, log)
+        val entry =
+            findByContentDescription(appRoot(), batchEntry) ?: findByText(appRoot(), batchEntry)
+                ?: scrollToBatchEntry(cardScrollActions, settleMillis, batchEntry, log)
         if (entry == null) {
             log(
                 "FINDING: $batchEntry not found in the tree after up to $cardScrollActions forward actions; the batch confirmation was " +
@@ -2912,7 +2934,7 @@ class ImportScaleTraversalInstrumentedTest {
             performed += 1
             consecutiveFailures = if (accepted) 0 else consecutiveFailures + 1
             sleepQuietly(settleMillis.toLong())
-            val found = findByContentDescription(appRoot(), description)
+            val found = findByContentDescription(appRoot(), description) ?: findByText(appRoot(), description)
             if (found != null) {
                 log("batch entry scroll reached $description after $performed forward actions elapsedMs=${elapsedMillis(startNanos)}")
                 return found
@@ -3964,7 +3986,7 @@ class ImportScaleTraversalInstrumentedTest {
         assertTrue(
             "import candidate list did not render within $LIST_WAIT_MILLIS ms (import screen present=$screenPresent, " +
                 "branch=${reading.branch}, candidate row seen=${reading.candidateRow}, drawerNavigated=$screenPresent; the import " +
-                "review screen is identified by exact text $IMPORT_SCREEN_REFRESH_TEXT, exact text $IMPORT_SCREEN_PICK_TEXT " +
+                "review screen is identified by the preview title 「共 N 笔明细」, exact text $IMPORT_SCREEN_PICK_TEXT " +
                 "or contentDescription $CANDIDATE_CHECKBOX_DESC); observed: ${observedState()}",
             rendered,
         )
@@ -4312,7 +4334,7 @@ class ImportScaleTraversalInstrumentedTest {
         return text.endsWith(CURRENCY_SUFFIX)
     }
 
-    private fun isCandidateRowNode(node: AccessibilityNodeInfo): Boolean = node.contentDescription?.toString() == CANDIDATE_CHECKBOX_DESC || isCandidateAmountNode(node)
+    private fun isCandidateRowNode(node: AccessibilityNodeInfo): Boolean = node.contentDescription?.toString() in CANDIDATE_ROW_CHECK_DESCRIPTIONS || isCandidateAmountNode(node)
 
     /**
      * ONE snapshot's import-review-screen reading, taken in a SINGLE tree walk so its halves can never come
@@ -4330,21 +4352,22 @@ class ImportScaleTraversalInstrumentedTest {
      * Whether ONE snapshot is the import review screen, and which marker says so. The screen half used to be
      * "a node whose text ends with [CURRENCY_SUFFIX]", which the HOME screen's transaction lines satisfy; the
      * markers below are the import screen's OWN and HOME carries none of them (class doc):
-     * - the header branch matches a node whose text is exactly [IMPORT_SCREEN_REFRESH_TEXT] or exactly
-     *   [IMPORT_SCREEN_PICK_TEXT];
-     * - the tolerant fallback matches the candidate row's [CANDIDATE_CHECKBOX_DESC] checkbox AND requires a
-     *   candidate amount row in the SAME snapshot, which is what a list that has scrolled its header items
-     *   away still carries.
+     * - the preview-title branch matches the HIG preview heading 「共 N 笔明细」
+     *   ([IMPORT_SCREEN_PREVIEW_TITLE_REGEX]);
+     * - the pick branch matches the HIG entry section header [IMPORT_SCREEN_PICK_TEXT];
+     * - the tolerant fallback matches the candidate row's [CANDIDATE_CHECKBOX_DESC] or
+     *   [PREVIEW_SELECT_ROW_DESC] checkbox AND requires a candidate amount row in the SAME snapshot,
+     *   which is what a list that has scrolled its header items away still carries.
      */
     private fun readImportScreen(root: AccessibilityNodeInfo?): ImportScreenReading {
         val nodes = collectNodes(root) { node -> isImportScreenMarkerNode(node) || isCandidateAmountRowNode(node) }
-        val refreshText = nodes.any { node -> nodeText(node) == IMPORT_SCREEN_REFRESH_TEXT }
+        val previewTitle = nodes.any { node -> IMPORT_SCREEN_PREVIEW_TITLE_REGEX.matches(nodeText(node)) }
         val pickText = nodes.any { node -> nodeText(node) == IMPORT_SCREEN_PICK_TEXT }
-        val checkboxMarker = nodes.any { node -> node.contentDescription?.toString() == CANDIDATE_CHECKBOX_DESC }
+        val checkboxMarker = nodes.any { node -> node.contentDescription?.toString() in CANDIDATE_ROW_CHECK_DESCRIPTIONS }
         val candidateRow = nodes.any { node -> isCandidateAmountRowNode(node) }
         val branch =
             when {
-                refreshText -> IMPORT_SCREEN_BRANCH_REFRESH
+                previewTitle -> IMPORT_SCREEN_BRANCH_PREVIEW
                 pickText -> IMPORT_SCREEN_BRANCH_PICK
                 checkboxMarker && candidateRow -> IMPORT_SCREEN_BRANCH_CHECKBOX
                 else -> IMPORT_SCREEN_BRANCH_NONE
@@ -4352,12 +4375,12 @@ class ImportScaleTraversalInstrumentedTest {
         return ImportScreenReading(branch = branch, candidateRow = candidateRow)
     }
 
-    /** A node carrying an import-screen marker: one of the two header affordances, or the row checkbox. */
+    /** A node carrying an import-screen marker: the preview title, the entry header, or a row checkbox. */
     private fun isImportScreenMarkerNode(node: AccessibilityNodeInfo): Boolean {
         val text = nodeText(node)
-        return text == IMPORT_SCREEN_REFRESH_TEXT ||
+        return IMPORT_SCREEN_PREVIEW_TITLE_REGEX.matches(text) ||
             text == IMPORT_SCREEN_PICK_TEXT ||
-            node.contentDescription?.toString() == CANDIDATE_CHECKBOX_DESC
+            node.contentDescription?.toString() in CANDIDATE_ROW_CHECK_DESCRIPTIONS
     }
 
     /** One candidate row's amount line: the test [candidateAmountRows] selects its rows with. */
@@ -4380,7 +4403,12 @@ class ImportScaleTraversalInstrumentedTest {
         text: String,
     ): AccessibilityNodeInfo? {
         val matches = collectNodes(root) { node -> nodeText(node) == text }
-        return matches.firstOrNull { node -> node.isClickable } ?: matches.firstOrNull()
+        matches.firstOrNull { node -> node.isClickable }?.let { return it }
+        matches.firstOrNull()?.let { return it }
+        // D-375 HIG pushed pages render their back affordance as "‹ 返回" (MiuixBackLink); keep the
+        // exact copy first and accept the chevron-prefixed form for callers that pass "返回".
+        val chevronMatches = collectNodes(root) { node -> nodeText(node) == "‹ $text" }
+        return chevronMatches.firstOrNull { node -> node.isClickable } ?: chevronMatches.firstOrNull()
     }
 
     /**
@@ -4469,7 +4497,7 @@ class ImportScaleTraversalInstrumentedTest {
         return PickerClickOutcome(accepted = false, coordinateTapIssued = true)
     }
 
-    private fun candidateCheckboxCount(root: AccessibilityNodeInfo?): Int = collectNodes(root) { node -> node.contentDescription?.toString() == CANDIDATE_CHECKBOX_DESC }.size
+    private fun candidateCheckboxCount(root: AccessibilityNodeInfo?): Int = collectNodes(root) { node -> node.contentDescription?.toString() in CANDIDATE_ROW_CHECK_DESCRIPTIONS }.size
 
     private fun subtreeSize(node: AccessibilityNodeInfo): Int = collectNodes(node) { true }.size
 

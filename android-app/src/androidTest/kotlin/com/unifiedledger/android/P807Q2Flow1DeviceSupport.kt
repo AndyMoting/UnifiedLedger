@@ -223,7 +223,7 @@ internal object P807Q2Flow1Facts {
     const val PREVIEW_SESSION_TITLE_ONE = "共 1 笔明细"
     const val PREVIEW_SUMMARY_PREFIX = "可导入 "
     const val PREVIEW_CONFIRMED_BADGE = "已确认"
-    const val COMPLETION_OK = "好的"
+    const val COMPLETION_OK = "完成"
     const val COMPLETION_BODY_PREFIX = "成功导入 "
     const val BATCH_READY_EXPAND = "展开"
     const val BATCH_READY_EXPAND_DESCRIPTION = "展开可直接入账"
@@ -251,13 +251,16 @@ internal object P807Q2Flow1Facts {
     const val BATCH_AUTHORIZE_BUTTON = "确认入账（1 项）"
     const val SEARCH_WINDOW_HEADER = "时间窗"
     const val SEARCH_WINDOW_CUSTOM = "自定义起止"
-    const val SEARCH_CUSTOM_START_LABEL = "开始（含）"
-    const val SEARCH_CUSTOM_END_LABEL = "结束（不含）"
+    const val SEARCH_CUSTOM_START_LABEL = "开始日期"
+    const val SEARCH_CUSTOM_END_LABEL = "结束日期（含当天）"
     const val SEARCH_KEYWORD_LABEL = "关键词（备注 / 商家名 / 分类名）"
     const val SEARCH_SUBMIT_DESCRIPTION = "提交搜索"
 
+    /** The submitted-filter summary bar's re-open key (`P8_SEARCH_EDIT_FILTERS_LABEL`). */
+    const val SEARCH_EDIT_FILTERS_LABEL = "修改筛选"
+
     /** The product's own unresolvable-custom-range copy (app-ui `P8_SEARCH_CUSTOM_INVALID_TEXT`). */
-    const val SEARCH_CUSTOM_INVALID_TEXT = "自定义起止无效：开始必须早于结束。"
+    const val SEARCH_CUSTOM_INVALID_TEXT = "请填写有效日期，且开始日期不能晚于结束日期。"
     const val SEARCH_RESULTS_ONE = "搜索结果 · 共 1 笔"
     const val SEARCH_RESULTS_TWO = "搜索结果 · 共 2 笔"
 
@@ -266,6 +269,16 @@ internal object P807Q2Flow1Facts {
      * the pre-HIG screen said `交易详情`, so this constant follows the rendered surface.
      */
     const val TRANSACTION_DETAIL_TITLE = "详情"
+
+    /**
+     * The HIG detail's two time-row labels (`higDetailFactRows` in `HigTransactionDetailScreen.kt`);
+     * the P8 role words (`发生时间` / `统计时间`) are no longer rendered on this page.
+     */
+    const val TRANSACTION_DETAIL_OCCURRED_LABEL = "交易时间"
+    const val TRANSACTION_DETAIL_STATISTICS_LABEL = "计入统计时间"
+
+    /** The HIG detail's note-row label (`HIG_DETAIL_NOTE_LABEL`); rendered only for a non-blank note. */
+    const val TRANSACTION_DETAIL_NOTE_LABEL = "商户 / 备注"
 
     /**
      * The transaction detail's back affordance. HIG's pushed page carries its exit in the inline
@@ -1263,7 +1276,7 @@ internal class P807Q2Flow1Ui(
 
     /**
      * Leaves the batch surface back to the HIG import preview. Under D-376 the completed batch
-     * lands on the preview with a completion sheet in front; its 「好的」 acknowledges the sheet and
+     * lands on the preview with a completion sheet in front; its 「完成」 acknowledges the sheet and
      * reveals the preview list. If the sheet is absent (a non-HIG fallback), the surface's own back
      * affordance or the system back is used. The preview's counted title is awaited after each
      * attempt, so reaching the surface is observed, never assumed.

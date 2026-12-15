@@ -97,14 +97,15 @@ internal object P807Q2Flow3Facts {
     const val LABEL_OCCURRED_AT = "发生时间"
 
     /**
-     * The amount label in its two states: it names the SELECTED arrival account's currency, so it
-     * reads the em dash placeholder until an arrival account is chosen — `P503EditScreen.kt:525-533`.
+     * The amount label in its two states: on HIG it omits the currency parentheses until an
+     * arrival account is chosen, then names that account's currency
+     * (`higEntryAmountLabel`, `HigEntrySheet.kt`).
      */
-    const val LABEL_AMOUNT_UNSELECTED = "退款金额（—）"
+    const val LABEL_AMOUNT_UNSELECTED = "退款金额"
     const val LABEL_AMOUNT_CNY = "退款金额（CNY）"
 
-    /** The refund edit surface's close action — `P503EditScreen.kt:248-252`. */
-    const val CLOSE = "关闭"
+    /** The HIG entry sheet's cancel action — `HigSheet`'s default `cancelLabel` (`HigSheet.kt:216`). */
+    const val CLOSE = "取消"
 
     /** The continue action — `P503EditScreen.kt:702-718`. */
     const val CONTINUE = "继续"
@@ -229,8 +230,11 @@ internal object P807Q2Flow3Facts {
     /** The shared back label — `P503ReportDrilldownScreen.kt:72`; `P503LedgerView.kt:388`. */
     const val BACK = "返回"
 
-    /** The read-only transaction detail's title — `P503LedgerView.kt:386`. */
-    const val DETAIL_TITLE = "交易详情"
+    /**
+     * The HIG transaction detail's large title — `HIG_DETAIL_TITLE`
+     * (`HigTransactionDetailScreen.kt:74`).
+     */
+    const val DETAIL_TITLE = "详情"
 
     // ---------------------------------------------------------------- navigation
 
@@ -1043,12 +1047,13 @@ internal class P807Q2Flow3Ui(
     }
 
     /**
-     * Selects the refund type row. The radio carries no text, so the row is named by its own label
-     * and the accepted effect is the surface's retitled header — the product re-renders the whole
-     * field chain for a refund, so a title change is a real state change and not a paint.
+     * Selects the refund type segment. Six types now render in a fixed 2×3 segment grid
+     * (`higEntryTypeSegmentRows`, `HigEntrySheet.kt`), each item a selectable radio carrying its
+     * label in text and contentDescription, so the segment itself is the click target; the
+     * accepted effect is the sheet's retitled header.
      */
     fun selectRefundType(): Boolean =
-        selectRadioVerified("selectRefundType", P807Q2Flow3Facts.TYPE_REFUND) {
+        clickVerifiedExact("selectRefundType", P807Q2Flow3Facts.TYPE_REFUND) {
             hasExactText(P807Q2Flow3Facts.ENTRY_TITLE_REFUND)
         }
 
