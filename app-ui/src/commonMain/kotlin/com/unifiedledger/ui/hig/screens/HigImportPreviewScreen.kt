@@ -267,7 +267,7 @@ internal fun higImportPreviewImportLabel(
     when {
         importAllInProgress ->
             if (totalCount != null) "正在加载全部明细（$loadedCount / $totalCount）……" else "正在加载剩余明细……"
-        nextAfterCandidateId != null && (allLoadedSelected || selected == 0) ->
+        nextAfterCandidateId != null && allLoadedSelected ->
             if (totalCount != null) "加载并导入全部 $totalCount 笔" else "加载并导入全部剩余明细"
         else -> "导入 $selected 笔"
     }
@@ -787,7 +787,6 @@ internal fun HigImportPreviewScreen(
             importAllInProgress = importAllInProgress,
             loadedCount = view?.importAllLoadedCount ?: 0,
             loadAllMode = loadAllMode,
-            importAllCapReached = importAllCapReached,
             onSelectAll = onSelectAll,
             onCancel = onCancel,
             onImportAll = onImportAll,
@@ -928,7 +927,6 @@ private fun HigImportPreviewBottomBar(
     importAllInProgress: Boolean,
     loadedCount: Int,
     loadAllMode: Boolean,
-    importAllCapReached: Boolean,
     onSelectAll: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onImportAll: () -> Unit,
@@ -973,7 +971,7 @@ private fun HigImportPreviewBottomBar(
                 text =
                     higImportPreviewImportLabel(
                         selected = selectedCount,
-                        nextAfterCandidateId = if (importAllCapReached) null else nextCursor,
+                        nextAfterCandidateId = if (loadAllMode) nextCursor else null,
                         totalCount = totalCount,
                         importAllInProgress = importAllInProgress,
                         loadedCount = loadedCount,

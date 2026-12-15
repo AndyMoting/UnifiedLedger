@@ -1803,8 +1803,8 @@ sealed interface P503UiEvent {
     data class HigImportAllProgress(
         val loadedCount: Int,
         val totalCount: Int?,
-        /** A1: 本轮全量拉取所属的会话范围轮次；旧轮次进度事件按此忽略。 */
-        val scopeEpoch: Long = 0L,
+        /** A1: 本轮全量拉取所属的会话范围轮次；null 表示调用方未跟踪轮次，旧轮次进度事件按此忽略。 */
+        val scopeEpoch: Long? = null,
     ) : P503UiEvent
 
     /**

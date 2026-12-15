@@ -746,6 +746,50 @@ class D376Batch3PresentationTest {
     }
 
     @Test
+    fun previewImportLabelShowsZeroCountWhenSelectionClearedInsteadOfLoadAll() {
+        val loadAllMode =
+            higImportPreviewShouldLoadAll(
+                nextAfterCandidateId = "cursor-1",
+                selectedCount = 0,
+                eligibleLoadedCount = 2,
+                allLoadedSelected = false,
+                importAllRequested = false,
+                manualTouched = true,
+                importAllCapReached = false,
+            )
+        assertFalse(loadAllMode)
+        assertEquals(
+            "导入 0 笔",
+            higImportPreviewImportLabel(
+                selected = 0,
+                nextAfterCandidateId = if (loadAllMode) "cursor-1" else null,
+                totalCount = 497,
+                allLoadedSelected = loadAllMode,
+            ),
+        )
+        // 已加载页没有可导入行时 loadAllMode 仍为 true，按钮正确显示加载全部。
+        val emptyLoadedLoadAll =
+            higImportPreviewShouldLoadAll(
+                nextAfterCandidateId = "cursor-1",
+                selectedCount = 0,
+                eligibleLoadedCount = 0,
+                allLoadedSelected = false,
+                importAllRequested = false,
+                manualTouched = true,
+                importAllCapReached = false,
+            )
+        assertEquals(
+            "加载并导入全部 497 笔",
+            higImportPreviewImportLabel(
+                selected = 0,
+                nextAfterCandidateId = if (emptyLoadedLoadAll) "cursor-1" else null,
+                totalCount = 497,
+                allLoadedSelected = emptyLoadedLoadAll,
+            ),
+        )
+    }
+
+    @Test
     fun historyListItemsAreTwoConsumerLinesWithoutUuidOrIsoInstant() {
         val item =
             ImportSessionListItem(

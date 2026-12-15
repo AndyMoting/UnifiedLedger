@@ -172,6 +172,27 @@ class P503ImportReviewGuardFixTest {
             )
         assertEquals(3, fresh.importReview?.importAllLoadedCount)
         assertEquals(9, fresh.importReview?.totalCount)
+
+        // sessionScopeEpoch 初始为 0，旧轮次 0L 的进度事件同样必须被忽略。
+        val epochZeroState =
+            overview(
+                ImportReviewView(
+                    rows = listOf(row("candidate-1")),
+                    importAllInProgress = true,
+                    importAllLoadedCount = 1,
+                    totalCount = 5,
+                    sessionScopeEpoch = 1L,
+                ),
+            )
+        val ignoredZero =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    epochZeroState,
+                    P503UiEvent.HigImportAllProgress(loadedCount = 4, totalCount = 8, scopeEpoch = 0L),
+                ),
+            )
+        assertEquals(1, ignoredZero.importReview?.importAllLoadedCount)
+        assertEquals(5, ignoredZero.importReview?.totalCount)
     }
 
     @Test
@@ -261,6 +282,35 @@ class P503ImportReviewGuardFixTest {
         val creditDialog = assertIs<CatalogDialog.CreateAccount>(preparedInConfirm.overview.catalogDialog)
         assertEquals(AccountKind.LIABILITY, creditDialog.kind)
         assertTrue(creditDialog.lockKind)
+    }
+
+    @Test
+    fun dismissCatalogDialogClearsPendingAccountCreateIntent() {
+        val candidateIds = setOf(ImportCandidateId("candidate-1"))
+        val state = overview(ImportReviewView(rows = listOf(row("candidate-1"))))
+        val prepared =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    state,
+                    P503UiEvent.HigPrepareAccountCreateForImport(ImportAccountSlot.Funding, candidateIds),
+                ),
+            )
+        val dismissed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(prepared, P503UiEvent.DismissCatalogDialog),
+            )
+        assertEquals(CatalogDialog.None, dismissed.catalogDialog)
+        assertNull(dismissed.higPendingAccountCreateSlot)
+        assertTrue(dismissed.higPendingAccountCreateCandidateIds.isEmpty())
+
+        val confirm = P503AppState.ImportBatchConfirm(overview = prepared)
+        val dismissedInConfirm =
+            assertIs<P503AppState.ImportBatchConfirm>(
+                reducer.reduce(confirm, P503UiEvent.DismissCatalogDialog),
+            )
+        assertEquals(CatalogDialog.None, dismissedInConfirm.overview.catalogDialog)
+        assertNull(dismissedInConfirm.overview.higPendingAccountCreateSlot)
+        assertTrue(dismissedInConfirm.overview.higPendingAccountCreateCandidateIds.isEmpty())
     }
 
     @Test

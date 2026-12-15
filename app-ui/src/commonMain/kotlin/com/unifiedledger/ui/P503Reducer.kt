@@ -2037,7 +2037,11 @@ class P503ReducerImpl(
                     state.copy(catalogDialog = state.catalogDialog.withAccountKind(event.kind))
                 }
             P503UiEvent.DismissCatalogDialog ->
-                state.copy(catalogDialog = CatalogDialog.None)
+                state.copy(
+                    catalogDialog = CatalogDialog.None,
+                    higPendingAccountCreateSlot = null,
+                    higPendingAccountCreateCandidateIds = emptySet(),
+                )
             P503UiEvent.DismissCatalogNotice ->
                 state.copy(catalogNotice = null)
             // The command could not run because no catalog version is available yet (or the
@@ -4448,7 +4452,7 @@ class P503ReducerImpl(
         val view = state.importReview ?: return state
         if (!view.importAllInProgress) return state
         // A1: 旧轮次的进度事件直接忽略，避免串改新范围/新筛选的进度数字。
-        if (event.scopeEpoch != 0L && event.scopeEpoch != view.sessionScopeEpoch) return state
+        if (event.scopeEpoch != null && event.scopeEpoch != view.sessionScopeEpoch) return state
         return state.copy(
             importReview =
                 view.copy(
@@ -5990,7 +5994,14 @@ class P503ReducerImpl(
                     state.copy(overview = state.overview.copy(catalogDialog = state.overview.catalogDialog.withAccountKind(event.kind)))
                 }
             P503UiEvent.DismissCatalogDialog ->
-                state.copy(overview = state.overview.copy(catalogDialog = CatalogDialog.None))
+                state.copy(
+                    overview =
+                        state.overview.copy(
+                            catalogDialog = CatalogDialog.None,
+                            higPendingAccountCreateSlot = null,
+                            higPendingAccountCreateCandidateIds = emptySet(),
+                        ),
+                )
             is P503UiEvent.CatalogCommandCompleted ->
                 state.copy(
                     overview =

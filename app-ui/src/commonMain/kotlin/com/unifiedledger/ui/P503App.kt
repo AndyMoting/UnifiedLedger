@@ -10247,12 +10247,9 @@ private fun dispatchHigImportAccountCreated(
     createdAccountId: AccountId,
     dispatch: (P503UiEvent) -> Unit,
 ) {
-    val slot = overview.higPendingAccountCreateSlot ?: return
+    if (overview.higPendingAccountCreateSlot == null) return
     val createdKind = resolveHigCreatedAccountKind(overview, createdAccountId)
-    if (createdKind != null && createdKind != slot.accountKind) {
-        dispatch(P503UiEvent.HigImportAccountCreated(createdAccountId, accountKind = createdKind))
-        return
-    }
+    // 防御性校验：类型不符时由 reducer 拒绝自动填入草稿槽位并给出提示。
     dispatch(P503UiEvent.HigImportAccountCreated(createdAccountId, accountKind = createdKind))
 }
 

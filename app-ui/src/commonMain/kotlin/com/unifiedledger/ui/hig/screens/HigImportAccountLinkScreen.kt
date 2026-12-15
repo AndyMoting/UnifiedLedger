@@ -66,6 +66,7 @@ internal const val HIG_IMPORT_ACCOUNT_LINK_LOAD_FAILED: String = "账户识别�
 
 /** Review M2: no local account can be picked here — point at the create action instead. */
 internal const val HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS: String = "本机还没有可选账户，请点右上角「＋ 新建账户」。"
+internal const val HIG_IMPORT_ACCOUNT_LINK_NO_ASSET_ACCOUNTS: String = "本机暂无可用的资产账户，可先跳过并在「管理 → 账户」中新建。"
 internal const val HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING: String = "正在读取账户目录…"
 internal const val HIG_IMPORT_ACCOUNT_LINK_RETRY: String = "重试"
 internal const val HIG_IMPORT_ACCOUNT_LINK_REQUIRED: String = "请先为每个账户选择对应的本机账户"
@@ -90,6 +91,27 @@ internal fun higAccountLinkUnlinkedHeader(count: Int): String = "$HIG_IMPORT_ACC
  * ASSET accounts — so keep the active filter and drop LIABILITY choices.
  */
 internal fun higImportUnlinkedAccountChoices(accounts: List<ManageableAccountView>): List<ManageableAccountView> = accounts.filter { account -> account.active && account.kind == AccountKind.ASSET }
+
+/**
+ * Review WARNING 2: the picker's empty-state copy. The unlinked-row picker has no create action
+ * (it cannot map a new account back to a key), so it points at 管理 → 账户 instead of a dead button.
+ */
+internal fun higAccountLinkPickerNotice(
+    unlinked: Boolean,
+    hasChoices: Boolean,
+    catalogLoading: Boolean,
+    catalogLoadError: String?,
+): String? =
+    when {
+        !hasChoices && catalogLoadError != null -> catalogLoadFailureMessage(catalogLoadError)
+        !hasChoices && catalogLoading -> HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING
+        !hasChoices && unlinked -> HIG_IMPORT_ACCOUNT_LINK_NO_ASSET_ACCOUNTS
+        !hasChoices -> HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS
+        else -> null
+    }
+
+/** Review WARNING 2: the create action needs a source key to map the new account back to. */
+internal fun higAccountLinkShowsCreateAction(pickingKey: String?): Boolean = pickingKey != null
 
 /** The humanized name of one source account key (the bank formats share the `statement` key). */
 internal fun higAccountLinkKeyLabel(accountLinkKey: String): String =
@@ -338,14 +360,12 @@ internal fun HigImportAccountLinkScreen(
                         }
                     },
                     notice =
-                        when {
-                            // A diagnosed load failure is neither the genuine empty state nor a
-                            // silent loading window: show the reason (and retry below).
-                            catalogLoadError != null && pickerChoices.isEmpty() -> catalogLoadFailureMessage(catalogLoadError)
-                            pickerChoices.isEmpty() && catalogLoading -> HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING
-                            pickerChoices.isEmpty() -> HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS
-                            else -> null
-                        },
+                        higAccountLinkPickerNotice(
+                            unlinked = pickingUnlinked,
+                            hasChoices = pickerChoices.isNotEmpty(),
+                            catalogLoading = catalogLoading,
+                            catalogLoadError = catalogLoadError,
+                        ),
                     retry =
                         if (catalogLoadError != null) {
                             onRetryCatalogLoad?.let { retry ->
@@ -355,15 +375,19 @@ internal fun HigImportAccountLinkScreen(
                             null
                         },
                     headerAction =
-                        HigPickerAction(
-                            label = HIG_IMPORT_ACCOUNT_LINK_CREATE,
-                            onClick = {
-                                val chosenKey = pickingKey
-                                pickingKey = null
-                                pickingUnlinked = false
-                                if (chosenKey != null) onPrepareAccountCreate(chosenKey)
-                            },
-                        ),
+                        if (higAccountLinkShowsCreateAction(picking)) {
+                            HigPickerAction(
+                                label = HIG_IMPORT_ACCOUNT_LINK_CREATE,
+                                onClick = {
+                                    val chosenKey = pickingKey
+                                    pickingKey = null
+                                    pickingUnlinked = false
+                                    if (chosenKey != null) onPrepareAccountCreate(chosenKey)
+                                },
+                            )
+                        } else {
+                            null
+                        },
                 ),
             onDismiss = {
                 pickingKey = null
