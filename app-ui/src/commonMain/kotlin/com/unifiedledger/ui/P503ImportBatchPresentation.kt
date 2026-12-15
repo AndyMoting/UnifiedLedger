@@ -12,6 +12,7 @@ import com.unifiedledger.application.ImportReviewRowsResult
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteProjection
 import com.unifiedledger.application.ParseManualExpenseAmount
+import com.unifiedledger.application.buildImportDisplayNote
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
@@ -845,6 +846,7 @@ internal fun admitImportBatchItem(
             explicitConfirmedAt = confirmedAt,
             decisionFields = decisionFields,
             routeSequence = route?.sequence,
+            displayNote = buildImportDisplayNote(row.readableFields),
         )
     return ImportBatchItemAdmission.Submit(useCase, request)
 }
@@ -928,6 +930,7 @@ internal fun importUnknownCheckContext(
             explicitConfirmedAt = confirmedAt,
             decisionFields = decisionFields,
             routeSequence = route?.sequence,
+            displayNote = buildImportDisplayNote(row.readableFields),
         ),
     )
 }

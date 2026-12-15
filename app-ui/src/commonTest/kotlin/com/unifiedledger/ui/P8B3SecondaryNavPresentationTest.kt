@@ -92,7 +92,7 @@ class P8B3SecondaryNavPresentationTest {
     fun theSubLineAlwaysRendersTheCurrencyPrefixAndTheOccurredTime() {
         val line = transactionDetailHeadlineSubLine(detail(-3_200L))
         assertTrue(line.startsWith("CNY · "))
-        assertTrue(line.contains("发生 $occurredAt"))
+        assertTrue(line.contains("发生 2026-11-06 12:30"))
         // A headline-less shape still renders an honest sub-line (first leg's currency).
         assertTrue(transactionDetailHeadlineSubLine(detail(10_000L, -7_000L, -3_000L)).startsWith("CNY · "))
     }
@@ -117,8 +117,8 @@ class P8B3SecondaryNavPresentationTest {
             )
         val line = transactionVersionHistoryLine(version, TransactionVersionId("version-2"))
         assertTrue(line.startsWith("版本 2（当前版本）"))
-        assertTrue(line.contains("发生 2026-03-01T02:00:00Z"))
-        assertTrue(line.contains("统计 2026-04-01T02:00:00Z"))
+        assertTrue(line.contains("发生 2026-03-01 10:00"))
+        assertTrue(line.contains("统计 2026-04-01 10:00"))
         assertTrue(line.endsWith("备注：改了备注"))
         // A non-current version carries no marker; a null note renders the honest 无.
         val older = transactionVersionHistoryLine(version.copy(id = TransactionVersionId("version-1"), note = null), TransactionVersionId("version-2"))

@@ -626,7 +626,7 @@ class P503ImportReviewPresentationTest {
                 ),
             )
         assertTrue(text.contains("35.80 CNY"))
-        assertTrue(text.contains("2026-03-15T02:00:00+08:00"))
+        assertTrue(text.contains("2026-03-15 02:00"))
         assertTrue(text.contains("方向 out"))
         assertTrue(text.contains("状态 trade_success"))
         // D-105: a CLOSED_OR_FAILED_NO_FUNDS row has no directed target — the explicit copy.

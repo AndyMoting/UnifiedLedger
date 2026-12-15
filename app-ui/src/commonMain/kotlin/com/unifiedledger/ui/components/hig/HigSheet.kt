@@ -348,6 +348,7 @@ private fun HigSheetTopBar(
         Box(
             modifier =
                 Modifier
+                    .weight(1f)
                     .height(HIG_SHEET_BAR_HEIGHT)
                     .then(
                         cancelAction?.let { action ->
@@ -364,7 +365,7 @@ private fun HigSheetTopBar(
                 )
             }
         }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+        Box(Modifier.weight(2f), contentAlignment = Alignment.Center) {
             Text(
                 text = title,
                 style = MiuixTheme.textStyles.title3,
@@ -373,7 +374,7 @@ private fun HigSheetTopBar(
                 modifier = Modifier.semantics { contentDescription = title },
             )
         }
-        Box(Modifier.height(HIG_SHEET_BAR_HEIGHT), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.weight(1f).height(HIG_SHEET_BAR_HEIGHT), contentAlignment = Alignment.CenterEnd) {
             if (confirm != null) {
                 Button(
                     onClick = confirm.onClick,
@@ -399,6 +400,7 @@ internal fun HigSheetScrim(
     Box(
         modifier =
             modifier
+                .fillMaxSize()
                 .background(HIG_SHEET_SCRIM_INK.copy(alpha = HIG_SHEET_SCRIM_ALPHA))
                 .pointerInput(Unit) {
                     awaitPointerEventScope {

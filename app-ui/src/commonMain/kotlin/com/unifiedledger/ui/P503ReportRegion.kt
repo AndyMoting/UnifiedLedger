@@ -181,24 +181,14 @@ internal fun p806ReportWriteRefreshedNoticeText(state: P806ReportRegionState): S
 /**
  * Exact minor-unit text at [precision], including the `Long.MIN_VALUE` end.
  *
- * The shared [formatMinorUnits] cannot represent `|Long.MIN_VALUE|` (it substitutes `Long.MAX_VALUE`
- * and is therefore off by one minor unit); a legitimate aggregation or a one-day daily average can
- * reach that value (spec V-17), so the report surface formats it from the exact decimal digits
- * instead. Every other value keeps the shared formatter, and 0 never carries a sign.
+ * The shared [formatMinorUnits] already renders `Long.MIN_VALUE` from its own exact decimal digits,
+ * so a legitimate aggregation or a one-day daily average (spec V-17) keeps every minor unit; 0
+ * never carries a sign.
  */
 internal fun p806MinorUnitsText(
     minorUnits: Long,
     precision: Int,
-): String {
-    if (minorUnits != Long.MIN_VALUE) return formatMinorUnits(minorUnits, precision)
-    require(precision in 0..18) { "currency precision must be in 0..18" }
-    val digits = minorUnits.toString().removePrefix("-")
-    if (precision == 0) return "-$digits"
-    val padded = digits.padStart(precision + 1, '0')
-    val whole = padded.substring(0, padded.length - precision)
-    val fraction = padded.substring(padded.length - precision)
-    return "-$whole.$fraction"
-}
+): String = formatMinorUnits(minorUnits, precision)
 
 /** The display name of a period kind (D-343 section 3.1.1). */
 internal fun p806ReportPeriodKindLabel(kind: P806PeriodKind): String =

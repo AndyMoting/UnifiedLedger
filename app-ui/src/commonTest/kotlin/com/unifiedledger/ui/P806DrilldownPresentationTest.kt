@@ -183,9 +183,9 @@ class P806DrilldownPresentationTest {
             p806DrilldownHeaderLabel(drilldown(target = ReportDrilldownTarget.Category(window = window, categoryId = categoryId, categoryName = "餐饮"))),
         )
         // The as-of is only appended when the read captured one; a clock-less read stays unlabelled.
-        assertEquals("本期全部明细 · 读取时点 $asOf", p806DrilldownHeaderLabel(drilldown(landedAsOf = asOf)))
+        assertEquals("本期全部明细 · 读取时点 2026-11-21 10:00", p806DrilldownHeaderLabel(drilldown(landedAsOf = asOf)))
         assertEquals(
-            "餐饮 · 读取时点 $asOf",
+            "餐饮 · 读取时点 2026-11-21 10:00",
             p806DrilldownHeaderLabel(
                 drilldown(
                     target = ReportDrilldownTarget.Category(window = window, categoryId = categoryId, categoryName = "餐饮"),

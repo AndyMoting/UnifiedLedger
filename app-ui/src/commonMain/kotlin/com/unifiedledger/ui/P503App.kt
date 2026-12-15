@@ -467,10 +467,12 @@ fun P503App(
     // it and the pushed HIG surfaces read it through [LocalHigBackProgress], so the platform's gesture
     // and the shared transition never need a second channel.
     val higBackProgress = remember { HigBackProgress() }
+    val modalBackDispatcher = remember { HigModalBackDispatcher() }
     CompositionLocalProvider(
         LocalUiPresentationProfile provides uiPresentationProfile,
         LocalUiDesignFamily provides uiDesignFamily,
         LocalHigBackProgress provides higBackProgress,
+        LocalHigModalBackDispatcher provides modalBackDispatcher,
     ) {
         P503AppContent(
             ledger = ledger,
@@ -1506,30 +1508,34 @@ private fun P503AppContent(
     // back to avoid exiting the process mid-submission; only non-Submitting states dispatch.
     // D-137: while a picker dialog is open, the back channel is additionally disabled, so
     // Esc / system back reaches only the dialog layer and the edit page stays open.
-    val backEnabled = isBackEnabled(state)
-    val backGate = backEnabled && !editDialogOpen
+    val modalBackDispatcher = LocalHigModalBackDispatcher.current
+    val hasModalBackHandlers = modalBackDispatcher.hasHandlers
+    val backEnabled = isBackEnabled(state) || hasModalBackHandlers
+    val backGate = (backEnabled && !editDialogOpen) || hasModalBackHandlers
     // D-375 第 11 条: 判定「这次返回要不要先确认」要用 resolvedCurrency，而它必须声明在下面
     // （它读的是函数里后声明的 options），所以沿用 landingHopCoordinator 的「先占槽后赋值」写法：
     // 槽在 resolvedCurrency 下方立即赋值，每次调用都发生在组合完成之后。
     var needsEntryDiscardConfirm: () -> Boolean = { false }
     val designFamily = LocalUiDesignFamily.current
     val onBack: () -> Unit = {
-        if (entryDiscardConfirm) {
-            // D-375 第 11 条: 确认框开着时，返回只关掉它，不关门后面的页面。
-            entryDiscardConfirm = false
-        } else if (needsEntryDiscardConfirm()) {
-            // D-375 第 11 条: 草稿里有内容，先问一句再走，系统手势不吞掉刚敲的东西。
-            entryDiscardConfirm = true
-        } else {
-            // P5-04.3 double-fire guard: re-check at dispatch time and only dispatch while the
-            // state is still Back-legal, so a repeated back (fast double Esc / double system
-            // back) is ignored instead of crashing on (OverviewEmpty, Back).
-            // P8-01a i3a F10: leaving the evidence-focused reconciliation surface returns to the
-            // import review, whose derived 「已用于核对既有分录」 marker must be visible — so the list is
-            // re-read on the way back (the 返回 button applies the same rule).
-            val returnsToImportReview = (latestState.value as? P503AppState.ReconciliationDetail)?.returnTo is ReconciliationBackTarget.Overview
-            if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back)
-            if (returnsToImportReview) requestImportReview()
+        if (!modalBackDispatcher.dispatchBack()) {
+            if (entryDiscardConfirm) {
+                // D-375 第 11 条: 确认框开着时，返回只关掉它，不关门后面的页面。
+                entryDiscardConfirm = false
+            } else if (needsEntryDiscardConfirm()) {
+                // D-375 第 11 条: 草稿里有内容，先问一句再走，系统手势不吞掉刚敲的东西。
+                entryDiscardConfirm = true
+            } else {
+                // P5-04.3 double-fire guard: re-check at dispatch time and only dispatch while the
+                // state is still Back-legal, so a repeated back (fast double Esc / double system
+                // back) is ignored instead of crashing on (OverviewEmpty, Back).
+                // P8-01a i3a F10: leaving the evidence-focused reconciliation surface returns to the
+                // import review, whose derived 「已用于核对既有分录」 marker must be visible — so the list is
+                // re-read on the way back (the 返回 button applies the same rule).
+                val returnsToImportReview = (latestState.value as? P503AppState.ReconciliationDetail)?.returnTo is ReconciliationBackTarget.Overview
+                if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back)
+                if (returnsToImportReview) requestImportReview()
+            }
         }
     }
     // D-374 section 3.4 / D-S2-5: the HIG family installs the system predictive-back bridge instead of
@@ -8519,7 +8525,7 @@ private fun P503AppContent(
                                 } else {
                                     {
                                         P8HomeTopBar(
-                                            ledgerName = current.state.ledgerId.value,
+                                            ledgerName = ledgerDisplayName(current.state.ledgerId),
                                             onOpenDrawer = drawerOpen,
                                             onOpenLedgerPicker = {
                                                 drawerClose()
@@ -8621,7 +8627,7 @@ private fun P503AppContent(
                                     // P8 drawer's render and its 1,652 presentation assertions identical.
                                     if (LocalUiDesignFamily.current == UiDesignFamily.HIG) {
                                         MiuixDrawer(
-                                            ledgerTitle = current.state.ledgerId.value,
+                                            ledgerTitle = ledgerDisplayName(current.state.ledgerId),
                                             // D-375 第 9 条：抽屉「账户与分类管理」关抽屉后直接到管理页，不再停在
                                             // 账户列表。两个既有事件按序走：SelectTab 选中账户 Tab 并把管理路由清成
                                             // 关闭态（reducer 的 tab 切换即离开该路由），紧随的 OpenCatalogManagement
@@ -8657,7 +8663,7 @@ private fun P503AppContent(
                                         return@drawerContent
                                     }
                                     P8LedgerDataDrawer(
-                                        ledgerTitle = "当前账本 · ${current.state.ledgerId.value}",
+                                        ledgerTitle = "当前账本 · ${ledgerDisplayName(current.state.ledgerId)}",
                                         onOpenLedgerManagement = {
                                             drawerClose()
                                             dispatch(P503UiEvent.SelectTab(P503Tab.ACCOUNTS, pinnedCatalogSnapshot()))

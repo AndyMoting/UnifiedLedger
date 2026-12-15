@@ -1313,7 +1313,7 @@ class AndroidScaleLongInstrumentedTest {
             // kotlin.time.Instant (P503LedgerView.kt:487), i.e. UTC — 2026-01-15T08:00:00+08:00
             // renders as 2026-01-15T00:00:00Z (the same Instant interpolation is pinned by
             // P8B3SecondaryNavPresentationTest.kt:120).
-            ui.await { ui.has("发生时间：2026-01-15T", prefix = true) }
+            ui.await { ui.has("发生时间：2026-01-15 ", prefix = true) }
             evidence.put("detailOccurredLine", ui.visibleTexts(ui.root()).firstOrNull { line -> line.startsWith("发生时间：") } ?: "")
             // 来源 rides below the 账目信息 card, so walk to it instead of requiring one viewport.
             ui.seek("创建入口：导入创建")

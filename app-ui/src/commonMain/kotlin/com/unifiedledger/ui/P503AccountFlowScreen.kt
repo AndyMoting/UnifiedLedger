@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.P806AccountPostingRow
 import com.unifiedledger.application.P806SnapshotFailure
+import com.unifiedledger.application.presentationAmountText
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.TransactionId
@@ -339,29 +340,27 @@ private fun P8AccountFlowRow(
 }
 
 /**
- * The one source of an account's current-balance display text: the currency code first, then the
- * exact signed display amount ([p806MinorUnitsText] keeps the `Long.MIN_VALUE` end exact). The
+ * The one source of an account's current-balance display text: the exact signed display amount and
+ * currency code in the unified `金额 + 空格 + 币种代码` shape (for example `-830.46 CNY`). The
  * account-flow balance headline and the asset screen's per-account row both render this, so the
  * two V-8 projections (余额大字＝资产页当前余额) cannot drift and neither loses the last minor unit.
  */
 internal fun accountBalanceText(
     minorUnits: Long,
     currency: CurrencyUnit,
-): String = "${currency.code} ${p806MinorUnitsText(minorUnits, currency.precision)}"
+): String = presentationAmountText(minorUnits, currency)
 
 /**
  * The one source of the posting row's account-and-amount text: the account name, the exact signed
- * posting amount at the posting's own precision ([p806MinorUnitsText] keeps the `Long.MIN_VALUE`
- * end exact) and the currency code. The visible line and [accountFlowRowContentDescription] both
- * read this, so what is shown and what TalkBack announces cannot drift (V-8: shown amount = the
- * account posting amount).
+ * posting amount at the posting's own precision and the currency code, in the same unified
+ * `金额 + 空格 + 币种代码` shape as the home/detail/import surfaces. The visible line and
+ * [accountFlowRowContentDescription] both read this, so what is shown and what TalkBack announces
+ * cannot drift (V-8: shown amount = the account posting amount).
  */
 internal fun accountFlowRowAmountText(
     row: P806AccountPostingRow,
     accountName: String,
-): String =
-    "$accountName ${p806MinorUnitsText(row.amount.minorUnits, row.amount.currency.precision)} " +
-        row.amount.currency.code
+): String = "$accountName ${presentationAmountText(row.amount.minorUnits, row.amount.currency)}"
 
 /** The visible headline of one posting row: 「资金发生日期」 + the Shanghai local day + the note/kind. */
 internal fun accountFlowRowHeadlineText(

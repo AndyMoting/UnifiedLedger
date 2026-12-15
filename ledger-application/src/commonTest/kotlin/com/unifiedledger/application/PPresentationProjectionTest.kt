@@ -89,7 +89,7 @@ class PPresentationProjectionTest {
 
         assertEquals(LocalDate(2026, 11, 10), occurred.localDate())
         assertEquals(LocalDate(2026, 11, 10), statistics.localDate())
-        assertEquals("2026-11-10T00:30", occurred.text())
+        assertEquals("2026-11-10 00:30", occurred.text())
         assertEquals(PresentationTimeRole.OCCURRED, occurred.role)
         assertEquals("发生时间", occurred.role.label)
         assertEquals(PresentationTimeRole.STATISTICS, statistics.role)
@@ -103,8 +103,8 @@ class PPresentationProjectionTest {
         val statistics = Instant.parse("2026-11-09T16:30:00Z")
         val times = presentationTimes(occurred, statistics)
 
-        assertEquals("2026-11-02T07:30", times.occurred.text())
-        assertEquals("2026-11-10T00:30", times.statistics.text())
+        assertEquals("2026-11-02 07:30", times.occurred.text())
+        assertEquals("2026-11-10 00:30", times.statistics.text())
         assertEquals(occurred, times.occurred.instant)
         assertEquals(statistics, times.statistics.instant)
     }
@@ -112,9 +112,9 @@ class PPresentationProjectionTest {
     @Test
     fun theNeutralWallClockFormatterCrossesTheUtcDayBoundaryWithoutConstructingARole() {
         // 16:00Z is already 00:00 the next Asia/Shanghai day.
-        assertEquals("2026-11-28T00:00", presentationWallClockText(Instant.parse("2026-11-27T16:00:00Z")))
+        assertEquals("2026-11-28 00:00", presentationWallClockText(Instant.parse("2026-11-27T16:00:00Z")))
         // 15:59Z is still 23:59 on the same Shanghai day.
-        assertEquals("2026-11-27T23:59", presentationWallClockText(Instant.parse("2026-11-27T15:59:00Z")))
+        assertEquals("2026-11-27 23:59", presentationWallClockText(Instant.parse("2026-11-27T15:59:00Z")))
         // The neutral formatter and the role-bound display agree; the business roles themselves are
         // unchanged by the neutral helper.
         val instant = Instant.parse("2026-11-09T16:30:00Z")
@@ -618,8 +618,8 @@ class PPresentationProjectionTest {
         val projection = projectHomeRow(row(TransactionKind.EXPENSE, null, emptyList()), null, catalog)
         assertEquals(PresentationTimeRole.OCCURRED, projection.times.occurred.role)
         assertEquals(PresentationTimeRole.STATISTICS, projection.times.statistics.role)
-        assertEquals("2026-11-09T20:00", projection.times.occurred.text())
-        assertEquals("2026-11-10T20:00", projection.times.statistics.text())
+        assertEquals("2026-11-09 20:00", projection.times.occurred.text())
+        assertEquals("2026-11-10 20:00", projection.times.statistics.text())
     }
 
     // -----------------------------------------------------------------------------------------

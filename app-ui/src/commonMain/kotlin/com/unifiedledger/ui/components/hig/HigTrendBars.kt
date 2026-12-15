@@ -19,8 +19,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.MonthlyTrend
+import com.unifiedledger.application.presentationAmountText
 import com.unifiedledger.domain.CurrencyUnit
-import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.theme.LocalUiTokens
 
 /** §6.3/§9.22 趋势柱：容器高 136、gap 12、柱最大宽 28、圆角 6. */
@@ -52,11 +52,11 @@ internal fun higTrendMagnitude(minorUnits: Long): Long =
         else -> minorUnits
     }
 
-/** One bar's amount text: the existing `formatMinorUnits` plus the currency code (no new formatting). */
+/** One bar's amount text: the unified exact `金额 + 空格 + 币种代码` projection. */
 internal fun higTrendAmountText(
     minorUnits: Long,
     currency: CurrencyUnit,
-): String = formatMinorUnits(minorUnits, currency.precision) + " " + currency.code
+): String = presentationAmountText(minorUnits, currency)
 
 /** The announced sentence of one month: the month plus its masked net expense. */
 internal fun higTrendBarDescription(

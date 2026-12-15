@@ -180,6 +180,7 @@ class ImportSpineUseCaseJvmTest {
                 DomainResult.Failure(DomainViolation.InvalidOrdinaryExpense)
             }
         var portSawDecision: ImportCandidateDecision? = null
+        var portSawDisplayNote: String? = null
         val port =
             object : ImportCandidateCommitPort {
                 override fun commitOnce(
@@ -190,6 +191,7 @@ class ImportSpineUseCaseJvmTest {
                     createFormalTransaction: (ImportCandidateFormalizationInput, ImportCommitIds) -> DomainResult<ImportFormalCommit>,
                 ): ImportCandidateDecisionResult {
                     portSawDecision = snapshot.decision
+                    portSawDisplayNote = snapshot.displayNote
                     val resolved = ImportResolvedSourceFacts(12850, "CNY", 2, "2026-08-01T12:30:00+08:00", "out", "settled")
                     val input = ImportCandidateFormalizationInput(identity.ledgerId, resolved, snapshot.confirmDecisionFields!!)
                     val created = createFormalTransaction(input, allocateIds())
@@ -225,9 +227,11 @@ class ImportSpineUseCaseJvmTest {
                             categoryId = CategoryId("category-food"),
                             fundingAccountId = AccountId("account-asset-a"),
                         ),
+                    displayNote = "某商户 · 早餐",
                 ),
             )
         assertEquals(ImportCandidateDecision.CONFIRM, portSawDecision)
+        assertEquals("某商户 · 早餐", portSawDisplayNote)
         assertEquals(1, factoryCalls.size)
         assertEquals(
             ImportResolvedSourceFacts(12850, "CNY", 2, "2026-08-01T12:30:00+08:00", "out", "settled"),

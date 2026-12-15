@@ -102,7 +102,7 @@ class P503RestorePresentationTest {
         assertTrue(lines[3].contains("ab".repeat(32)))
         assertTrue(lines[4].contains("通过"))
         assertTrue(lines[5].contains("3 个账户") && lines[5].contains("12 个分类") && lines[5].contains("45 笔交易"))
-        assertTrue(lines[6].contains("2023-11-14"), "the timestamp renders in ISO form: ${lines[6]}")
+        assertTrue(lines[6].contains("2023-11-15 06:13"), "the timestamp renders as the unified wall clock: ${lines[6]}")
     }
 
     @Test

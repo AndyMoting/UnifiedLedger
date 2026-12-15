@@ -444,7 +444,7 @@ internal fun flowRowContentDescription(
     accountNames: Map<AccountId, String>,
     amountText: (Long, Int) -> String = ::formatMinorUnits,
 ): String {
-    val head = "${row.kind}，统计时间 ${row.statisticsAt}" + (row.note?.let { "，备注 $it" } ?: "")
+    val head = "${row.kind}，统计时间 ${presentationWallClockText(row.statisticsAt)}" + (row.note?.let { "，备注 $it" } ?: "")
     val legs =
         row.postings.joinToString("；") { posting ->
             flowRowPostingLineText(
@@ -462,7 +462,7 @@ internal fun flowRowContentDescription(
  * The LEGACY header of the shared flow row, extracted verbatim so the pre-B output stays
  * byte-identical: effective kind, the raw statistics instant and the note when it is present.
  */
-internal fun flowRowLegacyHeaderText(row: LedgerEntryRow): String = "${row.kind} · 统计 ${row.statisticsAt}" + (row.note?.let { note -> " · $note" } ?: "")
+internal fun flowRowLegacyHeaderText(row: LedgerEntryRow): String = "${row.kind} · 统计 ${presentationWallClockText(row.statisticsAt)}" + (row.note?.let { note -> " · $note" } ?: "")
 
 /**
  * D-369 B / 规格 §7.1 共享流水行契约: the shared flow row is used by HOME, the search result list and the report
@@ -1038,7 +1038,9 @@ internal fun cBusinessKindText(
  * One BUSINESS instant as text, bound to a role the CALLER must name. A single instant carries no
  * check of its own: naming the role is the caller's obligation, and the pair-level check (occurred
  * must be OCCURRED, statistics must be STATISTICS) lives in [PresentationTimes]'s `init` for callers
- * that present both values together. LEGACY keeps the raw instant text it always rendered.
+ * that present both values together. Both profiles render the frozen `Asia/Shanghai` wall clock in
+ * the unified `yyyy-MM-dd HH:mm` shape; raw `Instant.toString()` stays in diagnostics/export/protocol
+ * layers only.
  */
 internal fun cBusinessTimeText(
     instant: Instant,
@@ -1046,8 +1048,9 @@ internal fun cBusinessTimeText(
     profile: UiPresentationProfile,
 ): String =
     when (profile) {
-        UiPresentationProfile.LEGACY -> instant.toString()
-        UiPresentationProfile.ANDROID -> PresentationTime(instant, role).text()
+        UiPresentationProfile.LEGACY,
+        UiPresentationProfile.ANDROID,
+        -> PresentationTime(instant, role).text()
     }
 
 /** The same rule for an already-role-bound [PresentationTime] (no second role argument exists). */
@@ -1058,32 +1061,33 @@ internal fun cBusinessTimeText(
 
 /**
  * A READ instant (when a payload was read), which is neither a business occurred nor statistics
- * time. It carries no business role by construction — the surrounding label says 读取时点 — and the
- * Android branch renders the frozen `Asia/Shanghai` wall clock through the neutral
- * [presentationWallClockText] formatter, so no OCCURRED role is constructed for a read value.
- * LEGACY keeps the raw value.
+ * time. It carries no business role by construction — the surrounding label says 读取时点 — and
+ * renders the frozen `Asia/Shanghai` wall clock through the neutral [presentationWallClockText]
+ * formatter in the unified `yyyy-MM-dd HH:mm` shape, so no OCCURRED role is constructed for a read
+ * value.
  */
 internal fun cReadInstantText(
     instant: Instant,
     profile: UiPresentationProfile,
 ): String =
     when (profile) {
-        UiPresentationProfile.LEGACY -> instant.toString()
-        UiPresentationProfile.ANDROID -> presentationWallClockText(instant)
+        UiPresentationProfile.LEGACY,
+        UiPresentationProfile.ANDROID,
+        -> presentationWallClockText(instant)
     }
 
 /**
  * The occurred/statistics pair as one line, each value labelled with its own role. The two roles
- * never substitute for each other, and the Android branch never prints either as a bare UTC instant.
+ * never substitute for each other, and neither profile prints either as a bare UTC instant.
  */
 internal fun cPresentationTimesText(
     times: PresentationTimes,
     profile: UiPresentationProfile,
 ): String =
     when (profile) {
-        UiPresentationProfile.LEGACY ->
-            "发生时间 ${times.occurred.instant} · 统计时间 ${times.statistics.instant}"
-        UiPresentationProfile.ANDROID ->
+        UiPresentationProfile.LEGACY,
+        UiPresentationProfile.ANDROID,
+        ->
             "${times.occurred.role.label} ${times.occurred.text()} · ${times.statistics.role.label} ${times.statistics.text()}"
     }
 
@@ -1182,8 +1186,10 @@ internal fun cTransactionVersionUserLine(
     val marker = if (version.id == currentVersionId) "（当前版本）" else ""
     val note = version.note ?: "无"
     return when (profile) {
-        UiPresentationProfile.LEGACY ->
-            "版本 ${version.versionNumber}$marker · 发生 ${version.times.occurredAt} · 统计 ${version.times.statisticsAt} · 备注：$note"
+        UiPresentationProfile.LEGACY -> {
+            val times = presentationTimes(version.times.occurredAt, version.times.statisticsAt)
+            "版本 ${version.versionNumber}$marker · 发生 ${times.occurred.text()} · 统计 ${times.statistics.text()} · 备注：$note"
+        }
         UiPresentationProfile.ANDROID -> {
             val times = presentationTimes(version.times.occurredAt, version.times.statisticsAt)
             "版本 ${version.versionNumber}$marker · ${cPresentationTimesText(times, profile)} · 备注：$note"

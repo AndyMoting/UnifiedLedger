@@ -121,8 +121,8 @@ class P503SecondaryPresentationTest {
         assertEquals("0.00 CNY", cAmountText(0L, cny, UiPresentationProfile.ANDROID))
 
         val instant = Instant.parse("2026-11-27T17:05:00Z")
-        assertEquals("2026-11-27T17:05:00Z", cBusinessTimeText(instant, PresentationTimeRole.OCCURRED, UiPresentationProfile.LEGACY))
-        assertEquals("2026-11-28T01:05", cBusinessTimeText(instant, PresentationTimeRole.OCCURRED, UiPresentationProfile.ANDROID))
+        assertEquals("2026-11-28 01:05", cBusinessTimeText(instant, PresentationTimeRole.OCCURRED, UiPresentationProfile.LEGACY))
+        assertEquals("2026-11-28 01:05", cBusinessTimeText(instant, PresentationTimeRole.OCCURRED, UiPresentationProfile.ANDROID))
     }
 
     @Test
@@ -135,11 +135,11 @@ class P503SecondaryPresentationTest {
                 Instant.parse("2026-11-27T17:06:00Z"),
             )
         assertEquals(
-            "发生时间 2026-11-28T01:05 · 统计时间 2026-11-28T01:06",
+            "发生时间 2026-11-28 01:05 · 统计时间 2026-11-28 01:06",
             cPresentationTimesText(times, UiPresentationProfile.ANDROID),
         )
         assertEquals(
-            "发生时间 2026-11-27T17:05:00Z · 统计时间 2026-11-27T17:06:00Z",
+            "发生时间 2026-11-28 01:05 · 统计时间 2026-11-28 01:06",
             cPresentationTimesText(times, UiPresentationProfile.LEGACY),
         )
         // The role-bound single-instant helper agrees with the pair and keeps the role it was given.
@@ -151,10 +151,10 @@ class P503SecondaryPresentationTest {
         // A READ instant and a stored AUDIT instant are their own things: same frozen zone, no
         // occurred/statistics role claimed, and LEGACY echoes the raw value.
         val read = Instant.parse("2026-11-27T17:05:00Z")
-        assertEquals("2026-11-27T17:05:00Z", cReadInstantText(read, UiPresentationProfile.LEGACY))
-        assertEquals("2026-11-28T01:05", cReadInstantText(read, UiPresentationProfile.ANDROID))
+        assertEquals("2026-11-28 01:05", cReadInstantText(read, UiPresentationProfile.LEGACY))
+        assertEquals("2026-11-28 01:05", cReadInstantText(read, UiPresentationProfile.ANDROID))
         assertEquals("2026-11-27T17:05:00Z", cStoredAuditText("2026-11-27T17:05:00Z", UiPresentationProfile.LEGACY))
-        assertEquals("2026-11-28T01:05", cStoredAuditText("2026-11-27T17:05:00Z", UiPresentationProfile.ANDROID))
+        assertEquals("2026-11-28 01:05", cStoredAuditText("2026-11-27T17:05:00Z", UiPresentationProfile.ANDROID))
         // An unparseable stored audit value is echoed verbatim, never silently dropped.
         assertEquals("not-an-instant", cStoredAuditText("not-an-instant", UiPresentationProfile.ANDROID))
     }
@@ -195,8 +195,8 @@ class P503SecondaryPresentationTest {
         val userLines = cTransactionDetailUserLines(detail, profile)
         assertEquals(
             listOf(
-                "发生时间：2026-11-28T01:05",
-                "统计时间：2026-11-28T01:05",
+                "发生时间：2026-11-28 01:05",
+                "统计时间：2026-11-28 01:05",
                 "备注：无",
                 "类型：信用还款",
             ),
@@ -227,7 +227,7 @@ class P503SecondaryPresentationTest {
         val android = cTransactionAnnotationUserLine(entry, null, UiPresentationProfile.ANDROID)
         assertFalse(android.contains("version-7"), android)
         assertFalse(android.contains("request-9"), android)
-        assertTrue(android.contains("（2026-11-28T01:05）"), android)
+        assertTrue(android.contains("（2026-11-28 01:05）"), android)
         assertTrue(android.contains("标签：无"), android)
         assertTrue(android.contains("商家：无"), android)
 
@@ -260,11 +260,11 @@ class P503SecondaryPresentationTest {
             )
 
         val legacy = cTransactionVersionUserLine(version, currentVersionId, UiPresentationProfile.LEGACY)
-        assertTrue(legacy.contains("2026-11-27T17:05:00Z"), legacy)
+        assertTrue(legacy.contains("2026-11-28 01:05"), legacy)
         assertTrue(legacy.contains("（当前版本）"), legacy)
 
         val android = cTransactionVersionUserLine(version, currentVersionId, UiPresentationProfile.ANDROID)
-        assertTrue(android.contains("2026-11-28T01:05"), android)
+        assertTrue(android.contains("2026-11-28 01:05"), android)
         assertFalse(android.contains("version-7"), android)
         assertEquals(
             listOf("版本 ID" to "version-7", "分录集 ID" to "posting-set-7"),
@@ -345,8 +345,8 @@ class P503SecondaryPresentationTest {
     @Test
     fun restoreTimestampFollowsTheProfile() {
         val epochMillis = Instant.parse("2026-11-27T17:05:00Z").toEpochMilliseconds()
-        assertEquals("2026-11-27T17:05:00Z", restoreTimestampText(epochMillis))
-        assertEquals("2026-11-28T01:05", restoreTimestampText(epochMillis, UiPresentationProfile.ANDROID))
+        assertEquals("2026-11-28 01:05", restoreTimestampText(epochMillis))
+        assertEquals("2026-11-28 01:05", restoreTimestampText(epochMillis, UiPresentationProfile.ANDROID))
     }
 
     // ---- calendar: the one failure mapping keeps every frozen sentence ----
@@ -406,7 +406,7 @@ class P503SecondaryPresentationTest {
         assertTrue(android.any { line -> line.contains("证据职责：real_account_posting") }, android.toString())
         assertTrue(android.any { line -> line.startsWith("匹配依据：amount · currency") }, android.toString())
         assertTrue(android.any { line -> line.contains("自然日距离 1 天") }, android.toString())
-        assertTrue(android.any { line -> line.contains("人工决定：confirm_match · 2026-11-28T01:05") }, android.toString())
+        assertTrue(android.any { line -> line.contains("人工决定：confirm_match · 2026-11-28 01:05") }, android.toString())
     }
 
     @Test
@@ -415,14 +415,14 @@ class P503SecondaryPresentationTest {
         val entry = link.history.single()
         assertEquals("#1 active confirmed 2026-11-27T17:06:00Z", reconciliationAuditLinkHistoryText(entry))
         assertEquals(
-            "#1 active confirmed 2026-11-28T01:06",
+            "#1 active confirmed 2026-11-28 01:06",
             reconciliationAuditLinkHistoryText(entry, UiPresentationProfile.ANDROID),
         )
 
         val status = audit().reconciliation!!.history.single()
         assertEquals("#1 已核对 2026-11-27T17:07:00Z", reconciliationAuditStatusHistoryText(status))
         assertEquals(
-            "#1 已核对 2026-11-28T01:07",
+            "#1 已核对 2026-11-28 01:07",
             reconciliationAuditStatusHistoryText(status, UiPresentationProfile.ANDROID),
         )
     }
@@ -556,11 +556,11 @@ class P503SecondaryPresentationTest {
         val state = calendarState()
         val legacy = p806CalendarOldContextText(state, UiPresentationProfile.LEGACY) ?: error("a retained payload must be labelled")
         assertTrue(legacy.contains("2026年12月"), legacy)
-        assertTrue(legacy.contains("读取时点 2026-11-27T17:05:00Z"), legacy)
+        assertTrue(legacy.contains("读取时点 2026-11-28 01:05"), legacy)
 
         val android = p806CalendarOldContextText(state, UiPresentationProfile.ANDROID) ?: error("a retained payload must be labelled")
         assertTrue(android.contains("2026年12月"), android)
-        assertTrue(android.contains("读取时点 2026-11-28T01:05"), android)
+        assertTrue(android.contains("读取时点 2026-11-28 01:05"), android)
         assertFalse(android.contains("17:05:00Z"), android)
     }
 
@@ -568,11 +568,11 @@ class P503SecondaryPresentationTest {
     fun reportLastSuccessReadInstantIsPerProfile() {
         val state = reportState()
         assertEquals(
-            "最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY；读取时点 2026-11-27T17:05:00Z）",
+            "最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY；读取时点 2026-11-28 01:05）",
             p806ReportLastSuccessContextText(state, UiPresentationProfile.LEGACY),
         )
         assertEquals(
-            "最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY；读取时点 2026-11-28T01:05）",
+            "最近成功（期间 月：2026-11-01 至 2026-11-30；币种轴 CNY；读取时点 2026-11-28 01:05）",
             p806ReportLastSuccessContextText(state, UiPresentationProfile.ANDROID),
         )
     }
@@ -587,10 +587,10 @@ class P503SecondaryPresentationTest {
         assertEquals("工件摘要：${"ab".repeat(32)}", android[3])
         assertEquals("校验：完整性 通过、外键 通过、领域 通过", android[4])
         assertEquals("将替换为：3 个账户、12 个分类、45 笔交易", android[5])
-        assertEquals("预检时间：2023-11-15T06:13", android[6])
+        assertEquals("预检时间：2023-11-15 06:13", android[6])
 
         val legacy = restorePreviewLines(restoreSummary(), UiPresentationProfile.LEGACY)
-        assertEquals("预检时间：2023-11-14T22:13:20Z", legacy[6])
+        assertEquals("预检时间：2023-11-15 06:13", legacy[6])
     }
 
     @Test
@@ -846,7 +846,7 @@ class P503SecondaryPresentationTest {
         val row = importRow(duplicateStatus = ImportDuplicateStatus.DEFERRED)
 
         assertEquals(
-            "类型 ordinary_flow；发生 2026-11-27T17:05:00Z；方向 out；状态 settled；重复 DEFERRED",
+            "类型 ordinary_flow；发生 2026-11-28 01:05；方向 out；状态 settled；重复 DEFERRED",
             importCandidateMetaText(row, UiPresentationProfile.LEGACY),
         )
         // The default argument is LEGACY, so every existing desktop call site keeps its exact output.
@@ -860,7 +860,7 @@ class P503SecondaryPresentationTest {
         // The stored 17:05Z instant is 01:05 the NEXT Shanghai day: the label carries the local
         // wall clock, never the bare ISO instant.
         assertEquals(
-            "类型 普通收支；发生 2026-11-28T01:05；方向 支出；状态 交易成功；重复 疑似重复——待审核",
+            "类型 普通收支；发生 2026-11-28 01:05；方向 支出；状态 交易成功；重复 疑似重复——待审核",
             importCandidateMetaText(row, UiPresentationProfile.ANDROID),
         )
     }

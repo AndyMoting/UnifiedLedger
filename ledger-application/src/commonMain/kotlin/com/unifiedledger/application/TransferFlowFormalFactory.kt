@@ -172,6 +172,7 @@ internal fun createTransferFormalCommit(
             destinationAccountId = decisionFields.toAccountId,
             amount = normalizedMoney,
             times = TransactionTimes.collapsed(occurredAt),
+            note = input.displayNote,
         )
     val transferIds =
         OwnAssetPrincipalTransferIds(
@@ -296,7 +297,7 @@ fun validateImportFormalBinding(
             when (input.resolved.directionToken) {
                 "out" ->
                     if (tx.transaction.kind != TransactionKind.EXPENSE ||
-                        version.note != "" ||
+                        version.note != input.displayNote.orEmpty() ||
                         !matches(1, fields.fundingAccountId, -normalized) ||
                         postings[0].accountId == fields.fundingAccountId ||
                         postings[0].amount.minorUnits != normalized
@@ -305,7 +306,7 @@ fun validateImportFormalBinding(
                     }
                 "in" ->
                     if (tx.transaction.kind != TransactionKind.INCOME ||
-                        version.note != "" ||
+                        version.note != input.displayNote.orEmpty() ||
                         !matches(0, fields.fundingAccountId, normalized) ||
                         postings[1].accountId == fields.fundingAccountId ||
                         postings[1].amount.minorUnits != -normalized
@@ -317,7 +318,7 @@ fun validateImportFormalBinding(
         is ImportConfirmDecisionFields.TransferFlow ->
             if (
                 tx.transaction.kind != TransactionKind.ACCOUNT_TRANSFER ||
-                version.note != null ||
+                version.note != input.displayNote ||
                 fields.fromAccountId == fields.toAccountId ||
                 !matches(0, fields.fromAccountId, -normalized) ||
                 !matches(1, fields.toAccountId, normalized)

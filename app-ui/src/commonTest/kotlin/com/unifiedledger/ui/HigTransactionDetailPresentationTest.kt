@@ -76,7 +76,7 @@ class HigTransactionDetailPresentationTest {
     @Test
     fun theHeroSubLineIsTheExistingFrozenProjection() {
         // The §10.3 sub-line reuses the frozen projection; its currency prefix comes from the payload.
-        assertEquals("CNY · 发生 2026-12-09T10:00", transactionDetailHeadlineSubLine(twoLegExpense(), UiPresentationProfile.ANDROID))
+        assertEquals("CNY · 发生 2026-12-09 10:00", transactionDetailHeadlineSubLine(twoLegExpense(), UiPresentationProfile.ANDROID))
     }
 
     // ---- 账务事实 rows ----
@@ -86,13 +86,13 @@ class HigTransactionDetailPresentationTest {
         val rows = higDetailFactRows(expenseDetail(), UiPresentationProfile.LEGACY)
         assertEquals(listOf("类型", "发生时间", "统计时间"), rows.map { row -> row.label })
         assertEquals("EXPENSE", rows[0].value)
-        assertEquals("2026-12-09T02:00:00Z", rows[1].value)
-        assertEquals("2026-12-09T03:00:00Z", rows[2].value)
-        // The Android profile states the Shanghai wall clock instead of the raw instant.
+        assertEquals("2026-12-09 10:00", rows[1].value)
+        assertEquals("2026-12-09 11:00", rows[2].value)
+        // Both profiles state the Shanghai wall clock in the unified `yyyy-MM-dd HH:mm` shape.
         val android = higDetailFactRows(expenseDetail(), UiPresentationProfile.ANDROID)
         assertEquals("支出", android[0].value)
-        assertEquals("2026-12-09T10:00", android[1].value)
-        assertEquals("2026-12-09T11:00", android[2].value)
+        assertEquals("2026-12-09 10:00", android[1].value)
+        assertEquals("2026-12-09 11:00", android[2].value)
     }
 
     @Test
@@ -135,10 +135,10 @@ class HigTransactionDetailPresentationTest {
         val rows = higDetailAuditRows(expenseDetail(), TransactionVersionHistoryResult.Success(history), UiPresentationProfile.ANDROID)
         assertEquals(listOf("来源", "版本", "创建", "最近修订"), rows.map { row -> row.label })
         assertEquals("当前版本 2（共 2 个版本）", rows[1].value)
-        assertEquals("版本 1 · 发生 2026-12-01T10:00", rows[2].value)
-        assertEquals("版本 2 · 发生 2026-12-09T10:00", rows[3].value)
+        assertEquals("版本 1 · 发生 2026-12-01 10:00", rows[2].value)
+        assertEquals("版本 2 · 发生 2026-12-09 10:00", rows[3].value)
         assertEquals("当前版本 2（共 2 个版本）", higVersionSummaryText(history))
-        assertEquals("版本 2 · 发生 2026-12-09T10:00", higVersionEdgeText(2, "2026-12-09T10:00"))
+        assertEquals("版本 2 · 发生 2026-12-09 10:00", higVersionEdgeText(2, "2026-12-09 10:00"))
     }
 
     // ---- actions (the screen's own gate) ----

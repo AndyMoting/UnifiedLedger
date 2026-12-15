@@ -43,6 +43,7 @@ import com.unifiedledger.application.P408ReconciliationStatus
 import com.unifiedledger.application.PresentationTimeRole
 import com.unifiedledger.application.TransactionDetail
 import com.unifiedledger.application.TransactionDetailResult
+import com.unifiedledger.application.presentationWallClockText
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.hig.screens.HigTransactionDetailScreen
@@ -660,8 +661,8 @@ internal fun P503TransactionDetailScreen(
                         Text("账目信息", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(6.dp))
                         if (presentationProfile == UiPresentationProfile.LEGACY) {
-                            Text("发生时间：${data.occurredAt}", style = MaterialTheme.typography.bodyMedium)
-                            Text("统计时间：${data.statisticsAt}", style = MaterialTheme.typography.bodyMedium)
+                            Text("发生时间：${presentationWallClockText(data.occurredAt)}", style = MaterialTheme.typography.bodyMedium)
+                            Text("统计时间：${presentationWallClockText(data.statisticsAt)}", style = MaterialTheme.typography.bodyMedium)
                             Text("备注：${data.note ?: "无"}", style = MaterialTheme.typography.bodyMedium)
                             Text("类型：${data.kind}", style = MaterialTheme.typography.bodyMedium)
                         } else {
@@ -894,7 +895,8 @@ internal fun transactionVersionHistoryLine(
 ): String {
     val marker = if (version.id == currentVersionId) "（当前版本）" else ""
     val note = version.note ?: "无"
-    return "版本 ${version.versionNumber}$marker · 发生 ${version.times.occurredAt} · 统计 ${version.times.statisticsAt} · 备注：$note"
+    return "版本 ${version.versionNumber}$marker · 发生 ${presentationWallClockText(version.times.occurredAt)} · " +
+        "统计 ${presentationWallClockText(version.times.statisticsAt)} · 备注：$note"
 }
 
 /**

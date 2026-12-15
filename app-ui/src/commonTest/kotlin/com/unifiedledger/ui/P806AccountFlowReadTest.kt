@@ -378,16 +378,16 @@ class P806AccountFlowReadTest {
         }
 
         val (extremeHeader, extremeAssetRow) = projections(Long.MIN_VALUE)
-        assertEquals("CNY -92233720368547758.08", accountBalanceText(extremeHeader.displayMinorUnits, extremeHeader.currency))
-        assertEquals("CNY -92233720368547758.08", accountBalanceText(extremeAssetRow.minorUnits, extremeAssetRow.currency))
+        assertEquals("-92233720368547758.08 CNY", accountBalanceText(extremeHeader.displayMinorUnits, extremeHeader.currency))
+        assertEquals("-92233720368547758.08 CNY", accountBalanceText(extremeAssetRow.minorUnits, extremeAssetRow.currency))
 
         // Ordinary and zero values are the control: both projections keep the currency-first output.
         val (ordinaryHeader, ordinaryAssetRow) = projections(1_234L)
-        assertEquals("CNY 12.34", accountBalanceText(ordinaryHeader.displayMinorUnits, ordinaryHeader.currency))
-        assertEquals("CNY 12.34", accountBalanceText(ordinaryAssetRow.minorUnits, ordinaryAssetRow.currency))
+        assertEquals("12.34 CNY", accountBalanceText(ordinaryHeader.displayMinorUnits, ordinaryHeader.currency))
+        assertEquals("12.34 CNY", accountBalanceText(ordinaryAssetRow.minorUnits, ordinaryAssetRow.currency))
         val (zeroHeader, zeroAssetRow) = projections(0L)
-        assertEquals("CNY 0.00", accountBalanceText(zeroHeader.displayMinorUnits, zeroHeader.currency))
-        assertEquals("CNY 0.00", accountBalanceText(zeroAssetRow.minorUnits, zeroAssetRow.currency))
+        assertEquals("0.00 CNY", accountBalanceText(zeroHeader.displayMinorUnits, zeroHeader.currency))
+        assertEquals("0.00 CNY", accountBalanceText(zeroAssetRow.minorUnits, zeroAssetRow.currency))
     }
 
     @Test

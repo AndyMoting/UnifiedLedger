@@ -457,8 +457,8 @@ internal fun importCandidateAmountText(row: ImportReviewRow): String {
     val amountMinor = row.amountMinor
     val currencyCode = row.currencyCode
     return if (amountMinor != null && currencyCode != null) {
-        val precision = row.currencyPrecision ?: 0
-        "${formatMinorUnits(amountMinor, precision)} $currencyCode"
+        val rawPrecision = row.currencyPrecision ?: 0
+        "${formatSourceMinorUnits(amountMinor, rawPrecision, currencyCode)} $currencyCode"
     } else {
         "金额未解"
     }
@@ -514,7 +514,7 @@ internal fun importCandidateMetaText(
 /** The pre-D-369 metadata line, kept verbatim for the desktop (LEGACY) profile. */
 private fun importCandidateMetaLegacyText(row: ImportReviewRow): String {
     val parts = mutableListOf("类型 ${row.candidateKind}")
-    row.occurredAt?.let { parts += "发生 $it" }
+    row.occurredAt?.let { parts += "发生 ${importOccurredAtText(it, UiPresentationProfile.LEGACY)}" }
     row.directionToken?.let { parts += "方向 $it" }
     row.statusToken?.let { parts += "状态 $it" }
     parts += "重复 ${row.duplicateStatus?.name ?: "无"}"
@@ -522,22 +522,17 @@ private fun importCandidateMetaLegacyText(row: ImportReviewRow): String {
 }
 
 /**
- * One persisted import timestamp as display text under a profile. LEGACY keeps the stored ISO text
- * verbatim; ANDROID parses it and renders the `Asia/Shanghai` business wall clock through the A
- * batch primitive ([cBusinessTimeText]), never a bare UTC instant. A value that is not a parseable
- * instant is echoed verbatim — the stored fact is never replaced by a guess.
+ * One persisted import timestamp as display text: parsed and rendered as the `Asia/Shanghai`
+ * business wall clock (`yyyy-MM-dd HH:mm`) on every profile, never a bare ISO instant. A value that
+ * is not a parseable instant is echoed verbatim — the stored fact is never replaced by a guess.
  */
 internal fun importOccurredAtText(
     raw: String,
     profile: UiPresentationProfile,
 ): String =
-    when (profile) {
-        UiPresentationProfile.LEGACY -> raw
-        UiPresentationProfile.ANDROID ->
-            runCatching { Instant.parse(raw.trim()) }.getOrNull()?.let { instant ->
-                cBusinessTimeText(instant, PresentationTimeRole.OCCURRED, profile)
-            } ?: raw
-    }
+    runCatching { Instant.parse(raw.trim()) }.getOrNull()?.let { instant ->
+        cBusinessTimeText(instant, PresentationTimeRole.OCCURRED, profile)
+    } ?: raw
 
 /**
  * The Chinese business label of one persisted candidate kind token (the store's `candidate_kind`
@@ -923,7 +918,7 @@ internal fun importPossibleExistingSourceText(
             "金额未解"
         }
     val parts = mutableListOf("既有来源：$amount")
-    facts.occurredAt?.let { parts += "发生 $it" }
+    facts.occurredAt?.let { parts += "发生 ${importOccurredAtText(it, UiPresentationProfile.LEGACY)}" }
     facts.directionToken?.let { parts += "方向 $it" }
     facts.statusToken?.let { parts += "状态 $it" }
     return parts.joinToString("；")

@@ -23,12 +23,13 @@ class P503CatalogManagementPresentationTest {
 
     @Test
     fun ledgerIdentityLineFollowsTheHomeTabCopyFamily() {
-        assertEquals("账本：ledger-local-test", catalogLedgerIdentityText(LedgerId("ledger-local-test")))
+        assertEquals("账本：我的账本", catalogLedgerIdentityText(LedgerId("ledger-local-test")))
     }
 
     @Test
-    fun ledgerIdentityLineReflectsAnyLedgerIdValueVerbatim() {
-        assertEquals("账本：second-ledger", catalogLedgerIdentityText(LedgerId("second-ledger")))
+    fun ledgerIdentityLineUsesTheFriendlyLedgerDisplayName() {
+        assertEquals("账本：本地账本", catalogLedgerIdentityText(LedgerId("second-ledger")))
+        assertEquals("账本：家庭账本", catalogLedgerIdentityText(LedgerId("家庭账本")))
     }
 
     // ---- the retired 切换账本 placeholder (D-375 第 13 条) ----
@@ -43,6 +44,6 @@ class P503CatalogManagementPresentationTest {
 
     @Test
     fun ledgerIdentityAccessibilityLabelAnnouncesTheCurrentLedger() {
-        assertEquals("当前账本：ledger-local-test", catalogLedgerIdentityContentDescription(LedgerId("ledger-local-test")))
+        assertEquals("当前账本：我的账本", catalogLedgerIdentityContentDescription(LedgerId("ledger-local-test")))
     }
 }

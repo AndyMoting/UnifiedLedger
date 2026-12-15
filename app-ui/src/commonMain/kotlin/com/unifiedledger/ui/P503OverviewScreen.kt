@@ -34,6 +34,8 @@ import com.unifiedledger.application.CurrentVersionRow
 import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.MonthlyActivity
+import com.unifiedledger.application.presentationAmountText
+import com.unifiedledger.application.presentationWallClockText
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
@@ -579,14 +581,13 @@ private fun CurrentTransactionRow(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     ) {
         Text(
-            "${row.kind} · ${row.occurredAt}",
+            "${row.kind} · ${presentationWallClockText(row.occurredAt)}",
             style = MaterialTheme.typography.bodyMedium,
         )
         row.postings.forEach { posting ->
             Text(
                 "${accountNames[posting.accountId] ?: posting.accountId.value} " +
-                    formatMinorUnits(posting.amount.minorUnits, posting.amount.currency.precision) +
-                    " ${posting.amount.currency.code}",
+                    presentationAmountText(posting.amount.minorUnits, posting.amount.currency),
                 style = MaterialTheme.typography.bodySmall,
             )
         }

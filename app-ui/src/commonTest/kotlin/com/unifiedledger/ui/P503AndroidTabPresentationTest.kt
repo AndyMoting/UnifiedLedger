@@ -227,8 +227,8 @@ class P503AndroidTabPresentationTest {
         assertTrue(description.contains("午饭"))
         assertTrue(description.contains("#早餐"))
         assertTrue(description.contains("-12.34 CNY"))
-        assertTrue(description.contains("统计时间 2026-11-10T20:00"))
-        assertTrue(description.contains("发生时间 2026-11-09T20:00"))
+        assertTrue(description.contains("统计时间 2026-11-10 20:00"))
+        assertTrue(description.contains("发生时间 2026-11-09 20:00"))
         // The real ASSET leg is an amount line, never a category badge.
         assertFalse(presentation.categoryBadges.any { it.name.contains("acct-asset") || it.name.contains("现金") })
         assertEquals(listOf("acct-asset"), presentation.amountLines.map { it.accountId.value })
@@ -635,7 +635,7 @@ class P503AndroidTabPresentationTest {
         // The monthly-not-loaded fallback row has no catalog; the Android face still shows the
         // Chinese business type, the local wall-clock time and exact amount+code — no enum, no UTC.
         val header = currentRowAndroidHeader(TransactionKind.EXPENSE, Instant.parse("2026-11-10T12:00:00Z"))
-        assertEquals("支出 · 发生 2026-11-10T20:00", header)
+        assertEquals("支出 · 发生 2026-11-10 20:00", header)
         val line = currentRowAndroidAmountLine("现金", -1_234L, cny)
         assertEquals("现金 -12.34 CNY", line)
 
@@ -753,19 +753,19 @@ class P503AndroidTabPresentationTest {
     fun theSharedFlowRowHeaderFollowsTheProfile() {
         val row = row(TransactionKind.EXPENSE, "午饭", listOf(posting("p1", "acct-asset", -1_234L)))
 
-        // LEGACY: the pre-B text verbatim (enum constant + the raw statistics instant).
-        assertEquals("EXPENSE · 统计 2026-11-10T12:00:00Z · 午饭", flowRowHeaderText(UiPresentationProfile.LEGACY, row))
+        // LEGACY: the pre-B wording with the unified local wall clock.
+        assertEquals("EXPENSE · 统计 2026-11-10 20:00 · 午饭", flowRowHeaderText(UiPresentationProfile.LEGACY, row))
         assertEquals(flowRowLegacyHeaderText(row), flowRowHeaderText(UiPresentationProfile.LEGACY, row))
 
         // ANDROID: Chinese business name + the frozen local wall clock, no enum, no bare UTC.
-        assertEquals("支出 · 统计 2026-11-10T20:00 · 午饭", flowRowHeaderText(UiPresentationProfile.ANDROID, row))
+        assertEquals("支出 · 统计 2026-11-10 20:00 · 午饭", flowRowHeaderText(UiPresentationProfile.ANDROID, row))
         assertFalse(flowRowHeaderText(UiPresentationProfile.ANDROID, row).contains("EXPENSE"))
         assertFalse(flowRowHeaderText(UiPresentationProfile.ANDROID, row).contains("Z"))
 
         // A note that carries no content is not displayed on Android; LEGACY keeps it verbatim.
         val blankNote = row(TransactionKind.EXPENSE, "   ", listOf(posting("p1", "acct-asset", -1L)))
-        assertEquals("支出 · 统计 2026-11-10T20:00", flowRowHeaderText(UiPresentationProfile.ANDROID, blankNote))
-        assertEquals("EXPENSE · 统计 2026-11-10T12:00:00Z ·    ", flowRowHeaderText(UiPresentationProfile.LEGACY, blankNote))
+        assertEquals("支出 · 统计 2026-11-10 20:00", flowRowHeaderText(UiPresentationProfile.ANDROID, blankNote))
+        assertEquals("EXPENSE · 统计 2026-11-10 20:00 ·    ", flowRowHeaderText(UiPresentationProfile.LEGACY, blankNote))
     }
 
     @Test
@@ -775,20 +775,20 @@ class P503AndroidTabPresentationTest {
         val extreme = row(TransactionKind.EXPENSE, "极值", listOf(posting("p1", "acct-asset", Long.MIN_VALUE)))
 
         val android = flowRowContentDescriptionFor(UiPresentationProfile.ANDROID, extreme, emptyMap(), ::p806MinorUnitsText)
-        assertTrue(android.startsWith("支出，统计时间 2026-11-10T20:00"))
+        assertTrue(android.startsWith("支出，统计时间 2026-11-10 20:00"))
         assertTrue(android.contains("-92233720368547758.08 CNY"))
         assertFalse(android.contains("EXPENSE"))
         assertFalse(android.contains("Z"))
 
-        // LEGACY keeps the pre-B sentence exactly.
+        // LEGACY keeps its wording with the unified local wall clock.
         val legacy = flowRowContentDescriptionFor(UiPresentationProfile.LEGACY, extreme, emptyMap())
-        assertTrue(legacy.startsWith("EXPENSE，统计时间 2026-11-10T12:00:00Z"))
+        assertTrue(legacy.startsWith("EXPENSE，统计时间 2026-11-10 20:00"))
         assertEquals(flowRowContentDescription(extreme, emptyMap()), legacy)
 
         // Both profiles keep the caller's per-posting account/label, amount and currency code.
         val named = mapOf(AccountId("acct-asset") to "现金")
         assertEquals(
-            "支出，统计时间 2026-11-10T20:00，备注 极值；现金 -92233720368547758.08 CNY",
+            "支出，统计时间 2026-11-10 20:00，备注 极值；现金 -92233720368547758.08 CNY",
             flowRowContentDescriptionFor(UiPresentationProfile.ANDROID, extreme, named, ::p806MinorUnitsText),
         )
     }

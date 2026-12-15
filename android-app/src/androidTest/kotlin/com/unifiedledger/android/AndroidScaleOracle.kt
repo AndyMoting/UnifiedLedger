@@ -57,7 +57,7 @@ internal data class ScaleRow(
      */
     val metaText: String
         get() =
-            "类型 普通收支；发生 2026-01-15T08:00；方向 支出；状态 交易成功；重复 " +
+            "类型 普通收支；发生 2026-01-15 08:00；方向 支出；状态 交易成功；重复 " +
                 (duplicate?.let(::scaleDuplicateLabel) ?: "无")
 
     val signature: String get() = "$amountText|$metaText"

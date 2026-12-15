@@ -49,6 +49,7 @@ import com.unifiedledger.ui.components.hig.HigLargeTitle
 import com.unifiedledger.ui.components.hig.higMaskedAmount
 import com.unifiedledger.ui.components.hig.summaryValueStyle
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.ledgerDisplayName
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
 import com.unifiedledger.ui.miuix.MIUIX_CARD_RADIUS
 import com.unifiedledger.ui.miuix.MIUIX_SECTION_INSET
@@ -172,11 +173,11 @@ internal fun higNegatedMinorUnits(
     minorUnits: Long,
 ): Long = if (minorUnits == Long.MIN_VALUE) Long.MAX_VALUE else -minorUnits
 
-/** The code-first amount text of the P8 account rows and net-worth lines (`formatMinorUnits`). */
+/** The unified amount-first text of the account rows and net-worth lines (`formatMinorUnits`). */
 internal fun higAccountsAmountText(
     currency: CurrencyUnit,
     minorUnits: Long,
-): String = "${currency.code} ${formatMinorUnits(minorUnits, currency.precision)}"
+): String = "${formatMinorUnits(minorUnits, currency.precision)} ${currency.code}"
 
 /**
  * One group total string: one entry per currency, never a merged single number (D-120). The amounts go
@@ -421,7 +422,7 @@ internal fun HigAccountsScreen(
                 .verticalScroll(listScrollState)
                 .padding(bottom = MIUIX_SHELL_BOTTOM_INSET),
     ) {
-        HigLargeTitle(title = HIG_ACCOUNTS_TITLE, subtitle = state.state.ledgerId.value)
+        HigLargeTitle(title = HIG_ACCOUNTS_TITLE, subtitle = ledgerDisplayName(state.state.ledgerId))
         state.catalogNotice?.let { notice ->
             HigCatalogNotice(message = notice.message, error = notice.error) {
                 onEvent(P503UiEvent.DismissCatalogNotice)

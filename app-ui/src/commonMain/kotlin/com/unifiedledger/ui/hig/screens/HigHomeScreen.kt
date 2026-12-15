@@ -68,6 +68,7 @@ import com.unifiedledger.ui.currentRowAndroidHeader
 import com.unifiedledger.ui.flowFooterState
 import com.unifiedledger.ui.flowRowsForDisplay
 import com.unifiedledger.ui.homeRowAndroidPresentationFor
+import com.unifiedledger.ui.ledgerDisplayName
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_TOP_INSET
 import com.unifiedledger.ui.miuix.MiuixTextKey
@@ -376,7 +377,7 @@ internal fun HigHomeScreen(
         item(key = "large-title") {
             HigLargeTitle(
                 title = HIG_HOME_TITLE,
-                subtitle = "${state.ledgerId.value} · $monthLabel",
+                subtitle = "${ledgerDisplayName(state.ledgerId)} · $monthLabel",
                 onSubtitleClick = onOpenLedgerPicker,
             )
         }

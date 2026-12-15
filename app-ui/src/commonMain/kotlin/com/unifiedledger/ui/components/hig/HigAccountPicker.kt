@@ -95,7 +95,7 @@ internal fun HigAccountPicker(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize()) {
-        HigSheetScrim()
+        HigSheetScrim(Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             HigSheet(
                 title = spec.title,
