@@ -85,6 +85,10 @@ fun P503OverviewScreen(
      * current-state fallback (the same branch a not-loaded monthly cycle uses, G1).
      */
     flowRows: FlowRowsView? = null,
+    /** B1: the monthly flow read failed; show an explicit failure + retry, never the whole ledger. */
+    flowLoadFailed: Boolean = false,
+    /** B1: retry the monthly flow read. */
+    onRetryMonthlyFlow: (() -> Unit)? = null,
     onLoadMore: () -> Unit = {},
     onRetryLoadMore: () -> Unit = {},
     onSelectTransaction: (TransactionId) -> Unit = {},
@@ -142,6 +146,8 @@ fun P503OverviewScreen(
             monthlyActivity = monthlyActivity,
             monthlyReloadRequired = monthlyReloadRequired,
             flowRows = flowRows,
+            flowLoadFailed = flowLoadFailed,
+            onRetryMonthlyFlow = onRetryMonthlyFlow,
             onLoadMore = onLoadMore,
             onRetryLoadMore = onRetryLoadMore,
             onSelectTransaction = onSelectTransaction,
@@ -301,6 +307,13 @@ fun P503OverviewScreen(
                 // D-369 B: the ACCOUNTS tab owns the balances; the Android first screen does not
                 // repeat them under the flow list (LEGACY keeps the tail).
                 if (homeShowsAccountBalancesTail(profile)) OverviewBalances(state)
+            }
+        } else if (showMonthlyRegion && flowLoadFailed) {
+            item(key = "monthly-flow-failure") {
+                Text("流水读取失败，请重试。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                if (onRetryMonthlyFlow != null) {
+                    TextButton(onClick = onRetryMonthlyFlow) { Text("重试") }
+                }
             }
         } else {
             item {

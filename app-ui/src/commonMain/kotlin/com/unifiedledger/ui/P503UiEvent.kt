@@ -1107,6 +1107,8 @@ sealed interface P503UiEvent {
          * same precedent as [nextAfterCandidateId].
          */
         val currentSessionDuplicateGroupCount: Long? = null,
+        /** A3: the exact total candidate count of the landed session page (null = not read). */
+        val totalCount: Int? = null,
     ) : P503UiEvent
 
     /**
@@ -1144,6 +1146,8 @@ sealed interface P503UiEvent {
          * Null is the pre-batch/"does not track the epoch" dispatch site.
          */
         val scopeEpoch: Long? = null,
+        /** A3: the exact total candidate count of this read (null = not read / failed). */
+        val totalCount: Int? = null,
     ) : P503UiEvent
 
     /**
@@ -1678,6 +1682,8 @@ sealed interface P503UiEvent {
         val links: List<ImportAccountLinkSummary>,
         val formatId: String? = null,
         val loadFailed: Boolean = false,
+        /** A1: rows without any payment-method link key that still need a funding account. */
+        val unlinkedRowCount: Int = 0,
     ) : P503UiEvent
 
     /**
@@ -1712,6 +1718,25 @@ sealed interface P503UiEvent {
     data class HigInlineUpdateCategory(
         val candidateId: ImportCandidateId,
         val categoryId: CategoryId,
+    ) : P503UiEvent
+
+    /**
+     * A1: one inline funding-account choice on the HIG preview/confirm steps. The reducer updates
+     * the current session's decision draft only — it never writes import_payment_account_mapping.
+     */
+    data class HigInlineUpdateFundingAccount(
+        val candidateId: ImportCandidateId,
+        val accountId: AccountId,
+    ) : P503UiEvent
+
+    /**
+     * A1: one account chosen for a set of session candidates (Step 1's unlinked group, Step 2's
+     * unlinked rows, Step 3's missing-funding rows). Drafts only, same guarantee as
+     * [HigInlineUpdateFundingAccount].
+     */
+    data class HigBulkUpdateFundingAccount(
+        val candidateIds: Set<ImportCandidateId>,
+        val accountId: AccountId,
     ) : P503UiEvent
 
     /**

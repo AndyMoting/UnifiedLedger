@@ -86,6 +86,23 @@ class SqlDelightImportPreviewStore(
             .executeAsList()
             .associate { row -> row.account_link_key to AccountId(row.account_id) }
 
+    override fun countUnlinkedSessionPaymentCandidates(
+        ledgerId: LedgerId,
+        inputRef: String,
+    ): Int =
+        database.ledgerQueries
+            .unlinkedSessionPaymentCandidateCount(ledgerId.value, inputRef)
+            .executeAsOne()
+            .toInt()
+
+    override fun loadUnlinkedSessionPaymentCandidateIds(
+        ledgerId: LedgerId,
+        inputRef: String,
+    ): List<String> =
+        database.ledgerQueries
+            .unlinkedSessionPaymentCandidateIds(ledgerId.value, inputRef)
+            .executeAsList()
+
     override fun saveAccountMappings(
         ledgerId: LedgerId,
         formatId: String,

@@ -464,6 +464,12 @@ data class ImportReviewView(
      * be remembered as a merchant memory. Default empty keeps every existing construction valid.
      */
     val userEditedDraftCandidateIds: Set<ImportCandidateId> = emptySet(),
+    /**
+     * A3: the exact total candidate count of the current session/list window, read through the
+     * matching COUNT(*) query. `null` means no authoritative total was read (pre-batch fixtures and
+     * fakes); the preview title then falls back to the loaded row count.
+     */
+    val totalCount: Int? = null,
 )
 
 /** The host's post-review re-read payload of [P503UiEvent.ImportDuplicateReviewResult]. */

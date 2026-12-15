@@ -314,6 +314,13 @@ internal fun P503ImportBatchConfirmScreen(
     onExcludeItem: (ImportCandidateId) -> Unit,
     onExcludeNonReadyItems: (Set<ImportCandidateId>) -> Unit,
     onCancel: () -> Unit,
+    catalogAccounts: List<com.unifiedledger.application.ManageableAccountView> = emptyList(),
+    incomeCategories: List<com.unifiedledger.application.IncomeCategoryOption> = emptyList(),
+    expenseCategories: List<com.unifiedledger.application.ExpenseCategoryOption> = emptyList(),
+    catalogLoading: Boolean = false,
+    onUpdateFundingAccount: (ImportCandidateId, com.unifiedledger.domain.AccountId) -> Unit = { _, _ -> },
+    onAssignFundingAccount: (Set<ImportCandidateId>, com.unifiedledger.domain.AccountId) -> Unit = { _, _ -> },
+    onUpdateCategory: (ImportCandidateId, com.unifiedledger.domain.CategoryId) -> Unit = { _, _ -> },
 ) {
     // D-S4-4-1 (spec §10.7): the family dispatches inside the screen, so the P8 body below stays
     // byte-identical and the desktop root and every existing test keep their current output.
@@ -326,6 +333,13 @@ internal fun P503ImportBatchConfirmScreen(
             onExcludeItem = onExcludeItem,
             onExcludeNonReadyItems = onExcludeNonReadyItems,
             onCancel = onCancel,
+            catalogAccounts = catalogAccounts,
+            incomeCategories = incomeCategories,
+            expenseCategories = expenseCategories,
+            catalogLoading = catalogLoading,
+            onUpdateFundingAccount = onUpdateFundingAccount,
+            onAssignFundingAccount = onAssignFundingAccount,
+            onUpdateCategory = onUpdateCategory,
         )
         return
     }

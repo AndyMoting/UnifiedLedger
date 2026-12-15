@@ -10745,6 +10745,92 @@ WHERE candidate.ledger_id = :ledger_id
   )
 ORDER BY candidate.candidate_id, duplicate.candidate_id;
 
+-- A3: the exact session-window candidate count under the same onlyExpenseAndIncome predicate as
+-- importReviewRowsForSessionPage. Counted on import_candidate only (no duplicate join), so the
+-- total is candidates, never projection rows.
+importReviewCandidateCountForSessionPage:
+SELECT count(*) AS total
+FROM import_candidate AS candidate
+JOIN import_source_record AS source
+  ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
+WHERE candidate.ledger_id = :ledger_id
+  AND source.input_ref = :session_input_ref
+  AND (
+    :filter_expense_income = 0
+    OR candidate.candidate_kind IN ('ordinary_flow', 'credit_expense', 'transfer_flow_missing_leg')
+  );
+
+-- A3: the ledger-wide counterpart used by the whole-ledger review page.
+importReviewCandidateCountForLedgerPage:
+SELECT count(*) AS total
+FROM import_candidate AS candidate
+WHERE candidate.ledger_id = :ledger_id
+  AND (
+    :filter_expense_income = 0
+    OR candidate.candidate_kind IN ('ordinary_flow', 'credit_expense', 'transfer_flow_missing_leg')
+  );
+
+-- A1: the session rows with no payment-method link key that still await confirmation and carry no
+-- funding account (neither a route revision nor a saved draft). The count drives Step 1's
+-- 「未标明支付方式的记录（N 笔）」 card and the candidate-id read below feeds the session-draft write
+-- (never import_payment_account_mapping).
+unlinkedSessionPaymentCandidateCount:
+SELECT count(*) AS total
+FROM import_candidate AS candidate
+JOIN import_source_record AS source
+  ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
+WHERE candidate.ledger_id = :ledger_id
+  AND source.input_ref = :session_input_ref
+  AND source.account_link_key IS NULL
+  AND COALESCE(
+    (SELECT latest.status FROM import_candidate_status_history AS latest
+      WHERE latest.ledger_id = candidate.ledger_id
+        AND latest.candidate_id = candidate.candidate_id
+      ORDER BY latest.sequence DESC LIMIT 1),
+    'pending_confirmation'
+  ) = 'pending_confirmation'
+  AND NOT EXISTS (
+    SELECT 1 FROM import_candidate_route_revision AS route
+    WHERE route.ledger_id = candidate.ledger_id
+      AND route.candidate_id = candidate.candidate_id
+      AND route.funding_account_id IS NOT NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM import_candidate_decision_draft AS draft
+    WHERE draft.ledger_id = candidate.ledger_id
+      AND draft.candidate_id = candidate.candidate_id
+      AND draft.funding_account_id IS NOT NULL
+  );
+
+unlinkedSessionPaymentCandidateIds:
+SELECT candidate.candidate_id AS candidate_id
+FROM import_candidate AS candidate
+JOIN import_source_record AS source
+  ON source.ledger_id = candidate.ledger_id AND source.source_id = candidate.source_id
+WHERE candidate.ledger_id = :ledger_id
+  AND source.input_ref = :session_input_ref
+  AND source.account_link_key IS NULL
+  AND COALESCE(
+    (SELECT latest.status FROM import_candidate_status_history AS latest
+      WHERE latest.ledger_id = candidate.ledger_id
+        AND latest.candidate_id = candidate.candidate_id
+      ORDER BY latest.sequence DESC LIMIT 1),
+    'pending_confirmation'
+  ) = 'pending_confirmation'
+  AND NOT EXISTS (
+    SELECT 1 FROM import_candidate_route_revision AS route
+    WHERE route.ledger_id = candidate.ledger_id
+      AND route.candidate_id = candidate.candidate_id
+      AND route.funding_account_id IS NOT NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM import_candidate_decision_draft AS draft
+    WHERE draft.ledger_id = candidate.ledger_id
+      AND draft.candidate_id = candidate.candidate_id
+      AND draft.funding_account_id IS NOT NULL
+  )
+ORDER BY candidate.candidate_id;
+
 -- A-PERF (P7-04 read-governance batch, spec section 2.2): the single-candidate projection of
 -- importReviewRowsForLedger above. Byte-identical JOIN/LEFT JOIN shape and column list, the
 -- same retained ORDER BY (the adapter's fold consumes the (candidate, duplicate) row set in
@@ -13185,6 +13271,91 @@ JOIN transaction_effective_state AS effective
  AND effective.transaction_id = tx.transaction_id
  AND effective.is_effective = 1
 WHERE tx.ledger_id = :ledger_id;
+
+-- B1: the monthly-window counterpart of ledgerFlowPage — same keyset key, effective/current-version
+-- predicates and posting join, with the statistics instant window `[start, end)` bound inside the
+-- candidate-boundary subquery so a page never straddles or over-materializes the ledger.
+ledgerFlowPageInWindow:
+WITH page_ids AS (
+  SELECT version.transaction_id AS page_transaction_id,
+         version.statistics_at_epoch_nanos AS page_nanos
+  FROM transaction_version AS version
+  JOIN ledger_transaction AS tx
+    ON tx.ledger_id = version.ledger_id
+   AND tx.transaction_id = version.transaction_id
+  JOIN ledger_transaction_current_version AS current_version
+    ON current_version.ledger_id = tx.ledger_id
+   AND current_version.transaction_id = tx.transaction_id
+   AND current_version.current_version_id = version.version_id
+  JOIN transaction_effective_state AS effective
+    ON effective.ledger_id = tx.ledger_id
+   AND effective.transaction_id = tx.transaction_id
+   AND effective.is_effective = 1
+  WHERE version.ledger_id = :ledger_id
+    AND version.statistics_at_epoch_nanos >= :start_epoch_nanos
+    AND version.statistics_at_epoch_nanos < :end_exclusive_epoch_nanos
+    AND (
+      :cursor_nanos IS NULL
+      OR version.statistics_at_epoch_nanos < :cursor_nanos
+      OR (
+        version.statistics_at_epoch_nanos = :cursor_nanos
+        AND version.transaction_id < :cursor_transaction_id
+      )
+    )
+  ORDER BY version.statistics_at_epoch_nanos DESC, version.transaction_id DESC
+  LIMIT :page_size
+)
+SELECT
+  tx.transaction_id,
+  current_version.current_version_id,
+  COALESCE(tx.canonical_kind, tx.kind) AS kind,
+  version.occurred_at,
+  version.statistics_at,
+  version.note,
+  posting.posting_id,
+  posting.posting_index,
+  posting.account_id,
+  posting.amount_minor,
+  posting.currency_code,
+  posting.currency_precision,
+  page_ids.page_nanos AS statistics_at_epoch_nanos
+FROM page_ids
+JOIN transaction_version AS version
+  ON version.ledger_id = :ledger_id
+ AND version.transaction_id = page_ids.page_transaction_id
+JOIN ledger_transaction AS tx
+  ON tx.ledger_id = version.ledger_id
+ AND tx.transaction_id = version.transaction_id
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = tx.ledger_id
+ AND current_version.transaction_id = tx.transaction_id
+ AND current_version.current_version_id = version.version_id
+JOIN posting_set AS posting_set
+  ON posting_set.ledger_id = version.ledger_id
+ AND posting_set.posting_set_id = version.posting_set_id
+JOIN posting AS posting
+  ON posting.ledger_id = posting_set.ledger_id
+ AND posting.posting_set_id = posting_set.posting_set_id
+ORDER BY page_ids.page_nanos DESC, page_ids.page_transaction_id DESC, posting.posting_index;
+
+-- B1: the exact monthly-window count ("共 N 笔") with the same window predicate.
+effectiveTransactionCountInWindow:
+SELECT count(*) AS total
+FROM ledger_transaction AS tx
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = tx.ledger_id
+ AND current_version.transaction_id = tx.transaction_id
+JOIN transaction_version AS version
+  ON version.ledger_id = tx.ledger_id
+ AND version.transaction_id = tx.transaction_id
+ AND version.version_id = current_version.current_version_id
+JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = tx.ledger_id
+ AND effective.transaction_id = tx.transaction_id
+ AND effective.is_effective = 1
+WHERE tx.ledger_id = :ledger_id
+  AND version.statistics_at_epoch_nanos >= :start_epoch_nanos
+  AND version.statistics_at_epoch_nanos < :end_exclusive_epoch_nanos;
 
 -- DEF-B (D-268): exact per-kind counts for the Analysis tab. `tx.kind`, NOT the entry-row
 -- COALESCE(canonical_kind, kind): the summary keeps its pre-D-268 semantics.

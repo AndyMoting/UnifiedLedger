@@ -224,6 +224,58 @@ interface LedgerCurrentStateReadPort {
     }
 
     /**
+     * B1: the monthly-window counterpart of [loadLedgerFlowPage]. The window predicate is
+     * `startEpochNanosInclusive <= statistics_at_epoch_nanos < endExclusiveEpochNanos`; the keyset
+     * key and cursor rule are identical. The default filters the unbounded page's rows by the same
+     * window so every existing port fake stays source-compatible and equivalent.
+     */
+    fun loadLedgerFlowPageInWindow(
+        ledgerId: LedgerId,
+        after: LedgerFlowCursor?,
+        pageSize: Int,
+        startEpochNanosInclusive: Long,
+        endExclusiveEpochNanos: Long,
+    ): LedgerFlowPage {
+        require(pageSize > 0) { "page size must be positive" }
+        val sorted =
+            loadLedgerEntryRows(ledgerId)
+                .map { row -> row to row.statisticsAt.toEpochNanos() }
+                .filter { (_, nanos) -> nanos >= startEpochNanosInclusive && nanos < endExclusiveEpochNanos }
+                .sortedWith(
+                    compareByDescending<Pair<LedgerEntryRow, Long>> { it.second }
+                        .thenByDescending { it.first.transactionId.value },
+                )
+        val remaining =
+            sorted.filter { (row, nanos) ->
+                after == null ||
+                    nanos < after.statisticsAtEpochNanos ||
+                    (nanos == after.statisticsAtEpochNanos && row.transactionId.value < after.transactionId)
+            }
+        val rows = remaining.take(pageSize)
+        val nextCursor =
+            if (remaining.size > rows.size) {
+                rows.lastOrNull()?.let { (row, nanos) -> LedgerFlowCursor(nanos, row.transactionId.value) }
+            } else {
+                null
+            }
+        return LedgerFlowPage(rows.map { it.first }, nextCursor)
+    }
+
+    /**
+     * B1: the exact monthly-window transaction count. The default filters the unbounded entry rows
+     * by the same window predicate so port fakes stay equivalent to the SQL count.
+     */
+    fun effectiveTransactionCountInWindow(
+        ledgerId: LedgerId,
+        startEpochNanosInclusive: Long,
+        endExclusiveEpochNanos: Long,
+    ): Int =
+        loadLedgerEntryRows(ledgerId).count { row ->
+            val nanos = row.statisticsAt.toEpochNanos()
+            nanos >= startEpochNanosInclusive && nanos < endExclusiveEpochNanos
+        }
+
+    /**
      * DEF-B (D-268): the exact number of effective transactions ("共 N 笔"). Both entry rows and
      * current-version rows are the same effective set, so the default projects the current-version
      * read every port already implements; the SQL adapter answers with one count query.

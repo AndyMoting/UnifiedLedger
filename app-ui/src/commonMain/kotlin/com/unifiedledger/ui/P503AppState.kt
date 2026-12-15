@@ -279,6 +279,16 @@ sealed interface P503AppState {
         /** True while the host is reading [higAccountLinks]; cleared by the landing event. */
         val higAccountLinkLoading: Boolean = false,
         /**
+         * A1: the session rows with `account_link_key IS NULL` awaiting confirmation and no funding
+         * account chosen yet. Keeps Step 1 open even when no link keys exist and feeds its card.
+         */
+        val higAccountLinkUnlinkedCount: Int = 0,
+        /**
+         * A2: true once a landing (success or failure) arrived for this session's account-link read.
+         * Returning from Step 2 to Step 1 with data present must not restart the loading copy.
+         */
+        val higAccountLinksLoaded: Boolean = false,
+        /**
          * D-376 batch 3A (review B1): true when the session's account-link read FAILED, so the
          * ACCOUNT_LINK step can show an explicit failure banner + 重试 instead of the genuine
          * "这份账单没有需要关联的账户。" empty state. Cleared by the next successful landing.

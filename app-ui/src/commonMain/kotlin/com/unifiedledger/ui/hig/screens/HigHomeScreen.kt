@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -78,6 +79,7 @@ import com.unifiedledger.ui.p8ShowsEmptyLedger
 import com.unifiedledger.ui.theme.LocalUiTokens
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** The frozen first-tab word (D-374 item 7): the large title, the toolbar title and the push back label. */
 internal const val HIG_HOME_TITLE: String = "首页"
@@ -89,6 +91,8 @@ private val HIG_DAY_EXPAND_LABEL = "展开当天的流水"
 /** The existing flow-footer copy (`FlowFooter`'s two lines); the HIG footer states the same two facts. */
 internal const val HIG_FLOW_LOADING_TEXT: String = "正在加载更多…"
 internal const val HIG_FLOW_RETRY_TEXT: String = "加载失败"
+internal const val HIG_FLOW_MONTH_FAILED_TEXT: String = "流水读取失败，请重试。"
+internal const val HIG_FLOW_RETRY_KEY_TEXT: String = "重试"
 
 /** The existing empty-ledger copy of the home surface (P8's two lines, byte for byte). */
 internal const val HIG_EMPTY_LEDGER_TITLE: String = "账本为空，还没有任何交易。"
@@ -267,9 +271,9 @@ private fun higCheckedAdd(
  * the ledger. No new read, no new fold of a summary figure, no DDL (D-S3-2-3/D-S3-2-11).
  *
  * D-S3-2-6: this list is the one surface that scrolls THROUGH the shell's chrome. It is composed inside
- * `HigShell`'s uninset content slot (`contentChromeInset = false`) and pads its own first and last item
- * by the toolbar height and the Tab-bar/FAB clearance, so the rows are sampled by the glass layer while
- * scrolling and still start clear of the toolbar at rest.
+ * `HigShell`'s uninset content slot (`contentChromeInset = false`) and pads its own last item by the
+ * Tab-bar/FAB clearance. B3: the top inset is a root padding + `clipToBounds()` (the HigAccountsScreen /
+ * HigAnalysisScreen shape) so scrolled content never paints through the floating menu button.
  *
  * The list state is hoisted here exactly like the P8 screen's: the host registers it (the sampler source)
  * and a returning push consumes its one-shot restore.
@@ -284,6 +288,10 @@ internal fun HigHomeScreen(
     monthlyActivity: MonthlyActivity? = null,
     monthlyReloadRequired: Boolean = false,
     flowRows: FlowRowsView? = null,
+    /** B1: the monthly flow read failed; show an explicit failure + retry, never the whole ledger. */
+    flowLoadFailed: Boolean = false,
+    /** B1: retry the monthly flow read. */
+    onRetryMonthlyFlow: (() -> Unit)? = null,
     onLoadMore: () -> Unit = {},
     onRetryLoadMore: () -> Unit = {},
     onSelectTransaction: (TransactionId) -> Unit = {},
@@ -351,13 +359,17 @@ internal fun HigHomeScreen(
     val navigationBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .padding(top = MIUIX_SHELL_TOP_INSET)
+                .clipToBounds(),
         // §6.1 page edge 16 is owned ONCE, by each element (r1 P2-2): the list reserves only the vertical
-        // chrome (54 under the toolbar, the Tab-bar/FAB clearance at the bottom), and every row/card/header
-        // applies its own §9/§10 side margin, so a page edge stays 16 instead of stacking to 32/40.
+        // chrome (the Tab-bar/FAB clearance at the bottom; the top inset is the clipped root padding
+        // above), and every row/card/header applies its own §9/§10 side margin, so a page edge stays 16
+        // instead of stacking to 32/40.
         contentPadding =
             PaddingValues(
-                top = MIUIX_SHELL_TOP_INSET,
                 bottom = MIUIX_SHELL_BOTTOM_INSET + navigationBarBottom,
             ),
     ) {
@@ -444,75 +456,97 @@ internal fun HigHomeScreen(
         if (emptyLedger) {
             item(key = "empty") { HigEmptyLedger() }
         } else if (flow != null) {
-            // §10.1 does not list a 「流水 · 共 N 笔」 row, but the device ready contract does: the
-            // instrumentation suite proves the home rendered with `LedgerReadyCopy.PREFIXES`
-            // (账本为空 / 流水 · 共  / 当前交易（最近), which mirrors the Python guard's READY_MARKERS. The
-            // existing P8 line is therefore kept verbatim from `P503OverviewScreen` — no new copy — so a
-            // non-empty HIG home still satisfies the readiness probe instead of timing out. Registered as a
-            // deliberate deviation from §10.1's list.
-            item(key = "flow-header") {
-                HigFlowSectionHeader(text = "流水 · 共 ${flow.total} 笔")
-            }
-            val hasMorePages = flow.nextCursor != null
-            dayGroups.forEachIndexed { index, group ->
-                item(key = "day-${group.date}") {
-                    val expanded = collapsedDays[group.date] != true
-                    val showTotal = higDayShowsTotal(hasMorePages = hasMorePages, isOldestGroup = index == dayGroups.lastIndex)
-                    HigDayHeader(
-                        leftText = higDayHeaderText(group.date, group.count),
-                        trailingText =
-                            if (showTotal) {
-                                higMaskedAmountNullable(higDayNetExpenseText(group.rows, ledgerCatalog, targetCurrency), masked)
-                            } else {
-                                null
-                            },
-                        modifier = Modifier.padding(horizontal = tokens.spacing.s16),
-                        onToggle =
-                            if (interactionsEnabled) {
-                                {
-                                    collapsedDays[group.date] = !expanded
-                                }
-                            } else {
-                                null
-                            },
-                        toggleLabel = if (expanded) HIG_DAY_COLLAPSE_LABEL else HIG_DAY_EXPAND_LABEL,
-                    )
+            // B1: an empty month already states 该月无交易 in the summary card; do not repeat a
+            // 「流水 · 共 0 笔」 heading under it.
+            if (flow.rows.isNotEmpty()) {
+                // §10.1 does not list a 「流水 · 共 N 笔」 row, but the device ready contract does: the
+                // instrumentation suite proves the home rendered with `LedgerReadyCopy.PREFIXES`
+                // (账本为空 / 流水 · 共  / 当前交易（最近), which mirrors the Python guard's READY_MARKERS. The
+                // existing P8 line is therefore kept verbatim from `P503OverviewScreen` — no new copy — so a
+                // non-empty HIG home still satisfies the readiness probe instead of timing out. Registered as a
+                // deliberate deviation from §10.1's list.
+                item(key = "flow-header") {
+                    HigFlowSectionHeader(text = "流水 · 共 ${flow.total} 笔")
                 }
-                if (collapsedDays[group.date] != true) {
-                    items(group.rows, key = { row -> row.transactionId.value }) { row ->
-                        val androidRow = homeRowAndroidPresentationFor(profile, row, catalogSnapshot, ledgerCatalog)
-                        if (androidRow != null) {
-                            HigEntryRow(
-                                row = row,
-                                presentation = androidRow,
-                                onSelectTransaction = onSelectTransaction,
-                                interactionsEnabled = interactionsEnabled,
-                                onSampleScroll = onSampleScroll,
-                            )
-                        } else {
-                            // The HIG family is paired with the ANDROID display profile; a composition that
-                            // pairs it with LEGACY (no production root does) has no Android row projection,
-                            // so it falls back to the existing legacy row for the SAME LedgerEntryRow. The
-                            // bounded current-state row below is a different data type and is never fed one
-                            // of these rows (r1 P1-1).
-                            LedgerEntryFlowRow(
-                                row = row,
-                                accountNames = state.accountNames,
-                                onSelectTransaction = onSelectTransaction,
-                                interactionsEnabled = interactionsEnabled,
-                                onSampleScroll = onSampleScroll,
-                            )
+                val hasMorePages = flow.nextCursor != null
+                dayGroups.forEachIndexed { index, group ->
+                    item(key = "day-${group.date}") {
+                        val expanded = collapsedDays[group.date] != true
+                        val showTotal = higDayShowsTotal(hasMorePages = hasMorePages, isOldestGroup = index == dayGroups.lastIndex)
+                        HigDayHeader(
+                            leftText = higDayHeaderText(group.date, group.count),
+                            trailingText =
+                                if (showTotal) {
+                                    higMaskedAmountNullable(higDayNetExpenseText(group.rows, ledgerCatalog, targetCurrency), masked)
+                                } else {
+                                    null
+                                },
+                            modifier = Modifier.padding(horizontal = tokens.spacing.s16),
+                            onToggle =
+                                if (interactionsEnabled) {
+                                    {
+                                        collapsedDays[group.date] = !expanded
+                                    }
+                                } else {
+                                    null
+                                },
+                            toggleLabel = if (expanded) HIG_DAY_COLLAPSE_LABEL else HIG_DAY_EXPAND_LABEL,
+                        )
+                    }
+                    if (collapsedDays[group.date] != true) {
+                        items(group.rows, key = { row -> row.transactionId.value }) { row ->
+                            val androidRow = homeRowAndroidPresentationFor(profile, row, catalogSnapshot, ledgerCatalog)
+                            if (androidRow != null) {
+                                HigEntryRow(
+                                    row = row,
+                                    presentation = androidRow,
+                                    onSelectTransaction = onSelectTransaction,
+                                    interactionsEnabled = interactionsEnabled,
+                                    onSampleScroll = onSampleScroll,
+                                )
+                            } else {
+                                // The HIG family is paired with the ANDROID display profile; a composition that
+                                // pairs it with LEGACY (no production root does) has no Android row projection,
+                                // so it falls back to the existing legacy row for the SAME LedgerEntryRow. The
+                                // bounded current-state row below is a different data type and is never fed one
+                                // of these rows (r1 P1-1).
+                                LedgerEntryFlowRow(
+                                    row = row,
+                                    accountNames = state.accountNames,
+                                    onSelectTransaction = onSelectTransaction,
+                                    interactionsEnabled = interactionsEnabled,
+                                    onSampleScroll = onSampleScroll,
+                                )
+                            }
                         }
                     }
                 }
+                item(key = "flow-footer") {
+                    HigFlowFooterRow(
+                        flow = flow,
+                        onLoadMore = onLoadMore,
+                        onRetryLoadMore = onRetryLoadMore,
+                        modifier = Modifier.padding(horizontal = tokens.spacing.s16),
+                    )
+                }
             }
-            item(key = "flow-footer") {
-                HigFlowFooterRow(
-                    flow = flow,
-                    onLoadMore = onLoadMore,
-                    onRetryLoadMore = onRetryLoadMore,
-                    modifier = Modifier.padding(horizontal = tokens.spacing.s16),
-                )
+        } else if (showMonthlyRegion && flowLoadFailed) {
+            // B1: a failed monthly flow read is explicit and retryable; it never falls back to the
+            // whole-ledger current-state list.
+            item(key = "flow-failure") {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.s16, vertical = tokens.spacing.s12)) {
+                    Text(
+                        text = HIG_FLOW_MONTH_FAILED_TEXT,
+                        style = tokens.type.footnote,
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                    onRetryMonthlyFlow?.let { retry ->
+                        MiuixTextKey(
+                            text = HIG_FLOW_RETRY_KEY_TEXT,
+                            onClick = retry,
+                        )
+                    }
+                }
             }
         } else {
             // The bounded current-state branch states the same P8 line verbatim, so the readiness probe

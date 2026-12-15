@@ -100,11 +100,23 @@ class ImportBatchAndRefreshRepairTest {
         assertEquals(listOf("c-needs"), groups.needsDecision.map { it.candidateId.value })
         assertEquals(listOf("c-absent"), groups.autoSkipped.map { it.candidateId.value })
         assertEquals(listOf("c-needs", "c-absent"), groups.nonReady.map { it.candidateId.value })
-        assertEquals("可入账 1 项 · 需补决策 1 项 · 将跳过 1 项", importBatchConfirmSummaryText(groups))
-        assertEquals("另有 2 项将跳过，不会入账。", importBatchConfirmSkipNoteText(groups))
+        assertEquals("可入账 1 项 · 需补决策 1 项 · 不可入账 1 项", importBatchConfirmSummaryText(groups))
+        assertEquals("以上 1 项尚未补齐决策，另有 1 项不可入账，若直接确认将跳过，不会入账。", importBatchConfirmSkipNoteText(groups))
         val readySummary = importBatchConfirmItemSummary(items.first(), parseAmount, cny)
         assertFalse(readySummary.startsWith("需补决策"))
         assertEquals("可直接入账。", readySummary)
+    }
+
+    @Test
+    fun confirmSkipNotesDistinguishMissingDecisionFromAutoSkipped() {
+        val item = ImportBatchConfirmItem(ImportCandidateId("c-needs"), row("c-needs"), ImportDecisionDraft())
+        val missingOnly = ImportBatchConfirmGroups(ready = emptyList(), needsDecision = listOf(item), autoSkipped = emptyList(), nonReady = listOf(item))
+        assertEquals("可入账 0 项 · 需补决策 1 项 · 不可入账 0 项", importBatchConfirmSummaryText(missingOnly))
+        assertEquals("以上 1 项尚未补齐决策，若直接确认将跳过，不会入账。", importBatchConfirmSkipNoteText(missingOnly))
+        val absent = ImportBatchConfirmItem(ImportCandidateId("c-absent"), null, ImportDecisionDraft())
+        val autoOnly = ImportBatchConfirmGroups(ready = emptyList(), needsDecision = emptyList(), autoSkipped = listOf(absent), nonReady = listOf(absent))
+        assertEquals("另有 1 项不可入账，不会入账。", importBatchConfirmSkipNoteText(autoOnly))
+        assertEquals(setOf(ImportCandidateId("c-needs")), importBatchConfirmMissingFundingIds(missingOnly, parseAmount, cny))
     }
 
     @Test

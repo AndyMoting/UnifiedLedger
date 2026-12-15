@@ -9,6 +9,7 @@ import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
+import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -79,6 +80,28 @@ class QueryLedgerFlowPageTest {
             ).page
         assertEquals(5, page.rows.size)
         assertNull(page.nextCursor)
+    }
+
+    @Test
+    fun theMonthFilteredPageAndTotalStayInsideTheShanghaiMonthWindow() {
+        val rows =
+            listOf(
+                flowRow("tx-feb", "2026-02-28T15:59:59Z"),
+                flowRow("tx-mar-a", "2026-02-28T16:00:00Z"),
+                flowRow("tx-mar-b", "2026-03-31T15:59:59Z"),
+                flowRow("tx-apr", "2026-03-31T16:00:00Z"),
+            )
+        val useCase = QueryLedgerFlowPage(FlowPort(rows = rows), ledgerId)
+        val march = YearMonth(2026, 3)
+
+        val first = assertIs<LedgerFlowPageResult.Success>(useCase.firstPage(march, pageSize = 1)).page
+        assertEquals(listOf("tx-mar-b"), first.rows.map { it.transactionId.value })
+        val second = assertIs<LedgerFlowPageResult.Success>(useCase.pageAfter(march, requireNotNull(first.nextCursor), pageSize = 1)).page
+        assertEquals(listOf("tx-mar-a"), second.rows.map { it.transactionId.value })
+        assertNull(second.nextCursor)
+        assertEquals(2, assertIs<LedgerFlowTotalResult.Success>(useCase.total(march)).total)
+        // The unfiltered overload continues to walk the whole ledger.
+        assertEquals(4, assertIs<LedgerFlowTotalResult.Success>(useCase.total()).total)
     }
 
     private fun fiveRows(): List<LedgerEntryRow> =

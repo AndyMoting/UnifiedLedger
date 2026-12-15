@@ -1292,7 +1292,8 @@ class AndroidScaleLongInstrumentedTest {
         // group, and a refused synthetic tap says nothing about the product — it says this harness
         // cannot inject coordinates. The detail copy that follows is verified only when the screen
         // opened.
-        val statisticsText = statisticsPresentationTime(Instant.parse("2026-01-15T08:00:00+08:00")).text()
+        // B4: the HIG/Android home row renders the normalized `yyyy-MM-dd HH:mm` display time.
+        val statisticsText = statisticsPresentationTime(Instant.parse("2026-01-15T08:00:00+08:00")).text().replace('T', ' ')
         check(ui.has(statisticsText, prefix = true)) { "the Android HOME row must print its Shanghai statistics text [$statisticsText]" }
         val transactionDetailOpened =
             try {

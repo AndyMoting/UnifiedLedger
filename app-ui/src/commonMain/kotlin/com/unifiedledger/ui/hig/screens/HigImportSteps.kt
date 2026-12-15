@@ -92,6 +92,14 @@ internal class HigImportStepsWiring(
     val catalogLoadError: String? = null,
     /** Retry the catalog load from the account-link picker (null keeps its retry absent). */
     val onRetryCatalogLoad: (() -> Unit)? = null,
+    /** A1: session rows without a payment-method key that still need a funding account. */
+    val unlinkedRowCount: Int = 0,
+    /** A1: choose one account for every unlinked session row (session drafts only). */
+    val onApplyUnlinkedFundingAccount: (AccountId) -> Unit = {},
+    /** A1: one row's inline funding-account choice (session draft only). */
+    val onUpdateFundingAccount: (ImportCandidateId, AccountId) -> Unit = { _, _ -> },
+    /** A1: one account for a set of session candidates (session drafts only). */
+    val onAssignFundingAccount: (Set<ImportCandidateId>, AccountId) -> Unit = { _, _ -> },
 )
 
 /** The honest completion title from the per-outcome counts. */
@@ -189,6 +197,8 @@ internal fun HigImportStepsScreen(
                     catalogLoading = wiring.catalogLoading,
                     catalogLoadError = wiring.catalogLoadError,
                     onRetryCatalogLoad = wiring.onRetryCatalogLoad,
+                    unlinkedRowCount = wiring.unlinkedRowCount,
+                    onApplyUnlinkedFundingAccount = wiring.onApplyUnlinkedFundingAccount,
                 )
             HigImportStage.PREVIEW ->
                 HigImportPreviewScreen(
@@ -204,6 +214,8 @@ internal fun HigImportStepsScreen(
                     onSelectCandidate = onSelectCandidate,
                     onToggleSelection = onToggleSelection,
                     onUpdateCategory = wiring.onUpdateCategory,
+                    onUpdateFundingAccount = wiring.onUpdateFundingAccount,
+                    onAssignFundingAccount = wiring.onAssignFundingAccount,
                     onSelectAll = wiring.onSelectAll,
                     onCancel = { wiring.onSetStage(previousStage) },
                     onRequestBatchConfirm = onRequestBatchConfirm,

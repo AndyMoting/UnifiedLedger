@@ -485,6 +485,95 @@ class D376Batch3ReducerTest {
     }
 
     @Test
+    fun unlinkedRowsKeepStepOneOpenAndOnlyWriteSessionDrafts() {
+        val state =
+            overview(
+                stage = HigImportStage.ACCOUNT_LINK,
+                importReview =
+                    ImportReviewView(
+                        openSessionInputRef = "pick-handle-1",
+                        rows = listOf(row("candidate-unlinked")),
+                    ),
+            )
+        val landed =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    state,
+                    P503UiEvent.HigAccountLinksLoaded(
+                        inputRef = "pick-handle-1",
+                        links = emptyList(),
+                        formatId = "wechat-xlsx",
+                        unlinkedRowCount = 2,
+                    ),
+                ),
+            )
+        assertEquals(2, landed.higAccountLinkUnlinkedCount)
+        assertTrue(landed.higAccountLinksLoaded)
+        assertFalse(landed.higAccountLinkLoading)
+        // A2: returning from Step 2 to Step 1 with loaded data does not restart the loading marker.
+        val preview = assertIs<P503AppState.OverviewEmpty>(reducer.reduce(landed, P503UiEvent.SetHigImportStage(HigImportStage.PREVIEW)))
+        val backToLinks = assertIs<P503AppState.OverviewEmpty>(reducer.reduce(preview, P503UiEvent.SetHigImportStage(HigImportStage.ACCOUNT_LINK)))
+        assertFalse(backToLinks.higAccountLinkLoading)
+        // A1: the bulk funding choice writes only the in-session draft fields.
+        val assigned =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    backToLinks,
+                    P503UiEvent.HigBulkUpdateFundingAccount(
+                        setOf(ImportCandidateId("candidate-unlinked")),
+                        AccountId("asset-wallet"),
+                    ),
+                ),
+            )
+        val review = checkNotNull(assigned.importReview)
+        assertEquals(AccountId("asset-wallet"), review.decisionDrafts[ImportCandidateId("candidate-unlinked")]?.fundingAccountId)
+        assertTrue(ImportCandidateId("candidate-unlinked") in review.userEditedDraftCandidateIds)
+    }
+
+    @Test
+    fun previewTotalCountLandsOnFirstPageAndSurvivesAppend() {
+        val state =
+            overview(
+                stage = HigImportStage.PREVIEW,
+                importReview = ImportReviewView(openSessionInputRef = "pick-handle-1"),
+            )
+        val first =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    state,
+                    P503UiEvent.ImportReviewResult(
+                        result =
+                            com.unifiedledger.application.ImportReviewRowsResult
+                                .Rows(listOf(row("candidate-1"))),
+                        nextAfterCandidateId = "candidate-1",
+                        scope = ImportReviewScope.Session("pick-handle-1"),
+                        scopeEpoch = 0L,
+                        totalCount = 150,
+                    ),
+                ),
+            )
+        assertEquals(150, first.importReview?.totalCount)
+        val appended =
+            assertIs<P503AppState.OverviewEmpty>(
+                reducer.reduce(
+                    first,
+                    P503UiEvent.AppendImportReviewPage(
+                        result =
+                            com.unifiedledger.application.ImportReviewRowsPageResult.Page(
+                                rows = listOf(row("candidate-2")),
+                                nextAfterCandidateId = null,
+                                totalCount = 150,
+                            ),
+                        scope = ImportReviewScope.Session("pick-handle-1"),
+                        scopeEpoch = 0L,
+                    ),
+                ),
+            )
+        assertEquals(150, appended.importReview?.totalCount)
+        assertEquals(listOf("candidate-1", "candidate-2"), appended.importReview?.rows?.map { it.candidateId.value })
+    }
+
+    @Test
     fun theHigStepFamilyIsAbsorbedOutsideTheOverview() {
         val events =
             listOf(
@@ -496,6 +585,8 @@ class D376Batch3ReducerTest {
                 P503UiEvent.HigPrepareAccountCreateForLink("statement"),
                 P503UiEvent.HigProceedFromAccountLinks,
                 P503UiEvent.HigInlineUpdateCategory(ImportCandidateId("candidate-1"), CategoryId("category-food")),
+                P503UiEvent.HigInlineUpdateFundingAccount(ImportCandidateId("candidate-1"), AccountId("asset-wallet")),
+                P503UiEvent.HigBulkUpdateFundingAccount(setOf(ImportCandidateId("candidate-1")), AccountId("asset-wallet")),
                 P503UiEvent.HigSelectAllImportCandidates(selectAll = true),
                 P503UiEvent.HigViewImportedMonthFromCompletion("2026-11"),
                 P503UiEvent.DismissHigImportCompletion,

@@ -77,6 +77,7 @@ internal fun higTrendBarSeries(
     trend: MonthlyTrend?,
     currency: CurrencyUnit?,
     masked: Boolean,
+    highlightMonth: kotlinx.datetime.YearMonth? = null,
 ): List<HigTrendBar> {
     if (trend == null || currency == null) return emptyList()
     val months = trend.months
@@ -88,13 +89,14 @@ internal fun higTrendBarSeries(
     }
     val peak = values.maxOf { value -> higTrendMagnitude(value) }
     if (peak == 0L) return emptyList()
+    val selected = highlightMonth ?: months.last().month
     return months.mapIndexed { index, activity ->
         val value = values[index]
         HigTrendBar(
             // §9.22 标签 caption1 label2: the short month number, the year stays in the announced sentence.
             label = (activity.month.month.ordinal + 1).toString(),
             fraction = (higTrendMagnitude(value).toFloat() / peak.toFloat()).coerceIn(0f, 1f),
-            current = index == months.lastIndex,
+            current = activity.month == selected,
             description =
                 higTrendBarDescription(
                     monthLabel = activity.month.toString(),

@@ -628,6 +628,34 @@ class QueryMonthlyActivityTest {
     }
 
     @Test
+    fun trendEndingAtASelectedMonthAnchorsTheWindowToThatMonth() {
+        val rows =
+            listOf(
+                row("tx-jan", TransactionKind.EXPENSE, "2026-01-10T02:00:00Z") {
+                    posting("posting-jan", expenseId, 1_000L)
+                    posting("posting-jan-payment", assetId, -1_000L)
+                },
+            )
+        val useCase = query(rows, clockAt = "2026-04-15T02:00:00Z")
+        val endingMarch = assertIs<MonthlyTrendResult.Success>(useCase.trend(YearMonth(2026, 3))).trend
+        assertEquals(YearMonth(2025, 4), endingMarch.months.first().month)
+        assertEquals(YearMonth(2026, 3), endingMarch.months.last().month)
+        assertEquals(
+            1_000L,
+            endingMarch.months
+                .first { it.month == YearMonth(2026, 1) }
+                .currencies
+                .single()
+                .netExpenseMinorUnits,
+        )
+        // A window ending before January excludes it.
+        val endingDecember = assertIs<MonthlyTrendResult.Success>(useCase.trend(YearMonth(2025, 12))).trend
+        assertEquals(YearMonth(2025, 1), endingDecember.months.first().month)
+        assertEquals(YearMonth(2025, 12), endingDecember.months.last().month)
+        assertTrue(endingDecember.months.all { month -> month.currencies.single().netExpenseMinorUnits == 0L })
+    }
+
+    @Test
     fun selectableMonthsSpanFirstStatisticsMonthToCurrentMonth() {
         val rows =
             listOf(

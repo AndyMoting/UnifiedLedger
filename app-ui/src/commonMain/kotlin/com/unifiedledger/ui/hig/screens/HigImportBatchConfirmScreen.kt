@@ -24,20 +24,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.application.ExpenseCategoryOption
 import com.unifiedledger.application.ImportCandidateId
+import com.unifiedledger.application.IncomeCategoryOption
+import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.application.ParseManualExpenseAmount
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.IMPORT_BATCH_CONFIRM_TIME_NOTE
+import com.unifiedledger.ui.ImportBatchConfirmEntryStatus
 import com.unifiedledger.ui.ImportBatchConfirmItem
 import com.unifiedledger.ui.ImportBatchItemOutcome
 import com.unifiedledger.ui.ImportBatchSubmittingItem
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.P503AppState
+import com.unifiedledger.ui.components.hig.HigAccountPicker
 import com.unifiedledger.ui.components.hig.HigLargeTitle
+import com.unifiedledger.ui.components.hig.HigPickerOption
+import com.unifiedledger.ui.components.hig.HigPickerSpec
 import com.unifiedledger.ui.importBatchConfirmCompactLine
+import com.unifiedledger.ui.importBatchConfirmEntryStatus
 import com.unifiedledger.ui.importBatchConfirmGroups
 import com.unifiedledger.ui.importBatchConfirmItemTitle
 import com.unifiedledger.ui.importBatchConfirmItems
+import com.unifiedledger.ui.importBatchConfirmMissingFundingIds
 import com.unifiedledger.ui.importBatchConfirmSkipNoteText
 import com.unifiedledger.ui.importBatchConfirmSummaryText
 import com.unifiedledger.ui.importBatchExcludeItemText
@@ -53,6 +65,7 @@ import com.unifiedledger.ui.importBatchSubmittingCurrentItem
 import com.unifiedledger.ui.importBatchSubmittingPendingItems
 import com.unifiedledger.ui.importCandidateAmountText
 import com.unifiedledger.ui.importCandidateReadableTitle
+import com.unifiedledger.ui.importDecisionCategoryOptions
 import com.unifiedledger.ui.miuix.MIUIX_CARD_INSET
 import com.unifiedledger.ui.miuix.MIUIX_PAGE_TOP_INSET
 import com.unifiedledger.ui.miuix.MIUIX_SHELL_BOTTOM_INSET
@@ -76,6 +89,9 @@ internal const val HIG_IMPORT_SUBMITTING_ABANDON: String = "放弃本次批量"
 internal const val HIG_IMPORT_SUBMITTING_ABANDON_DESCRIPTION: String = "放弃本次批量"
 internal const val HIG_IMPORT_BATCH_SKIP_ALL: String = "跳过全部不可入账项"
 internal const val HIG_IMPORT_BATCH_SKIP_ALL_DESCRIPTION: String = "跳过全部不可入账项"
+internal const val HIG_IMPORT_BATCH_ASSIGN_ALL_FUNDING: String = "为全部缺账户项统一指定账户"
+internal const val HIG_IMPORT_BATCH_PICK_ACCOUNT: String = "选择账户"
+internal const val HIG_IMPORT_BATCH_PICK_CATEGORY: String = "选择分类"
 internal const val HIG_IMPORT_BATCH_READY_GROUP: String = "可直接入账"
 internal const val HIG_IMPORT_BATCH_PROBLEM_GROUP: String = "需补决策 / 将跳过"
 internal const val HIG_IMPORT_BATCH_EXPAND: String = "展开"
@@ -117,11 +133,25 @@ internal fun HigImportBatchConfirmScreen(
     onExcludeItem: (ImportCandidateId) -> Unit,
     onExcludeNonReadyItems: (Set<ImportCandidateId>) -> Unit,
     onCancel: () -> Unit,
+    catalogAccounts: List<ManageableAccountView> = emptyList(),
+    incomeCategories: List<IncomeCategoryOption> = emptyList(),
+    expenseCategories: List<ExpenseCategoryOption> = emptyList(),
+    catalogLoading: Boolean = false,
+    onUpdateFundingAccount: (ImportCandidateId, AccountId) -> Unit = { _, _ -> },
+    onAssignFundingAccount: (Set<ImportCandidateId>, AccountId) -> Unit = { _, _ -> },
+    onUpdateCategory: (ImportCandidateId, CategoryId) -> Unit = { _, _ -> },
 ) {
     val masked = LocalAmountMask.current
     val entries = importBatchConfirmItems(state.overview.importReview)
     val groups = importBatchConfirmGroups(entries, parseAmount, defaultCurrency)
+    val missingFundingIds =
+        remember(groups, parseAmount, defaultCurrency) {
+            importBatchConfirmMissingFundingIds(groups, parseAmount, defaultCurrency)
+        }
     var readyExpanded by remember { mutableStateOf(false) }
+    var pickingFundingFor by remember { mutableStateOf<ImportBatchConfirmItem?>(null) }
+    var assigningMissingFunding by remember { mutableStateOf(false) }
+    var pickingCategoryFor by remember { mutableStateOf<ImportBatchConfirmItem?>(null) }
     Column(
         modifier =
             Modifier
@@ -171,16 +201,38 @@ internal fun HigImportBatchConfirmScreen(
                             )
                         }
                     }
+                    if (missingFundingIds.isNotEmpty()) {
+                        item(key = "assign-missing-funding") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
+                                horizontalArrangement = Arrangement.Start,
+                            ) {
+                                HigImportTextKey(
+                                    text = HIG_IMPORT_BATCH_ASSIGN_ALL_FUNDING,
+                                    onClick = {
+                                        pickingFundingFor = null
+                                        assigningMissingFunding = true
+                                    },
+                                )
+                            }
+                        }
+                    }
                     itemsIndexed(
                         items = groups.nonReady,
                         key = { _, entry -> "problem-${entry.candidateId.value}" },
                     ) { index, entry ->
+                        val status = importBatchConfirmEntryStatus(entry, parseAmount, defaultCurrency)
+                        val missingFields = (status as? ImportBatchConfirmEntryStatus.NeedsDecision)?.missingFields.orEmpty()
                         HigBatchItemRow(
                             entry = entry,
                             title = higImportBatchConfirmTitle(entry, masked),
                             detail = importBatchConfirmCompactLine(entry, parseAmount, defaultCurrency),
                             onExcludeItem = onExcludeItem,
                             showDivider = index < groups.nonReady.lastIndex,
+                            showPickAccount = "资金账户" in missingFields,
+                            showPickCategory = "分类" in missingFields,
+                            onPickAccount = { pickingFundingFor = entry },
+                            onPickCategory = { pickingCategoryFor = entry },
                         )
                     }
                 }
@@ -228,6 +280,71 @@ internal fun HigImportBatchConfirmScreen(
             )
         }
     }
+    val activeChoices =
+        catalogAccounts
+            .filter { account -> account.active && (account.kind == AccountKind.ASSET || account.kind == AccountKind.LIABILITY) }
+            .map { account -> HigPickerOption(id = account.accountId.value, label = account.name) }
+    val pickingFunding = pickingFundingFor
+    if (pickingFunding != null || assigningMissingFunding) {
+        HigAccountPicker(
+            spec =
+                HigPickerSpec(
+                    title = HIG_IMPORT_BATCH_PICK_ACCOUNT,
+                    options = activeChoices,
+                    selectedId = null,
+                    onSelect = { accountId ->
+                        val chosenEntry = pickingFundingFor
+                        val assignAll = assigningMissingFunding
+                        pickingFundingFor = null
+                        assigningMissingFunding = false
+                        if (assignAll) {
+                            onAssignFundingAccount(missingFundingIds, AccountId(accountId))
+                        } else if (chosenEntry != null) {
+                            onUpdateFundingAccount(chosenEntry.candidateId, AccountId(accountId))
+                        }
+                    },
+                    notice =
+                        if (activeChoices.isEmpty()) {
+                            if (catalogLoading) HIG_IMPORT_ACCOUNT_LINK_CATALOG_LOADING else HIG_IMPORT_ACCOUNT_LINK_NO_LOCAL_ACCOUNTS
+                        } else {
+                            null
+                        },
+                ),
+            onDismiss = {
+                pickingFundingFor = null
+                assigningMissingFunding = false
+            },
+        )
+    }
+    val pickingCategory = pickingCategoryFor
+    if (pickingCategory != null) {
+        val row = pickingCategory.row
+        val options =
+            row
+                ?.let { candidate ->
+                    importDecisionCategoryOptions(candidate.candidateKind, candidate.directionToken, incomeCategories, expenseCategories)
+                }.orEmpty()
+        HigAccountPicker(
+            spec =
+                HigPickerSpec(
+                    title = HIG_IMPORT_BATCH_PICK_CATEGORY,
+                    options = options.map { option -> HigPickerOption(id = option.categoryId.value, label = option.label) },
+                    selectedId = null,
+                    onSelect = { categoryId ->
+                        val candidateId = pickingCategoryFor?.candidateId
+                        pickingCategoryFor = null
+                        if (candidateId != null) onUpdateCategory(candidateId, CategoryId(categoryId))
+                    },
+                    notice =
+                        if (options.isEmpty()) {
+                            if (catalogLoading) HIG_IMPORT_PREVIEW_CATALOG_LOADING else HIG_IMPORT_PREVIEW_CATALOG_EMPTY
+                        } else {
+                            null
+                        },
+                ),
+            onDismiss = { pickingCategoryFor = null },
+        )
+    }
 }
 
 @Composable
@@ -272,6 +389,10 @@ private fun HigBatchItemRow(
     detail: String,
     onExcludeItem: (ImportCandidateId) -> Unit,
     showDivider: Boolean,
+    showPickAccount: Boolean = false,
+    showPickCategory: Boolean = false,
+    onPickAccount: () -> Unit = {},
+    onPickCategory: () -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -292,12 +413,28 @@ private fun HigBatchItemRow(
             )
             // D-372 / PRODUCT_REQUIREMENTS L103: every presented item stays individually visible and
             // can be excluded BEFORE authorization; an authorized (in-flight) batch has no such action.
-            if (entry.row != null) {
-                HigImportTextKey(
-                    text = importBatchExcludeItemText(),
-                    onClick = { onExcludeItem(entry.candidateId) },
-                    modifier = Modifier.semantics { contentDescription = importBatchExcludeItemText() },
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (entry.row != null) {
+                    HigImportTextKey(
+                        text = importBatchExcludeItemText(),
+                        onClick = { onExcludeItem(entry.candidateId) },
+                        modifier = Modifier.semantics { contentDescription = importBatchExcludeItemText() },
+                    )
+                }
+                if (showPickAccount) {
+                    HigImportTextKey(
+                        text = HIG_IMPORT_BATCH_PICK_ACCOUNT,
+                        onClick = onPickAccount,
+                        modifier = Modifier.semantics { contentDescription = HIG_IMPORT_BATCH_PICK_ACCOUNT },
+                    )
+                }
+                if (showPickCategory) {
+                    HigImportTextKey(
+                        text = HIG_IMPORT_BATCH_PICK_CATEGORY,
+                        onClick = onPickCategory,
+                        modifier = Modifier.semantics { contentDescription = HIG_IMPORT_BATCH_PICK_CATEGORY },
+                    )
+                }
             }
         }
         if (showDivider) MiuixRowDivider()
