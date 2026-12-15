@@ -42,7 +42,7 @@ private const val COMPLETION_WAIT_MILLIS = 60_000L
 private const val REVIEW_READ_FAILED_TEXT = "导入清单读取失败；以下保留上一次成功加载的清单，可重新刷新。"
 
 /** Bounded scroll budget for the backward trip to the list top and the stationary bottom verdicts. */
-private const val SCROLL_TO_TOP_ATTEMPTS = 400
+private const val SCROLL_TO_TOP_ATTEMPTS = 250
 private const val PAGE_REVEAL_SCROLL_ATTEMPTS = 240
 private const val WALK_SCAN_LIMIT = 4000
 
@@ -177,7 +177,7 @@ class ImportReviewPagingInstrumentedTest {
                 runCatching { ui.await(COMPLETION_WAIT_MILLIS) { !ui.has(LOAD_MORE_TEXT) } }.isSuccess
             }
         if (!affordanceGone) {
-            scrollToTop(ui)
+            runCatching { scrollToTop(ui, expectedAmounts.first()) }
             val readFailureBanner = ui.has(REVIEW_READ_FAILED_TEXT)
             error(
                 "the next-page affordance must disappear within $COMPLETION_WAIT_MILLIS ms of the completion read " +
@@ -190,12 +190,13 @@ class ImportReviewPagingInstrumentedTest {
 
         // ---- one prefix walk over the now-static list: return to the top once, then record every
         // rendered row occurrence in visual order and prove the covered prefix at the end.
-        scrollToTop(ui)
+        scrollToTop(ui, expectedAmounts.first())
         val walked = walkPreviewRows(ui, candidates)
         assertEquals("the walk must cover every seeded candidate", candidates, walked.size)
         assertEquals("no seeded candidate may render twice", candidates, walked.distinct().size)
         assertEquals("the walk must return the review order's own rows", expectedAmounts, walked)
         assertEquals("the walk must have covered three pages", 3, pageLoads)
+        runCatching { ui.resetAutomationCache() }
         assertTrue(
             "the tail row must remain rendered after the completion read",
             ui.has(expectedAmounts.last()),
@@ -298,31 +299,91 @@ private fun visibleFingerprint(ui: AndroidScaleUi): String {
         }
 }
 
-/** Scrolls the preview list back to its top, preferring semantic scroll-to-position. */
-private fun scrollToTop(ui: AndroidScaleUi) {
-    val container = ui.scrollable()
-    if (container.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id }) {
+/** Scrolls the preview list back to its top until [firstRowAmount] is the leading visible row. */
+private fun scrollToTop(
+    ui: AndroidScaleUi,
+    firstRowAmount: String,
+) {
+    runCatching { ui.resetAutomationCache() }
+    if (visibleAmounts(ui).firstOrNull() == firstRowAmount) return
+    val initialContainer = ui.scrollable()
+    if (initialContainer.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id }) {
         val args = Bundle().apply { putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_ROW_INT, 0) }
-        if (container.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id, args)) {
+        if (initialContainer.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id, args)) {
             ui.settle()
+            runCatching { ui.resetAutomationCache() }
+            if (visibleAmounts(ui).firstOrNull() == firstRowAmount) return
+        }
+    }
+    var previousAmounts = visibleAmounts(ui)
+    var semanticStalls = 0
+    var totalStalls = 0
+    repeat(SCROLL_TO_TOP_ATTEMPTS) {
+        val container = ui.scrollable()
+        val canSemanticBack =
+            semanticStalls < 2 &&
+                container.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
+        val movedBySemantic =
+            if (canSemanticBack && container.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+                ui.settle()
+                runCatching { ui.resetAutomationCache() }
+                true
+            } else {
+                false
+            }
+        var currentAmounts = visibleAmounts(ui)
+        if (currentAmounts.firstOrNull() == firstRowAmount) {
+            ui.scroll(forward = false, fraction = 0.15f)
+            runCatching { ui.resetAutomationCache() }
             return
         }
-    }
-    var previous = ""
-    var stationary = 0
-    repeat(SCROLL_TO_TOP_ATTEMPTS) {
-        val current = visibleFingerprint(ui)
-        if (current == previous) {
-            stationary++
-            runCatching { ui.resetAutomationCache() }
-            if (stationary >= 8) return
-        } else {
-            stationary = 0
+        val semanticProgressed = movedBySemantic && currentAmounts != previousAmounts
+        if (semanticProgressed) {
+            semanticStalls = 0
+            totalStalls = 0
+            previousAmounts = currentAmounts
+            return@repeat
         }
-        previous = current
-        ui.scroll(forward = false, fraction = 0.25f)
+        if (movedBySemantic) {
+            semanticStalls++
+            if (semanticStalls < 2) {
+                previousAmounts = currentAmounts
+                return@repeat
+            }
+        }
+        runCatching { ui.resetAutomationCache() }
+        ui.scroll(forward = false, fraction = 0.6f)
+        runCatching { ui.resetAutomationCache() }
+        currentAmounts = visibleAmounts(ui)
+        if (currentAmounts.firstOrNull() == firstRowAmount) {
+            ui.scroll(forward = false, fraction = 0.15f)
+            runCatching { ui.resetAutomationCache() }
+            return
+        }
+        if (currentAmounts == previousAmounts) {
+            totalStalls++
+            if (totalStalls >= 12) {
+                val stalledContainer = runCatching { ui.scrollable() }.getOrNull()
+                val bounds = Rect().also { rect -> stalledContainer?.getBoundsInScreen(rect) }
+                val actions = stalledContainer?.actionList?.map { it.id } ?: emptyList()
+                error(
+                    "preview list stalled while scrolling to top (firstRowAmount=$firstRowAmount, " +
+                        "visibleAmounts=$currentAmounts, scrollableBounds=$bounds, actions=$actions)",
+                )
+            }
+        } else {
+            totalStalls = 0
+            semanticStalls = 0
+        }
+        previousAmounts = currentAmounts
     }
-    error("could not return the preview list to the top within $SCROLL_TO_TOP_ATTEMPTS scrolls")
+    val finalAmounts = visibleAmounts(ui)
+    val finalBounds = Rect().also { rect -> runCatching { ui.scrollable() }.getOrNull()?.getBoundsInScreen(rect) }
+    error(
+        "could not return the preview list to the top within $SCROLL_TO_TOP_ATTEMPTS scrolls " +
+            "(firstRowAmount=$firstRowAmount, visibleCount=${finalAmounts.size}, " +
+            "visibleHead=${finalAmounts.take(3)}, visibleTail=${finalAmounts.takeLast(3)}, scrollableBounds=$finalBounds)",
+    )
 }
 
 /**
@@ -360,7 +421,7 @@ private fun walkPreviewRows(
                 check(++retries <= 8) {
                     "$reason (collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
                 }
-                ui.scroll(forward = false, fraction = 0.05f)
+                ui.scroll(forward = false, fraction = 0.15f)
                 continue
             }
         }
