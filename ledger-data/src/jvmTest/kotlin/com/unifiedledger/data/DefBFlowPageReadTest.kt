@@ -120,6 +120,32 @@ class DefBFlowPageReadTest {
     }
 
     @Test
+    fun theMonthlyWindowPageAndCountMatchTheWindowPredicate() {
+        val path = newDatabaseFile("def-b-window-")
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${path.absolutePathString()}")
+        try {
+            LedgerDatabase.Schema.create(driver)
+            insertTransaction(driver, "tx-feb", atLocal("2026-02-28T15:59:59Z"), 1_000L)
+            insertTransaction(driver, "tx-mar-a", atLocal("2026-02-28T16:00:00Z"), 2_000L)
+            insertTransaction(driver, "tx-mar-b", atLocal("2026-03-31T15:59:59Z"), 3_000L)
+            insertTransaction(driver, "tx-apr", atLocal("2026-03-31T16:00:00Z"), 4_000L)
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(LedgerDatabase(driver))
+            val start = atLocal("2026-02-28T16:00:00Z").toEpochMilliseconds() * 1_000_000L
+            val end = atLocal("2026-03-31T16:00:00Z").toEpochMilliseconds() * 1_000_000L
+
+            val first = adapter.loadLedgerFlowPageInWindow(ledgerId, null, pageSize = 1, startEpochNanosInclusive = start, endExclusiveEpochNanos = end)
+            assertEquals(listOf("tx-mar-b"), first.rows.map { it.transactionId.value })
+            val second = adapter.loadLedgerFlowPageInWindow(ledgerId, first.nextCursor, pageSize = 1, startEpochNanosInclusive = start, endExclusiveEpochNanos = end)
+            assertEquals(listOf("tx-mar-a"), second.rows.map { it.transactionId.value })
+            assertNull(second.nextCursor)
+            assertEquals(2, adapter.effectiveTransactionCountInWindow(ledgerId, start, end))
+            assertEquals(4, adapter.effectiveTransactionCount(ledgerId))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun aMissingStatisticsProjectionFailsLoudly() {
         val path = newDatabaseFile("def-b-missing-")
         val driver = JdbcSqliteDriver("jdbc:sqlite:${path.absolutePathString()}")

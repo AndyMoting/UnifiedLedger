@@ -30,8 +30,10 @@ import com.unifiedledger.ui.hig.screens.HIG_IMPORT_COMPLETION_CHECK
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_COMPLETION_DONE
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_COMPLETION_INCOMPLETE
 import com.unifiedledger.ui.hig.screens.HIG_IMPORT_COMPLETION_PARTIAL
+import com.unifiedledger.ui.hig.screens.HigImportPreviewFilter
 import com.unifiedledger.ui.hig.screens.higAccountLinkCountText
 import com.unifiedledger.ui.hig.screens.higAccountLinkKeyLabel
+import com.unifiedledger.ui.hig.screens.higAccountLinkUnlinkedHeader
 import com.unifiedledger.ui.hig.screens.higImportCandidateTechnicalLines
 import com.unifiedledger.ui.hig.screens.higImportChannelActionLabel
 import com.unifiedledger.ui.hig.screens.higImportChannelAvailable
@@ -44,14 +46,20 @@ import com.unifiedledger.ui.hig.screens.higImportDuplicateKindLabel
 import com.unifiedledger.ui.hig.screens.higImportDuplicateStatusLabel
 import com.unifiedledger.ui.hig.screens.higImportPreviewAccountName
 import com.unifiedledger.ui.hig.screens.higImportPreviewBadges
+import com.unifiedledger.ui.hig.screens.higImportPreviewBatchAssignText
 import com.unifiedledger.ui.hig.screens.higImportPreviewCategoryLabel
 import com.unifiedledger.ui.hig.screens.higImportPreviewCounts
+import com.unifiedledger.ui.hig.screens.higImportPreviewFilterLabel
+import com.unifiedledger.ui.hig.screens.higImportPreviewFilterRows
 import com.unifiedledger.ui.hig.screens.higImportPreviewImportLabel
+import com.unifiedledger.ui.hig.screens.higImportPreviewLoadedSelectionText
 import com.unifiedledger.ui.hig.screens.higImportPreviewReadableText
 import com.unifiedledger.ui.hig.screens.higImportPreviewSelectionText
 import com.unifiedledger.ui.hig.screens.higImportPreviewSummaryText
 import com.unifiedledger.ui.hig.screens.higImportPreviewTitle
+import com.unifiedledger.ui.hig.screens.higImportPreviewUnlinkedRowIds
 import com.unifiedledger.ui.hig.screens.higImportStoredRouteLegsReadable
+import com.unifiedledger.ui.hig.screens.higImportedBillsHasPendingHint
 import com.unifiedledger.ui.hig.screens.higLatestImportHintMonth
 import com.unifiedledger.ui.hig.screens.higLatestImportHintText
 import com.unifiedledger.ui.hig.screens.higYearMonthKeyOrNull
@@ -184,6 +192,37 @@ class D376Batch3PresentationTest {
         assertEquals("alipay-balance", higAccountLinkKeyLabel("alipay-balance"))
         assertEquals("共识别到 2 个账户", higAccountLinkCountText(total = 2, unmapped = 0))
         assertEquals("共识别到 2 个账户 · 1 个未关联", higAccountLinkCountText(total = 2, unmapped = 1))
+        assertEquals("未标明支付方式的记录（3 笔）", higAccountLinkUnlinkedHeader(3))
+    }
+
+    @Test
+    fun previewUnlinkedSummaryFilterAndProgressCopyStayHonest() {
+        val rows =
+            listOf(
+                row("candidate-unlinked"),
+                row("candidate-linked", readableFields = ImportReadableFields(accountLinkKey = "statement")),
+                row("candidate-done", candidateStatus = "confirmed", readableFields = ImportReadableFields(accountLinkKey = "statement")),
+            )
+        val links = listOf(ImportAccountLinkSummary("statement", rowCount = 2, mappedAccountId = AccountId("asset-wallet")))
+        val unlinked = higImportPreviewUnlinkedRowIds(rows, links, emptyMap(), listOf(wallet))
+        assertEquals(setOf(ImportCandidateId("candidate-unlinked")), unlinked)
+        val counts = higImportPreviewCounts(rows, unlinkedAccounts = unlinked.size)
+        assertEquals("可导入 2（1 笔未关联账户） · 退款 0 · 疑似重复 0", higImportPreviewSummaryText(counts))
+        assertEquals("为 1 笔未关联记录统一指定账户", higImportPreviewBatchAssignText(1))
+        assertEquals("已加载 50 / 150 笔 · 已选 2 笔", higImportPreviewLoadedSelectionText(50, 150, 2))
+        assertEquals("全部", higImportPreviewFilterLabel(HigImportPreviewFilter.ALL))
+        assertEquals("未入账", higImportPreviewFilterLabel(HigImportPreviewFilter.NOT_IMPORTED))
+        assertEquals("未关联账户", higImportPreviewFilterLabel(HigImportPreviewFilter.UNLINKED))
+        assertEquals(
+            listOf("candidate-unlinked"),
+            higImportPreviewFilterRows(rows, HigImportPreviewFilter.UNLINKED, unlinked).map { it.candidateId.value },
+        )
+        assertEquals(
+            listOf("candidate-unlinked", "candidate-linked"),
+            higImportPreviewFilterRows(rows, HigImportPreviewFilter.NOT_IMPORTED, unlinked).map { it.candidateId.value },
+        )
+        assertTrue(higImportedBillsHasPendingHint(ImportReviewView(rows = rows)))
+        assertFalse(higImportedBillsHasPendingHint(ImportReviewView(rows = listOf(row("candidate-done", candidateStatus = "confirmed")))))
     }
 
     // ---- step 2: the preview ----

@@ -161,9 +161,31 @@ internal fun importBatchConfirmGroups(
     return ImportBatchConfirmGroups(ready, needsDecision, autoSkipped, nonReady)
 }
 
-internal fun importBatchConfirmSummaryText(groups: ImportBatchConfirmGroups): String = "可入账 ${groups.ready.size} 项 · 需补决策 ${groups.needsDecision.size} 项 · 将跳过 ${groups.autoSkipped.size} 项"
+internal fun importBatchConfirmSummaryText(groups: ImportBatchConfirmGroups): String = "可入账 ${groups.ready.size} 项 · 需补决策 ${groups.needsDecision.size} 项 · 不可入账 ${groups.autoSkipped.size} 项"
 
-internal fun importBatchConfirmSkipNoteText(groups: ImportBatchConfirmGroups): String = if (groups.nonReady.isEmpty()) "" else "另有 ${groups.nonReady.size} 项将跳过，不会入账。"
+internal fun importBatchConfirmSkipNoteText(groups: ImportBatchConfirmGroups): String =
+    when {
+        groups.needsDecision.isNotEmpty() && groups.autoSkipped.isEmpty() ->
+            "以上 ${groups.needsDecision.size} 项尚未补齐决策，若直接确认将跳过，不会入账。"
+        groups.needsDecision.isNotEmpty() && groups.autoSkipped.isNotEmpty() ->
+            "以上 ${groups.needsDecision.size} 项尚未补齐决策，另有 ${groups.autoSkipped.size} 项不可入账，若直接确认将跳过，不会入账。"
+        groups.autoSkipped.isNotEmpty() ->
+            "另有 ${groups.autoSkipped.size} 项不可入账，不会入账。"
+        else -> ""
+    }
+
+/** A1: the NeedsDecision entries whose missing field is the funding account. */
+internal fun importBatchConfirmMissingFundingIds(
+    groups: ImportBatchConfirmGroups,
+    parseAmount: ParseManualExpenseAmount,
+    defaultCurrency: CurrencyUnit,
+): Set<ImportCandidateId> =
+    groups.needsDecision
+        .filter { entry ->
+            val status = importBatchConfirmEntryStatus(entry, parseAmount, defaultCurrency)
+            status is ImportBatchConfirmEntryStatus.NeedsDecision && "资金账户" in status.missingFields
+        }.map { entry -> entry.candidateId }
+        .toSet()
 
 /**
  * The admission status of one confirmation-page item. Uses the same gates as

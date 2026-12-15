@@ -103,6 +103,21 @@ interface ImportAccountLinkReadPort {
         ledgerId: LedgerId,
         formatId: String,
     ): Map<String, AccountId>
+
+    /**
+     * A1: the session's pending-confirmation rows with `account_link_key IS NULL` and no funding
+     * account chosen yet. Defaults keep pre-batch fakes source-compatible; the SQL adapter counts.
+     */
+    fun countUnlinkedSessionPaymentCandidates(
+        ledgerId: LedgerId,
+        inputRef: String,
+    ): Int = 0
+
+    /** A1: the candidate ids behind [countUnlinkedSessionPaymentCandidates], for session drafts. */
+    fun loadUnlinkedSessionPaymentCandidateIds(
+        ledgerId: LedgerId,
+        inputRef: String,
+    ): List<String> = emptyList()
 }
 
 /** The batch write seam of the format-scoped account-link mapping. */

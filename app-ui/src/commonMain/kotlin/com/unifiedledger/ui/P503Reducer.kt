@@ -9,6 +9,7 @@ import com.unifiedledger.application.EntryExpressionEvaluator
 import com.unifiedledger.application.EntryFieldRetention
 import com.unifiedledger.application.EntryType
 import com.unifiedledger.application.ExpenseDraft
+import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportSessionUndoPreviewResult
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSessionUndoResult
@@ -1170,6 +1171,8 @@ class P503ReducerImpl(
         event: P503UiEvent,
     ): Boolean {
         if (state is P503AppState.OverviewEmpty) return false
+        // A1: the confirm page edits the carried overview's session drafts in place.
+        if (state is P503AppState.ImportBatchConfirm && higImportDraftEditEvent(event)) return false
         return when (event) {
             is P503UiEvent.ToggleImportOnlyExpenseAndIncome,
             is P503UiEvent.HigBeginImportSession,
@@ -1179,6 +1182,8 @@ class P503ReducerImpl(
             is P503UiEvent.HigPrepareAccountCreateForLink,
             P503UiEvent.HigProceedFromAccountLinks,
             is P503UiEvent.HigInlineUpdateCategory,
+            is P503UiEvent.HigInlineUpdateFundingAccount,
+            is P503UiEvent.HigBulkUpdateFundingAccount,
             is P503UiEvent.HigSelectAllImportCandidates,
             is P503UiEvent.HigViewImportedMonthFromCompletion,
             P503UiEvent.DismissHigImportCompletion,
@@ -1187,6 +1192,11 @@ class P503ReducerImpl(
             else -> false
         }
     }
+
+    private fun higImportDraftEditEvent(event: P503UiEvent): Boolean =
+        event is P503UiEvent.HigInlineUpdateCategory ||
+            event is P503UiEvent.HigInlineUpdateFundingAccount ||
+            event is P503UiEvent.HigBulkUpdateFundingAccount
 
     /**
      * D-372 batch 5: the 整组「仍然导入」 family's central guard. Only the IMPORT overview
@@ -1857,6 +1867,8 @@ class P503ReducerImpl(
                     higImportCompletion = null,
                     higAccountLinks = emptyList(),
                     higAccountLinkLoading = false,
+                    higAccountLinkUnlinkedCount = 0,
+                    higAccountLinksLoaded = false,
                     higAccountLinkLoadFailed = false,
                     higPendingAccountLinkKey = null,
                     higSessionFormatId = null,
@@ -2106,6 +2118,8 @@ class P503ReducerImpl(
             P503UiEvent.HigProceedFromAccountLinks ->
                 state.copy(higImportStage = HigImportStage.PREVIEW, higAccountLinkLoading = false)
             is P503UiEvent.HigInlineUpdateCategory -> reduceHigInlineUpdateCategory(state, event)
+            is P503UiEvent.HigInlineUpdateFundingAccount -> reduceHigInlineUpdateFundingAccount(state, event.candidateId, event.accountId)
+            is P503UiEvent.HigBulkUpdateFundingAccount -> reduceHigBulkUpdateFundingAccount(state, event.candidateIds, event.accountId)
             is P503UiEvent.HigSelectAllImportCandidates -> reduceHigSelectAllImportCandidates(state, event.selectAll)
             is P503UiEvent.HigViewImportedMonthFromCompletion -> reduceHigViewImportedMonthFromCompletion(state, event.month)
             P503UiEvent.DismissHigImportCompletion ->
@@ -3990,6 +4004,8 @@ class P503ReducerImpl(
             higImportCompletion = null,
             higAccountLinks = emptyList(),
             higAccountLinkLoading = false,
+            higAccountLinkUnlinkedCount = 0,
+            higAccountLinksLoaded = false,
             higAccountLinkLoadFailed = false,
             higPendingAccountLinkKey = null,
             higSessionFormatId = null,
@@ -3997,6 +4013,7 @@ class P503ReducerImpl(
                 view.copy(
                     rows = nextRows,
                     nextAfterCandidateId = nextAfterCandidateId,
+                    totalCount = if (filteredToOpenSession) view.totalCount else event.totalCount ?: view.totalCount,
                     selectedCandidateIds = retainedSelection,
                     seedingSessionInputRef = nextSeedingSessionInputRef,
                     decisionDrafts = view.decisionDrafts + seededDrafts,
@@ -4089,12 +4106,15 @@ class P503ReducerImpl(
             higImportCompletion = null,
             higAccountLinks = emptyList(),
             higAccountLinkLoading = false,
+            higAccountLinkUnlinkedCount = 0,
+            higAccountLinksLoaded = false,
             higAccountLinkLoadFailed = false,
             higPendingAccountLinkKey = null,
             importReview =
                 view.copy(
                     rows = if (rowsBelongToSession) view.rows else emptyList(),
                     nextAfterCandidateId = if (rowsBelongToSession) view.nextAfterCandidateId else null,
+                    totalCount = if (rowsBelongToSession) view.totalCount else null,
                     selectedCandidateIds = if (rowsBelongToSession) view.selectedCandidateIds else emptySet(),
                     userTouchedCandidateIds = if (rowsBelongToSession) view.userTouchedCandidateIds else emptySet(),
                     seedingSessionInputRef = if (rowsBelongToSession) view.seedingSessionInputRef else null,
@@ -4129,6 +4149,8 @@ class P503ReducerImpl(
             higImportCompletion = null,
             higAccountLinks = emptyList(),
             higAccountLinkLoading = false,
+            higAccountLinkUnlinkedCount = 0,
+            higAccountLinksLoaded = false,
             higAccountLinkLoadFailed = false,
             higPendingAccountLinkKey = null,
             higSessionFormatId = null,
@@ -4146,9 +4168,11 @@ class P503ReducerImpl(
         } else {
             state.copy(
                 higImportStage = stage,
-                higAccountLinkLoading = stage == HigImportStage.ACCOUNT_LINK,
+                // A2: only a fresh ACCOUNT_LINK (nothing loaded yet) shows 正在识别账户……; returning
+                // from Step 2 with data already loaded keeps the marker off.
+                higAccountLinkLoading = stage == HigImportStage.ACCOUNT_LINK && !state.higAccountLinksLoaded,
                 // A fresh ACCOUNT_LINK read clears the previous failure until it lands again.
-                higAccountLinkLoadFailed = false,
+                higAccountLinkLoadFailed = if (stage == HigImportStage.ACCOUNT_LINK) false else state.higAccountLinkLoadFailed,
             )
         }
 
@@ -4171,6 +4195,8 @@ class P503ReducerImpl(
         return state.copy(
             higAccountLinks = if (event.loadFailed) emptyList() else event.links,
             higAccountLinkLoading = false,
+            higAccountLinkUnlinkedCount = if (event.loadFailed) 0 else event.unlinkedRowCount,
+            higAccountLinksLoaded = true,
             higAccountLinkLoadFailed = event.loadFailed,
             higSessionFormatId = event.formatId ?: state.higSessionFormatId,
             // D-376 batch 3A: the HIG list reads THE session's page, so the view must name it as
@@ -4207,6 +4233,36 @@ class P503ReducerImpl(
                     decisionDrafts = view.decisionDrafts + (event.candidateId to draft),
                     userEditedDraftCandidateIds = view.userEditedDraftCandidateIds + event.candidateId,
                     userTouchedCandidateIds = view.userTouchedCandidateIds + event.candidateId,
+                ),
+        )
+    }
+
+    /** A1: one in-session funding-account choice (draft only, never the persistent mapping table). */
+    private fun reduceHigInlineUpdateFundingAccount(
+        state: P503AppState.OverviewEmpty,
+        candidateId: ImportCandidateId,
+        accountId: AccountId,
+    ): P503AppState = reduceHigBulkUpdateFundingAccount(state, setOf(candidateId), accountId)
+
+    /** A1: applies one funding account to the given session candidates' drafts only. */
+    private fun reduceHigBulkUpdateFundingAccount(
+        state: P503AppState.OverviewEmpty,
+        candidateIds: Set<ImportCandidateId>,
+        accountId: AccountId,
+    ): P503AppState {
+        if (candidateIds.isEmpty()) return state
+        val view = state.importReview ?: return state
+        val updated = LinkedHashMap(view.decisionDrafts)
+        for (candidateId in candidateIds) {
+            updated[candidateId] =
+                (updated[candidateId] ?: ImportDecisionDraft()).copy(fundingAccountId = accountId)
+        }
+        return state.copy(
+            importReview =
+                view.copy(
+                    decisionDrafts = updated,
+                    userEditedDraftCandidateIds = view.userEditedDraftCandidateIds + candidateIds,
+                    userTouchedCandidateIds = view.userTouchedCandidateIds + candidateIds,
                 ),
         )
     }
@@ -4320,6 +4376,7 @@ class P503ReducerImpl(
                             rows = result.rows,
                             notice = null,
                             nextAfterCandidateId = event.nextAfterCandidateId,
+                            totalCount = event.totalCount ?: view.totalCount,
                             // D-372 batch 2c: a successful refresh keeps the user's edits and
                             // re-applies the authoritative default only to untouched rows of the
                             // current session; an explicit deselection is never re-selected.
@@ -4358,6 +4415,7 @@ class P503ReducerImpl(
                             rows = view.rows + result.rows,
                             notice = null,
                             nextAfterCandidateId = result.nextAfterCandidateId,
+                            totalCount = result.totalCount ?: view.totalCount,
                             // D-372 batch 2c: candidates that first arrive on an appended page are
                             // seeded exactly like the first page's, under the same user overrides.
                             selectedCandidateIds =
@@ -4491,6 +4549,7 @@ class P503ReducerImpl(
                 view.copy(
                     rows = emptyList(),
                     nextAfterCandidateId = null,
+                    totalCount = null,
                     selectedCandidateIds = emptySet(),
                     userTouchedCandidateIds = emptySet(),
                     // A reopened session is never reseeded from a default: the grant that follows is
@@ -4532,6 +4591,7 @@ class P503ReducerImpl(
                 view.copy(
                     rows = emptyList(),
                     nextAfterCandidateId = null,
+                    totalCount = null,
                     selectedCandidateIds = emptySet(),
                     userTouchedCandidateIds = emptySet(),
                     seedingSessionInputRef = null,
@@ -5596,6 +5656,28 @@ class P503ReducerImpl(
             P503UiEvent.CancelImportBatchConfirm -> state.overview
             // SPEC:281: system back = cancel semantics (→ 原 OverviewEmpty， 保留勾选集与清单).
             P503UiEvent.Back -> state.overview
+            // A1: inline补选 on the confirm page updates the carried session drafts in place, so the
+            // screen recomputes groups and a completed item moves into groups.ready immediately.
+            is P503UiEvent.HigInlineUpdateCategory ->
+                state.copy(overview = reduceHigInlineUpdateCategory(state.overview, event) as P503AppState.OverviewEmpty)
+            is P503UiEvent.HigInlineUpdateFundingAccount ->
+                state.copy(
+                    overview =
+                        reduceHigInlineUpdateFundingAccount(
+                            state.overview,
+                            event.candidateId,
+                            event.accountId,
+                        ) as P503AppState.OverviewEmpty,
+                )
+            is P503UiEvent.HigBulkUpdateFundingAccount ->
+                state.copy(
+                    overview =
+                        reduceHigBulkUpdateFundingAccount(
+                            state.overview,
+                            event.candidateIds,
+                            event.accountId,
+                        ) as P503AppState.OverviewEmpty,
+                )
             is P503UiEvent.AuthorizeImportBatch ->
                 state.overview.importReview?.let { view ->
                     val candidateIds = importBatchSnapshotCandidateIds(view)

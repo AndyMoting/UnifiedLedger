@@ -207,6 +207,8 @@ data class FlowRowsView(
     val loadingMore: Boolean = false,
     val loadFailed: Boolean = false,
     val generation: Int = 0,
+    /** B1: the reporting month this page set belongs to; null for the legacy ledger-wide list. */
+    val month: kotlinx.datetime.YearMonth? = null,
 )
 
 /**

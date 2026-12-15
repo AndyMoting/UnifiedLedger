@@ -94,6 +94,7 @@ internal const val HIG_IMPORT_SESSION_ENTRY: String = "导入会话管理"
 internal const val HIG_IMPORT_ENTRY_TITLE: String = "导入账单"
 internal const val HIG_IMPORT_ONLY_EXPENSE_INCOME: String = "只导入支出和收入类型"
 internal const val HIG_IMPORT_IMPORTED_BILLS: String = "已导入的账单"
+internal const val HIG_IMPORT_IMPORTED_BILLS_PENDING_HINT: String = "有未入账明细，展开可继续补入"
 internal const val HIG_IMPORT_IMPORTED_BILLS_LOADING: String = "正在读取已导入的账单……"
 internal const val HIG_IMPORT_IMPORTED_BILLS_UNWIRED: String = "当前版本不支持查看已导入的账单。"
 internal const val HIG_IMPORT_CONTINUE_LAST: String = "继续上次导入"
@@ -454,6 +455,11 @@ private fun HigImportChannelRow(
     }
 }
 
+/** A1: whether the collapsed imported-bills panel should show the continue hint. */
+internal fun higImportedBillsHasPendingHint(view: ImportReviewView?): Boolean =
+    view?.rows?.any { row -> row.candidateStatus == "pending_confirmation" || row.candidateStatus == "incomplete" } == true ||
+        view?.sessionManagement?.sessions?.any { session -> session.recordedItemCount > 0 } == true
+
 /**
  * The collapsed-by-default 「已导入的账单」 disclosure. Expanding it opens the shared session
  * management panel (the same whole-batch undo/delete surface the P8 path renders); its 收起 button
@@ -487,7 +493,17 @@ private fun HigImportImportedBillsPanel(
                 )
             },
         )
-        if (!expanded) return@Column
+        if (!expanded) {
+            if (higImportedBillsHasPendingHint(view)) {
+                Text(
+                    text = HIG_IMPORT_IMPORTED_BILLS_PENDING_HINT,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MIUIX_CARD_INSET),
+                )
+            }
+            return@Column
+        }
         // A clean way back into the last intake even when the session list is unwired or empty:
         // the rows of the just-finished intake are already loaded, so one tap re-enters PREVIEW.
         if (view?.lastIntakeSession != null) {

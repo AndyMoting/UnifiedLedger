@@ -152,17 +152,51 @@ internal fun higEntryRowDescription(
     amountTexts: List<String>,
     amountAbsenceText: String?,
 ): String {
-    val parts = ArrayList<String>(chipLabels.size + 4)
+    val parts = ArrayList<String>(chipLabels.size + 5)
     parts.add(title)
     parts.addAll(chipLabels)
-    parts.add("${PresentationTimeRole.STATISTICS.label} $statisticsText")
-    parts.add("${PresentationTimeRole.OCCURRED.label} $occurredText")
+    parts.addAll(higEntryRowTimeLines(occurredText = occurredText, statisticsText = statisticsText))
     if (amountTexts.isEmpty()) {
         amountAbsenceText?.let(parts::add)
     } else {
         parts.addAll(amountTexts)
     }
     return parts.joinToString("；")
+}
+
+/**
+ * B4: the display form of one fixed-width wall-clock time (`yyyy-MM-dd HH:mm`), replacing the
+ * ISO `T` with a space. Deliberately local to the HIG row — the global
+ * `presentationWallClockText()` stays untouched for detail, export and their tests.
+ */
+internal fun higEntryRowDisplayTime(raw: String): String {
+    val trimmed = raw.trim()
+    val separator = trimmed.indexOf('T')
+    if (separator < 0) return trimmed
+    val date = trimmed.substring(0, separator)
+    val time = trimmed.substring(separator + 1).take(5)
+    return "$date $time"
+}
+
+/**
+ * B4: the row's business-time lines, shared by the visible texts and the TalkBack sentence.
+ * When occurred and statistics agree, one line `yyyy-MM-dd HH:mm` is enough; when they differ,
+ * two prefixed lines state both roles.
+ */
+internal fun higEntryRowTimeLines(
+    occurredText: String,
+    statisticsText: String,
+): List<String> {
+    val occurred = higEntryRowDisplayTime(occurredText)
+    val statistics = higEntryRowDisplayTime(statisticsText)
+    return if (occurred == statistics) {
+        listOf(occurred)
+    } else {
+        listOf(
+            "${PresentationTimeRole.OCCURRED.label} $occurred",
+            "${PresentationTimeRole.STATISTICS.label} $statistics",
+        )
+    }
 }
 
 /** §9.8 chip 字号 `12/16/500`. */
@@ -290,18 +324,17 @@ internal fun HigEntryRow(
             Spacer(Modifier.size(HIG_ENTRY_GAP))
             Column(Modifier.weight(1f)) {
                 Text(text = presentation.title, style = tokens.type.body, color = ink, maxLines = 2)
-                Text(
-                    text = "${PresentationTimeRole.OCCURRED.label} ${presentation.occurredText}",
-                    style = tokens.type.footnote,
-                    color = tokens.label2,
-                    maxLines = 1,
-                )
-                Text(
-                    text = "${PresentationTimeRole.STATISTICS.label} ${presentation.statisticsText}",
-                    style = tokens.type.footnote,
-                    color = tokens.label2,
-                    maxLines = 1,
-                )
+                higEntryRowTimeLines(
+                    occurredText = presentation.occurredText,
+                    statisticsText = presentation.statisticsText,
+                ).forEach { line ->
+                    Text(
+                        text = line,
+                        style = tokens.type.footnote,
+                        color = tokens.label2,
+                        maxLines = 1,
+                    )
+                }
                 if (chips.isNotEmpty()) {
                     Spacer(Modifier.height(HIG_ENTRY_CHIP_TOP_GAP))
                     HigEntryChipRow(chips = chips)

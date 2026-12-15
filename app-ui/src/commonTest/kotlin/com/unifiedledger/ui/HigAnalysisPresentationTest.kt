@@ -38,6 +38,8 @@ import com.unifiedledger.ui.hig.screens.higAnalysisMoreEntries
 import com.unifiedledger.ui.hig.screens.higAnalysisShareDetailRows
 import com.unifiedledger.ui.hig.screens.higAnalysisShowsMoreAnalysis
 import com.unifiedledger.ui.hig.screens.higAnalysisUncategorizedText
+import com.unifiedledger.ui.hig.screens.higTrendMetricUnitText
+import com.unifiedledger.ui.hig.screens.higTrendMonthFallbackRow
 import com.unifiedledger.ui.hig.screens.higTrendMonthLineText
 import kotlinx.datetime.YearMonth
 import kotlin.test.Test
@@ -143,6 +145,41 @@ class HigAnalysisPresentationTest {
         assertTrue(line.contains("2026-01："))
         assertTrue(line.contains("••••"))
         assertFalse(line.contains("10.00"))
+    }
+
+    @Test
+    fun theTrendHighlightFollowsTheSelectedMonth() {
+        val series = higTrendBarSeries(trend(listOf(1_000L, 3_000L, 500L)), cny, masked = false, highlightMonth = YearMonth(2026, 2))
+        assertEquals(listOf(false, true, false), series.map { bar -> bar.current })
+        // Default (no selection) keeps highlighting the window's last month.
+        assertEquals(listOf(false, false, true), higTrendBarSeries(trend(listOf(1_000L, 3_000L, 500L)), cny, masked = false).map { bar -> bar.current })
+    }
+
+    @Test
+    fun theFallbackMonthProjectsStructuredCurrencyBlocks() {
+        val row = higTrendMonthFallbackRow(month(1, cnyActivity(1_000L)), masked = false)
+        assertEquals("2026-01", row.monthLabel)
+        val block = row.blocks.single()
+        assertEquals("CNY", block.currencyCode)
+        assertEquals("10.00", block.netExpenseText)
+        assertEquals("0.00", block.ordinaryIncomeText)
+        assertEquals("-10.00", block.balanceText)
+        assertTrue(higTrendMetricUnitText("普通收入", "0.00").contains(' '))
+        // Multiple currencies stay separate blocks (never merged).
+        val multi =
+            MonthlyActivity(
+                ledgerId = ledgerId,
+                month = YearMonth(2026, 1),
+                currencies =
+                    listOf(
+                        cnyActivity(1_000L),
+                        MonthlyCurrencyActivity(usd, 0L, 5_000L, -5_000L, 5_000L, 0L, 1, emptyMap()),
+                    ),
+                expenseCategories = emptyList(),
+                incomeCategories = emptyList(),
+            )
+        assertEquals(listOf("CNY", "USD"), higTrendMonthFallbackRow(multi, masked = true).blocks.map { it.currencyCode })
+        assertEquals("该月无交易", higTrendMonthFallbackRow(month(1, cnyActivity(0L)).copy(currencies = emptyList()), masked = false).emptyText)
     }
 
     // ---- §10.5 item 7: the half-up budget percent ----

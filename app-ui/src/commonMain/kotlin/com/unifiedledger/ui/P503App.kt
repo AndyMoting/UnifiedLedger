@@ -753,6 +753,7 @@ private fun P503AppContent(
     // DEF-B (D-268): the HOME flow page state. Kept host-local (not in the reducer) so it survives
     // Back within one host instance; `null` renders the bounded current-state fallback (G1).
     var flowRows by remember { mutableStateOf<FlowRowsView?>(null) }
+    var flowFailed by remember { mutableStateOf(false) }
     var flowGeneration by remember { mutableStateOf(0) }
     var resolvedCurrentMonth by remember { mutableStateOf<YearMonth?>(null) }
     // P8-00 b3 (V-5 返回保滚动位): the LIVE list positions of the two secondary-entry lists, held
@@ -1101,6 +1102,7 @@ private fun P503AppContent(
                                 nextAfterCandidateId = page.nextAfterCandidateId,
                                 scope = reviewScope,
                                 scopeEpoch = reviewEpoch,
+                                totalCount = page.totalCount,
                             )
                         ImportReviewRowsPageResult.Unavailable ->
                             P503UiEvent.ImportReviewResult(
@@ -1743,10 +1745,10 @@ private fun P503AppContent(
                         foldMonthlyCycle(
                             monthResult = monthlyQuery.query(effectiveMonth),
                             selectableMonthsResult = monthlyQuery.selectableMonths(),
-                            trendResult = monthlyQuery.trend(),
+                            trendResult = monthlyQuery.trend(effectiveMonth),
                         )
-                    val page = if (cycle is MonthlyCycleOutcome.Ready) facade.queryLedgerFlowPage?.firstPage() else null
-                    val total = if (page is LedgerFlowPageResult.Success) facade.queryLedgerFlowPage?.total() else null
+                    val page = if (cycle is MonthlyCycleOutcome.Ready) facade.queryLedgerFlowPage?.firstPage(effectiveMonth) else null
+                    val total = if (page is LedgerFlowPageResult.Success) facade.queryLedgerFlowPage?.total(effectiveMonth) else null
                     Triple(cycle, page, total)
                 } ?: run {
                     // D-203 startup trace: the runtime was not Ready for the monthly read.
@@ -1758,10 +1760,11 @@ private fun P503AppContent(
                     // D-203 startup trace: the monthly read completed ready.
                     StartupTrace.emit("read.monthlyPayload end kind=ready")
                     monthlyTrend = cycle.trend
-                    // DEF-B (D-268): the first page replaces any previous cycle's pages. A failed
-                    // first page falls back to the bounded current-state list (the same branch a
-                    // not-loaded monthly cycle uses) instead of rendering a silently empty flow.
+                    // B1: the first page replaces any previous cycle's pages and is scoped to the
+                    // effective month. A failed first page marks the flow as failed so the screen
+                    // shows an explicit failure + retry instead of falling back to the whole ledger.
                     val page = outcome.second
+                    flowFailed = page !is LedgerFlowPageResult.Success
                     flowRows =
                         if (page is LedgerFlowPageResult.Success) {
                             flowGeneration += 1
@@ -1770,6 +1773,7 @@ private fun P503AppContent(
                                 total = (outcome.third as? LedgerFlowTotalResult.Success)?.total ?: page.page.rows.size,
                                 nextCursor = page.page.nextCursor,
                                 generation = flowGeneration,
+                                month = effectiveMonth,
                             )
                         } else {
                             null
@@ -1779,6 +1783,7 @@ private fun P503AppContent(
                 is MonthlyCycleOutcome.Failed -> {
                     // D-203 startup trace: the monthly read completed failed.
                     StartupTrace.emit("read.monthlyPayload end kind=failed")
+                    flowFailed = true
                     dispatch(P503UiEvent.MonthlyActivityResult(cycle.result, emptyList()))
                 }
             }
@@ -1801,9 +1806,14 @@ private fun P503AppContent(
         if (current.loadingMore) return
         val generation = current.generation
         flowRows = current.copy(loadingMore = true, loadFailed = false)
+        val month = current.month
         val result =
             try {
-                ledger.probe { facade -> facade.queryLedgerFlowPage?.pageAfter(cursor) }
+                ledger.probe { facade ->
+                    facade.queryLedgerFlowPage?.let { query ->
+                        if (month != null) query.pageAfter(month, cursor) else query.pageAfter(cursor)
+                    }
+                }
             } catch (failure: Exception) {
                 null
             }
@@ -5574,7 +5584,7 @@ private fun P503AppContent(
                 dispatch(
                     when (result) {
                         is ImportReviewRowsResult.Rows ->
-                            P503UiEvent.ImportReviewResult(result, nextAfterCandidateId = windowCursor, scope = windowScope, scopeEpoch = windowEpoch)
+                            P503UiEvent.ImportReviewResult(result, nextAfterCandidateId = windowCursor, scope = windowScope, scopeEpoch = windowEpoch, totalCount = importReview?.totalCount)
                         ImportReviewRowsResult.Unavailable ->
                             // The reducer keeps the previous rows AND cursor on Unavailable (F1):
                             // the captured cursor is deliberately NOT passed on this branch.
@@ -5990,13 +6000,19 @@ private fun P503AppContent(
     // inside ONE operation lease on the background dispatcher and returns null/false instead of
     // fabricating a result when the runtime is not Ready or the surface is unwired.
 
-    /** The session's distinct account-link keys (one bounded read), or null when unavailable. */
-    suspend fun loadImportSessionAccountLinks(inputRef: String): List<ImportAccountLinkSummary>? =
+    /**
+     * A1: one bounded read of the session's link summaries PLUS the count of rows with no
+     * payment-method link key that still await a funding account.
+     */
+    suspend fun loadImportSessionAccountLinkRead(inputRef: String): Pair<List<ImportAccountLinkSummary>, Int>? =
         withContext(Dispatchers.Default) {
             try {
                 val outcome =
                     ledger.leased { facade, _ ->
-                        facade.importAccountLinkRead?.loadSessionAccountLinks(ledger.ledgerId, inputRef)
+                        val read = facade.importAccountLinkRead ?: return@leased null
+                        val links = read.loadSessionAccountLinks(ledger.ledgerId, inputRef)
+                        val unlinked = read.countUnlinkedSessionPaymentCandidates(ledger.ledgerId, inputRef)
+                        links to unlinked
                     }
                 when (outcome) {
                     is LeaseOutcome.Completed -> outcome.value
@@ -6008,6 +6024,9 @@ private fun P503AppContent(
                 null
             }
         }
+
+    /** The session's distinct account-link keys (one bounded read), or null when unavailable. */
+    suspend fun loadImportSessionAccountLinks(inputRef: String): List<ImportAccountLinkSummary>? = loadImportSessionAccountLinkRead(inputRef)?.first
 
     /** The explicit account-mapping save for one format; false when no write was performed. */
     suspend fun saveImportAccountMappings(
@@ -6161,18 +6180,21 @@ private fun P503AppContent(
         dispatch(P503UiEvent.HigBeginImportSession(inputRef, formatId))
         dispatch(P503UiEvent.SetHigImportStage(HigImportStage.ACCOUNT_LINK))
         scope.launch {
-            val links = loadImportSessionAccountLinks(inputRef)
-            if (links == null) {
+            val read = loadImportSessionAccountLinkRead(inputRef)
+            if (read == null) {
                 // A failed/refused read clears the loading marker but stays on ACCOUNT_LINK; the
                 // step shows its explicit failure banner + 重试 and the user's 下一步 keeps
                 // working (empty mappings) instead of an endless spinner.
                 dispatch(P503UiEvent.HigAccountLinksLoaded(inputRef, emptyList(), formatId, loadFailed = true))
                 return@launch
             }
-            dispatch(P503UiEvent.HigAccountLinksLoaded(inputRef, links, formatId))
+            val (links, unlinkedRowCount) = read
+            dispatch(P503UiEvent.HigAccountLinksLoaded(inputRef, links, formatId, unlinkedRowCount = unlinkedRowCount))
             val selfEntry = formatId == ImportFormatCapabilities.SELF_ENTRY_XLSX.identifier.value
-            val allMapped = links.isNotEmpty() && links.all { it.mappedAccountId != null }
-            if (links.isEmpty() || selfEntry || allMapped) {
+            // A1: only a session with nothing to map (no link keys AND no unlinked payment rows)
+            // skips Step 1. Any link key or unlinked row keeps the user on Step 1.
+            val nothingToMap = links.isEmpty() && unlinkedRowCount == 0
+            if (selfEntry || nothingToMap) {
                 dispatch(P503UiEvent.SetHigImportStage(HigImportStage.PREVIEW))
                 applyImportSessionPreviewPrefillSlot?.invoke(inputRef, formatId)
                 readImportReviewScopeFirstPage(
@@ -6206,14 +6228,15 @@ private fun P503AppContent(
         val formatId = (latestState.value as? P503AppState.OverviewEmpty)?.higSessionFormatId
         dispatch(P503UiEvent.SetHigImportStage(HigImportStage.ACCOUNT_LINK))
         scope.launch {
-            val links = loadImportSessionAccountLinks(inputRef)
+            val read = loadImportSessionAccountLinkRead(inputRef)
             // Review B1: a failed retry stays distinguishable from a genuinely empty session.
             dispatch(
                 P503UiEvent.HigAccountLinksLoaded(
                     inputRef = inputRef,
-                    links = links ?: emptyList(),
+                    links = read?.first ?: emptyList(),
                     formatId = formatId,
-                    loadFailed = links == null,
+                    loadFailed = read == null,
+                    unlinkedRowCount = read?.second ?: 0,
                 ),
             )
         }
@@ -6266,6 +6289,54 @@ private fun P503AppContent(
         scope.launch { saveImportAccountMappings(formatId, mapOf(accountLinkKey to accountId)) }
     }
 
+    /**
+     * A1: assigns one local account to every session row without a payment-method link key.
+     * Reads the candidate ids under a lease and writes ONLY the in-session drafts — never
+     * import_payment_account_mapping, which requires an explicit account_link_key.
+     */
+    fun applyHigUnlinkedFundingAccount(accountId: AccountId) {
+        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val inputRef = overview.importReview?.openSessionInputRef ?: overview.importReview?.lastIntakeSession?.inputRef ?: return
+        scope.launch(Dispatchers.Default) {
+            val outcome =
+                try {
+                    ledger.leased { facade, _ ->
+                        facade.importAccountLinkRead?.loadUnlinkedSessionPaymentCandidateIds(ledger.ledgerId, inputRef)
+                    }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    null
+                }
+            scope.launch {
+                val ids = (outcome as? LeaseOutcome.Completed)?.value.orEmpty()
+                if (ids.isEmpty()) return@launch
+                dispatch(
+                    P503UiEvent.HigBulkUpdateFundingAccount(
+                        candidateIds = ids.map(::ImportCandidateId).toSet(),
+                        accountId = accountId,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** A1: one inline funding-account choice on the HIG preview/confirm steps (draft only). */
+    fun updateHigImportFundingAccount(
+        candidateId: ImportCandidateId,
+        accountId: AccountId,
+    ) {
+        dispatch(P503UiEvent.HigInlineUpdateFundingAccount(candidateId, accountId))
+    }
+
+    /** A1: one account chosen for a batch of HIG session candidates (draft only). */
+    fun assignHigImportFundingAccount(
+        candidateIds: Set<ImportCandidateId>,
+        accountId: AccountId,
+    ) {
+        dispatch(P503UiEvent.HigBulkUpdateFundingAccount(candidateIds, accountId))
+    }
+
     /** D-376 batch 3A: open the shared CreateAccount form for one source key. */
     fun prepareHigAccountCreateForLink(accountLinkKey: String) {
         dispatch(P503UiEvent.HigPrepareAccountCreateForLink(accountLinkKey))
@@ -6305,7 +6376,12 @@ private fun P503AppContent(
         candidateId: ImportCandidateId,
         categoryId: CategoryId,
     ) {
-        val overview = latestState.value as? P503AppState.OverviewEmpty ?: return
+        val overview =
+            when (val current = latestState.value) {
+                is P503AppState.OverviewEmpty -> current
+                is P503AppState.ImportBatchConfirm -> current.overview
+                else -> return
+            }
         val view = overview.importReview ?: return
         val row = view.rows.firstOrNull { it.candidateId == candidateId } ?: return
         val formatId = row.sessionFormatId ?: currentHigFormatId() ?: return
@@ -8741,6 +8817,10 @@ private fun P503AppContent(
                                                 onCatalogSubmit = ::runCatalogForm,
                                                 catalogLoadError = catalogLoadFailure,
                                                 onRetryCatalogLoad = { retryOrRefreshCatalogSnapshot() },
+                                                unlinkedRowCount = current.higAccountLinkUnlinkedCount,
+                                                onApplyUnlinkedFundingAccount = ::applyHigUnlinkedFundingAccount,
+                                                onUpdateFundingAccount = ::updateHigImportFundingAccount,
+                                                onAssignFundingAccount = ::assignHigImportFundingAccount,
                                             ),
                                     )
                                 } else {
@@ -8755,6 +8835,8 @@ private fun P503AppContent(
                                                 monthlyActivity = current.monthlyActivity,
                                                 monthlyReloadRequired = current.monthlyReloadRequired,
                                                 flowRows = flowRows,
+                                                flowLoadFailed = flowFailed,
+                                                onRetryMonthlyFlow = ::requestMonthlyPayload,
                                                 onLoadMore = ::requestNextFlowPage,
                                                 onRetryLoadMore = ::requestNextFlowPage,
                                                 // P8-00 b3 (V-5 返回保滚动位): the click samples the live
@@ -9081,6 +9163,8 @@ private fun P503AppContent(
                                     monthlyActivity = current.overview.monthlyActivity,
                                     monthlyReloadRequired = current.overview.monthlyReloadRequired,
                                     flowRows = flowRows,
+                                    flowLoadFailed = flowFailed,
+                                    onRetryMonthlyFlow = ::requestMonthlyPayload,
                                     onLoadMore = ::requestNextFlowPage,
                                     onRetryLoadMore = ::requestNextFlowPage,
                                     onSelectTransaction = { transactionId -> selectTransaction(transactionId, homeFlowScrollSampler()) },
@@ -9406,6 +9490,13 @@ private fun P503AppContent(
                                 },
                                 // Back = cancel semantics (→ 原 OverviewEmpty， 保留勾选集与清单).
                                 onCancel = { if (isBackDispatchSafe(latestState.value)) dispatch(P503UiEvent.Back) },
+                                catalogAccounts = cachedCatalogSnapshot?.manageableAccounts.orEmpty(),
+                                incomeCategories = incomeOptions.incomeCategories,
+                                expenseCategories = options.expenseCategories,
+                                catalogLoading = cachedCatalogSnapshot == null,
+                                onUpdateFundingAccount = ::updateHigImportFundingAccount,
+                                onAssignFundingAccount = ::assignHigImportFundingAccount,
+                                onUpdateCategory = ::updateHigImportCategory,
                             )
                         }
                     // P7-04.D: the per-item dispatch state. System back is intercepted and swallowed
@@ -10029,6 +10120,8 @@ private fun P503AppContent(
                                             resolvedCurrentMonth = resolvedCurrentMonth,
                                             monthlyTrend = monthlyTrend,
                                             flowRows = flowRows,
+                                            flowLoadFailed = flowFailed || retained.monthlyReloadRequired,
+                                            onRetryMonthlyFlow = ::requestMonthlyPayload,
                                             summarizeActivity = ledger.summarizeActivity,
                                             readFailure = current.readFailure,
                                             onRetryRefresh = retryRefresh,
@@ -10622,6 +10715,8 @@ private fun P503RetainedOverviewFailureScreen(
     resolvedCurrentMonth: YearMonth?,
     monthlyTrend: MonthlyTrend?,
     flowRows: FlowRowsView?,
+    flowLoadFailed: Boolean = false,
+    onRetryMonthlyFlow: (() -> Unit)? = null,
     summarizeActivity: SummarizeLedgerActivity,
     readFailure: ReadFailureKind = ReadFailureKind.UNAVAILABLE,
     onRetryRefresh: () -> Unit,
@@ -10674,6 +10769,8 @@ private fun P503RetainedOverviewFailureScreen(
                     selectableMonths = emptyList(),
                     monthlyActivity = overview.monthlyActivity,
                     flowRows = flowRows,
+                    flowLoadFailed = flowLoadFailed,
+                    onRetryMonthlyFlow = onRetryMonthlyFlow,
                     onSelectTransaction = {},
                     onSelectMonth = {},
                     interactionsEnabled = false,

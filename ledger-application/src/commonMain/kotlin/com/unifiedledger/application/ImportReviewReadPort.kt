@@ -291,6 +291,7 @@ data class ImportDuplicateReviewsForSessionMemberPage(
 data class ImportReviewRowsPage(
     val rows: List<ImportReviewRow>,
     val nextAfterCandidateId: String?,
+    val totalCount: Int? = null,
 )
 
 /**
@@ -317,6 +318,23 @@ interface ImportReviewReadPort {
             "loadImportReviewPage is not implemented by this read port; the paged list must fail " +
                 "loud rather than fall back to a whole-ledger read (D-293)",
         )
+
+    /**
+     * A3: the exact total candidate count of the ledger-wide review list under the same filter.
+     * The default null keeps pre-batch fakes source-compatible (the screen then falls back to the
+     * loaded row count); the SQL adapter answers with one COUNT(*) query.
+     */
+    fun countImportReviewRows(
+        ledgerId: LedgerId,
+        onlyExpenseAndIncome: Boolean = false,
+    ): Int? = null
+
+    /** A3: the exact session-window candidate count under the same filter. */
+    fun countImportReviewRowsForSession(
+        ledgerId: LedgerId,
+        sessionInputRef: String,
+        onlyExpenseAndIncome: Boolean = false,
+    ): Int? = null
 
     /**
      * P7-04 B1/B4 windowed read (design D-5): one page of the review rows whose subject source
@@ -636,7 +654,10 @@ class QueryImportReviewRows(
     ): ImportReviewRowsPageResult =
         try {
             val page = readPort.loadImportReviewPage(ledgerId, pageSize, afterCandidateId)
-            ImportReviewRowsPageResult.Page(page.rows, page.nextAfterCandidateId)
+            val totalCount =
+                page.totalCount
+                    ?: runCatching { readPort.countImportReviewRows(ledgerId, onlyExpenseAndIncome = false) }.getOrNull()
+            ImportReviewRowsPageResult.Page(page.rows, page.nextAfterCandidateId, totalCount)
         } catch (failure: Exception) {
             ImportReviewRowsPageResult.Unavailable
         }
@@ -671,7 +692,12 @@ class QueryImportReviewRows(
                     afterCandidateId,
                     onlyExpenseAndIncome,
                 )
-            ImportReviewRowsPageResult.Page(page.rows, page.nextAfterCandidateId)
+            val totalCount =
+                page.totalCount
+                    ?: runCatching {
+                        readPort.countImportReviewRowsForSession(ledgerId, sessionInputRef, onlyExpenseAndIncome)
+                    }.getOrNull()
+            ImportReviewRowsPageResult.Page(page.rows, page.nextAfterCandidateId, totalCount)
         } catch (failure: Exception) {
             ImportReviewRowsPageResult.Unavailable
         }
@@ -701,6 +727,7 @@ sealed interface ImportReviewRowsPageResult {
     data class Page(
         val rows: List<ImportReviewRow>,
         val nextAfterCandidateId: String?,
+        val totalCount: Int? = null,
     ) : ImportReviewRowsPageResult
 
     data object Unavailable : ImportReviewRowsPageResult

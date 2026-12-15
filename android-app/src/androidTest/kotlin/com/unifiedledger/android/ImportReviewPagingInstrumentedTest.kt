@@ -23,8 +23,11 @@ private const val SESSION_ROW_PREFIX = "会话 "
 /** HIG 明细预览页的下一页触发词（`HigImportPreviewScreen.kt` 的 `HIG_IMPORT_PREVIEW_LOAD_MORE`）。 */
 private const val LOAD_MORE_TEXT = "加载更多明细"
 
-/** HIG 明细预览页标题：「共 N 笔明细」。 */
+/** HIG 明细预览页标题：「共 N 笔明细」（A3：整个分页过程恒定为总笔数）。 */
 private val PREVIEW_TITLE_REGEX = Regex("^共 (\\d+) 笔明细$")
+
+/** A3: 未加载完时的副标题「已加载 N / M 笔 · 已选 K 笔」——分页步进的观测量。 */
+private val PREVIEW_LOADED_PROGRESS_REGEX = Regex("^已加载 (\\d+) / (\\d+) 笔 · 已选 \\d+ 笔$")
 
 /** 一行候选金额的精确文本（`importCandidateAmountText`：整数部分 + 两位小数 + 币种代码）。 */
 private val AMOUNT_TEXT_REGEX = Regex("^[0-9]+\\.[0-9]{2} CNY$")
@@ -119,6 +122,7 @@ class ImportReviewPagingInstrumentedTest {
         revealTarget(ui, sessionRow)
         ui.click(sessionRow)
         ui.await(COMPLETION_WAIT_MILLIS) { loadedRowCount(ui) == pageSize }
+        assertEquals("A3: the preview title must state the session total from the first page", candidates, previewTitleCount(ui))
         log("preview first page rows=${loadedRowCount(ui)} pageSize=$pageSize")
 
         // ---- load every page through the near-bottom footer read, observing each growth
@@ -133,6 +137,7 @@ class ImportReviewPagingInstrumentedTest {
                 }
                 loaded = observed
                 pageLoads = observed / pageSize
+                assertEquals("A3: the preview title must stay constant while paging", candidates, previewTitleCount(ui))
                 log("preview page loaded pages=$pageLoads rows=$observed")
                 continue
             }
@@ -155,6 +160,7 @@ class ImportReviewPagingInstrumentedTest {
             }
             loaded = after
             pageLoads = after / pageSize
+            assertEquals("A3: the preview title must stay constant while paging", candidates, previewTitleCount(ui))
             log("preview page loaded pages=$pageLoads rows=$after")
         }
         assertEquals("every seeded candidate page must have loaded", candidates, loaded)
@@ -186,6 +192,7 @@ class ImportReviewPagingInstrumentedTest {
             )
         }
         assertEquals("the completion read must leave exactly the loaded library", candidates, loadedRowCount(ui))
+        assertEquals("A3: after full load the title must still show the session total", candidates, previewTitleCount(ui))
         log("preview completion affordancePresent=${ui.has(LOAD_MORE_TEXT)} rows=${loadedRowCount(ui)}")
 
         // ---- one prefix walk over the now-static list: return to the top once, then record every
@@ -260,8 +267,8 @@ private fun revealTarget(
     ui.await(30_000) { ui.has(text, prefix = true) }
 }
 
-/** The preview list's loaded row count from its counted title, or null when it is not rendered. */
-private fun loadedRowCount(ui: AndroidScaleUi): Int? =
+/** A3: the preview title's total candidate count, or null when it is not rendered. */
+private fun previewTitleCount(ui: AndroidScaleUi): Int? =
     ui
         .visibleTexts(ui.root())
         .firstNotNullOfOrNull { text ->
@@ -271,6 +278,25 @@ private fun loadedRowCount(ui: AndroidScaleUi): Int? =
                 ?.get(1)
                 ?.toIntOrNull()
         }
+
+/**
+ * The preview list's loaded row count: A3 moved the per-page growth signal to the subtitle
+ * 「已加载 N / M 笔 · 已选 K 笔」 while more pages remain; once everything is loaded the
+ * subtitle returns to 「已选 K 笔」 and the constant title equals the loaded count.
+ */
+private fun loadedRowCount(ui: AndroidScaleUi): Int? {
+    val texts = ui.visibleTexts(ui.root())
+    val progress =
+        texts.firstNotNullOfOrNull { text ->
+            PREVIEW_LOADED_PROGRESS_REGEX
+                .matchEntire(text)
+                ?.groupValues
+                ?.get(1)
+                ?.toIntOrNull()
+        }
+    if (progress != null) return progress
+    return previewTitleCount(ui)
+}
 
 /** Every visible candidate amount in visual top-to-bottom order. */
 private fun visibleAmounts(ui: AndroidScaleUi): List<String> {

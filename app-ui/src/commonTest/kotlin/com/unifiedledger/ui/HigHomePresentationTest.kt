@@ -14,6 +14,7 @@ import com.unifiedledger.ui.components.hig.HigEntryRowVariant
 import com.unifiedledger.ui.components.hig.higEntryChips
 import com.unifiedledger.ui.components.hig.higEntryRowDescription
 import com.unifiedledger.ui.components.hig.higEntryRowShowsChips
+import com.unifiedledger.ui.components.hig.higEntryRowTimeLines
 import com.unifiedledger.ui.components.hig.higEntryRowVariant
 import com.unifiedledger.ui.components.hig.higLedgerPickerDescription
 import com.unifiedledger.ui.components.hig.higLedgerSubtitleEntryEnabled
@@ -153,7 +154,19 @@ class HigHomePresentationTest {
                 amountTexts = listOf("-12.34 CNY"),
                 amountAbsenceText = null,
             )
-        assertEquals("午饭；#餐饮；统计时间 2026-12-09T10:47；发生时间 2026-12-09T10:40；-12.34 CNY", description)
+        assertEquals("午饭；#餐饮；发生时间 2026-12-09 10:40；统计时间 2026-12-09 10:47；-12.34 CNY", description)
+        // B4: equal occurred/statistics times collapse to one normalized line without role prefixes.
+        val sameTime =
+            higEntryRowDescription(
+                title = "午饭",
+                chipLabels = emptyList(),
+                statisticsText = "2026-12-09T10:47",
+                occurredText = "2026-12-09T10:47",
+                amountTexts = listOf("-12.34 CNY"),
+                amountAbsenceText = null,
+            )
+        assertEquals("午饭；2026-12-09 10:47；-12.34 CNY", sameTime)
+        assertEquals(listOf("2026-12-09 10:47"), higEntryRowTimeLines("2026-12-09T10:47", "2026-12-09T10:47"))
         // An amount-less row announces the projection's own absence word instead of a number.
         val absent =
             higEntryRowDescription(

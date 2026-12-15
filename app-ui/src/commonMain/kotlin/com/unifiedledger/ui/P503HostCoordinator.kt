@@ -1227,6 +1227,7 @@ internal fun importIntakeLandingEvent(
                 rows = ImportReviewRowsResult.Rows(page.rows),
                 nextAfterCandidateId = page.nextAfterCandidateId,
                 currentSessionDuplicateGroupCount = count,
+                totalCount = page.totalCount,
             )
         ImportReviewRowsPageResult.Unavailable ->
             P503UiEvent.ImportFileIntakeResult(

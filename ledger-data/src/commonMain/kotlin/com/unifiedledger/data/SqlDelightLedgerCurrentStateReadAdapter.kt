@@ -212,6 +212,79 @@ class SqlDelightLedgerCurrentStateReadAdapter(
         return LedgerCurrentStateReadPort.LedgerFlowPage(rows, nextCursor)
     }
 
+    /** B1: the monthly-window keyset page, same fail-loud projection probe and cursor rule. */
+    override fun loadLedgerFlowPageInWindow(
+        ledgerId: LedgerId,
+        after: LedgerCurrentStateReadPort.LedgerFlowCursor?,
+        pageSize: Int,
+        startEpochNanosInclusive: Long,
+        endExclusiveEpochNanos: Long,
+    ): LedgerCurrentStateReadPort.LedgerFlowPage {
+        require(pageSize > 0) { "page size must be positive" }
+        val missingProjection =
+            database.ledgerQueries.statisticsAtProjectionMissingForLedger(ledgerId.value).executeAsOne()
+        check(missingProjection == 0L) {
+            "statisticsAtProjectionMissing: $missingProjection transaction_version row(s) without the numeric projection"
+        }
+        val raw =
+            database.ledgerQueries
+                .ledgerFlowPageInWindow(
+                    ledger_id = ledgerId.value,
+                    start_epoch_nanos = startEpochNanosInclusive,
+                    end_exclusive_epoch_nanos = endExclusiveEpochNanos,
+                    cursor_nanos = after?.statisticsAtEpochNanos,
+                    cursor_transaction_id = after?.transactionId ?: "",
+                    page_size = pageSize.toLong() + 1L,
+                ).executeAsList()
+        val grouped = raw.groupBy { it.transaction_id }
+        val pageGroups = grouped.entries.take(pageSize)
+        val nextCursor =
+            if (grouped.size > pageSize) {
+                pageGroups.lastOrNull()?.value?.lastOrNull()?.let { row ->
+                    LedgerCurrentStateReadPort.LedgerFlowCursor(
+                        checkNotNull(row.statistics_at_epoch_nanos) { "page row without the numeric projection" },
+                        row.transaction_id,
+                    )
+                }
+            } else {
+                null
+            }
+        val rows =
+            pageGroups
+                .flatMap { it.value }
+                .map { row ->
+                    RawEntryRow(
+                        transactionId = row.transaction_id,
+                        currentVersionId = row.current_version_id,
+                        kind = row.kind,
+                        occurredAt = row.occurred_at,
+                        statisticsAt = row.statistics_at,
+                        note = row.note,
+                        postingId = row.posting_id,
+                        postingIndex = row.posting_index,
+                        accountId = row.account_id,
+                        amountMinor = row.amount_minor,
+                        currencyCode = row.currency_code,
+                        currencyPrecision = row.currency_precision,
+                    )
+                }.toEntryRows()
+        return LedgerCurrentStateReadPort.LedgerFlowPage(rows, nextCursor)
+    }
+
+    /** B1: the exact monthly-window transaction count. */
+    override fun effectiveTransactionCountInWindow(
+        ledgerId: LedgerId,
+        startEpochNanosInclusive: Long,
+        endExclusiveEpochNanos: Long,
+    ): Int =
+        database.ledgerQueries
+            .effectiveTransactionCountInWindow(
+                ledger_id = ledgerId.value,
+                start_epoch_nanos = startEpochNanosInclusive,
+                end_exclusive_epoch_nanos = endExclusiveEpochNanos,
+            ).executeAsOne()
+            .toInt()
+
     override fun findManualExpenseByRequest(
         ledgerId: LedgerId,
         requestId: RequestId,

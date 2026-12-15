@@ -62,7 +62,18 @@ class QueryMonthlyActivity(
             } catch (failure: Exception) {
                 return MonthlyTrendResult.Unavailable
             }
-        val window = MonthlyBuckets.monthWindow(currentMonth)
+        return trendWindow(currentMonth)
+    }
+
+    /**
+     * B2: the frozen twelve-month trend window ending at [endingMonth] (old to new). The selected
+     * historical month anchors the window, so the analysis page's 「月度净支出」 follows the month
+     * the user is looking at instead of the wall clock.
+     */
+    fun trend(endingMonth: YearMonth): MonthlyTrendResult = trendWindow(endingMonth)
+
+    private fun trendWindow(endingMonth: YearMonth): MonthlyTrendResult {
+        val window = MonthlyBuckets.monthWindow(endingMonth)
         // DEF-A (D-266): only the twelve-month window is read, never the whole ledger.
         val rows =
             loadRows(

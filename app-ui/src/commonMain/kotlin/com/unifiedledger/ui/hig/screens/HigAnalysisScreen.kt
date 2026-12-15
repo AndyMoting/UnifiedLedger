@@ -1,14 +1,18 @@
 package com.unifiedledger.ui.hig.screens
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -16,6 +20,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.contentDescription
@@ -172,6 +177,56 @@ internal const val HIG_TREND_MONTH_EMPTY_TEXT: String = "该月无交易"
 internal const val HIG_TREND_ORDINARY_INCOME_LABEL: String = "普通收入"
 internal const val HIG_TREND_NET_EXPENSE_ROW_LABEL: String = "净支出"
 internal const val HIG_TREND_BALANCE_LABEL: String = "结余"
+
+/** B2: one currency's exact masked texts inside a fallback month row. */
+internal data class HigTrendCurrencyBlock(
+    val currencyCode: String,
+    val netExpenseText: String,
+    val ordinaryIncomeText: String,
+    val balanceText: String,
+)
+
+/** B2: the structured fallback row of one month (left month label + per-currency blocks). */
+internal data class HigTrendMonthFallbackRow(
+    val monthLabel: String,
+    val blocks: List<HigTrendCurrencyBlock>,
+    val emptyText: String? = null,
+)
+
+/** B2: projects one month into the structured fallback layout, currency by currency (never merged). */
+internal fun higTrendMonthFallbackRow(
+    month: MonthlyActivity,
+    masked: Boolean,
+): HigTrendMonthFallbackRow =
+    if (month.currencies.isEmpty()) {
+        HigTrendMonthFallbackRow(
+            monthLabel = month.month.toString(),
+            blocks = emptyList(),
+            emptyText = HIG_TREND_MONTH_EMPTY_TEXT,
+        )
+    } else {
+        HigTrendMonthFallbackRow(
+            monthLabel = month.month.toString(),
+            blocks =
+                month.currencies.map { row ->
+                    HigTrendCurrencyBlock(
+                        currencyCode = row.currency.code,
+                        netExpenseText =
+                            higMaskedAmount(formatMinorUnits(row.netExpenseMinorUnits, row.currency.precision), masked),
+                        ordinaryIncomeText =
+                            higMaskedAmount(formatMinorUnits(row.ordinaryIncomeMinorUnits, row.currency.precision), masked),
+                        balanceText =
+                            higMaskedAmount(formatMinorUnits(row.balanceMinorUnits, row.currency.precision), masked),
+                    )
+                },
+        )
+    }
+
+/** B2: one indivisible metric unit — label + non-breaking space + amount. */
+internal fun higTrendMetricUnitText(
+    label: String,
+    amountText: String,
+): String = "$label $amountText"
 
 /** One row of the share card's exact detail: the category name and its masked exact amount. */
 internal data class HigAnalysisDetailRow(
@@ -367,6 +422,7 @@ internal fun HigAnalysisScreen(
             reloadRequired = monthlyReloadRequired,
             targetCurrency = targetCurrency,
             masked = masked,
+            highlightMonth = selectedMonth ?: resolvedCurrentMonth,
         )
         if (budgetRegion != null) {
             // r1 P1-3/P2-4: the P8 budget region is NOT composed here (it reads no mask switch), so the
@@ -516,6 +572,7 @@ private fun HigAnalysisTrendCard(
     reloadRequired: Boolean,
     targetCurrency: CurrencyUnit?,
     masked: Boolean,
+    highlightMonth: kotlinx.datetime.YearMonth? = null,
 ) {
     val tokens = LocalUiTokens.current
     val placeholder = trendRegionPlaceholderText(trendRegionState(trend, reloadRequired))
@@ -525,17 +582,91 @@ private fun HigAnalysisTrendCard(
         }
         return
     }
-    val bars = remember(trend, targetCurrency, masked) { higTrendBarSeries(trend, targetCurrency, masked) }
+    val bars =
+        remember(trend, targetCurrency, masked, highlightMonth) {
+            higTrendBarSeries(trend, targetCurrency, masked, highlightMonth)
+        }
     HigAnalysisCard(title = HIG_ANALYSIS_TREND_TITLE) {
         if (bars.isNotEmpty()) {
             HigTrendBars(bars = bars)
         } else {
             trend?.months?.forEach { month ->
+                HigTrendMonthFallbackLine(month = month, masked = masked)
+            }
+        }
+    }
+}
+
+/** B2: the compact two-line fallback row for one month (no orphan amount wrap on narrow screens). */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun HigTrendMonthFallbackLine(
+    month: MonthlyActivity,
+    masked: Boolean,
+) {
+    val tokens = LocalUiTokens.current
+    val row = remember(month, masked) { higTrendMonthFallbackRow(month, masked) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = tokens.spacing.s4),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = row.monthLabel,
+            style = tokens.type.footnote,
+            color = tokens.label2,
+            modifier = Modifier.width(64.dp),
+            maxLines = 1,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            val emptyText = row.emptyText
+            if (emptyText != null) {
                 Text(
-                    text = higTrendMonthLineText(month, masked),
+                    text = emptyText,
                     style = tokens.type.footnote,
                     color = tokens.label2,
+                    maxLines = 1,
+                    softWrap = false,
                 )
+            } else {
+                row.blocks.forEachIndexed { index, block ->
+                    if (index > 0) Spacer(Modifier.height(tokens.spacing.s4))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${block.currencyCode} $HIG_TREND_NET_EXPENSE_ROW_LABEL",
+                            style = tokens.type.footnote,
+                            color = tokens.label2,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Spacer(Modifier.width(tokens.spacing.s4))
+                        Text(
+                            text = block.netExpenseText,
+                            style = summaryValueStyle(tokens.type.footnote),
+                            color = tokens.label,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.s12),
+                    ) {
+                        Text(
+                            text = higTrendMetricUnitText(HIG_TREND_ORDINARY_INCOME_LABEL, block.ordinaryIncomeText),
+                            style = tokens.type.footnote,
+                            color = tokens.label2,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = higTrendMetricUnitText(HIG_TREND_BALANCE_LABEL, block.balanceText),
+                            style = tokens.type.footnote,
+                            color = tokens.label2,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
     }

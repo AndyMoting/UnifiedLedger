@@ -186,6 +186,30 @@ class SqlDelightImportReviewReadAdapter(
      * `pageSize` counts candidates; the run fold never splits a candidate, so a page's candidate
      * count is exactly `pageSize` until the list ends.
      */
+    override fun countImportReviewRows(
+        ledgerId: LedgerId,
+        onlyExpenseAndIncome: Boolean,
+    ): Int =
+        database.ledgerQueries
+            .importReviewCandidateCountForLedgerPage(
+                ledger_id = ledgerId.value,
+                filter_expense_income = if (onlyExpenseAndIncome) 1L else 0L,
+            ).executeAsOne()
+            .toInt()
+
+    override fun countImportReviewRowsForSession(
+        ledgerId: LedgerId,
+        sessionInputRef: String,
+        onlyExpenseAndIncome: Boolean,
+    ): Int =
+        database.ledgerQueries
+            .importReviewCandidateCountForSessionPage(
+                ledger_id = ledgerId.value,
+                session_input_ref = sessionInputRef,
+                filter_expense_income = if (onlyExpenseAndIncome) 1L else 0L,
+            ).executeAsOne()
+            .toInt()
+
     override fun loadImportReviewPage(
         ledgerId: LedgerId,
         pageSize: Long,

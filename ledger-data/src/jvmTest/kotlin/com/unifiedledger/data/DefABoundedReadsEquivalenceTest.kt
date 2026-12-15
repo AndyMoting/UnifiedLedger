@@ -66,6 +66,22 @@ class DefABoundedReadsEquivalenceTest {
             assertEquals(expected.map { it.transactionId.value }.sorted(), windowed.map { it.transactionId.value }.sorted())
             assertEquals(listOf("tx-mar-a", "tx-mar-b"), windowed.map { it.transactionId.value }.sorted())
 
+            // B1: the windowed flow page/count equal the unbounded page restricted to the window.
+            val startNanos = marchStart.toEpochMilliseconds() * 1_000_000L
+            val endNanos = aprilStart.toEpochMilliseconds() * 1_000_000L
+            val windowPage = adapter.loadLedgerFlowPageInWindow(ledgerId, null, pageSize = 10, startEpochNanosInclusive = startNanos, endExclusiveEpochNanos = endNanos)
+            val unboundedPage = adapter.loadLedgerFlowPage(ledgerId, null, pageSize = 10)
+            assertEquals(
+                unboundedPage.rows
+                    .filter { row ->
+                        val nanos = row.statisticsAt.toEpochMilliseconds() * 1_000_000L
+                        nanos >= startNanos && nanos < endNanos
+                    }.map { it.transactionId.value },
+                windowPage.rows.map { it.transactionId.value },
+            )
+            assertEquals(listOf("tx-mar-b", "tx-mar-a"), windowPage.rows.map { it.transactionId.value })
+            assertEquals(2, adapter.effectiveTransactionCountInWindow(ledgerId, startNanos, endNanos))
+
             // The keyed read returns exactly the unbounded row and nothing for an absent id.
             val keyed = adapter.loadLedgerEntryRow(ledgerId, TransactionId("tx-mar-b"))
             assertEquals(all.first { it.transactionId.value == "tx-mar-b" }, keyed)
