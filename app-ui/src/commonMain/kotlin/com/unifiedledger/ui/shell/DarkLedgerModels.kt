@@ -1,0 +1,453 @@
+package com.unifiedledger.ui.shell
+
+import com.unifiedledger.application.AccountCurrencyBalance
+import com.unifiedledger.application.BudgetMonthView
+import com.unifiedledger.application.CatalogSnapshotView
+import com.unifiedledger.application.HomeAmountProjection
+import com.unifiedledger.application.LedgerCurrentState
+import com.unifiedledger.application.LedgerCurrentStateReadPort
+import com.unifiedledger.application.LedgerEntryRow
+import com.unifiedledger.application.ManageableAccountView
+import com.unifiedledger.application.MonthlyActivity
+import com.unifiedledger.application.PresentationValue
+import com.unifiedledger.application.RequestId
+import com.unifiedledger.application.TransactionDetail
+import com.unifiedledger.application.TransactionVoidRequestSnapshot
+import com.unifiedledger.application.presentationAmountText
+import com.unifiedledger.application.presentationValueText
+import com.unifiedledger.application.presentationWallClockText
+import com.unifiedledger.application.projectHomeRow
+import com.unifiedledger.application.transactionKindBusinessName
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.LedgerCatalog
+import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.P705FailureCode
+import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.ui.accountKindText
+import com.unifiedledger.ui.p705FailureCodeLabel
+import com.unifiedledger.ui.p8GroupByDay
+import com.unifiedledger.ui.p8ReportingDay
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.YearMonth
+import kotlin.time.Instant
+
+// Round 3 dark-shell presentation models (pure UI data, no IO). Every amount stays in exact
+// minor units with its own CurrencyUnit; currencies are never summed or converted together.
+// Void reasons and notes are carried for display only and are never logged (V-21).
+
+internal const val DARK_LEDGER_READ_FAILED_MESSAGE = "账本暂时读取不到，请稍后再试"
+internal const val DARK_LEDGER_NOT_READY_MESSAGE = "账本还没准备好，请稍后再试"
+internal const val DARK_LEDGER_UNWIRED_MESSAGE = "当前暂不支持读取账本明细"
+internal const val DARK_DETAIL_NOT_FOUND_MESSAGE = "这笔记录不存在或已作废"
+internal const val DARK_DETAIL_INVALID_MESSAGE = "交易数据不一致，暂时无法查看"
+internal const val DARK_DETAIL_READ_FAILED_MESSAGE = "暂时读不到交易详情，请稍后再试"
+internal const val DARK_DETAIL_UNWIRED_MESSAGE = "当前暂不支持查看交易详情"
+internal const val DARK_ASSETS_READ_FAILED_MESSAGE = "暂时读不到资产，请稍后再试"
+internal const val DARK_ASSETS_UNAVAILABLE_MESSAGE = "资产数据暂时不可用，请稍后再试"
+internal const val DARK_ASSETS_INVALID_MESSAGE = "资产数据不一致，暂时无法展示"
+internal const val DARK_ASSETS_UNWIRED_MESSAGE = "当前暂不支持读取资产"
+internal const val DARK_VOID_UNSUPPORTED_MESSAGE = "当前暂不支持作废操作"
+internal const val DARK_VOID_IDENTITY_CONFLICT_MESSAGE = "请求身份冲突：本次请求与该请求编号的既有快照不一致。"
+internal const val DARK_VOID_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对结果」确认，不要重复提交"
+internal const val DARK_VOID_RECHECK_ABSENT_MESSAGE = "未找到该次提交记录，可再次核对"
+internal const val DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE = "暂时无法核对，请稍后重试"
+
+internal fun darkVoidRejectionMessage(code: P705FailureCode): String = "无法作废：${p705FailureCodeLabel(code)}（${code.code}）"
+
+// ---------------------------------------------------------------- monthly ledger models
+
+data class DarkMonthlyCurrencySummary(
+    val currency: CurrencyUnit,
+    val ordinaryIncomeMinorUnits: Long,
+    val netExpenseMinorUnits: Long,
+    val balanceMinorUnits: Long,
+    val transactionCount: Int,
+) {
+    val incomeText: String get() = presentationAmountText(ordinaryIncomeMinorUnits, currency)
+    val expenseText: String get() = presentationAmountText(netExpenseMinorUnits, currency)
+    val balanceText: String get() = presentationAmountText(balanceMinorUnits, currency)
+}
+
+data class DarkBudgetProgress(
+    val currency: CurrencyUnit,
+    val netExpenseMinorUnits: Long,
+    val limitMinorUnits: Long,
+    val remainingMinorUnits: Long?,
+    val overspentMinorUnits: Long?,
+) {
+    val isOverspent: Boolean get() = (overspentMinorUnits ?: 0L) > 0L
+    val usedText: String get() = presentationAmountText(netExpenseMinorUnits, currency)
+    val limitText: String get() = presentationAmountText(limitMinorUnits, currency)
+    val remainingText: String? get() = remainingMinorUnits?.let { presentationAmountText(it, currency) }
+    val overspentText: String? get() = overspentMinorUnits?.takeIf { it > 0L }?.let { presentationAmountText(it, currency) }
+}
+
+data class DarkLedgerAmountLine(
+    val accountName: String,
+    val minorUnits: Long,
+    val currency: CurrencyUnit,
+) {
+    val text: String get() = presentationAmountText(minorUnits, currency)
+}
+
+data class DarkLedgerEntryItem(
+    val transactionId: TransactionId,
+    val statisticsAt: Instant,
+    val occurredAt: Instant,
+    val title: String,
+    val kindLabel: String,
+    val categoryBadges: List<String>,
+    val remainingBadgesText: String?,
+    val hasUnclassified: Boolean,
+    val amountLines: List<DarkLedgerAmountLine>,
+    val amountAbsenceText: String?,
+    val statisticsText: String,
+    val occurredText: String,
+) {
+    val statisticsDate: LocalDate get() = p8ReportingDay(statisticsAt)
+}
+
+data class DarkLedgerDayGroup(
+    val date: LocalDate,
+    val items: List<DarkLedgerEntryItem>,
+) {
+    val count: Int get() = items.size
+    val label: String get() = "${date.monthNumber}月${date.dayOfMonth}日"
+}
+
+data class DarkLedgerMonthData(
+    val month: YearMonth,
+    val currentMonth: YearMonth,
+    val selectableMonths: List<YearMonth>,
+    val summaries: List<DarkMonthlyCurrencySummary>,
+    val budgetProgress: DarkBudgetProgress?,
+    val dayGroups: List<DarkLedgerDayGroup>,
+    val total: Int,
+    val nextCursor: LedgerCurrentStateReadPort.LedgerFlowCursor?,
+) {
+    val items: List<DarkLedgerEntryItem> get() = dayGroups.flatMap { it.items }
+    val isEmptyMonth: Boolean get() = total <= 0
+}
+
+sealed interface DarkLedgerMonthResult {
+    data class Loaded(
+        val data: DarkLedgerMonthData,
+    ) : DarkLedgerMonthResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkLedgerMonthResult
+}
+
+sealed interface DarkLedgerPageResult {
+    data class Loaded(
+        val items: List<DarkLedgerEntryItem>,
+        val nextCursor: LedgerCurrentStateReadPort.LedgerFlowCursor?,
+    ) : DarkLedgerPageResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkLedgerPageResult
+}
+
+// ---------------------------------------------------------------- transaction detail models
+
+data class DarkDetailLeg(
+    val accountName: String,
+    val categoryName: String?,
+    val amount: Money,
+) {
+    val amountText: String get() = presentationAmountText(amount.minorUnits, amount.currency)
+    val categoryText: String get() = categoryName ?: "无分类"
+}
+
+data class DarkTransactionDetailData(
+    val transactionId: TransactionId,
+    val kind: TransactionKind,
+    val kindLabel: String,
+    val legs: List<DarkDetailLeg>,
+    val occurredAtText: String,
+    val statisticsAtText: String,
+    val creationEntryLabel: String,
+    val note: String?,
+    val canVoid: Boolean,
+)
+
+sealed interface DarkTransactionDetailResult {
+    data class Loaded(
+        val data: DarkTransactionDetailData,
+    ) : DarkTransactionDetailResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkTransactionDetailResult
+}
+
+sealed interface DarkVoidResult {
+    data object Created : DarkVoidResult
+
+    data class Rejected(
+        val message: String,
+    ) : DarkVoidResult
+
+    data class UnknownCommit(
+        val message: String,
+        val requestId: RequestId,
+        val snapshot: TransactionVoidRequestSnapshot,
+    ) : DarkVoidResult
+}
+
+// ---------------------------------------------------------------- asset models
+
+data class DarkAssetCurrencyBlock(
+    val currency: CurrencyUnit,
+    val assetMinorUnits: Long,
+    val liabilityMinorUnits: Long,
+    val netMinorUnits: Long,
+) {
+    val assetText: String get() = presentationAmountText(assetMinorUnits, currency)
+    val liabilityText: String get() = presentationAmountText(liabilityMinorUnits, currency)
+    val netText: String get() = presentationAmountText(netMinorUnits, currency)
+}
+
+data class DarkAssetAccountItem(
+    val accountId: AccountId,
+    val name: String,
+    val kindLabel: String,
+    val active: Boolean,
+    val currency: CurrencyUnit,
+    val minorUnits: Long,
+) {
+    val displayName: String get() = if (active) name else "$name 已停用"
+    val balanceText: String get() = presentationAmountText(minorUnits, currency)
+}
+
+data class DarkAssetsData(
+    val currencyBlocks: List<DarkAssetCurrencyBlock>,
+    val assetAccounts: List<DarkAssetAccountItem>,
+    val liabilityAccounts: List<DarkAssetAccountItem>,
+) {
+    val isEmpty: Boolean get() = currencyBlocks.isEmpty() && assetAccounts.isEmpty() && liabilityAccounts.isEmpty()
+    val assetSectionTitle: String get() = "资产 · ${assetAccounts.size} 个账户"
+    val liabilitySectionTitle: String get() = "负债 · ${liabilityAccounts.size} 个账户"
+}
+
+sealed interface DarkAssetsResult {
+    data class Loaded(
+        val data: DarkAssetsData,
+    ) : DarkAssetsResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkAssetsResult
+}
+
+// ---------------------------------------------------------------- pure projections
+
+internal fun darkLedgerEntryItem(
+    row: LedgerEntryRow,
+    snapshot: CatalogSnapshotView?,
+    catalog: LedgerCatalog?,
+): DarkLedgerEntryItem {
+    val projection = projectHomeRow(row, snapshot, catalog)
+    val amounts = projection.amounts
+    return DarkLedgerEntryItem(
+        transactionId = row.transactionId,
+        statisticsAt = row.statisticsAt,
+        occurredAt = row.occurredAt,
+        title = projection.title,
+        kindLabel = transactionKindBusinessName(row.kind),
+        categoryBadges = projection.categoryBadges.map { "#${it.displayName}" },
+        remainingBadgesText = if (projection.remainingCategoryCount > 0) "其余 ${projection.remainingCategoryCount} 个" else null,
+        hasUnclassified = projection.hasUnclassified,
+        amountLines =
+            (amounts as? HomeAmountProjection.Lines)?.lines.orEmpty().map { line ->
+                DarkLedgerAmountLine(
+                    accountName = line.accountName,
+                    minorUnits = line.amount.minorUnits,
+                    currency = line.amount.currency,
+                )
+            },
+        amountAbsenceText =
+            when (amounts) {
+                HomeAmountProjection.NotLoaded -> presentationValueText(PresentationValue.NotLoaded)
+                HomeAmountProjection.Failed -> presentationValueText(PresentationValue.Failed)
+                is HomeAmountProjection.Lines -> null
+            },
+        statisticsText = projection.times.statistics.text(),
+        occurredText = projection.times.occurred.text(),
+    )
+}
+
+/** Groups already display-ordered rows by reporting day, preserving row order. */
+internal fun darkLedgerDayGroups(
+    orderedRows: List<LedgerEntryRow>,
+    snapshot: CatalogSnapshotView?,
+    catalog: LedgerCatalog?,
+): List<DarkLedgerDayGroup> =
+    p8GroupByDay(orderedRows).map { group ->
+        DarkLedgerDayGroup(
+            date = group.date,
+            items = group.rows.map { row -> darkLedgerEntryItem(row, snapshot, catalog) },
+        )
+    }
+
+/** Re-applies the frozen flow-list display order after merging newly loaded pages. */
+internal fun darkSortEntryItemsForDisplay(items: List<DarkLedgerEntryItem>): List<DarkLedgerEntryItem> =
+    items.sortedWith(
+        compareByDescending<DarkLedgerEntryItem> { it.statisticsAt }
+            .thenByDescending { it.occurredAt }
+            .thenBy { it.transactionId.value },
+    )
+
+internal fun darkGroupEntryItemsByDay(items: List<DarkLedgerEntryItem>): List<DarkLedgerDayGroup> {
+    if (items.isEmpty()) return emptyList()
+    val buckets = LinkedHashMap<LocalDate, MutableList<DarkLedgerEntryItem>>()
+    for (item in items) {
+        buckets.getOrPut(item.statisticsDate) { ArrayList() }.add(item)
+    }
+    return buckets.map { (date, dayItems) -> DarkLedgerDayGroup(date = date, items = dayItems) }
+}
+
+internal fun darkMonthlySummaries(activity: MonthlyActivity): List<DarkMonthlyCurrencySummary> =
+    activity.currencies.map { row ->
+        DarkMonthlyCurrencySummary(
+            currency = row.currency,
+            ordinaryIncomeMinorUnits = row.ordinaryIncomeMinorUnits,
+            netExpenseMinorUnits = row.netExpenseMinorUnits,
+            balanceMinorUnits = row.balanceMinorUnits,
+            transactionCount = row.transactionCount,
+        )
+    }
+
+internal fun darkBudgetProgressFrom(view: BudgetMonthView): DarkBudgetProgress? {
+    val total = view.total ?: return null
+    val limit = total.budgetMonth.limitMinorUnits ?: return null
+    return DarkBudgetProgress(
+        currency = total.budgetMonth.currency,
+        netExpenseMinorUnits = total.budgetMonth.netExpenseMinorUnits,
+        limitMinorUnits = limit,
+        remainingMinorUnits = total.budgetMonth.remainingMinorUnits,
+        overspentMinorUnits = total.budgetMonth.overspentMinorUnits,
+    )
+}
+
+internal fun darkTransactionDetailData(
+    detail: TransactionDetail,
+    canVoid: Boolean,
+): DarkTransactionDetailData =
+    DarkTransactionDetailData(
+        transactionId = detail.transactionId,
+        kind = detail.kind,
+        kindLabel = transactionKindBusinessName(detail.kind),
+        legs =
+            detail.legs.map { leg ->
+                DarkDetailLeg(
+                    accountName = leg.accountName,
+                    categoryName = leg.categoryName,
+                    amount = leg.amount,
+                )
+            },
+        occurredAtText = presentationWallClockText(detail.occurredAt),
+        statisticsAtText = presentationWallClockText(detail.statisticsAt),
+        creationEntryLabel = detail.creationEntry.label,
+        note = detail.note,
+        canVoid = canVoid,
+    )
+
+internal fun darkAssetsDataFrom(
+    snapshot: CatalogSnapshotView,
+    state: LedgerCurrentState,
+): DarkAssetsData? {
+    val balancesByAccountId = state.balances.associateBy { it.accountId }
+    val blocks = darkAssetCurrencyBlocks(snapshot.manageableAccounts, state.balances) ?: return null
+    val assetAccounts =
+        snapshot.manageableAccounts
+            .filter { it.kind == AccountKind.ASSET }
+            .map { account -> darkAssetAccountItem(account, balancesByAccountId) }
+    val liabilityAccounts =
+        snapshot.manageableAccounts
+            .filter { it.kind == AccountKind.LIABILITY }
+            .map { account -> darkAssetAccountItem(account, balancesByAccountId) }
+    return DarkAssetsData(
+        currencyBlocks = blocks,
+        assetAccounts = assetAccounts,
+        liabilityAccounts = liabilityAccounts,
+    )
+}
+
+private fun darkAssetCurrencyBlocks(
+    accounts: List<ManageableAccountView>,
+    balances: List<AccountCurrencyBalance>,
+): List<DarkAssetCurrencyBlock>? {
+    val kindByAccountId = accounts.associate { it.accountId to it.kind }
+    val assetSums = LinkedHashMap<CurrencyUnit, Long>()
+    val liabilitySums = LinkedHashMap<CurrencyUnit, Long>()
+    val currencies = LinkedHashSet<CurrencyUnit>()
+    for (balance in balances) {
+        val kind = kindByAccountId[balance.accountId] ?: continue
+        when (kind) {
+            AccountKind.ASSET -> {
+                val next = darkCheckedAdd(assetSums[balance.currency] ?: 0L, balance.displayMinorUnits) ?: return null
+                assetSums[balance.currency] = next
+                currencies.add(balance.currency)
+            }
+            AccountKind.LIABILITY -> {
+                val next = darkCheckedAdd(liabilitySums[balance.currency] ?: 0L, balance.displayMinorUnits) ?: return null
+                liabilitySums[balance.currency] = next
+                currencies.add(balance.currency)
+            }
+            AccountKind.EQUITY,
+            AccountKind.INCOME,
+            AccountKind.EXPENSE,
+            -> Unit
+        }
+    }
+    return currencies.map { currency ->
+        val asset = assetSums[currency] ?: 0L
+        val liability = liabilitySums[currency] ?: 0L
+        val net = darkCheckedSubtract(asset, liability) ?: return null
+        DarkAssetCurrencyBlock(
+            currency = currency,
+            assetMinorUnits = asset,
+            liabilityMinorUnits = liability,
+            netMinorUnits = net,
+        )
+    }
+}
+
+private fun darkAssetAccountItem(
+    account: ManageableAccountView,
+    balancesByAccountId: Map<AccountId, AccountCurrencyBalance>,
+): DarkAssetAccountItem {
+    val balance = balancesByAccountId[account.accountId]
+    return DarkAssetAccountItem(
+        accountId = account.accountId,
+        name = account.name,
+        kindLabel = accountKindText(account.kind),
+        active = account.active,
+        currency = balance?.currency ?: account.currency,
+        minorUnits = balance?.displayMinorUnits ?: 0L,
+    )
+}
+
+internal fun darkCheckedAdd(
+    left: Long,
+    right: Long,
+): Long? {
+    if (right > 0L && left > Long.MAX_VALUE - right) return null
+    if (right < 0L && left < Long.MIN_VALUE - right) return null
+    return left + right
+}
+
+internal fun darkCheckedSubtract(
+    left: Long,
+    right: Long,
+): Long? {
+    if (right < 0L && left > Long.MAX_VALUE + right) return null
+    if (right > 0L && left < Long.MIN_VALUE + right) return null
+    return left - right
+}

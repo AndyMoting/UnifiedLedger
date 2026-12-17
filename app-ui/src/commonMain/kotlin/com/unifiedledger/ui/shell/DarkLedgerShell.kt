@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.delay
 
@@ -92,14 +94,18 @@ fun DarkLedgerShell(
     modifier: Modifier = Modifier,
     initialTab: DarkShellTab = DarkShellTab.LEDGER,
     onAddClick: () -> Unit = {},
-    tabContent: @Composable (DarkShellTab) -> Unit = { tab -> DarkTabPlaceholder(tab) },
+    tabContent: (@Composable (DarkShellTab) -> Unit)? = null,
     entryGateway: DarkEntryGateway? = null,
+    readGateway: DarkLedgerReadGateway? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     var showMine by rememberSaveable { mutableStateOf(false) }
     var showEntrySheet by rememberSaveable { mutableStateOf(false) }
+    var dataVersion by rememberSaveable { mutableStateOf(0) }
+    var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
+    val selectedDetailTransactionId = selectedDetailId?.let(::TransactionId)
     val navigation = DarkShellNavigation(selectedTab = selectedTab, showMine = showMine)
 
     DarkLedgerTheme {
@@ -109,9 +115,10 @@ fun DarkLedgerShell(
         val dockBottomPadding = maxOf(DOCK_MIN_BOTTOM_MARGIN, navBarBottom)
         val contentBottomClearance = dockBottomPadding + DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN
 
-        backHandler(showEntrySheet || showMine) {
+        backHandler(showEntrySheet || selectedDetailTransactionId != null || showMine) {
             when {
                 showEntrySheet -> showEntrySheet = false
+                selectedDetailTransactionId != null -> selectedDetailId = null
                 showMine -> {
                     val next = navigation.closeMine()
                     selectedTab = next.selectedTab
@@ -148,8 +155,28 @@ fun DarkLedgerShell(
                             .windowInsetsPadding(WindowInsets.statusBars)
                             .padding(bottom = contentBottomClearance),
                 ) {
-                    tabContent(selectedTab)
-                    if (selectedTab in darkShellMineAvatarTabs) {
+                    val customTabContent = tabContent
+                    if (customTabContent != null) {
+                        customTabContent(selectedTab)
+                    } else {
+                        when (selectedTab) {
+                            DarkShellTab.LEDGER ->
+                                DarkLedgerTabScreen(
+                                    readGateway = readGateway,
+                                    dataVersion = dataVersion,
+                                    onOpenTransaction = { transactionId ->
+                                        selectedDetailId = transactionId.value
+                                    },
+                                )
+                            DarkShellTab.ASSETS ->
+                                DarkAssetsTabScreen(
+                                    readGateway = readGateway,
+                                    dataVersion = dataVersion,
+                                )
+                            DarkShellTab.INSIGHTS -> DarkTabPlaceholder(selectedTab)
+                        }
+                    }
+                    if (selectedTab in darkShellMineAvatarTabs && selectedDetailTransactionId == null && !showEntrySheet) {
                         DarkMineAvatarButton(
                             onClick = {
                                 val next = navigation.openMine()
@@ -162,7 +189,7 @@ fun DarkLedgerShell(
                 }
             }
 
-            if (!showMine) {
+            if (!showMine && selectedDetailTransactionId == null) {
                 DarkFloatingDockBar(
                     selectedTab = selectedTab,
                     onSelectTab = { tab ->
@@ -185,10 +212,29 @@ fun DarkLedgerShell(
                     onDismiss = { showEntrySheet = false },
                     onSaved = {
                         showEntrySheet = false
+                        dataVersion += 1
                         toastMessage = "已记下"
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+
+            if (selectedDetailTransactionId != null) {
+                val transactionId = selectedDetailTransactionId
+                key(transactionId.value) {
+                    DarkTransactionDetailSheet(
+                        gateway = readGateway,
+                        transactionId = transactionId,
+                        onDismiss = { selectedDetailId = null },
+                        onVoidSuccess = {
+                            dataVersion += 1
+                            selectedDetailId = null
+                            toastMessage = "已作废"
+                        },
+                        reloadKey = dataVersion,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
 
             toastMessage?.let { message ->

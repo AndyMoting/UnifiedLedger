@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.P503StartupState
 import com.unifiedledger.ui.shell.DarkLedgerShell
 import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.flow.collect
 
@@ -84,10 +85,18 @@ class MainActivity : ComponentActivity() {
                             onWriteSuccess = { holder?.invalidateAllWidgets() },
                         )
                     }
+                val readGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkLedgerReadGateway(
+                            leaseScope = activeLedger,
+                            onWriteSuccess = { holder?.invalidateAllWidgets() },
+                        )
+                    }
                 DarkLedgerShell(
                     entryGateway = gateway,
-                    backHandler = { enabled, onBack ->
-                        BackHandler(enabled = enabled, onBack = onBack)
+                    readGateway = readGateway,
+                    backHandler = { enabled, back ->
+                        BackHandler(enabled = enabled, onBack = back)
                     },
                 )
             } else {
