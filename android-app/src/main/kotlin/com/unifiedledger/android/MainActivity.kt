@@ -9,13 +9,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
-import com.unifiedledger.ui.LocalAmountMask
-import com.unifiedledger.ui.LocalAppearanceMode
-import com.unifiedledger.ui.LocalAppearancePreferences
-import com.unifiedledger.ui.P503Theme
-import com.unifiedledger.ui.theme.UiDesignFamily
+import com.unifiedledger.ui.shell.DarkLedgerShell
 import kotlinx.coroutines.flow.collect
 
 class MainActivity : ComponentActivity() {
@@ -29,7 +23,8 @@ class MainActivity : ComponentActivity() {
         // mode (dark icons on the now-light window background in light mode, light icons in dark
         // mode); transparent scrims are inert at minSdk 34 (> API 29).
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         // P7-09 09.A (spec sections 2.1/2.2): the cold-start share. The Intent that launched this
         // Activity is validated into a neutral request here (before the composition subscribes);
@@ -56,29 +51,7 @@ class MainActivity : ComponentActivity() {
         // TalkBack) is 09.D's, not claimed here.
         AppShortcuts.publishOnce(this)
         setContent {
-            // D-374 sections 3.2/3.6: the Activity-scoped appearance port is created once per
-            // composition (its values are read synchronously at construction) and published ABOVE the
-            // theme wrapper, so the pre-Ready startup screen rendered here and the main surface
-            // rendered inside `app()` read the same port and mode. 2026-12-11 界面修订（计划 D14）：
-            // 玻璃档位不再是设置项。
-            val appearance = remember { AndroidAppearancePreferences(applicationContext) }
-            CompositionLocalProvider(
-                LocalAppearancePreferences provides appearance,
-                LocalAppearanceMode provides appearance.appearance(),
-                // D-S2-8 (spec §3.6): the display-only amount mask, read from the same port as the
-                // appearance mode. A settings write is a snapshot write, so this provider recomposes every
-                // amount renderer that reads `LocalAmountMask`. Nothing here can touch a stored amount.
-                LocalAmountMask provides appearance.amountMasked(),
-            ) {
-                // D-134 D2-D1: pre-Ready screens render outside P503App, so the shared dual theme
-                // wraps the whole root; nesting with P503App's inner wrapper is harmless.
-                P503Theme(
-                    designFamily = UiDesignFamily.HIG,
-                    appearance = appearance.appearance(),
-                ) {
-                    app()
-                }
-            }
+            DarkLedgerShell()
         }
     }
 
