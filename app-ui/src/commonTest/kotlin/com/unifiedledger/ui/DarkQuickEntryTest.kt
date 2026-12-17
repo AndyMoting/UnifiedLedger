@@ -1,0 +1,389 @@
+package com.unifiedledger.ui
+
+import com.unifiedledger.application.EntryExpressionCode
+import com.unifiedledger.application.EntryExpressionEvaluator
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.Money
+import com.unifiedledger.ui.shell.DarkEntryAccountOption
+import com.unifiedledger.ui.shell.DarkEntryAmountPreview
+import com.unifiedledger.ui.shell.DarkEntryCategoryOption
+import com.unifiedledger.ui.shell.DarkEntryController
+import com.unifiedledger.ui.shell.DarkEntryGateway
+import com.unifiedledger.ui.shell.DarkEntryKind
+import com.unifiedledger.ui.shell.DarkEntryOptions
+import com.unifiedledger.ui.shell.DarkEntryOptionsResult
+import com.unifiedledger.ui.shell.DarkEntrySubmitOutcome
+import com.unifiedledger.ui.shell.DarkEntrySubmitRequest
+import com.unifiedledger.ui.shell.DarkEntrySubmitResult
+import com.unifiedledger.ui.shell.DarkExpressionDraft
+import com.unifiedledger.ui.shell.DarkExpressionKey
+import com.unifiedledger.ui.shell.capDarkEntryNote
+import com.unifiedledger.ui.shell.darkExpressionErrorMessage
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class DarkQuickEntryTest {
+    private val cny = CurrencyUnit("CNY", 2)
+
+    private val options =
+        DarkEntryOptions(
+            currency = cny,
+            accounts =
+                listOf(
+                    DarkEntryAccountOption(AccountId("a1"), "现金"),
+                    DarkEntryAccountOption(AccountId("a2"), "银行卡"),
+                ),
+            expenseCategories = listOf(DarkEntryCategoryOption(CategoryId("c1"), "餐饮")),
+            incomeCategories = listOf(DarkEntryCategoryOption(CategoryId("c2"), "工资")),
+            todayText = "2026-12-17",
+        )
+
+    private fun pressAll(vararg keys: DarkExpressionKey): DarkExpressionDraft = keys.fold(DarkExpressionDraft()) { draft, key -> draft.press(key) }
+
+    private class FakeDarkEntryGateway(
+        private val options: DarkEntryOptions,
+    ) : DarkEntryGateway {
+        val requests = mutableListOf<DarkEntrySubmitRequest>()
+        var submitResult: DarkEntrySubmitResult = DarkEntrySubmitResult.Success
+        var gate: CompletableDeferred<Unit>? = null
+
+        override suspend fun loadOptions(): DarkEntryOptionsResult = DarkEntryOptionsResult.Loaded(options)
+
+        override suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult {
+            requests += request
+            gate?.await()
+            return submitResult
+        }
+    }
+
+    @Test
+    fun expressionDraftEnforcesInputRules() {
+        val decimal =
+            pressAll(
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.DECIMAL,
+                DarkExpressionKey.TWO,
+                DarkExpressionKey.DECIMAL,
+                DarkExpressionKey.THREE,
+                DarkExpressionKey.FOUR,
+                DarkExpressionKey.FIVE,
+            )
+        assertEquals("1.23", decimal.expression)
+
+        val consecutive =
+            pressAll(
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.TWO,
+                DarkExpressionKey.PLUS,
+                DarkExpressionKey.MINUS,
+                DarkExpressionKey.MULTIPLY,
+                DarkExpressionKey.THREE,
+            )
+        assertEquals("12×3", consecutive.expression)
+
+        assertEquals(
+            "5",
+            pressAll(DarkExpressionKey.ZERO, DarkExpressionKey.ZERO, DarkExpressionKey.FIVE).expression,
+        )
+        assertEquals("0.", pressAll(DarkExpressionKey.ZERO, DarkExpressionKey.DECIMAL).expression)
+        assertEquals("1+", pressAll(DarkExpressionKey.ONE, DarkExpressionKey.DECIMAL, DarkExpressionKey.PLUS).expression)
+        assertEquals("", DarkExpressionDraft().press(DarkExpressionKey.PLUS).expression)
+        assertEquals("12", pressAll(DarkExpressionKey.ONE, DarkExpressionKey.TWO, DarkExpressionKey.PLUS).deleteLast().expression)
+        assertEquals("", pressAll(DarkExpressionKey.ONE, DarkExpressionKey.TWO).clear().expression)
+        assertEquals("1−", pressAll(DarkExpressionKey.ONE, DarkExpressionKey.MINUS).displayExpression)
+    }
+
+    @Test
+    fun evaluatorComputesExactMinorUnits() {
+        val pointOnePlusPointTwo =
+            pressAll(
+                DarkExpressionKey.ZERO,
+                DarkExpressionKey.DECIMAL,
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.PLUS,
+                DarkExpressionKey.ZERO,
+                DarkExpressionKey.DECIMAL,
+                DarkExpressionKey.TWO,
+            )
+        val sum =
+            assertIs<EntryExpressionEvaluator.Result.Valid>(
+                pointOnePlusPointTwo.evaluate(cny),
+            )
+        assertEquals(30L, sum.minorUnits)
+        val money = Money.ofMinor(sum.minorUnits, cny)
+        assertEquals(30L, money.minorUnits)
+        assertEquals(cny, money.currency)
+
+        val product =
+            pressAll(
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.TWO,
+                DarkExpressionKey.DECIMAL,
+                DarkExpressionKey.THREE,
+                DarkExpressionKey.FOUR,
+                DarkExpressionKey.MULTIPLY,
+                DarkExpressionKey.THREE,
+            )
+        val productResult = assertIs<EntryExpressionEvaluator.Result.Valid>(product.evaluate(cny))
+        assertEquals(3702L, productResult.minorUnits)
+
+        val quotient =
+            pressAll(
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.ZERO,
+                DarkExpressionKey.DIVIDE,
+                DarkExpressionKey.FOUR,
+            )
+        val quotientResult = assertIs<EntryExpressionEvaluator.Result.Valid>(quotient.evaluate(cny))
+        assertEquals(250L, quotientResult.minorUnits)
+    }
+
+    @Test
+    fun invalidExpressionsGetTypedRejectionsAndFriendlyMessages() {
+        val divideByZero =
+            pressAll(
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.ZERO,
+                DarkExpressionKey.DIVIDE,
+                DarkExpressionKey.ZERO,
+            )
+        val divideByZeroResult = assertIs<EntryExpressionEvaluator.Result.Invalid>(divideByZero.evaluate(cny))
+        assertEquals(EntryExpressionCode.DivideByZero, divideByZeroResult.code)
+        assertTrue(darkExpressionErrorMessage(divideByZeroResult.code).contains("0"))
+
+        val nonPrecision =
+            pressAll(
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.DIVIDE,
+                DarkExpressionKey.THREE,
+            )
+        val nonPrecisionResult = assertIs<EntryExpressionEvaluator.Result.Invalid>(nonPrecision.evaluate(cny))
+        assertEquals(EntryExpressionCode.NonCurrencyPrecision, nonPrecisionResult.code)
+        assertTrue(darkExpressionErrorMessage(nonPrecisionResult.code).isNotBlank())
+
+        val negative =
+            pressAll(
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.MINUS,
+                DarkExpressionKey.TWO,
+            )
+        val negativeResult = assertIs<EntryExpressionEvaluator.Result.Invalid>(negative.evaluate(cny))
+        assertEquals(EntryExpressionCode.NegativeResult, negativeResult.code)
+
+        val incomplete =
+            pressAll(
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.TWO,
+                DarkExpressionKey.PLUS,
+            )
+        val incompleteResult = assertIs<EntryExpressionEvaluator.Result.Invalid>(incomplete.evaluate(cny))
+        assertEquals(EntryExpressionCode.Invalid, incompleteResult.code)
+        assertTrue(darkExpressionErrorMessage(incompleteResult.code).isNotBlank())
+    }
+
+    @Test
+    fun controllerLoadsOptionsAndSubmitsExpenseIncomeAndTransfer() =
+        runBlocking {
+            val gateway = FakeDarkEntryGateway(options)
+            val controller = DarkEntryController(gateway)
+            assertIs<DarkEntryOptionsResult.Loaded>(controller.load())
+            assertEquals(options, controller.options)
+
+            val expenseDraft =
+                pressAll(
+                    DarkExpressionKey.ONE,
+                    DarkExpressionKey.TWO,
+                    DarkExpressionKey.DECIMAL,
+                    DarkExpressionKey.THREE,
+                    DarkExpressionKey.FOUR,
+                )
+            assertEquals(
+                DarkEntrySubmitOutcome.Success,
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft = expenseDraft,
+                    categoryId = CategoryId("c1"),
+                    accountId = AccountId("a1"),
+                    note = "午饭",
+                ),
+            )
+            val expense = assertIs<DarkEntrySubmitRequest.Expense>(gateway.requests[0])
+            assertEquals(1234L, expense.amount.minorUnits)
+            assertEquals(CategoryId("c1"), expense.categoryId)
+            assertEquals(AccountId("a1"), expense.paymentAccountId)
+            assertEquals("午饭", expense.note)
+
+            val incomeDraft = pressAll(DarkExpressionKey.FIVE)
+            assertEquals(
+                DarkEntrySubmitOutcome.Success,
+                controller.submit(
+                    kind = DarkEntryKind.INCOME,
+                    draft = incomeDraft,
+                    categoryId = CategoryId("c2"),
+                    accountId = AccountId("a2"),
+                    note = "工资",
+                ),
+            )
+            val income = assertIs<DarkEntrySubmitRequest.Income>(gateway.requests[1])
+            assertEquals(500L, income.amount.minorUnits)
+            assertEquals(CategoryId("c2"), income.categoryId)
+            assertEquals(AccountId("a2"), income.receivingAccountId)
+
+            val transferDraft =
+                pressAll(
+                    DarkExpressionKey.ONE,
+                    DarkExpressionKey.ZERO,
+                    DarkExpressionKey.ZERO,
+                )
+            assertEquals(
+                DarkEntrySubmitOutcome.Success,
+                controller.submit(
+                    kind = DarkEntryKind.TRANSFER,
+                    draft = transferDraft,
+                    categoryId = null,
+                    accountId = AccountId("a1"),
+                    destinationAccountId = AccountId("a2"),
+                    note = "还钱",
+                ),
+            )
+            val transfer = assertIs<DarkEntrySubmitRequest.Transfer>(gateway.requests[2])
+            assertEquals(10000L, transfer.amount.minorUnits)
+            assertEquals(AccountId("a1"), transfer.sourceAccountId)
+            assertEquals(AccountId("a2"), transfer.destinationAccountId)
+            assertEquals("还钱", transfer.note)
+            assertEquals(3, gateway.requests.size)
+        }
+
+    @Test
+    fun controllerRejectsInvalidExpressionAndSameAccountTransferWithoutCallingGateway() =
+        runBlocking {
+            val gateway = FakeDarkEntryGateway(options)
+            val controller = DarkEntryController(gateway)
+            controller.load()
+
+            val invalidResult =
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft =
+                        pressAll(
+                            DarkExpressionKey.ONE,
+                            DarkExpressionKey.DIVIDE,
+                            DarkExpressionKey.ZERO,
+                        ),
+                    categoryId = CategoryId("c1"),
+                    accountId = AccountId("a1"),
+                )
+            val rejectedInvalid = assertIs<DarkEntrySubmitOutcome.Rejected>(invalidResult)
+            assertTrue(rejectedInvalid.message.contains("0"))
+
+            val sameAccount =
+                controller.submit(
+                    kind = DarkEntryKind.TRANSFER,
+                    draft = pressAll(DarkExpressionKey.FIVE),
+                    categoryId = null,
+                    accountId = AccountId("a1"),
+                    destinationAccountId = AccountId("a1"),
+                )
+            val rejectedSame = assertIs<DarkEntrySubmitOutcome.Rejected>(sameAccount)
+            assertTrue(rejectedSame.message.contains("不能是同一个"))
+            assertEquals(0, gateway.requests.size)
+        }
+
+    @Test
+    fun previewDelegatesToEvaluatorAndShowsFriendlyInvalidMessage() =
+        runBlocking {
+            val controller = DarkEntryController(FakeDarkEntryGateway(options))
+            controller.load()
+
+            val valid =
+                controller.preview(
+                    pressAll(
+                        DarkExpressionKey.ZERO,
+                        DarkExpressionKey.DECIMAL,
+                        DarkExpressionKey.ONE,
+                        DarkExpressionKey.PLUS,
+                        DarkExpressionKey.ZERO,
+                        DarkExpressionKey.DECIMAL,
+                        DarkExpressionKey.TWO,
+                    ),
+                )
+            val validPreview = assertIs<DarkEntryAmountPreview.Valid>(valid)
+            assertEquals(30L, validPreview.money.minorUnits)
+
+            val invalid =
+                controller.preview(
+                    pressAll(
+                        DarkExpressionKey.ONE,
+                        DarkExpressionKey.DIVIDE,
+                        DarkExpressionKey.THREE,
+                    ),
+                )
+            val invalidPreview = assertIs<DarkEntryAmountPreview.Invalid>(invalid)
+            assertTrue(invalidPreview.message.isNotBlank())
+            assertEquals(DarkEntryAmountPreview.Empty, controller.preview(DarkExpressionDraft()))
+        }
+
+    @Test
+    fun controllerLocksWhileSubmittingAndNeverRetriesUnknownCommit() =
+        runBlocking {
+            val gateway = FakeDarkEntryGateway(options)
+            val gate = CompletableDeferred<Unit>()
+            gateway.gate = gate
+            gateway.submitResult = DarkEntrySubmitResult.UnknownCommit("提交结果未确认，请到账本里核对")
+            val controller = DarkEntryController(gateway)
+            controller.load()
+
+            val draft = pressAll(DarkExpressionKey.ONE, DarkExpressionKey.ZERO)
+            val first =
+                async {
+                    controller.submit(
+                        kind = DarkEntryKind.EXPENSE,
+                        draft = draft,
+                        categoryId = CategoryId("c1"),
+                        accountId = AccountId("a1"),
+                    )
+                }
+            while (gateway.requests.isEmpty()) yield()
+            assertTrue(controller.submitting)
+
+            val busy =
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft = draft,
+                    categoryId = CategoryId("c1"),
+                    accountId = AccountId("a1"),
+                )
+            assertEquals(DarkEntrySubmitOutcome.Busy, busy)
+            assertEquals(1, gateway.requests.size)
+
+            gate.complete(Unit)
+            val unknown = assertIs<DarkEntrySubmitOutcome.UnknownCommit>(first.await())
+            assertEquals("提交结果未确认，请到账本里核对", unknown.message)
+            assertEquals("提交结果未确认，请到账本里核对", controller.unknownCommitMessage)
+
+            val afterUnknown =
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft = draft,
+                    categoryId = CategoryId("c1"),
+                    accountId = AccountId("a1"),
+                )
+            assertIs<DarkEntrySubmitOutcome.UnknownCommit>(afterUnknown)
+            assertEquals(1, gateway.requests.size)
+        }
+
+    @Test
+    fun noteInputIsCappedAtFortyCharacters() {
+        val capped = capDarkEntryNote("a".repeat(60))
+        assertEquals(40, capped.length)
+        assertEquals("短备注", capDarkEntryNote("短备注"))
+    }
+}

@@ -1,11 +1,17 @@
 package com.unifiedledger.ui
 
 import androidx.compose.ui.graphics.Color
+import com.unifiedledger.ui.shell.DARK_MINE_LABEL
+import com.unifiedledger.ui.shell.DARK_MINE_PLACEHOLDER
+import com.unifiedledger.ui.shell.DarkShellNavigation
 import com.unifiedledger.ui.shell.DarkShellTab
+import com.unifiedledger.ui.shell.darkShellMineAvatarTabs
 import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.darkLedgerColorScheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class DarkLedgerShellTest {
     @Test
@@ -43,13 +49,43 @@ class DarkLedgerShellTest {
     @Test
     fun darkShellTabsHaveExactlyThreeEntries() {
         assertEquals(
-            listOf("账本", "资产", "我的"),
+            listOf("账本", "资产", "洞察"),
             DarkShellTab.entries.map { it.label },
         )
         assertEquals(
-            listOf("账本（占位）", "资产（占位）", "我的（占位）"),
+            listOf("账本（占位）", "资产（占位）", "洞察（占位）"),
             DarkShellTab.entries.map { it.placeholderText },
         )
+        assertEquals(
+            setOf(DarkShellTab.LEDGER, DarkShellTab.ASSETS, DarkShellTab.INSIGHTS),
+            darkShellMineAvatarTabs,
+        )
+        assertFalse(DarkShellTab.entries.any { it.label == DARK_MINE_LABEL })
+    }
+
+    @Test
+    fun everyTabAvatarOpensMineAndBackReturnsToOriginalTab() {
+        DarkShellTab.entries.forEach { tab ->
+            val opened = DarkShellNavigation(selectedTab = tab).openMine()
+            assertTrue(opened.showMine)
+            assertEquals(tab, opened.selectedTab)
+
+            val returned = opened.closeMine()
+            assertFalse(returned.showMine)
+            assertEquals(tab, returned.selectedTab)
+        }
+        assertEquals("我的", DARK_MINE_LABEL)
+        assertEquals("我的（占位）", DARK_MINE_PLACEHOLDER)
+    }
+
+    @Test
+    fun selectingTabLeavesMineAndKeepsTheSelectedTab() {
+        val navigation =
+            DarkShellNavigation(selectedTab = DarkShellTab.ASSETS)
+                .openMine()
+                .selectTab(DarkShellTab.INSIGHTS)
+        assertFalse(navigation.showMine)
+        assertEquals(DarkShellTab.INSIGHTS, navigation.selectedTab)
     }
 
     @Test

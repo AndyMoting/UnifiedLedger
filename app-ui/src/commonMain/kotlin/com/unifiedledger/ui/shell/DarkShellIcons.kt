@@ -33,11 +33,43 @@ internal object DarkShellIcons {
         )
     }
 
+    val Insights: ImageVector by lazy {
+        shellVectorIcon(
+            name = "DarkShell.Insights",
+            pathData = "M4.5 19.5h15M7.5 16.5v-5M12 16.5v-9M16.5 16.5v-6.5",
+            strokeWidth = 1.9f,
+        )
+    }
+
     val Add: ImageVector by lazy {
         shellVectorIcon(
             name = "DarkShell.Add",
             pathData = "M12 5.5v13M5.5 12h13",
             strokeWidth = 2.2f,
+        )
+    }
+
+    val Back: ImageVector by lazy {
+        shellVectorIcon(
+            name = "DarkShell.Back",
+            pathData = "M14.5 5.5 8 12l6.5 6.5",
+            strokeWidth = 2.1f,
+        )
+    }
+
+    val Close: ImageVector by lazy {
+        shellVectorIcon(
+            name = "DarkShell.Close",
+            pathData = "M6.5 6.5l11 11M17.5 6.5l-11 11",
+            strokeWidth = 2.1f,
+        )
+    }
+
+    val Swap: ImageVector by lazy {
+        shellVectorIcon(
+            name = "DarkShell.Swap",
+            pathData = "M6.5 9.5h11l-3-3M17.5 14.5h-11l3 3",
+            strokeWidth = 1.9f,
         )
     }
 }

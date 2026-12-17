@@ -22,8 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.delay
 
 enum class DarkShellTab(
     val label: String,
@@ -47,7 +50,24 @@ enum class DarkShellTab(
 ) {
     LEDGER("账本", "账本（占位）"),
     ASSETS("资产", "资产（占位）"),
-    MINE("我的", "我的（占位）"),
+    INSIGHTS("洞察", "洞察（占位）"),
+}
+
+internal const val DARK_MINE_LABEL = "我的"
+
+internal const val DARK_MINE_PLACEHOLDER = "我的（占位）"
+
+internal val darkShellMineAvatarTabs: Set<DarkShellTab> = DarkShellTab.entries.toSet()
+
+data class DarkShellNavigation(
+    val selectedTab: DarkShellTab = DarkShellTab.LEDGER,
+    val showMine: Boolean = false,
+) {
+    fun selectTab(tab: DarkShellTab): DarkShellNavigation = copy(selectedTab = tab, showMine = false)
+
+    fun openMine(): DarkShellNavigation = copy(showMine = true)
+
+    fun closeMine(): DarkShellNavigation = copy(showMine = false)
 }
 
 private val DOCK_MIN_BOTTOM_MARGIN = 13.dp
@@ -61,7 +81,11 @@ private val DOCK_ICON_SIZE = 20.dp
 private val DOCK_ITEM_SPACING = 3.dp
 private val FAB_SIZE = 58.dp
 private val FAB_ICON_SIZE = 24.dp
+private val AVATAR_SIZE = 36.dp
+private val AVATAR_ICON_SIZE = 18.dp
+private val AVATAR_MARGIN = 16.dp
 private val BORDER_STROKE = 1.dp
+private const val TOAST_DURATION_MILLIS = 1600L
 
 @Composable
 fun DarkLedgerShell(
@@ -69,8 +93,15 @@ fun DarkLedgerShell(
     initialTab: DarkShellTab = DarkShellTab.LEDGER,
     onAddClick: () -> Unit = {},
     tabContent: @Composable (DarkShellTab) -> Unit = { tab -> DarkTabPlaceholder(tab) },
+    entryGateway: DarkEntryGateway? = null,
+    backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
+    var showMine by rememberSaveable { mutableStateOf(false) }
+    var showEntrySheet by rememberSaveable { mutableStateOf(false) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
+    val navigation = DarkShellNavigation(selectedTab = selectedTab, showMine = showMine)
+
     DarkLedgerTheme {
         val colors = DarkLedgerTheme.colors
         val density = LocalDensity.current
@@ -78,29 +109,97 @@ fun DarkLedgerShell(
         val dockBottomPadding = maxOf(DOCK_MIN_BOTTOM_MARGIN, navBarBottom)
         val contentBottomClearance = dockBottomPadding + DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN
 
+        backHandler(showEntrySheet || showMine) {
+            when {
+                showEntrySheet -> showEntrySheet = false
+                showMine -> {
+                    val next = navigation.closeMine()
+                    selectedTab = next.selectedTab
+                    showMine = next.showMine
+                }
+            }
+        }
+        LaunchedEffect(toastMessage) {
+            if (toastMessage != null) {
+                delay(TOAST_DURATION_MILLIS)
+                toastMessage = null
+            }
+        }
+
         Box(
             modifier =
                 modifier
                     .fillMaxSize()
                     .background(colors.bg),
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(bottom = contentBottomClearance),
-            ) {
-                tabContent(selectedTab)
+            if (showMine) {
+                DarkMineScreen(
+                    onBack = {
+                        val next = navigation.closeMine()
+                        selectedTab = next.selectedTab
+                        showMine = next.showMine
+                    },
+                )
+            } else {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(bottom = contentBottomClearance),
+                ) {
+                    tabContent(selectedTab)
+                    if (selectedTab in darkShellMineAvatarTabs) {
+                        DarkMineAvatarButton(
+                            onClick = {
+                                val next = navigation.openMine()
+                                selectedTab = next.selectedTab
+                                showMine = next.showMine
+                            },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(AVATAR_MARGIN),
+                        )
+                    }
+                }
             }
 
-            DarkFloatingDockBar(
-                selectedTab = selectedTab,
-                onSelectTab = { selectedTab = it },
-                onAddClick = onAddClick,
-                bottomPadding = dockBottomPadding,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            if (!showMine) {
+                DarkFloatingDockBar(
+                    selectedTab = selectedTab,
+                    onSelectTab = { tab ->
+                        val next = navigation.selectTab(tab)
+                        selectedTab = next.selectedTab
+                        showMine = next.showMine
+                    },
+                    onAddClick = {
+                        onAddClick()
+                        showEntrySheet = true
+                    },
+                    bottomPadding = dockBottomPadding,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
+
+            if (showEntrySheet) {
+                DarkQuickEntrySheet(
+                    gateway = entryGateway,
+                    onDismiss = { showEntrySheet = false },
+                    onSaved = {
+                        showEntrySheet = false
+                        toastMessage = "已记下"
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            toastMessage?.let { message ->
+                DarkToast(
+                    message = message,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = dockBottomPadding + 24.dp),
+                )
+            }
         }
     }
 }
@@ -116,6 +215,108 @@ private fun DarkTabPlaceholder(tab: DarkShellTab) {
             text = tab.placeholderText,
             color = colors.ink,
             fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun DarkMineAvatarButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    Box(
+        modifier =
+            modifier
+                .size(AVATAR_SIZE)
+                .clip(CircleShape)
+                .background(colors.surface2)
+                .border(BORDER_STROKE, colors.line2, CircleShape)
+                .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = DarkShellIcons.Mine,
+            contentDescription = DARK_MINE_LABEL,
+            tint = colors.ink,
+            modifier = Modifier.size(AVATAR_ICON_SIZE),
+        )
+    }
+}
+
+@Composable
+private fun DarkMineScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(colors.bg)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars),
+    ) {
+        DarkBackButton(
+            onClick = onBack,
+            modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+        )
+        Text(
+            text = DARK_MINE_PLACEHOLDER,
+            color = colors.ink,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.align(Alignment.Center),
+        )
+    }
+}
+
+@Composable
+private fun DarkBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    Box(
+        modifier =
+            modifier
+                .size(AVATAR_SIZE)
+                .clip(CircleShape)
+                .background(colors.surface2)
+                .border(BORDER_STROKE, colors.line2, CircleShape)
+                .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = DarkShellIcons.Back,
+            contentDescription = "返回",
+            tint = colors.ink,
+            modifier = Modifier.size(AVATAR_ICON_SIZE),
+        )
+    }
+}
+
+@Composable
+private fun DarkToast(
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier =
+            modifier
+                .clip(shape)
+                .background(colors.surface3)
+                .border(BORDER_STROKE, colors.line2, shape)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = message,
+            color = colors.ink,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
     }
@@ -249,5 +450,5 @@ private fun DarkShellTab.icon(): ImageVector =
     when (this) {
         DarkShellTab.LEDGER -> DarkShellIcons.Ledger
         DarkShellTab.ASSETS -> DarkShellIcons.Assets
-        DarkShellTab.MINE -> DarkShellIcons.Mine
+        DarkShellTab.INSIGHTS -> DarkShellIcons.Insights
     }

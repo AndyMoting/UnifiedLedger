@@ -5,11 +5,29 @@ import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.P503StartupState
 import com.unifiedledger.ui.shell.DarkLedgerShell
+import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
+import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.flow.collect
 
 class MainActivity : ComponentActivity() {
@@ -50,8 +68,31 @@ class MainActivity : ComponentActivity() {
         // data and only describes generic routes; the device leg (launcher task stack, app upgrade,
         // TalkBack) is 09.D's, not claimed here.
         AppShortcuts.publishOnce(this)
+        val holder = ledgerProcessHolderFor(this)
         setContent {
-            DarkLedgerShell()
+            LaunchedEffect(holder) {
+                holder?.ensureStarted()
+            }
+            val controller = holder?.controller
+            val ledger = controller?.ledger
+            if (controller != null && controller.state == P503StartupState.Ready && ledger != null) {
+                val activeLedger = ledger
+                val gateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkEntryGateway(
+                            leaseScope = activeLedger,
+                            onWriteSuccess = { holder?.invalidateAllWidgets() },
+                        )
+                    }
+                DarkLedgerShell(
+                    entryGateway = gateway,
+                    backHandler = { enabled, onBack ->
+                        BackHandler(enabled = enabled, onBack = onBack)
+                    },
+                )
+            } else {
+                DarkStartupLoading()
+            }
         }
     }
 
@@ -234,6 +275,27 @@ internal fun higPredictiveBackBridge(
             onBack()
         } finally {
             onCancel()
+        }
+    }
+}
+
+@Composable
+private fun DarkStartupLoading() {
+    DarkLedgerTheme {
+        val colors = DarkLedgerTheme.colors
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(colors.bg)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                text = "正在打开账本…",
+                style = TextStyle(color = colors.muted, fontSize = 14.sp),
+            )
         }
     }
 }
