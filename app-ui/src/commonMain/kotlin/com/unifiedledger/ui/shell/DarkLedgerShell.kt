@@ -97,6 +97,7 @@ fun DarkLedgerShell(
     tabContent: (@Composable (DarkShellTab) -> Unit)? = null,
     entryGateway: DarkEntryGateway? = null,
     readGateway: DarkLedgerReadGateway? = null,
+    importGateway: DarkImportGateway? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
@@ -141,10 +142,15 @@ fun DarkLedgerShell(
         ) {
             if (showMine) {
                 DarkMineScreen(
+                    gateway = importGateway,
                     onBack = {
                         val next = navigation.closeMine()
                         selectedTab = next.selectedTab
                         showMine = next.showMine
+                    },
+                    onConfirmSuccess = {
+                        dataVersion += 1
+                        toastMessage = "已确认入账"
                     },
                 )
             } else {
@@ -243,7 +249,7 @@ fun DarkLedgerShell(
                     modifier =
                         Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = dockBottomPadding + 24.dp),
+                            .padding(bottom = contentBottomClearance),
                 )
             }
         }
@@ -292,35 +298,7 @@ private fun DarkMineAvatarButton(
 }
 
 @Composable
-private fun DarkMineScreen(
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = DarkLedgerTheme.colors
-    Box(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        DarkBackButton(
-            onClick = onBack,
-            modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
-        )
-        Text(
-            text = DARK_MINE_PLACEHOLDER,
-            color = colors.ink,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.align(Alignment.Center),
-        )
-    }
-}
-
-@Composable
-private fun DarkBackButton(
+internal fun DarkBackButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {

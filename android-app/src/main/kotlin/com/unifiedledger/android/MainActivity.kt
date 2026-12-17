@@ -7,8 +7,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -27,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.P503StartupState
 import com.unifiedledger.ui.shell.DarkLedgerShell
 import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.flow.collect
@@ -71,6 +75,17 @@ class MainActivity : ComponentActivity() {
         AppShortcuts.publishOnce(this)
         val holder = ledgerProcessHolderFor(this)
         setContent {
+            val importSafLauncher =
+                rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    holder?.safSlot?.deliverOpenDocumentResult?.invoke(uri)
+                }
+            DisposableEffect(holder, importSafLauncher) {
+                holder?.safSlot?.launchOpenDocument = importSafLauncher::launch
+                onDispose {
+                    // The launchers themselves are disposed with the composition; clearing the
+                    // slot here would race a recreation that re-points them.
+                }
+            }
             LaunchedEffect(holder) {
                 holder?.ensureStarted()
             }
@@ -92,9 +107,17 @@ class MainActivity : ComponentActivity() {
                             onWriteSuccess = { holder?.invalidateAllWidgets() },
                         )
                     }
+                val importGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkImportGateway(
+                            leaseScope = activeLedger,
+                            onWriteSuccess = { holder?.invalidateAllWidgets() },
+                        )
+                    }
                 DarkLedgerShell(
                     entryGateway = gateway,
                     readGateway = readGateway,
+                    importGateway = importGateway,
                     backHandler = { enabled, back ->
                         BackHandler(enabled = enabled, onBack = back)
                     },
