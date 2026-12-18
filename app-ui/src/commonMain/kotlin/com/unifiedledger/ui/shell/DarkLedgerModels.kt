@@ -9,6 +9,8 @@ import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.application.MonthlyActivity
+import com.unifiedledger.application.P806AccountCursor
+import com.unifiedledger.application.P806AccountPostingRow
 import com.unifiedledger.application.PresentationValue
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.TransactionDetail
@@ -24,9 +26,11 @@ import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.P705FailureCode
+import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.ui.accountKindText
+import com.unifiedledger.ui.occurredAtLocalDateText
 import com.unifiedledger.ui.p705FailureCodeLabel
 import com.unifiedledger.ui.p8GroupByDay
 import com.unifiedledger.ui.p8ReportingDay
@@ -50,6 +54,9 @@ internal const val DARK_ASSETS_UNAVAILABLE_MESSAGE = "资产数据暂时不可�
 internal const val DARK_ASSETS_INVALID_MESSAGE = "资产数据不一致，暂时无法展示"
 internal const val DARK_ASSETS_UNWIRED_MESSAGE = "当前暂不支持读取资产"
 internal const val DARK_VOID_UNSUPPORTED_MESSAGE = "当前暂不支持作废操作"
+internal const val DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE = "当前暂不支持查看账户流水"
+internal const val DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE = "暂时读不到账户流水，请稍后再试"
+internal const val DARK_ACCOUNT_FLOW_EMPTY_MESSAGE = "该账户暂无流水记录"
 internal const val DARK_VOID_IDENTITY_CONFLICT_MESSAGE = "请求身份冲突：本次请求与该请求编号的既有快照不一致。"
 internal const val DARK_VOID_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对结果」确认，不要重复提交"
 internal const val DARK_VOID_RECHECK_ABSENT_MESSAGE = "未找到该次提交记录，可再次核对"
@@ -127,6 +134,7 @@ data class DarkLedgerMonthData(
     val dayGroups: List<DarkLedgerDayGroup>,
     val total: Int,
     val nextCursor: LedgerCurrentStateReadPort.LedgerFlowCursor?,
+    val latestActivityMonth: YearMonth? = null,
 ) {
     val items: List<DarkLedgerEntryItem> get() = dayGroups.flatMap { it.items }
     val isEmptyMonth: Boolean get() = total <= 0
@@ -245,6 +253,37 @@ sealed interface DarkAssetsResult {
     ) : DarkAssetsResult
 }
 
+// ---------------------------------------------------------------- account flow models
+
+data class DarkAccountPostingItem(
+    val postingId: PostingId,
+    val transactionId: TransactionId,
+    val occurredAt: Instant,
+    val dateText: String,
+    val title: String,
+    val kindLabel: String,
+    val minorUnits: Long,
+    val currency: CurrencyUnit,
+) {
+    val amountText: String get() = presentationAmountText(minorUnits, currency)
+}
+
+data class DarkAccountFlowPageData(
+    val items: List<DarkAccountPostingItem>,
+    val totalCount: Int,
+    val nextCursor: P806AccountCursor?,
+)
+
+sealed interface DarkAccountFlowResult {
+    data class Loaded(
+        val data: DarkAccountFlowPageData,
+    ) : DarkAccountFlowResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkAccountFlowResult
+}
+
 // ---------------------------------------------------------------- pure projections
 
 internal fun darkLedgerEntryItem(
@@ -356,6 +395,18 @@ internal fun darkTransactionDetailData(
         creationEntryLabel = detail.creationEntry.label,
         note = detail.note,
         canVoid = canVoid,
+    )
+
+internal fun darkAccountPostingItem(row: P806AccountPostingRow): DarkAccountPostingItem =
+    DarkAccountPostingItem(
+        postingId = row.postingId,
+        transactionId = row.transactionId,
+        occurredAt = row.occurredAt,
+        dateText = occurredAtLocalDateText(row.occurredAt),
+        title = row.note?.trim()?.takeIf { it.isNotEmpty() } ?: "无备注",
+        kindLabel = transactionKindBusinessName(row.kind),
+        minorUnits = row.amount.minorUnits,
+        currency = row.amount.currency,
     )
 
 internal fun darkAssetsDataFrom(

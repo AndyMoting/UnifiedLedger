@@ -34,6 +34,7 @@ import com.unifiedledger.ui.LeaseOutcome
 import com.unifiedledger.ui.LedgerLeaseScope
 import com.unifiedledger.ui.P503LedgerFacade
 import com.unifiedledger.ui.occurredAtLocalDateText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -517,6 +518,9 @@ class DarkEntryController(
         val result =
             try {
                 gateway.loadOptions()
+            } catch (cancelled: CancellationException) {
+                loading = false
+                throw cancelled
             } catch (failure: Exception) {
                 DarkEntryOptionsResult.Unavailable("暂时读不到账户和分类，请稍后再试")
             }
@@ -527,6 +531,9 @@ class DarkEntryController(
         }
         return result
     }
+
+    /** Reloads the current account/category options after the catalog changed elsewhere. */
+    suspend fun reload(): DarkEntryOptionsResult = load()
 
     fun preview(draft: DarkExpressionDraft): DarkEntryAmountPreview {
         val currentOptions =

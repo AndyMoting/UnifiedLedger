@@ -17,6 +17,9 @@ const val IMPORT_FALLBACK_INCOME_CATEGORY_NAME: String = "其他收入"
 /** The WeChat red-packet fallback category name (created for either kind on demand). */
 const val IMPORT_FALLBACK_RED_PACKET_CATEGORY_NAME: String = "微信红包"
 
+/** The transfer-fee fallback expense category name (created on demand). */
+const val IMPORT_FALLBACK_FEE_CATEGORY_NAME: String = "手续费"
+
 /**
  * D-376 batch 2: the lazy fallback-category owner.
  *

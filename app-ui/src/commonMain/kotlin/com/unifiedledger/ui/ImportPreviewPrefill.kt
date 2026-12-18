@@ -35,6 +35,7 @@ internal data class ImportFallbackNeeds(
     val incomeOther: Boolean = false,
     val redPacketExpense: Boolean = false,
     val redPacketIncome: Boolean = false,
+    val transferFeeExpense: Boolean = false,
 )
 
 internal fun prefillImportReviewDrafts(
@@ -145,7 +146,13 @@ internal fun requiredImportFallbackNeeds(
         needs =
             when (kind) {
                 CategoryKind.EXPENSE ->
-                    if (redPacket) needs.copy(redPacketExpense = true) else needs.copy(expenseOther = true)
+                    if (row.sessionReviewMarker?.contains("transfer-fee") == true) {
+                        needs.copy(transferFeeExpense = true)
+                    } else if (redPacket) {
+                        needs.copy(redPacketExpense = true)
+                    } else {
+                        needs.copy(expenseOther = true)
+                    }
                 CategoryKind.INCOME ->
                     if (redPacket) needs.copy(redPacketIncome = true) else needs.copy(incomeOther = true)
             }
@@ -285,7 +292,12 @@ private fun categoryFor(
         if (redPacket) {
             fallbackCategories.redPacket(kind)
         } else {
-            fallbackCategories.other(kind)
+            if (kind == CategoryKind.EXPENSE && row.sessionReviewMarker?.contains("transfer-fee") == true) {
+                fallbackCategories.transferFeeExpenseCategoryId?.takeIf { it in allowed }
+                    ?: fallbackCategories.other(kind)
+            } else {
+                fallbackCategories.other(kind)
+            }
         }
     return fallback?.takeIf { it in allowed }
 }

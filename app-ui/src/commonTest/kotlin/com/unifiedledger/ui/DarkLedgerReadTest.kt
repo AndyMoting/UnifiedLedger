@@ -82,6 +82,7 @@ import com.unifiedledger.ui.shell.DarkVoidResult
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.shell.darkCheckedAdd
 import com.unifiedledger.ui.shell.darkCheckedSubtract
+import com.unifiedledger.ui.shell.darkEmptyMonthSuggestion
 import com.unifiedledger.ui.shell.darkGroupEntryItemsByDay
 import com.unifiedledger.ui.shell.darkSortEntryItemsForDisplay
 import kotlinx.coroutines.runBlocking
@@ -227,6 +228,16 @@ class DarkLedgerReadTest {
         var voidRecord: TransactionVoidCommitRecord? = null
         var manualCreatedIds: Set<String> = emptySet()
         var importCreatedIds: Set<String> = emptySet()
+        var failUnboundedFlowPage: Boolean = false
+
+        override fun loadLedgerFlowPage(
+            ledgerId: LedgerId,
+            after: LedgerCurrentStateReadPort.LedgerFlowCursor?,
+            pageSize: Int,
+        ): LedgerCurrentStateReadPort.LedgerFlowPage {
+            if (failUnboundedFlowPage) error("unbounded flow page read failed")
+            return super<LedgerCurrentStateReadPort>.loadLedgerFlowPage(ledgerId, after, pageSize)
+        }
 
         override fun loadCurrentRows(ledgerId: LedgerId): List<CurrentVersionRow> = emptyList()
 
@@ -521,6 +532,45 @@ class DarkLedgerReadTest {
             assertEquals(YearMonth(2026, 11), november.month)
             assertEquals(1, november.total)
             assertEquals(500L, november.summaries.single().netExpenseMinorUnits)
+        }
+
+    @Test
+    fun loadLedgerMonthRecordsLatestActivityMonthAndSuggestsItForEmptyMonths() =
+        runBlocking {
+            val octoberRow =
+                expenseRow(
+                    id = "t-oct",
+                    statisticsAt = Instant.parse("2026-10-05T02:00:00Z"),
+                    amountMinor = 1_000L,
+                    note = "十月",
+                )
+            val port = FakeReadPort(listOf(octoberRow))
+            port.manualCreatedIds = setOf("t-oct")
+            val gateway = LedgerLeaseDarkLedgerReadGateway(scopeFor(facadeFor(port)))
+
+            val december = assertIs<DarkLedgerMonthResult.Loaded>(gateway.loadLedgerMonth(YearMonth(2026, 12))).data
+            assertTrue(december.isEmptyMonth)
+            assertEquals(
+                listOf(YearMonth(2026, 10), YearMonth(2026, 11), YearMonth(2026, 12)),
+                december.selectableMonths,
+            )
+            assertEquals(YearMonth(2026, 10), december.latestActivityMonth)
+            assertEquals(YearMonth(2026, 10), darkEmptyMonthSuggestion(december))
+
+            val october = assertIs<DarkLedgerMonthResult.Loaded>(gateway.loadLedgerMonth(YearMonth(2026, 10))).data
+            assertEquals(YearMonth(2026, 10), october.latestActivityMonth)
+            assertFalse(october.isEmptyMonth)
+            assertNull(darkEmptyMonthSuggestion(october))
+
+            port.failUnboundedFlowPage = true
+            val failedLatest = assertIs<DarkLedgerMonthResult.Loaded>(gateway.loadLedgerMonth(YearMonth(2026, 12))).data
+            assertNull(failedLatest.latestActivityMonth)
+            assertNull(darkEmptyMonthSuggestion(failedLatest))
+
+            val emptyGateway = LedgerLeaseDarkLedgerReadGateway(scopeFor(facadeFor(FakeReadPort(emptyList()))))
+            val emptyLoaded = assertIs<DarkLedgerMonthResult.Loaded>(emptyGateway.loadLedgerMonth(YearMonth(2026, 12))).data
+            assertNull(emptyLoaded.latestActivityMonth)
+            assertNull(darkEmptyMonthSuggestion(emptyLoaded))
         }
 
     @Test

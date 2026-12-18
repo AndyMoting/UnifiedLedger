@@ -44,7 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.datetime.YearMonth
 
 enum class DarkShellTab(
     val label: String,
@@ -104,6 +106,8 @@ fun DarkLedgerShell(
     var showMine by rememberSaveable { mutableStateOf(false) }
     var showEntrySheet by rememberSaveable { mutableStateOf(false) }
     var dataVersion by rememberSaveable { mutableStateOf(0) }
+    var ledgerRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
+    var selectedAccount by remember { mutableStateOf<DarkAssetAccountItem?>(null) }
     var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
     val selectedDetailTransactionId = selectedDetailId?.let(::TransactionId)
@@ -116,10 +120,11 @@ fun DarkLedgerShell(
         val dockBottomPadding = maxOf(DOCK_MIN_BOTTOM_MARGIN, navBarBottom)
         val contentBottomClearance = dockBottomPadding + DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN
 
-        backHandler(showEntrySheet || selectedDetailTransactionId != null || showMine) {
+        backHandler(showEntrySheet || selectedDetailTransactionId != null || selectedAccount != null || showMine) {
             when {
                 showEntrySheet -> showEntrySheet = false
                 selectedDetailTransactionId != null -> selectedDetailId = null
+                selectedAccount != null -> selectedAccount = null
                 showMine -> {
                     val next = navigation.closeMine()
                     selectedTab = next.selectedTab
@@ -132,6 +137,18 @@ fun DarkLedgerShell(
                 delay(TOAST_DURATION_MILLIS)
                 toastMessage = null
             }
+        }
+        LaunchedEffect(readGateway) {
+            val gateway = readGateway ?: return@LaunchedEffect
+            val result =
+                try {
+                    gateway.bootstrapCatalog(manual = false)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkCatalogBootstrapResult()
+                }
+            if (result.changed) dataVersion += 1
         }
 
         Box(
@@ -148,9 +165,18 @@ fun DarkLedgerShell(
                         selectedTab = next.selectedTab
                         showMine = next.showMine
                     },
-                    onConfirmSuccess = {
+                    onConfirmSuccess = { month ->
                         dataVersion += 1
                         toastMessage = "已确认入账"
+                        if (month != null) ledgerRequestedMonth = month
+                    },
+                    readGateway = readGateway,
+                    onCatalogChanged = { dataVersion += 1 },
+                    onOpenLedgerMonth = { month ->
+                        ledgerRequestedMonth = month
+                        val next = navigation.selectTab(DarkShellTab.LEDGER)
+                        selectedTab = next.selectedTab
+                        showMine = next.showMine
                     },
                 )
             } else {
@@ -170,6 +196,8 @@ fun DarkLedgerShell(
                                 DarkLedgerTabScreen(
                                     readGateway = readGateway,
                                     dataVersion = dataVersion,
+                                    requestedMonth = ledgerRequestedMonth,
+                                    onRequestedMonthChange = { ledgerRequestedMonth = it },
                                     onOpenTransaction = { transactionId ->
                                         selectedDetailId = transactionId.value
                                     },
@@ -178,11 +206,13 @@ fun DarkLedgerShell(
                                 DarkAssetsTabScreen(
                                     readGateway = readGateway,
                                     dataVersion = dataVersion,
+                                    onDataChanged = { dataVersion += 1 },
+                                    onSelectAccount = { account -> selectedAccount = account },
                                 )
                             DarkShellTab.INSIGHTS -> DarkTabPlaceholder(selectedTab)
                         }
                     }
-                    if (selectedTab in darkShellMineAvatarTabs && selectedDetailTransactionId == null && !showEntrySheet) {
+                    if (selectedTab in darkShellMineAvatarTabs && selectedDetailTransactionId == null && selectedAccount == null && !showEntrySheet) {
                         DarkMineAvatarButton(
                             onClick = {
                                 val next = navigation.openMine()
@@ -195,7 +225,7 @@ fun DarkLedgerShell(
                 }
             }
 
-            if (!showMine && selectedDetailTransactionId == null) {
+            if (!showMine && selectedDetailTransactionId == null && selectedAccount == null) {
                 DarkFloatingDockBar(
                     selectedTab = selectedTab,
                     onSelectTab = { tab ->
@@ -222,7 +252,22 @@ fun DarkLedgerShell(
                         toastMessage = "已记下"
                     },
                     modifier = Modifier.fillMaxSize(),
+                    reloadKey = dataVersion,
                 )
+            }
+
+            val openAccount = selectedAccount
+            if (!showMine && openAccount != null) {
+                key(openAccount.accountId.value) {
+                    DarkAccountFlowSheet(
+                        gateway = readGateway,
+                        account = openAccount,
+                        onDismiss = { selectedAccount = null },
+                        onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
+                        reloadKey = dataVersion,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
 
             if (selectedDetailTransactionId != null) {

@@ -347,6 +347,26 @@ class WechatBillParserJvmTest {
     }
 
     @Test
+    fun closedRowWithSlashPaymentMethodIsNoFunds() {
+        val time = num(serialOf(LocalDate.of(2026, 8, 23), 13, 0))
+        val result =
+            WechatBillParser.parse(
+                inputRef,
+                WorkbookBuilder()
+                    .apply {
+                        metadataRows()
+                        header()
+                        dataRow(18, rowCells(time, "商户消费", "支出", num(2.0), "交易关闭", method = "/"))
+                    }.bytes(),
+            )
+        val skipped = accepted(result.rows, 0)
+        assertEquals(ImportFundingState.NO_FUNDS, skipped.facts.fundingState)
+        assertEquals(WechatSourceTokens.FUNDING_RULE_CLOSED_NO_FUNDS, skipped.facts.fundingRuleId)
+        assertEquals(WechatSourceTokens.STATUS_NO_FUNDS, skipped.facts.statusToken)
+        assertTrue(skipped.diagnostics.isEmpty())
+    }
+
+    @Test
     fun ordinaryRepairsAndHardRejectionsKeepTheirSeparateFacts() {
         val result = WechatBillParser.parse(inputRef, workbookA())
 
@@ -633,6 +653,124 @@ class WechatBillParserJvmTest {
                 } + row.diagnostics.flatMap { listOf(it.code, it.scope, it.fieldRole ?: "") }
             }
         assertTrue(outputText.none { it.contains("(0000)") || it.contains("(0001)") })
+    }
+
+    /**
+     * 零钱提现/零钱充值 fee (手续费) rows keep the parent type token but carry a neutral "/" in
+     * the direction column. The type token owns their direction (提现 = out of 零钱,
+     * 充值 = into 零钱), so both principal and fee rows resolve completely with exact amounts
+     * instead of staying deadlocked as incomplete on the unmapped "/" direction.
+     */
+    @Test
+    fun selfTransferFeeRowsTakeTheirDirectionFromTheTypeToken() {
+        val builder =
+            WorkbookBuilder()
+                .apply {
+                    metadataRows()
+                    header()
+                    // 零钱提现 principal and its fee row, both with neutral direction "/".
+                    dataRow(18, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 9, 0)), "零钱提现", "/", num(500.4), "提现已到账"))
+                    dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 9, 0)), "零钱提现", "/", num(11.11), "提现已到账"))
+                    // 零钱充值 principal and its fee row, both with neutral direction "/".
+                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 10, 0)), "零钱充值", "/", num(600.4), "充值完成"))
+                    dataRow(21, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 10, 0)), "零钱充值", "/", num(22.22), "充值完成"))
+                }
+        val result =
+            WechatBillParser.parse(
+                inputRef,
+                builder.bytes(
+                    mapOf(
+                        "500.4" to "500.00",
+                        "11.11" to "0.10",
+                        "600.4" to "600.00",
+                        "22.22" to "0.20",
+                    ),
+                ),
+            )
+
+        val expected =
+            listOf(
+                0 to Triple("out", 50_000L, 2),
+                1 to Triple("out", 10L, 2),
+                2 to Triple("in", 60_000L, 2),
+                3 to Triple("in", 20L, 2),
+            )
+        expected.forEach { (ordinal, facts) ->
+            val row = accepted(result.rows, ordinal)
+            assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, row.recordKind)
+            assertEquals(facts.first, row.facts.directionToken)
+            assertEquals(facts.second, row.facts.amountMinor)
+            assertEquals(facts.third, row.facts.currencyPrecision)
+            assertEquals(WechatSourceTokens.STATUS_SETTLED, row.facts.statusToken)
+            assertEquals(ImportFundingState.SETTLED, row.facts.fundingState)
+            assertEquals(ImportCompleteness.VALID_COMPLETE, row.completeness)
+            assertEquals(emptyList(), row.diagnostics)
+        }
+    }
+
+    /**
+     * 零钱提现 is an outflow and 零钱充值 is an inflow. A raw direction token that maps to the
+     * opposite side is a factual conflict and rejects; agreeing raw tokens still accept.
+     */
+    @Test
+    fun selfTransferDirectionConflictRejectsWhenRawDirectionContradictsTheTypeToken() {
+        val builder =
+            WorkbookBuilder()
+                .apply {
+                    metadataRows()
+                    header()
+                    dataRow(18, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 11, 0)), "零钱提现", "收入", num(10.0), "提现已到账"))
+                    dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 11, 0)), "零钱充值", "支出", num(10.0), "充值完成"))
+                    dataRow(20, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 11, 0)), "零钱提现", "支出", num(10.0), "提现已到账"))
+                    dataRow(21, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 11, 0)), "零钱充值", "收入", num(10.0), "充值完成"))
+                }
+        val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("10.0" to "10.00")))
+
+        assertDiagnostic(rejected(result.rows, 0).diagnostics.single(), "CONFLICTING_SOURCE_FACTS", "record_error", "record", 0)
+        assertDiagnostic(rejected(result.rows, 1).diagnostics.single(), "CONFLICTING_SOURCE_FACTS", "record_error", "record", 1)
+
+        val withdraw = accepted(result.rows, 2)
+        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, withdraw.recordKind)
+        assertEquals("out", withdraw.facts.directionToken)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, withdraw.completeness)
+        val topUp = accepted(result.rows, 3)
+        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, topUp.recordKind)
+        assertEquals("in", topUp.facts.directionToken)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, topUp.completeness)
+    }
+
+    /**
+     * An unmapped raw direction token on a 零钱提现/零钱充值 row is not a conflict: the type
+     * token alone resolves the direction, so the row accepts as a complete self-transfer and
+     * the unknown raw text never leaks into the facts.
+     */
+    @Test
+    fun selfTransferUnknownRawDirectionResolvesFromTheTypeToken() {
+        val builder =
+            WorkbookBuilder()
+                .apply {
+                    metadataRows()
+                    header()
+                    dataRow(18, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 12, 0)), "零钱提现", "出账", num(10.0), "提现已到账"))
+                    dataRow(19, rowCells(num(serialOf(LocalDate.of(2026, 8, 27), 12, 0)), "零钱充值", "出账", num(10.0), "充值完成"))
+                }
+        val result = WechatBillParser.parse(inputRef, builder.bytes(mapOf("10.0" to "10.00")))
+
+        val withdraw = accepted(result.rows, 0)
+        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, withdraw.recordKind)
+        assertEquals("out", withdraw.facts.directionToken)
+        assertEquals(WechatSourceTokens.STATUS_SETTLED, withdraw.facts.statusToken)
+        assertEquals(ImportFundingState.SETTLED, withdraw.facts.fundingState)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, withdraw.completeness)
+        assertEquals(emptyList(), withdraw.diagnostics)
+
+        val topUp = accepted(result.rows, 1)
+        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, topUp.recordKind)
+        assertEquals("in", topUp.facts.directionToken)
+        assertEquals(WechatSourceTokens.STATUS_SETTLED, topUp.facts.statusToken)
+        assertEquals(ImportFundingState.SETTLED, topUp.facts.fundingState)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, topUp.completeness)
+        assertEquals(emptyList(), topUp.diagnostics)
     }
 
     /**
@@ -1120,6 +1258,176 @@ class WechatBillParserJvmTest {
 
         // Determinism: identical bytes always produce the identical result.
         assertEquals(result, WechatBillParser.parse(inputRef, bytes))
+    }
+
+    @Test
+    fun withdrawalRemarkFeeSplitsNonZeroFeeAndSkipsZeroFee() {
+        val time = num(serialOf(LocalDate.of(2026, 8, 28), 10, 15))
+        val builder =
+            WorkbookBuilder().apply {
+                metadataRows()
+                header()
+                // Row 0: zero fee -> only 1 principal row.
+                dataRow(
+                    18,
+                    rowCells(
+                        time = time,
+                        type = "零钱提现",
+                        direction = "/",
+                        amount = num(100.0),
+                        status = "提现已到账",
+                        counterparty = "/",
+                        product = "/",
+                        method = "示例银行(0001)",
+                        note = "服务费¥0.00",
+                    ),
+                )
+                // Row 1: non-zero fee with "/" counterparty -> splits into principal + derived fee row.
+                dataRow(
+                    19,
+                    rowCells(
+                        time = time,
+                        type = "零钱提现",
+                        direction = "/",
+                        amount = num(200.0),
+                        status = "提现已到账",
+                        counterparty = "/",
+                        product = "/",
+                        method = "示例银行(0001)",
+                        note = "服务费¥0.10",
+                    ),
+                )
+                // Row 2: non-zero fee with explicit counterparty -> preserves counterparty on derived fee row.
+                dataRow(
+                    20,
+                    rowCells(
+                        time = time,
+                        type = "零钱提现",
+                        direction = "支出",
+                        amount = num(50.0),
+                        status = "提现已到账",
+                        counterparty = "示例银行",
+                        product = "/",
+                        method = "示例银行(0002)",
+                        note = "服务费￥0.25",
+                    ),
+                )
+                dataRow(
+                    21,
+                    rowCells(
+                        time = time,
+                        type = "零钱提现",
+                        direction = "/",
+                        amount = num(10.0),
+                        status = "提现已到账",
+                        counterparty = "/",
+                        product = "/",
+                        method = "示例银行(0003)",
+                        note = "服务费¥0.100",
+                    ),
+                )
+            }
+        val bytes = builder.bytes(mapOf("100.0" to "100.00", "200.0" to "200.00", "50.0" to "50.00", "10.0" to "10.00"))
+        val result = WechatBillParser.parse(inputRef, bytes)
+        assertEquals(WechatBatchOutcome.COMPLETE, result.outcome)
+        assertEquals(6, result.rows.size)
+        assertTrue(result.rows.none { it.recordOrdinal == WechatSourceTokens.TRANSFER_FEE_ORDINAL_OFFSET + 3 })
+
+        val zeroFeePrincipal = accepted(result.rows, 0)
+        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, zeroFeePrincipal.recordKind)
+        assertEquals(10000L, zeroFeePrincipal.facts.amountMinor)
+        assertTrue(result.rows.none { it.recordOrdinal == WechatSourceTokens.TRANSFER_FEE_ORDINAL_OFFSET + 0 })
+
+        val splitPrincipal = accepted(result.rows, 1)
+        assertEquals(ImportRecordKind.TRANSFER_FLOW_SOURCE, splitPrincipal.recordKind)
+        assertEquals(20000L, splitPrincipal.facts.amountMinor)
+        assertEquals("out", splitPrincipal.facts.directionToken)
+
+        val splitFee = accepted(result.rows, WechatSourceTokens.TRANSFER_FEE_ORDINAL_OFFSET + 1)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, splitFee.recordKind)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, splitFee.completeness)
+        assertEquals(WechatSourceTokens.REVIEW_FLAG_TRANSFER_FEE, splitFee.reviewFlags)
+        assertEquals(
+            ImportSourceFacts(
+                amountMinor = 10L,
+                currencyCode = WechatSourceTokens.CURRENCY_CNY,
+                currencyPrecision = 2,
+                occurredAt = splitPrincipal.facts.occurredAt,
+                directionToken = "out",
+                statusToken = WechatSourceTokens.STATUS_SETTLED,
+                fundingState = ImportFundingState.SETTLED,
+                fundingRuleId = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
+                fundingRuleVersion = 1,
+            ),
+            splitFee.facts,
+        )
+        assertEquals(
+            ImportReadableFields(
+                counterpartyText = "微信提现手续费",
+                itemText = "零钱提现手续费",
+                paymentMethodText = "零钱",
+                remarkText = "服务费¥0.10",
+                accountLinkKey = "零钱",
+            ),
+            splitFee.readableFields,
+        )
+        assertTrue(!splitFee.facts.toString().contains("服务费"))
+
+        val namedCounterpartyFee = accepted(result.rows, WechatSourceTokens.TRANSFER_FEE_ORDINAL_OFFSET + 2)
+        assertEquals(25L, namedCounterpartyFee.facts.amountMinor)
+        assertEquals("示例银行", namedCounterpartyFee.readableFields?.counterpartyText)
+    }
+
+    @Test
+    fun standaloneWithdrawalFeeRowRoutesAsOrdinaryExpenseAndRejectsIncomingDirection() {
+        val time = num(serialOf(LocalDate.of(2026, 8, 28), 11, 0))
+        val builder =
+            WorkbookBuilder().apply {
+                metadataRows()
+                header()
+                dataRow(
+                    18,
+                    rowCells(
+                        time = time,
+                        type = "零钱提现手续费",
+                        direction = "/",
+                        amount = num(0.1),
+                        status = "支付成功",
+                        counterparty = "/",
+                        product = "/",
+                        method = "零钱",
+                        note = "/",
+                    ),
+                )
+                dataRow(
+                    19,
+                    rowCells(
+                        time = time,
+                        type = "零钱提现手续费",
+                        direction = "收入",
+                        amount = num(0.1),
+                        status = "支付成功",
+                        counterparty = "/",
+                        product = "/",
+                        method = "零钱",
+                        note = "/",
+                    ),
+                )
+            }
+        val bytes = builder.bytes(mapOf("0.1" to "0.10"))
+        val result = WechatBillParser.parse(inputRef, bytes)
+        assertEquals(WechatBatchOutcome.PARTIAL, result.outcome)
+        assertEquals(2, result.rows.size)
+
+        val fee = accepted(result.rows, 0)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, fee.recordKind)
+        assertEquals("out", fee.facts.directionToken)
+        assertEquals(10L, fee.facts.amountMinor)
+        assertEquals(ImportFundingState.SETTLED, fee.facts.fundingState)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, fee.completeness)
+        assertEquals(WechatSourceTokens.REVIEW_FLAG_TRANSFER_FEE, fee.reviewFlags)
+
+        assertDiagnostic(rejected(result.rows, 1).diagnostics.single(), "CONFLICTING_SOURCE_FACTS", "record_error", "record", 1)
     }
 
     @Test

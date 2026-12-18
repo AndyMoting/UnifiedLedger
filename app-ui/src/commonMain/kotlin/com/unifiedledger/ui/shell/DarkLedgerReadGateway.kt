@@ -1,6 +1,8 @@
 package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.BudgetMonthViewResult
+import com.unifiedledger.application.CatalogCommandResult
+import com.unifiedledger.application.CatalogFailureCode
 import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.LedgerCurrentStateResult
@@ -8,6 +10,8 @@ import com.unifiedledger.application.LedgerFlowPageResult
 import com.unifiedledger.application.LedgerFlowTotalResult
 import com.unifiedledger.application.MonthlyActivityResult
 import com.unifiedledger.application.MonthlyBuckets
+import com.unifiedledger.application.P806AccountCursor
+import com.unifiedledger.application.P806SnapshotResult
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.SelectableMonthsResult
 import com.unifiedledger.application.TransactionDetailResult
@@ -16,16 +20,32 @@ import com.unifiedledger.application.TransactionVoidRequestSnapshot
 import com.unifiedledger.application.VoidTransactionRequest
 import com.unifiedledger.application.VoidTransactionResult
 import com.unifiedledger.application.sortLedgerEntryRowsForDisplay
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.ui.LeaseOutcome
 import com.unifiedledger.ui.LedgerLeaseScope
 import com.unifiedledger.ui.P503LedgerFacade
+import com.unifiedledger.ui.accountFlowFailureText
 import com.unifiedledger.ui.detailCorrectionAffordancesVisible
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.YearMonth
+
+private const val DARK_ACCOUNT_CREATE_MAX_RETRIES = 2
+
+sealed interface DarkCreateAccountResult {
+    data class Created(
+        val accountId: com.unifiedledger.domain.AccountId,
+        val label: String,
+    ) : DarkCreateAccountResult
+
+    data class Failed(
+        val message: String,
+    ) : DarkCreateAccountResult
+}
 
 /** Platform-independent dark ledger read/write seam consumed by the ledger, detail and assets tabs. */
 interface DarkLedgerReadGateway {
@@ -54,6 +74,25 @@ interface DarkLedgerReadGateway {
     ): DarkVoidResult
 
     suspend fun loadAssets(): DarkAssetsResult
+
+    /** Reads one account's posting flow page; an unwired graph fails closed as unavailable. */
+    suspend fun loadAccountFlow(
+        accountId: AccountId,
+        cursor: P806AccountCursor? = null,
+    ): DarkAccountFlowResult = DarkAccountFlowResult.Unavailable(DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE)
+
+    /** Creates a manageable asset/liability account through the catalog command surface. */
+    suspend fun createAccount(
+        kind: AccountKind,
+        name: String,
+    ): DarkCreateAccountResult = DarkCreateAccountResult.Failed("当前版本暂不支持新建账户")
+
+    /**
+     * Runs the out-of-box catalog bootstrapper. `manual = false` is the first-mount auto path
+     * (minimal catalog only, once per ledger per process); `manual = true` is the explicit
+     * 「补齐常用分类与账户」 action that only adds what is still missing.
+     */
+    suspend fun bootstrapCatalog(manual: Boolean): DarkCatalogBootstrapResult = DarkCatalogBootstrapResult()
 }
 
 class LedgerLeaseDarkLedgerReadGateway(
@@ -147,6 +186,113 @@ class LedgerLeaseDarkLedgerReadGateway(
             loadAssetsInLease(facade)
         }
 
+    override suspend fun loadAccountFlow(
+        accountId: AccountId,
+        cursor: P806AccountCursor?,
+    ): DarkAccountFlowResult =
+        leasedOnIo(
+            notReady = { DarkAccountFlowResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
+            failed = { DarkAccountFlowResult.Unavailable(DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE) },
+        ) { facade ->
+            loadAccountFlowInLease(facade, accountId, cursor)
+        }
+
+    override suspend fun createAccount(
+        kind: AccountKind,
+        name: String,
+    ): DarkCreateAccountResult {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return DarkCreateAccountResult.Failed("请填写账户名称")
+        val result =
+            leasedOnIo(
+                notReady = { DarkCreateAccountResult.Failed(DARK_LEDGER_NOT_READY_MESSAGE) },
+                failed = { DarkCreateAccountResult.Failed("新建账户失败，请稍后再试") },
+            ) { facade ->
+                createAccountInLease(facade, kind, trimmed)
+            }
+        if (result is DarkCreateAccountResult.Created) onWriteSuccess()
+        return result
+    }
+
+    override suspend fun bootstrapCatalog(manual: Boolean): DarkCatalogBootstrapResult =
+        if (manual) {
+            DarkCatalogBootstrapper.onManualRequest(leaseScope)
+        } else {
+            DarkCatalogBootstrapper.onShellMounted(leaseScope)
+        }
+
+    private fun createAccountInLease(
+        facade: P503LedgerFacade,
+        kind: AccountKind,
+        name: String,
+    ): DarkCreateAccountResult {
+        val command = facade.executeCatalogCommand ?: return DarkCreateAccountResult.Failed("当前版本暂不支持新建账户")
+        var attempts = 0
+        while (attempts <= DARK_ACCOUNT_CREATE_MAX_RETRIES) {
+            val snapshot =
+                runCatching { facade.catalogSnapshot() }.getOrNull()
+                    ?: return DarkCreateAccountResult.Failed(DARK_LEDGER_NOT_READY_MESSAGE)
+            if (snapshot.manageableAccounts.any { it.kind == kind && it.name == name }) {
+                return DarkCreateAccountResult.Failed("已有同名账户")
+            }
+            val result =
+                try {
+                    command.createAccount(facade.ledgerId, name, kind, snapshot.catalogVersion)
+                } catch (failure: Exception) {
+                    return DarkCreateAccountResult.Failed("新建账户失败，请稍后再试")
+                }
+            when (result) {
+                is CatalogCommandResult.Accepted,
+                is CatalogCommandResult.NoChange,
+                -> {
+                    facade.refreshCatalog()
+                    val created = findCreatedAccount(facade, kind, name)
+                    return if (created != null) {
+                        DarkCreateAccountResult.Created(created.first, created.second)
+                    } else {
+                        DarkCreateAccountResult.Failed("账户已创建，请刷新后查看")
+                    }
+                }
+
+                is CatalogCommandResult.Conflict -> {
+                    if (result.failureCode == CatalogFailureCode.CATALOG_VERSION_CONFLICT && attempts < DARK_ACCOUNT_CREATE_MAX_RETRIES) {
+                        attempts += 1
+                        facade.refreshCatalog()
+                        continue
+                    }
+                    return DarkCreateAccountResult.Failed(darkCatalogFailureMessage(result.failureCode))
+                }
+
+                is CatalogCommandResult.Rejected ->
+                    return DarkCreateAccountResult.Failed(darkCatalogFailureMessage(result.failureCode))
+            }
+        }
+        return DarkCreateAccountResult.Failed("新建账户失败，请稍后再试")
+    }
+
+    private fun findCreatedAccount(
+        facade: P503LedgerFacade,
+        kind: AccountKind,
+        name: String,
+    ): Pair<com.unifiedledger.domain.AccountId, String>? {
+        runCatching { facade.catalogSnapshot() }
+            .getOrNull()
+            ?.manageableAccounts
+            ?.firstOrNull { it.kind == kind && it.name == name }
+            ?.let { return it.accountId to it.name }
+        val catalog = runCatching { facade.currentAuthoritativeCatalog() }.getOrNull() ?: return null
+        val account =
+            catalog.accounts.firstOrNull { candidate ->
+                candidate.ledgerId == facade.ledgerId &&
+                    candidate.kind == kind &&
+                    candidate.name == name &&
+                    candidate.realAccount &&
+                    candidate.ownedByUser &&
+                    candidate.systemRole == null
+            } ?: return null
+        return account.id to account.name
+    }
+
     private suspend fun <T> leasedOnIo(
         notReady: () -> T,
         failed: () -> T,
@@ -205,6 +351,19 @@ class LedgerLeaseDarkLedgerReadGateway(
                 LedgerFlowTotalResult.Unavailable ->
                     return DarkLedgerMonthResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
             }
+        val latestActivityMonth =
+            try {
+                when (val latest = flowQuery.firstPage(pageSize = 1)) {
+                    is LedgerFlowPageResult.Success ->
+                        latest.page.rows
+                            .firstOrNull()
+                            ?.statisticsAt
+                            ?.let(MonthlyBuckets::bucketKey)
+                    LedgerFlowPageResult.Unavailable -> null
+                }
+            } catch (failure: Exception) {
+                null
+            }
         val snapshot = facade.catalogSnapshot()
         val catalog = facade.currentAuthoritativeCatalog()
         val orderedRows = sortLedgerEntryRowsForDisplay(page.rows)
@@ -218,6 +377,7 @@ class LedgerLeaseDarkLedgerReadGateway(
                 dayGroups = darkLedgerDayGroups(orderedRows, snapshot, catalog),
                 total = total,
                 nextCursor = page.nextCursor,
+                latestActivityMonth = latestActivityMonth,
             ),
         )
     }
@@ -357,6 +517,34 @@ class LedgerLeaseDarkLedgerReadGateway(
             darkAssetsDataFrom(snapshot, state)
                 ?: return DarkAssetsResult.Unavailable(DARK_ASSETS_INVALID_MESSAGE)
         return DarkAssetsResult.Loaded(data)
+    }
+
+    private fun loadAccountFlowInLease(
+        facade: P503LedgerFacade,
+        accountId: AccountId,
+        cursor: P806AccountCursor?,
+    ): DarkAccountFlowResult {
+        val query =
+            facade.p806AccountPostingsQuery
+                ?: return DarkAccountFlowResult.Unavailable(DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE)
+        return when (val result = query.query(accountId, window = null, cursor = cursor)) {
+            is P806SnapshotResult.Success -> {
+                val view = result.snapshot
+                if (view.ledgerId != facade.ledgerId || view.accountId != accountId) {
+                    DarkAccountFlowResult.Unavailable(DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE)
+                } else {
+                    DarkAccountFlowResult.Loaded(
+                        DarkAccountFlowPageData(
+                            items = view.page.rows.map(::darkAccountPostingItem),
+                            totalCount = view.totalCount,
+                            nextCursor = view.page.nextCursor,
+                        ),
+                    )
+                }
+            }
+            is P806SnapshotResult.Failed ->
+                DarkAccountFlowResult.Unavailable(accountFlowFailureText(result.failure))
+        }
     }
 
     private fun readBudgetProgress(

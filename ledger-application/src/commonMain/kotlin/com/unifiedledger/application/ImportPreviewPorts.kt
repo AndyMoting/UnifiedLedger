@@ -31,6 +31,7 @@ data class ImportFallbackCategories(
     val otherIncomeCategoryId: CategoryId? = null,
     val wechatRedPacketExpenseCategoryId: CategoryId? = null,
     val wechatRedPacketIncomeCategoryId: CategoryId? = null,
+    val transferFeeExpenseCategoryId: CategoryId? = null,
 ) {
     /** The ordinary fallback for [kind]. */
     fun other(kind: CategoryKind): CategoryId? =

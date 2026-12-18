@@ -10782,13 +10782,33 @@ JOIN import_source_record AS source
 WHERE candidate.ledger_id = :ledger_id
   AND source.input_ref = :session_input_ref
   AND source.account_link_key IS NULL
-  AND COALESCE(
-    (SELECT latest.status FROM import_candidate_status_history AS latest
-      WHERE latest.ledger_id = candidate.ledger_id
-        AND latest.candidate_id = candidate.candidate_id
-      ORDER BY latest.sequence DESC LIMIT 1),
-    'pending_confirmation'
-  ) = 'pending_confirmation'
+  AND source.funding_state != 'NO_FUNDS'
+  AND (
+    COALESCE(
+      (SELECT latest.status FROM import_candidate_status_history AS latest
+        WHERE latest.ledger_id = candidate.ledger_id
+          AND latest.candidate_id = candidate.candidate_id
+        ORDER BY latest.sequence DESC LIMIT 1),
+      'pending_confirmation'
+    ) = 'pending_confirmation'
+    OR (
+      COALESCE(
+        (SELECT latest.status FROM import_candidate_status_history AS latest
+          WHERE latest.ledger_id = candidate.ledger_id
+            AND latest.candidate_id = candidate.candidate_id
+          ORDER BY latest.sequence DESC LIMIT 1),
+        'pending_confirmation'
+      ) = 'incomplete'
+      AND source.funding_state = 'SETTLED'
+      AND candidate.candidate_kind IN ('ordinary_flow', 'transfer_flow', 'transfer_flow_missing_leg')
+      AND EXISTS (
+        SELECT 1 FROM import_session AS session
+        WHERE session.ledger_id = candidate.ledger_id
+          AND session.input_ref = source.input_ref
+          AND session.format_id IN ('wechat-xlsx', 'alipay-csv')
+      )
+    )
+  )
   AND NOT EXISTS (
     SELECT 1 FROM import_candidate_route_revision AS route
     WHERE route.ledger_id = candidate.ledger_id
@@ -10810,13 +10830,33 @@ JOIN import_source_record AS source
 WHERE candidate.ledger_id = :ledger_id
   AND source.input_ref = :session_input_ref
   AND source.account_link_key IS NULL
-  AND COALESCE(
-    (SELECT latest.status FROM import_candidate_status_history AS latest
-      WHERE latest.ledger_id = candidate.ledger_id
-        AND latest.candidate_id = candidate.candidate_id
-      ORDER BY latest.sequence DESC LIMIT 1),
-    'pending_confirmation'
-  ) = 'pending_confirmation'
+  AND source.funding_state != 'NO_FUNDS'
+  AND (
+    COALESCE(
+      (SELECT latest.status FROM import_candidate_status_history AS latest
+        WHERE latest.ledger_id = candidate.ledger_id
+          AND latest.candidate_id = candidate.candidate_id
+        ORDER BY latest.sequence DESC LIMIT 1),
+      'pending_confirmation'
+    ) = 'pending_confirmation'
+    OR (
+      COALESCE(
+        (SELECT latest.status FROM import_candidate_status_history AS latest
+          WHERE latest.ledger_id = candidate.ledger_id
+            AND latest.candidate_id = candidate.candidate_id
+          ORDER BY latest.sequence DESC LIMIT 1),
+        'pending_confirmation'
+      ) = 'incomplete'
+      AND source.funding_state = 'SETTLED'
+      AND candidate.candidate_kind IN ('ordinary_flow', 'transfer_flow', 'transfer_flow_missing_leg')
+      AND EXISTS (
+        SELECT 1 FROM import_session AS session
+        WHERE session.ledger_id = candidate.ledger_id
+          AND session.input_ref = source.input_ref
+          AND session.format_id IN ('wechat-xlsx', 'alipay-csv')
+      )
+    )
+  )
   AND NOT EXISTS (
     SELECT 1 FROM import_candidate_route_revision AS route
     WHERE route.ledger_id = candidate.ledger_id

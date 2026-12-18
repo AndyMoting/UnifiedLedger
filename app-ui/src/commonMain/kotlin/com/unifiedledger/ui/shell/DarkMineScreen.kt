@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -45,15 +47,22 @@ import com.unifiedledger.application.ImportCandidateConfirmRequest
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.ui.ImportBatchItem
+import com.unifiedledger.ui.ImportBatchItemOutcome
 import com.unifiedledger.ui.ImportFilePickResult
 import com.unifiedledger.ui.ImportIntakePipelineOutcome
 import com.unifiedledger.ui.ImportIntakeSessionSummary
 import com.unifiedledger.ui.PickedImportFile
+import com.unifiedledger.ui.importCandidateMissingAccountSlots
+import com.unifiedledger.ui.importExpenseAndIncomeFilterIncludes
 import com.unifiedledger.ui.importIntakeSessionLines
+import com.unifiedledger.ui.importReviewRowSelectedByDefault
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.datetime.YearMonth
 
 // Round 4 「我的」 screen: import entry + pending-confirmation candidates. All ledger work stays
 // behind [DarkImportGateway]; this file only holds presentation state and renders the dark cards.
@@ -64,11 +73,17 @@ import kotlinx.coroutines.launch
 internal fun DarkMineScreen(
     gateway: DarkImportGateway?,
     onBack: () -> Unit,
-    onConfirmSuccess: () -> Unit = {},
+    onConfirmSuccess: (YearMonth?) -> Unit = {},
+    readGateway: DarkLedgerReadGateway? = null,
+    onCatalogChanged: () -> Unit = {},
+    onOpenLedgerMonth: (YearMonth) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
-    val controller = remember(gateway) { DarkMineController(gateway, onConfirmSuccess) }
+    val controller =
+        remember(gateway, readGateway) {
+            DarkMineController(gateway, readGateway, onCatalogChanged, onConfirmSuccess)
+        }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(gateway) {
@@ -81,6 +96,9 @@ internal fun DarkMineScreen(
             } ?: {}
         onDispose { unbind() }
     }
+    val handleBack: () -> Unit = {
+        if (!controller.goBackStep()) onBack()
+    }
 
     Column(
         modifier =
@@ -90,16 +108,57 @@ internal fun DarkMineScreen(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        DarkMineTopBar(onBack = onBack)
-        DarkMineContent(
-            controller = controller,
-            onLaunchPick = { format -> controller.beginPick(format) },
-            onRefresh = { scope.launch { controller.loadPending() } },
-            onLoadMore = { scope.launch { controller.loadMore() } },
-            onConfirm = { item -> scope.launch { controller.confirmCandidate(item) } },
-            onRecheck = { item -> scope.launch { controller.recheckUnknown(item) } },
-            onIgnore = { item -> scope.launch { controller.ignoreCandidate(item) } },
-        )
+        if (controller.step == DarkMineStep.ENTRY) {
+            DarkMineTopBar(onBack = handleBack)
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (controller.step) {
+                DarkMineStep.ENTRY ->
+                    DarkMineContent(
+                        controller = controller,
+                        onLaunchPick = { format -> controller.beginPick(format) },
+                        onRefresh = { scope.launch { controller.loadPending() } },
+                        onLoadMore = { scope.launch { controller.loadMore() } },
+                        onConfirm = { item -> scope.launch { controller.confirmCandidate(item) } },
+                        onRecheck = { item -> scope.launch { controller.recheckUnknown(item) } },
+                        onIgnore = { item -> scope.launch { controller.ignoreCandidate(item) } },
+                        onConfirmAll = { scope.launch { controller.confirmAllReadyPending() } },
+                        onBootstrapCatalog = { scope.launch { controller.bootstrapCatalog() } },
+                    )
+
+                DarkMineStep.ACCOUNT_LINK ->
+                    DarkImportAccountLinkPanel(
+                        controller = controller,
+                        onBack = handleBack,
+                        onSelectAccount = { key, id -> scope.launch { controller.selectAccountLink(key, id) } },
+                        onCreateAndLink = { key, name, kind -> scope.launch { controller.createAndLinkAccount(key, name, kind) } },
+                        onSelectUnlinkedDefaultAccount = controller::selectUnlinkedDefaultAccount,
+                        onCreateUnlinkedAccount = { name, kind -> scope.launch { controller.createUnlinkedDefaultAccount(name, kind) } },
+                        onClearCreateError = controller::clearInlineCreateError,
+                        onRetry = { scope.launch { controller.retryAccountLinks() } },
+                        onNext = { scope.launch { controller.proceedToPreview() } },
+                    )
+
+                DarkMineStep.PREVIEW ->
+                    DarkImportPreviewPanel(
+                        controller = controller,
+                        onBack = handleBack,
+                        onToggleSelected = controller::togglePreviewSelection,
+                        onSelectAll = controller::selectAllPreview,
+                        onToggleFilterUnbooked = controller::toggleFilterUnbooked,
+                        onToggleFilterUnlinked = controller::toggleFilterUnlinkedAccounts,
+                        onToggleFilterOnlyExpenseAndIncome = controller::toggleFilterOnlyExpenseAndIncome,
+                        onToggleFilterUnselected = controller::toggleFilterUnselected,
+                        onSelectCategory = controller::selectPreviewCategory,
+                        onSelectAccount = controller::selectPreviewAccount,
+                        onBatchAssignAccount = controller::batchSelectPreviewAccount,
+                        onConfirmBatch = { scope.launch { controller.confirmBatch() } },
+                        onRecheckUnknown = { scope.launch { controller.recheckUnknownBatchItem() } },
+                        onContinueRemaining = { scope.launch { controller.continueRemainingBatch() } },
+                        onOpenLedgerMonth = onOpenLedgerMonth,
+                    )
+            }
+        }
     }
 }
 
@@ -134,6 +193,8 @@ private fun DarkMineContent(
     onConfirm: (DarkImportCandidateItem) -> Unit,
     onRecheck: (DarkImportCandidateItem) -> Unit,
     onIgnore: (DarkImportCandidateItem) -> Unit,
+    onConfirmAll: () -> Unit,
+    onBootstrapCatalog: () -> Unit,
 ) {
     val nextCursor = controller.nextAfterCandidateId
     LazyColumn(
@@ -144,10 +205,16 @@ private fun DarkMineContent(
         item(key = "dark-import-card") {
             DarkImportCard(controller = controller, onLaunchPick = onLaunchPick)
         }
+        item(key = "dark-catalog-bootstrap") {
+            DarkCatalogBootstrapCard(controller = controller, onBootstrap = onBootstrapCatalog)
+        }
         item(key = "dark-pending-header") {
             DarkPendingHeader(
                 count = controller.pendingItems.size,
+                readyCount = controller.readyPendingCount,
                 loading = controller.pendingLoading,
+                busy = controller.confirmBusyIds.isNotEmpty(),
+                onConfirmAll = onConfirmAll,
                 onRefresh = onRefresh,
             )
         }
@@ -226,7 +293,7 @@ private fun DarkImportCard(
         )
         if (controller.formats.isEmpty()) {
             Text(
-                text = "当前没有可用的账单格式。",
+                text = darkImportFormatsEmptyHint(controller.formatsLoaded),
                 color = colors.muted,
                 fontSize = 12.sp,
             )
@@ -243,6 +310,13 @@ private fun DarkImportCard(
             enabled = !controller.importing && selected != null,
             onClick = { selected?.let(onLaunchPick) },
         )
+        if (controller.importing) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                color = colors.accent,
+                trackColor = colors.surface3,
+            )
+        }
         controller.importMessage?.let { message ->
             Text(
                 text = message,
@@ -261,16 +335,73 @@ private fun DarkImportCard(
 }
 
 @Composable
+private fun DarkCatalogBootstrapCard(
+    controller: DarkMineController,
+    onBootstrap: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "常用分类与账户",
+            color = colors.ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "一键补齐日常记账常用的分类和账户，已存在的不会重复添加。",
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        DarkSecondaryButton(
+            text = if (controller.catalogBootstrapBusy) "正在补齐…" else "补齐常用分类与账户",
+            enabled = !controller.catalogBootstrapBusy,
+            onClick = onBootstrap,
+        )
+        controller.catalogBootstrapMessage?.let { message ->
+            Text(
+                text = message,
+                color = colors.ink2,
+                fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
 private fun DarkFormatChipRow(
     formats: List<DarkImportFormatOption>,
     selectedFormatId: ImportFormatId?,
     onSelect: (ImportFormatId) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        formats.forEach { option ->
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            formats.forEach { option ->
+                DarkChip(
+                    text = option.label,
+                    selected = option.formatId == selectedFormatId,
+                    enabled = option.available,
+                    onClick = { onSelect(option.formatId) },
+                )
+            }
+        }
+        emptyList<DarkImportFormatOption>().forEach { option ->
             DarkChip(
                 text = option.label,
                 selected = option.formatId == selectedFormatId,
@@ -284,7 +415,10 @@ private fun DarkFormatChipRow(
 @Composable
 private fun DarkPendingHeader(
     count: Int,
+    readyCount: Int,
     loading: Boolean,
+    busy: Boolean,
+    onConfirmAll: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -299,6 +433,19 @@ private fun DarkPendingHeader(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
+        if (readyCount > 0) {
+            Text(
+                text = "一键确认（$readyCount 笔）",
+                color = if (loading || busy) colors.faint else colors.accentText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier =
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !loading && !busy, role = Role.Button, onClick = onConfirmAll)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
         Text(
             text = if (loading) "读取中…" else "刷新",
             color = if (loading) colors.faint else colors.accentText,
@@ -479,7 +626,7 @@ private fun DarkCandidateSelectors(
             }
         }
         item.accountSlots.forEach { slot ->
-            val slotOptions = accounts.filter { account -> account.kind == slot.accountKind }
+            val slotOptions = accounts.filter { account -> account.kind == slot.accountKind && account.active }
             if (slotOptions.isEmpty()) {
                 Text(
                     text = "${slot.label}：暂无可选账户",
@@ -518,7 +665,7 @@ private fun DarkOptionChips(
             fontSize = 11.sp,
         )
         Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(state = rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             options.forEach { option ->
@@ -580,7 +727,7 @@ private fun DarkCandidateActions(
 }
 
 @Composable
-private fun DarkBadge(
+internal fun DarkBadge(
     text: String,
     color: Color,
 ) {
@@ -603,7 +750,7 @@ private fun DarkBadge(
 }
 
 @Composable
-private fun DarkChip(
+internal fun DarkChip(
     text: String,
     selected: Boolean,
     enabled: Boolean = true,
@@ -636,7 +783,7 @@ private fun DarkChip(
 }
 
 @Composable
-private fun DarkPrimaryButton(
+internal fun DarkPrimaryButton(
     text: String,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -665,7 +812,7 @@ private fun DarkPrimaryButton(
 }
 
 @Composable
-private fun DarkSecondaryButton(
+internal fun DarkSecondaryButton(
     text: String,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -694,26 +841,39 @@ private fun DarkSecondaryButton(
 }
 
 @Composable
-private fun DarkMineNotice(
+internal fun DarkMineNotice(
     text: String,
     error: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
     Text(
         text = text,
         color = if (error) colors.signal else colors.muted,
         fontSize = 12.sp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
-private fun DarkImportConfirmDecision.accountIdFor(slot: DarkImportAccountSlot): AccountId? =
+internal fun DarkImportConfirmDecision.accountIdFor(slot: DarkImportAccountSlot): AccountId? =
     when (slot) {
         DarkImportAccountSlot.FUNDING -> fundingAccountId
         DarkImportAccountSlot.CREDIT -> creditLiabilityAccountId
         DarkImportAccountSlot.FROM -> fromAccountId
         DarkImportAccountSlot.TO -> toAccountId
         DarkImportAccountSlot.ASSET -> assetAccountId
+    }
+
+private fun DarkImportConfirmDecision.withAccountSlot(
+    slot: DarkImportAccountSlot,
+    accountId: AccountId,
+): DarkImportConfirmDecision =
+    when (slot) {
+        DarkImportAccountSlot.FUNDING -> copy(fundingAccountId = accountId)
+        DarkImportAccountSlot.CREDIT -> copy(creditLiabilityAccountId = accountId)
+        DarkImportAccountSlot.FROM -> copy(fromAccountId = accountId)
+        DarkImportAccountSlot.TO -> copy(toAccountId = accountId)
+        DarkImportAccountSlot.ASSET -> copy(assetAccountId = accountId)
     }
 
 // ------------------------------------------------------------------ presentation state controller
@@ -750,10 +910,116 @@ internal fun darkImportIntakeSummaryLines(
         is DarkImportIntakeResult.Unavailable -> listOf(result.message)
     }
 
+internal enum class DarkMineStep {
+    ENTRY,
+    ACCOUNT_LINK,
+    PREVIEW,
+}
+
+internal fun darkPendingCandidateReady(
+    item: DarkImportCandidateItem,
+    decision: DarkImportConfirmDecision,
+): Boolean {
+    if (!item.canConfirm) return false
+    if (item.routeSequence != null) return true
+    if (item.needsRoutePreAppend) {
+        return decision.fundingAccountId != null && decision.categoryId != null
+    }
+    return darkDecisionFieldsFor(item.row, decision) != null
+}
+
+internal fun darkImportFormatsEmptyHint(formatsLoaded: Boolean): String = if (formatsLoaded) "当前没有可用的账单格式。" else "正在加载账单格式…"
+
+internal sealed interface DarkInlineCreateErrorTarget {
+    data class AccountLink(
+        val accountLinkKey: String,
+    ) : DarkInlineCreateErrorTarget
+
+    data object UnlinkedDefault : DarkInlineCreateErrorTarget
+}
+
 internal class DarkMineController(
     private val gateway: DarkImportGateway?,
-    private val onConfirmSuccess: () -> Unit = {},
+    private val readGateway: DarkLedgerReadGateway? = null,
+    private val onCatalogChanged: () -> Unit = {},
+    private val onConfirmSuccess: (YearMonth?) -> Unit = {},
 ) {
+    var step by mutableStateOf(DarkMineStep.ENTRY)
+        private set
+    var activeSessionInputRef by mutableStateOf<String?>(null)
+        private set
+    var activeSessionFormatId by mutableStateOf<String?>(null)
+        private set
+    var accountLinks by mutableStateOf<List<DarkImportAccountLink>>(emptyList())
+        private set
+    var accountLinkSelections by mutableStateOf<Map<String, AccountId>>(emptyMap())
+        private set
+    var accountLinkAccounts by mutableStateOf<List<DarkImportAccountOption>>(emptyList())
+        private set
+    var unlinkedDefaultAccountId by mutableStateOf<AccountId?>(null)
+        private set
+    var unlinkedRowCount by mutableStateOf(0)
+        private set
+    var accountLinksLoading by mutableStateOf(false)
+        private set
+    var accountLinksError by mutableStateOf<String?>(null)
+        private set
+    var unlinkedAccountCreateBusy by mutableStateOf(false)
+        private set
+    var unlinkedCreateSuccessVersion by mutableStateOf(0)
+        private set
+    var linkBusyKeys by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var linkCreateSuccessVersions by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+    var linkMessageTarget by mutableStateOf<DarkInlineCreateErrorTarget?>(null)
+        private set
+    var linkMessage by mutableStateOf<String?>(null)
+        private set
+    var previewLoading by mutableStateOf(false)
+        private set
+    var selectedCandidateIds by mutableStateOf<Set<ImportCandidateId>>(emptySet())
+        private set
+    var userEditedCategoryCandidateIds by mutableStateOf<Set<ImportCandidateId>>(emptySet())
+        private set
+    var fallbackCategoryIds by mutableStateOf<Set<CategoryId>>(emptySet())
+        private set
+    var filterUnbooked by mutableStateOf(false)
+        private set
+    var filterUnlinkedAccounts by mutableStateOf(false)
+        private set
+    var filterUnselected by mutableStateOf(false)
+        private set
+    var filterOnlyExpenseAndIncome by mutableStateOf(true)
+        private set
+    var batchRunning by mutableStateOf(false)
+        private set
+    var batchProgressDone by mutableStateOf(0)
+        private set
+    var batchProgressTotal by mutableStateOf(0)
+        private set
+    var previewNotice by mutableStateOf<String?>(null)
+        private set
+    var batchResults by mutableStateOf<List<DarkImportBatchOutcome>>(emptyList())
+        private set
+    var batchConfirmedAt by mutableStateOf<String?>(null)
+        private set
+    var pendingBatchItems by mutableStateOf<List<ImportBatchItem>>(emptyList())
+        private set
+    var batchUnknownItem by mutableStateOf<ImportBatchItem?>(null)
+        private set
+    var batchMessage by mutableStateOf<String?>(null)
+        private set
+    var batchLatestConfirmedMonth by mutableStateOf<YearMonth?>(null)
+        private set
+    var recheckingUnknown by mutableStateOf(false)
+        private set
+    var catalogBootstrapBusy by mutableStateOf(false)
+        private set
+    var catalogBootstrapMessage by mutableStateOf<String?>(null)
+        private set
+    var formatsLoaded by mutableStateOf(false)
+        private set
     var formats by mutableStateOf<List<DarkImportFormatOption>>(emptyList())
         private set
     var selectedFormatId by mutableStateOf<ImportFormatId?>(null)
@@ -793,10 +1059,888 @@ internal class DarkMineController(
     var activePickFormatId by mutableStateOf<ImportFormatId?>(null)
         private set
     private var pendingSessionInputRef: String? = null
+    private var unlinkedDefaultUserEdited = false
+    private val confirmedMonths = mutableMapOf<ImportCandidateId, YearMonth>()
+    private var pendingSuccessMonths: MutableList<YearMonth>? = null
+
+    val unmappedCount: Int
+        get() =
+            accountLinks.count { link ->
+                val selected = accountLinkSelections[link.accountLinkKey] ?: link.mappedAccountId
+                val option = selected?.let { id -> accountLinkAccounts.firstOrNull { it.accountId == id } }
+                option == null || !option.active
+            }
+    val accountLinksBusy: Boolean get() = linkBusyKeys.isNotEmpty()
+    val footerLinkMessage: String? get() = if (linkMessageTarget == null) linkMessage else null
+
+    fun inlineCreateErrorFor(target: DarkInlineCreateErrorTarget): String? = if (linkMessageTarget == target) linkMessage else null
+
+    fun clearInlineCreateError(target: DarkInlineCreateErrorTarget? = null) {
+        if (linkMessageTarget != null && (target == null || linkMessageTarget == target)) {
+            setLinkMessage(null)
+        }
+    }
+
+    private fun setLinkMessage(
+        message: String?,
+        target: DarkInlineCreateErrorTarget? = null,
+    ) {
+        linkMessage = message
+        linkMessageTarget = if (message == null) null else target
+    }
+
+    val batchSummary: DarkImportBatchSummary?
+        get() = if (batchResults.isEmpty()) null else darkImportBatchSummary(batchResults)
+    val canContinueRemaining: Boolean get() = batchUnknownItem == null && pendingBatchItems.isNotEmpty()
+    val readyPendingCount: Int
+        get() =
+            pendingItems.count { item ->
+                item.candidateId !in confirmBusyIds &&
+                    item.candidateId !in ignoreBusyIds &&
+                    item.candidateId !in recheckBusyIds &&
+                    !unknownRequests.containsKey(item.candidateId) &&
+                    darkPendingCandidateReady(item, decisionFor(item.candidateId))
+            }
+    val visiblePreviewItems: List<DarkImportCandidateItem>
+        get() = pendingItems.filter(::previewItemMatchesFilters)
+    val previewHiddenHint: String?
+        get() =
+            darkPreviewHiddenHint(
+                allItems = pendingItems,
+                visibleItems = visiblePreviewItems,
+                filterOnlyExpenseAndIncome = filterOnlyExpenseAndIncome,
+            )
+    val unlinkedFooterHint: String?
+        get() = darkUnlinkedFooterHintFor(unlinkedRowCount, unlinkedDefaultAccountId, accountLinkAccounts)
+    val selectableVisibleItems: List<DarkImportCandidateItem>
+        get() = visiblePreviewItems.filter { it.selectable }
+
+    private fun previewItemMatchesFilters(item: DarkImportCandidateItem): Boolean {
+        val matchesUnbooked = !filterUnbooked || item.row.candidateStatus == "pending_confirmation" || item.row.candidateStatus == "incomplete"
+        val matchesLinked = !filterUnlinkedAccounts || previewItemMissingAccount(item)
+        val matchesUnselected = !filterUnselected || item.candidateId !in selectedCandidateIds
+        val matchesExpenseAndIncome =
+            !filterOnlyExpenseAndIncome ||
+                importExpenseAndIncomeFilterIncludes(item.row)
+        return matchesUnbooked && matchesLinked && matchesUnselected && matchesExpenseAndIncome
+    }
+
+    private fun pruneSelectionToVisible() {
+        if (selectedCandidateIds.isEmpty()) return
+        val visibleIds = visiblePreviewItems.mapTo(mutableSetOf()) { it.candidateId }
+        if (selectedCandidateIds.any { it !in visibleIds }) {
+            selectedCandidateIds = selectedCandidateIds.filterTo(linkedSetOf()) { it in visibleIds }
+        }
+    }
 
     suspend fun load() {
         loadFormats()
         loadPending()
+    }
+
+    fun goBackStep(): Boolean =
+        when (step) {
+            DarkMineStep.ENTRY -> false
+            DarkMineStep.ACCOUNT_LINK -> {
+                resetToEntry()
+                true
+            }
+            DarkMineStep.PREVIEW -> {
+                if (accountLinks.isNotEmpty() || unlinkedRowCount > 0) {
+                    step = DarkMineStep.ACCOUNT_LINK
+                } else {
+                    resetToEntry()
+                }
+                true
+            }
+        }
+
+    private fun resetToEntry() {
+        step = DarkMineStep.ENTRY
+        linkMessage = null
+    }
+
+    private fun resetImportSessionState() {
+        pendingItems = emptyList()
+        drafts = emptyMap()
+        nextAfterCandidateId = null
+        pendingError = null
+        pendingSessionInputRef = null
+        unknownRequests = emptyMap()
+        itemMessages = emptyMap()
+        confirmBusyIds = emptySet()
+        ignoreBusyIds = emptySet()
+        recheckBusyIds = emptySet()
+        accountLinks = emptyList()
+        accountLinkSelections = emptyMap()
+        accountLinkAccounts = emptyList()
+        unlinkedDefaultAccountId = null
+        unlinkedRowCount = 0
+        accountLinksError = null
+        linkMessage = null
+        linkBusyKeys = emptySet()
+        linkCreateSuccessVersions = emptyMap()
+        unlinkedCreateSuccessVersion = 0
+        unlinkedAccountCreateBusy = false
+        selectedCandidateIds = emptySet()
+        userEditedCategoryCandidateIds = emptySet()
+        fallbackCategoryIds = emptySet()
+        filterUnbooked = false
+        filterUnlinkedAccounts = false
+        filterUnselected = false
+        filterOnlyExpenseAndIncome = true
+        batchResults = emptyList()
+        batchConfirmedAt = null
+        batchLatestConfirmedMonth = null
+        pendingBatchItems = emptyList()
+        batchUnknownItem = null
+        batchMessage = null
+        batchRunning = false
+        batchProgressDone = 0
+        batchProgressTotal = 0
+        previewNotice = null
+        recheckingUnknown = false
+        unlinkedDefaultUserEdited = false
+        confirmedMonths.clear()
+        activeSessionInputRef = null
+        activeSessionFormatId = null
+    }
+
+    suspend fun beginImportSession(
+        sessionInputRef: String,
+        formatId: String,
+    ) {
+        activeSessionInputRef = sessionInputRef
+        activeSessionFormatId = formatId
+        pendingSessionInputRef = sessionInputRef
+        batchProgressDone = 0
+        batchProgressTotal = 0
+        step = DarkMineStep.ACCOUNT_LINK
+        loadAccountLinksForSession(sessionInputRef, autoAdvance = true)
+    }
+
+    suspend fun retryAccountLinks() {
+        val ref = activeSessionInputRef ?: return
+        loadAccountLinksForSession(ref, autoAdvance = true)
+    }
+
+    private suspend fun loadAccountLinksForSession(
+        sessionInputRef: String,
+        autoAdvance: Boolean,
+    ) {
+        accountLinksLoading = true
+        accountLinksError = null
+        linkMessage = null
+        val currentGateway = gateway
+        val result =
+            if (currentGateway == null) {
+                DarkImportAccountLinksResult.Loaded(emptyList(), emptyList(), 0)
+            } else {
+                try {
+                    currentGateway.loadAccountLinks(sessionInputRef)
+                } catch (cancelled: CancellationException) {
+                    accountLinksLoading = false
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkImportAccountLinksResult.Unavailable("账户关联读取失败，请稍后再试")
+                }
+            }
+        accountLinksLoading = false
+        when (result) {
+            is DarkImportAccountLinksResult.Loaded -> {
+                accountLinks = result.links
+                accountLinkAccounts = result.accounts
+                unlinkedRowCount = result.unlinkedRowCount
+                accountLinkSelections = autoPreselectAccountLinks(result.links, result.accounts)
+                unlinkedDefaultUserEdited = false
+                updateUnlinkedDefaultAccount()
+                if (autoAdvance && result.links.isEmpty() && result.unlinkedRowCount == 0) {
+                    enterPreview()
+                }
+            }
+            is DarkImportAccountLinksResult.Unavailable -> {
+                accountLinksError = result.message
+            }
+        }
+    }
+
+    private fun autoPreselectAccountLinks(
+        links: List<DarkImportAccountLink>,
+        accounts: List<DarkImportAccountOption>,
+    ): Map<String, AccountId> {
+        val selections = LinkedHashMap<String, AccountId>()
+        for (link in links) {
+            if (link.isLinked) continue
+            val match =
+                accounts.firstOrNull { account ->
+                    account.active && account.label.trim() == link.label.trim()
+                } ?: continue
+            selections[link.accountLinkKey] = match.accountId
+        }
+        return selections
+    }
+
+    private fun updateUnlinkedDefaultAccount() {
+        val activeAssets = darkActiveAssetAccounts(accountLinkAccounts)
+        val current = unlinkedDefaultAccountId
+        if (unlinkedDefaultUserEdited && current != null && activeAssets.any { it.accountId == current }) return
+        val boundIds =
+            accountLinks
+                .mapNotNull { link -> accountLinkSelections[link.accountLinkKey] ?: link.mappedAccountId }
+                .filter { id -> activeAssets.any { it.accountId == id } }
+                .distinct()
+        unlinkedDefaultAccountId =
+            darkPlatformDefaultAssetAccount(
+                formatId = activeSessionFormatId,
+                accounts = accountLinkAccounts,
+                sessionBoundAssetAccountIds = boundIds,
+            )
+    }
+
+    fun selectUnlinkedDefaultAccount(accountId: AccountId) {
+        val valid = darkActiveAssetAccounts(accountLinkAccounts).any { it.accountId == accountId }
+        if (!valid) return
+        unlinkedDefaultAccountId = accountId
+        unlinkedDefaultUserEdited = true
+    }
+
+    fun accountLinkSelectedId(accountLinkKey: String): AccountId? =
+        accountLinks.firstOrNull { it.accountLinkKey == accountLinkKey }?.let { link ->
+            accountLinkSelections[link.accountLinkKey] ?: link.mappedAccountId
+        } ?: accountLinkSelections[accountLinkKey]
+
+    suspend fun enterPreview() {
+        val ref = activeSessionInputRef ?: return
+        val format = activeSessionFormatId ?: return
+        step = DarkMineStep.PREVIEW
+        previewLoading = true
+        pendingError = null
+        previewNotice = null
+        val currentGateway = gateway
+        val result =
+            if (currentGateway == null) {
+                DarkImportPreviewResult.Unavailable("当前版本暂不支持导入账单")
+            } else {
+                try {
+                    currentGateway.loadPreviewSession(ref, format, unlinkedDefaultAccountId)
+                } catch (cancelled: CancellationException) {
+                    previewLoading = false
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkImportPreviewResult.Unavailable(DARK_IMPORT_READ_FAILED_MESSAGE)
+                }
+            }
+        previewLoading = false
+        when (result) {
+            is DarkImportPreviewResult.Loaded -> {
+                val session = result.session
+                pendingSessionInputRef = ref
+                pendingItems = session.items
+                accounts = session.accounts
+                expenseCategories = session.expenseCategories
+                incomeCategories = session.incomeCategories
+                nextAfterCandidateId = session.nextAfterCandidateId
+                fallbackCategoryIds = session.fallbackCategoryIds
+                pendingError = null
+                val defaults = session.items.associate { item -> item.candidateId to item.defaultDecision }
+                drafts = defaults + drafts
+                val visibleIds = visiblePreviewItems.mapTo(mutableSetOf()) { it.candidateId }
+                selectedCandidateIds =
+                    session.items
+                        .filter { item ->
+                            if (item.candidateId !in visibleIds || !item.selectable) return@filter false
+                            val selectedByDefault =
+                                importReviewRowSelectedByDefault(item.row, onlyExpenseAndIncome = filterOnlyExpenseAndIncome)
+                            val repairSelected =
+                                item.needsRoutePreAppend && darkPendingCandidateReady(item, item.defaultDecision)
+                            selectedByDefault || repairSelected
+                        }.map { it.candidateId }
+                        .toSet()
+                userEditedCategoryCandidateIds = emptySet()
+                itemMessages = emptyMap()
+            }
+            is DarkImportPreviewResult.Unavailable -> {
+                pendingError = result.message
+            }
+        }
+    }
+
+    suspend fun selectAccountLink(
+        accountLinkKey: String,
+        accountId: AccountId,
+    ) {
+        val currentGateway = gateway ?: return
+        val format = activeSessionFormatId ?: return
+        if (accountLinkKey in linkBusyKeys) return
+        linkBusyKeys = linkBusyKeys + accountLinkKey
+        linkMessage = null
+        val result =
+            try {
+                linkMessageTarget = null
+                currentGateway.saveAccountLink(format, accountLinkKey, accountId)
+            } catch (cancelled: CancellationException) {
+                linkBusyKeys = linkBusyKeys - accountLinkKey
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkImportLinkWriteResult.Failed(DARK_IMPORT_ACCOUNT_LINK_FAILED_MESSAGE)
+            }
+        linkBusyKeys = linkBusyKeys - accountLinkKey
+        when (result) {
+            is DarkImportLinkWriteResult.Saved -> {
+                accountLinkSelections = accountLinkSelections + (accountLinkKey to result.accountId)
+                updateAccountLink(accountLinkKey, result.accountId)
+                refreshAccountLinksQuietly()
+            }
+            is DarkImportLinkWriteResult.Failed -> linkMessage = result.message
+        }
+    }
+
+    suspend fun createAndLinkAccount(
+        accountLinkKey: String,
+        name: String,
+        kind: AccountKind,
+    ) {
+        val currentGateway = gateway ?: return
+        val format = activeSessionFormatId ?: return
+        if (accountLinkKey in linkBusyKeys) return
+        linkBusyKeys = linkBusyKeys + accountLinkKey
+        linkMessage = null
+        val result =
+            try {
+                linkMessageTarget = null
+                currentGateway.createAndLinkAccount(format, accountLinkKey, name, kind).also { writeResult ->
+                    if (writeResult is DarkImportLinkWriteResult.Failed) {
+                        linkMessageTarget = DarkInlineCreateErrorTarget.AccountLink(accountLinkKey)
+                    }
+                    if (writeResult is DarkImportLinkWriteResult.Saved) {
+                        linkCreateSuccessVersions =
+                            linkCreateSuccessVersions + (accountLinkKey to ((linkCreateSuccessVersions[accountLinkKey] ?: 0) + 1))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                linkBusyKeys = linkBusyKeys - accountLinkKey
+                throw cancelled
+            } catch (failure: Exception) {
+                linkMessageTarget = DarkInlineCreateErrorTarget.AccountLink(accountLinkKey)
+                DarkImportLinkWriteResult.Failed(DARK_IMPORT_CREATE_ACCOUNT_FAILED_MESSAGE)
+            }
+        linkBusyKeys = linkBusyKeys - accountLinkKey
+        when (result) {
+            is DarkImportLinkWriteResult.Saved -> {
+                accountLinkSelections = accountLinkSelections + (accountLinkKey to result.accountId)
+                updateAccountLink(accountLinkKey, result.accountId)
+                refreshAccountLinksQuietly()
+            }
+            is DarkImportLinkWriteResult.Failed -> linkMessage = result.message
+        }
+    }
+
+    suspend fun createUnlinkedDefaultAccount(
+        name: String,
+        kind: AccountKind = AccountKind.ASSET,
+    ) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            setLinkMessage("请填写账户名称", DarkInlineCreateErrorTarget.UnlinkedDefault)
+            return
+        }
+        val duplicate =
+            accountLinkAccounts.any { it.kind == kind && it.label.trim() == trimmed } ||
+                accounts.any { it.kind == kind && it.label.trim() == trimmed }
+        if (duplicate) {
+            setLinkMessage("已有同名账户", DarkInlineCreateErrorTarget.UnlinkedDefault)
+            return
+        }
+        val currentRead =
+            readGateway
+                ?: run {
+                    setLinkMessage("当前版本暂不支持新建账户", DarkInlineCreateErrorTarget.UnlinkedDefault)
+                    return
+                }
+        if (unlinkedAccountCreateBusy) return
+        unlinkedAccountCreateBusy = true
+        linkMessage = null
+        val result =
+            try {
+                currentRead.createAccount(kind, trimmed)
+            } catch (cancelled: CancellationException) {
+                unlinkedAccountCreateBusy = false
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkCreateAccountResult.Failed("新建账户失败，请稍后再试")
+            }
+        unlinkedAccountCreateBusy = false
+        when (result) {
+            is DarkCreateAccountResult.Created -> {
+                val option =
+                    DarkImportAccountOption(
+                        accountId = result.accountId,
+                        label = result.label.trim().ifEmpty { trimmed },
+                        kind = kind,
+                        active = true,
+                    )
+                accountLinkAccounts = mergeAccountOption(accountLinkAccounts, option)
+                accounts = mergeAccountOption(accounts, option)
+                accountLinksError = null
+                linkMessage = null
+                if (kind == AccountKind.ASSET) {
+                    unlinkedDefaultAccountId = result.accountId
+                    unlinkedDefaultUserEdited = true
+                }
+                unlinkedCreateSuccessVersion += 1
+                onCatalogChanged()
+            }
+            is DarkCreateAccountResult.Failed ->
+                setLinkMessage(result.message, DarkInlineCreateErrorTarget.UnlinkedDefault)
+        }
+    }
+
+    private fun mergeAccountOption(
+        current: List<DarkImportAccountOption>,
+        option: DarkImportAccountOption,
+    ): List<DarkImportAccountOption> =
+        if (current.any { it.accountId == option.accountId }) {
+            current.map { existing -> if (existing.accountId == option.accountId) option else existing }
+        } else {
+            current + option
+        }
+
+    private fun updateAccountLink(
+        accountLinkKey: String,
+        accountId: AccountId,
+    ) {
+        val option = accountLinkAccounts.firstOrNull { it.accountId == accountId }
+        accountLinks =
+            accountLinks.map { link ->
+                if (link.accountLinkKey != accountLinkKey) {
+                    link
+                } else {
+                    val status =
+                        when {
+                            option == null -> DarkImportAccountLinkStatus.MISSING
+                            !option.active -> DarkImportAccountLinkStatus.INACTIVE
+                            else -> DarkImportAccountLinkStatus.LINKED
+                        }
+                    link.copy(mappedAccountId = accountId, status = status)
+                }
+            }
+    }
+
+    private suspend fun refreshAccountLinksQuietly() {
+        val ref = activeSessionInputRef ?: return
+        val currentGateway = gateway ?: return
+        val result =
+            try {
+                currentGateway.loadAccountLinks(ref)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                return
+            }
+        if (result is DarkImportAccountLinksResult.Loaded) {
+            accountLinks = result.links
+            accountLinkAccounts = result.accounts
+            unlinkedRowCount = result.unlinkedRowCount
+            val keys = result.links.map { it.accountLinkKey }.toSet()
+            accountLinkSelections = accountLinkSelections.filterKeys { it in keys }
+            updateUnlinkedDefaultAccount()
+        }
+    }
+
+    suspend fun proceedToPreview() {
+        if (unmappedCount > 0) {
+            setLinkMessage("还有 $unmappedCount 个支付方式未关联账户")
+            return
+        }
+        val currentGateway = gateway
+        val format = activeSessionFormatId
+        if (currentGateway != null && format != null) {
+            val pendingSelections =
+                accountLinks.filter { link ->
+                    val selected = accountLinkSelections[link.accountLinkKey] ?: return@filter false
+                    !(link.isLinked && link.mappedAccountId == selected)
+                }
+            for (link in pendingSelections) {
+                val selected = accountLinkSelections[link.accountLinkKey] ?: continue
+                linkBusyKeys = linkBusyKeys + link.accountLinkKey
+                val result =
+                    try {
+                        currentGateway.saveAccountLink(format, link.accountLinkKey, selected)
+                    } catch (cancelled: CancellationException) {
+                        linkBusyKeys = linkBusyKeys - link.accountLinkKey
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        DarkImportLinkWriteResult.Failed(DARK_IMPORT_ACCOUNT_LINK_FAILED_MESSAGE)
+                    }
+                linkBusyKeys = linkBusyKeys - link.accountLinkKey
+                when (result) {
+                    is DarkImportLinkWriteResult.Saved -> updateAccountLink(link.accountLinkKey, result.accountId)
+                    is DarkImportLinkWriteResult.Failed -> {
+                        setLinkMessage(result.message)
+                        return
+                    }
+                }
+            }
+        }
+        enterPreview()
+    }
+
+    fun togglePreviewSelection(candidateId: ImportCandidateId) {
+        val item = pendingItems.firstOrNull { it.candidateId == candidateId } ?: return
+        if (!item.selectable) return
+        selectedCandidateIds =
+            if (candidateId in selectedCandidateIds) {
+                selectedCandidateIds - candidateId
+            } else {
+                selectedCandidateIds + candidateId
+            }
+    }
+
+    fun selectAllPreview(selectAll: Boolean) {
+        selectedCandidateIds =
+            if (selectAll) {
+                selectableVisibleItems.map { it.candidateId }.toSet()
+            } else {
+                emptySet()
+            }
+    }
+
+    fun toggleFilterUnbooked() {
+        filterUnbooked = !filterUnbooked
+        pruneSelectionToVisible()
+    }
+
+    fun toggleFilterUnlinkedAccounts() {
+        filterUnlinkedAccounts = !filterUnlinkedAccounts
+        pruneSelectionToVisible()
+    }
+
+    fun toggleFilterUnselected() {
+        filterUnselected = !filterUnselected
+    }
+
+    fun toggleFilterOnlyExpenseAndIncome() {
+        filterOnlyExpenseAndIncome = !filterOnlyExpenseAndIncome
+        pruneSelectionToVisible()
+    }
+
+    fun selectPreviewCategory(
+        candidateId: ImportCandidateId,
+        categoryId: CategoryId,
+    ) {
+        drafts = drafts + (candidateId to decisionFor(candidateId).copy(categoryId = categoryId))
+        userEditedCategoryCandidateIds = userEditedCategoryCandidateIds + candidateId
+        clearItemMessage(candidateId)
+    }
+
+    fun selectPreviewAccount(
+        candidateId: ImportCandidateId,
+        slot: DarkImportAccountSlot,
+        accountId: AccountId,
+    ) {
+        selectAccount(candidateId, slot, accountId)
+    }
+
+    fun batchSelectPreviewAccount(accountId: AccountId) {
+        val account = accounts.firstOrNull { it.accountId == accountId && it.active && it.kind != AccountKind.EXPENSE && it.kind != AccountKind.INCOME }
+        if (account == null) {
+            previewNotice = "请选择可用账户"
+            return
+        }
+        val switchable = visiblePreviewItems.filter { it.selectable }
+        val selectedVisible = switchable.filter { it.candidateId in selectedCandidateIds }
+        val targets =
+            when {
+                selectedVisible.isNotEmpty() -> selectedVisible
+                filterUnselected -> switchable
+                else -> emptyList()
+            }
+        if (targets.isEmpty()) {
+            previewNotice = "请先选中要指定账户的明细"
+            return
+        }
+        val updated = LinkedHashMap(drafts)
+        val appliedIds = mutableSetOf<ImportCandidateId>()
+        var applied = 0
+        for (item in targets) {
+            val slot = item.accountSlots.filter { it.accountKind == account.kind }.singleOrNull() ?: continue
+            val current = updated[item.candidateId] ?: item.defaultDecision
+            updated[item.candidateId] = current.withAccountSlot(slot, account.accountId)
+            appliedIds += item.candidateId
+            applied += 1
+        }
+        if (applied == 0) {
+            previewNotice = "当前明细没有匹配「${account.label}」的可指定槽位"
+            return
+        }
+        drafts = updated
+        if (appliedIds.isNotEmpty()) itemMessages = itemMessages - appliedIds
+        previewNotice = "已为 $applied 笔明细指定「${account.label}」"
+    }
+
+    private fun previewItemMissingAccount(item: DarkImportCandidateItem): Boolean {
+        val draft = decisionFor(item.candidateId).toImportDecisionDraft()
+        return importCandidateMissingAccountSlots(item.row, draft).isNotEmpty()
+    }
+
+    suspend fun confirmBatch() {
+        val currentGateway =
+            gateway ?: run {
+                batchMessage = "当前版本暂不支持确认入账"
+                return
+            }
+        val ref = activeSessionInputRef ?: return
+        val format = activeSessionFormatId ?: return
+        if (batchRunning || batchUnknownItem != null) return
+        val selected = selectedCandidateIds
+        if (selected.isEmpty()) {
+            batchMessage = "请先选择要导入的明细"
+            return
+        }
+        batchRunning = true
+        batchMessage = null
+        previewNotice = null
+        batchProgressDone = 0
+        batchProgressTotal = 0
+        val defaultsById = pendingItems.associate { it.candidateId to it.defaultDecision }
+        val decisions =
+            selected.associateWith { candidateId ->
+                drafts[candidateId] ?: defaultsById[candidateId] ?: DarkImportConfirmDecision()
+            }
+        val result =
+            try {
+                currentGateway.confirmBatch(
+                    sessionInputRef = ref,
+                    formatId = format,
+                    candidateIds = selected,
+                    decisions = decisions,
+                    existingItems = null,
+                    confirmedAt = null,
+                    userEditedCategoryCandidateIds = userEditedCategoryCandidateIds,
+                    fallbackCategoryIds = fallbackCategoryIds,
+                    onProgress = { done, total ->
+                        batchProgressDone = done
+                        batchProgressTotal = total
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkImportBatchResult.Unavailable(DARK_IMPORT_CONFIRM_FAILED_MESSAGE)
+            } finally {
+                batchRunning = false
+                batchProgressDone = 0
+                batchProgressTotal = 0
+            }
+        applyBatchResult(result, append = false)
+    }
+
+    suspend fun continueRemainingBatch() {
+        val currentGateway = gateway ?: return
+        val ref = activeSessionInputRef ?: return
+        val format = activeSessionFormatId ?: return
+        if (batchRunning || batchUnknownItem != null) return
+        val remaining = pendingBatchItems
+        if (remaining.isEmpty()) return
+        batchRunning = true
+        batchMessage = null
+        previewNotice = null
+        batchProgressDone = 0
+        batchProgressTotal = 0
+        val defaultsById = pendingItems.associate { it.candidateId to it.defaultDecision }
+        val decisions =
+            remaining.associate { item ->
+                item.candidateId to (drafts[item.candidateId] ?: defaultsById[item.candidateId] ?: DarkImportConfirmDecision())
+            }
+        val result =
+            try {
+                currentGateway.confirmBatch(
+                    sessionInputRef = ref,
+                    formatId = format,
+                    candidateIds = remaining.map { it.candidateId }.toSet(),
+                    decisions = decisions,
+                    existingItems = remaining,
+                    confirmedAt = batchConfirmedAt,
+                    userEditedCategoryCandidateIds = userEditedCategoryCandidateIds,
+                    fallbackCategoryIds = fallbackCategoryIds,
+                    onProgress = { done, total ->
+                        batchProgressDone = done
+                        batchProgressTotal = total
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkImportBatchResult.Unavailable(DARK_IMPORT_CONFIRM_FAILED_MESSAGE)
+            } finally {
+                batchRunning = false
+                batchProgressDone = 0
+                batchProgressTotal = 0
+            }
+        applyBatchResult(result, append = true)
+    }
+
+    private fun applyBatchResult(
+        result: DarkImportBatchResult,
+        append: Boolean,
+    ) {
+        when (result) {
+            is DarkImportBatchResult.Completed -> {
+                applyBatchOutcomes(
+                    outcomes = result.results,
+                    remainingItems = result.remainingItems,
+                    confirmedAt = result.confirmedAt,
+                    unknownItem = null,
+                    message = null,
+                    append = append,
+                )
+            }
+            is DarkImportBatchResult.PausedAtUnknown -> {
+                applyBatchOutcomes(
+                    outcomes = result.results,
+                    remainingItems = result.remainingItems,
+                    confirmedAt = result.confirmedAt,
+                    unknownItem = result.unknownItem,
+                    message = result.message,
+                    append = append,
+                )
+            }
+            is DarkImportBatchResult.Unavailable -> {
+                batchMessage = result.message
+            }
+        }
+    }
+
+    private fun applyBatchOutcomes(
+        outcomes: List<DarkImportBatchOutcome>,
+        remainingItems: List<ImportBatchItem>,
+        confirmedAt: String,
+        unknownItem: ImportBatchItem?,
+        message: String?,
+        append: Boolean,
+    ) {
+        val rowsById = pendingItems.associate { it.candidateId to it.row }
+        val confirmedOutcomes = outcomes.filter { it.outcome is ImportBatchItemOutcome.Confirmed }
+        confirmedOutcomes.forEach { outcome ->
+            val month = rowsById[outcome.item.candidateId]?.let { darkShanghaiYearMonthOf(it.occurredAt) }
+            if (month != null) confirmedMonths[outcome.item.candidateId] = month
+        }
+        val confirmedIds = confirmedOutcomes.map { it.item.candidateId }.toSet()
+        val merged = if (append) mergeBatchResults(batchResults, outcomes) else outcomes
+        batchResults = merged
+        batchConfirmedAt = confirmedAt
+        batchUnknownItem = unknownItem
+        pendingBatchItems = remainingItems
+        if (message != null) batchMessage = message
+        // Only confirmed items leave the selection/list: skipped or rejected rows stay selected with
+        // their reason so the user can fix and retry instead of seeing 「导入 0 笔」.
+        selectedCandidateIds = selectedCandidateIds - confirmedIds
+        pendingItems = pendingItems.filterNot { it.candidateId in confirmedIds }
+        batchLatestConfirmedMonth =
+            merged
+                .filter { it.outcome is ImportBatchItemOutcome.Confirmed }
+                .mapNotNull { confirmedMonths[it.item.candidateId] }
+                .maxOrNull()
+        if (confirmedOutcomes.isNotEmpty()) {
+            val latestMonth = confirmedOutcomes.mapNotNull { confirmedMonths[it.item.candidateId] }.maxOrNull()
+            onConfirmSuccess(latestMonth)
+        }
+    }
+
+    private fun mergeBatchResults(
+        existing: List<DarkImportBatchOutcome>,
+        incoming: List<DarkImportBatchOutcome>,
+    ): List<DarkImportBatchOutcome> {
+        val merged = LinkedHashMap<ImportCandidateId, DarkImportBatchOutcome>()
+        existing.forEach { entry -> merged[entry.item.candidateId] = entry }
+        incoming.forEach { entry -> merged[entry.item.candidateId] = entry }
+        return merged.values.toList()
+    }
+
+    suspend fun recheckUnknownBatchItem() {
+        val currentGateway = gateway ?: return
+        val item = batchUnknownItem ?: return
+        if (recheckingUnknown) return
+        recheckingUnknown = true
+        batchMessage = null
+        val decisions = mapOf(item.candidateId to decisionFor(item.candidateId))
+        val confirmedAt = batchConfirmedAt ?: ""
+        val result =
+            try {
+                currentGateway.recheckUnknownBatchItem(item, decisions, confirmedAt)
+            } catch (cancelled: CancellationException) {
+                recheckingUnknown = false
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkImportUnknownCheckResult.StillUnknown("暂时无法核对入账状态，请稍后再试")
+            }
+        recheckingUnknown = false
+        when (result) {
+            is DarkImportUnknownCheckResult.Confirmed -> {
+                val month =
+                    pendingItems
+                        .firstOrNull { it.candidateId == item.candidateId }
+                        ?.row
+                        ?.let { darkShanghaiYearMonthOf(it.occurredAt) }
+                if (month != null) confirmedMonths[item.candidateId] = month
+                batchResults =
+                    batchResults.map { entry ->
+                        if (entry.item.candidateId == item.candidateId) {
+                            entry.copy(outcome = ImportBatchItemOutcome.Confirmed(result.receipt))
+                        } else {
+                            entry
+                        }
+                    }
+                batchUnknownItem = null
+                selectedCandidateIds = selectedCandidateIds - item.candidateId
+                pendingItems = pendingItems.filterNot { it.candidateId == item.candidateId }
+                batchMessage = "已核对：这笔已入账"
+                batchLatestConfirmedMonth =
+                    batchResults
+                        .filter { it.outcome is ImportBatchItemOutcome.Confirmed }
+                        .mapNotNull { confirmedMonths[it.item.candidateId] }
+                        .maxOrNull()
+                onConfirmSuccess(month)
+            }
+            is DarkImportUnknownCheckResult.Conflict -> {
+                batchResults =
+                    batchResults.map { entry ->
+                        if (entry.item.candidateId == item.candidateId) {
+                            entry.copy(outcome = ImportBatchItemOutcome.CheckConflict(result.code))
+                        } else {
+                            entry
+                        }
+                    }
+                batchUnknownItem = null
+                batchMessage = "核对发现请求冲突，这笔未入账"
+            }
+            is DarkImportUnknownCheckResult.StillUnknown -> {
+                batchMessage = result.message
+            }
+        }
+    }
+
+    suspend fun bootstrapCatalog() {
+        val currentRead =
+            readGateway ?: run {
+                catalogBootstrapMessage = "当前版本暂不支持补齐分类和账户"
+                return
+            }
+        if (catalogBootstrapBusy) return
+        catalogBootstrapBusy = true
+        catalogBootstrapMessage = null
+        val result =
+            try {
+                currentRead.bootstrapCatalog(manual = true)
+            } catch (cancelled: CancellationException) {
+                catalogBootstrapBusy = false
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkCatalogBootstrapResult()
+            }
+        catalogBootstrapBusy = false
+        catalogBootstrapMessage = if (result.changed) "已补齐常用分类与账户" else "常用分类与账户已经齐全"
+        if (result.changed) onCatalogChanged()
     }
 
     suspend fun loadFormats() {
@@ -813,6 +1957,7 @@ internal class DarkMineController(
                     emptyList()
                 }
             }
+        formatsLoaded = true
         val selected = selectedFormatId
         if (selected == null || formats.none { it.formatId == selected && it.available }) {
             selectedFormatId = formats.firstOrNull { it.available }?.formatId
@@ -890,7 +2035,13 @@ internal class DarkMineController(
         when (result) {
             is DarkImportIntakeResult.Intaken -> {
                 importMessage = null
-                loadPending(sessionInputRef = result.sessionInputRef)
+                resetImportSessionState()
+                val sessionRef = result.sessionInputRef
+                if (sessionRef != null) {
+                    beginImportSession(sessionRef, format.value)
+                } else {
+                    loadPending()
+                }
             }
             is DarkImportIntakeResult.ExceedsLimit,
             is DarkImportIntakeResult.ReadFailed,
@@ -969,14 +2120,7 @@ internal class DarkMineController(
         accountId: AccountId,
     ) {
         val current = decisionFor(candidateId)
-        val next =
-            when (slot) {
-                DarkImportAccountSlot.FUNDING -> current.copy(fundingAccountId = accountId)
-                DarkImportAccountSlot.CREDIT -> current.copy(creditLiabilityAccountId = accountId)
-                DarkImportAccountSlot.FROM -> current.copy(fromAccountId = accountId)
-                DarkImportAccountSlot.TO -> current.copy(toAccountId = accountId)
-                DarkImportAccountSlot.ASSET -> current.copy(assetAccountId = accountId)
-            }
+        val next = current.withAccountSlot(slot, accountId)
         drafts = drafts + (candidateId to next)
         clearItemMessage(candidateId)
     }
@@ -985,6 +2129,31 @@ internal class DarkMineController(
         if (itemMessages.containsKey(candidateId)) {
             itemMessages = itemMessages - candidateId
         }
+    }
+
+    suspend fun confirmAllReadyPending() {
+        if (gateway == null) return
+        val targets =
+            pendingItems.filter { item ->
+                item.candidateId !in confirmBusyIds &&
+                    item.candidateId !in ignoreBusyIds &&
+                    item.candidateId !in recheckBusyIds &&
+                    !unknownRequests.containsKey(item.candidateId) &&
+                    darkPendingCandidateReady(item, decisionFor(item.candidateId))
+            }
+        if (targets.isEmpty()) return
+        val collector = mutableListOf<YearMonth>()
+        pendingSuccessMonths = collector
+        try {
+            for (item in targets) {
+                if (pendingItems.any { it.candidateId == item.candidateId }) {
+                    confirmCandidate(item)
+                }
+            }
+        } finally {
+            pendingSuccessMonths = null
+        }
+        if (collector.isNotEmpty()) onConfirmSuccess(collector.maxOrNull())
     }
 
     suspend fun confirmCandidate(item: DarkImportCandidateItem) {
@@ -1059,9 +2228,16 @@ internal class DarkMineController(
             is DarkImportConfirmResult.Accepted,
             is DarkImportConfirmResult.NoChange,
             -> {
+                val month = darkShanghaiYearMonthOf(item.row.occurredAt)
+                if (month != null) confirmedMonths[candidateId] = month
                 unknownRequests = unknownRequests - candidateId
                 removeItem(candidateId)
-                onConfirmSuccess()
+                val collector = pendingSuccessMonths
+                if (collector != null) {
+                    if (month != null) collector += month
+                } else {
+                    onConfirmSuccess(month)
+                }
             }
             is DarkImportConfirmResult.Rejected -> {
                 if (recheck) {
@@ -1111,6 +2287,8 @@ internal class DarkMineController(
         pendingItems = pendingItems.filterNot { it.candidateId == candidateId }
         drafts = drafts - candidateId
         itemMessages = itemMessages - candidateId
+        selectedCandidateIds = selectedCandidateIds - candidateId
+        userEditedCategoryCandidateIds = userEditedCategoryCandidateIds - candidateId
     }
 
     private fun setItemMessage(

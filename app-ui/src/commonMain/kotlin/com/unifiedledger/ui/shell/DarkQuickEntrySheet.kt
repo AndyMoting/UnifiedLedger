@@ -68,11 +68,14 @@ fun DarkQuickEntrySheet(
     onDismiss: () -> Unit,
     onSaved: () -> Unit = {},
     modifier: Modifier = Modifier,
+    reloadKey: Int = 0,
 ) {
     val colors = DarkLedgerTheme.colors
     val controller = remember(gateway) { gateway?.let { DarkEntryController(it) } }
-    LaunchedEffect(controller) {
-        if (controller != null) controller.load()
+    LaunchedEffect(controller, reloadKey) {
+        if (controller != null) {
+            if (reloadKey == 0) controller.load() else controller.reload()
+        }
     }
     Column(
         modifier =

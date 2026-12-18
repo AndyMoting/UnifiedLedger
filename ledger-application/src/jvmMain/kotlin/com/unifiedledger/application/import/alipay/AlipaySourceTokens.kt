@@ -252,6 +252,32 @@ object AlipaySourceTokens {
         return if (stripped in CREDIT_LEG_TOKENS || stripped in ASSET_LEG_TOKENS) stripped else null
     }
 
+    /** Marketing or non-card qualifiers that can never appear inside a bank-card link key. */
+    private val NON_BANK_CARD_MARKERS: List<String> =
+        listOf("红包", "优惠", "立减", "券", "闪购", "随机", "代付", "零钱", "钱包")
+
+    /**
+     * The stripped institution name of ONE explicit bank savings-card leg (e.g.
+     * `示例银行储蓄卡(0123)` -> `示例银行储蓄卡`), or null for every other shape. The whitelist
+     * tables above stay untouched: this helper never admits the text as a funding leg or a
+     * payment-profile token; it only supplies the display-side account link key and the
+     * refund/credit-repayment preview downgrade. Requires a single leg (no `&`), no credit or
+     * suspected-credit text, no marketing marker, a shape `strippedPaymentLegToken` accepts
+     * (a plain name, a four-digit mask or the personal-balance qualifier), and a stripped text
+     * that contains `银行` and ends with `储蓄卡`.
+     */
+    fun singleBankSavingsCardLinkKey(rawLeg: String): String? {
+        if (rawLeg.isBlank() || '&' in rawLeg) return null
+        if (CREDIT_LEG_TOKENS.any { rawLeg.contains(it) }) return null
+        if (SUSPECTED_CREDIT_LEG_MARKERS.any { rawLeg.contains(it) }) return null
+        val stripped = strippedPaymentLegToken(rawLeg) ?: return null
+        if (stripped in CREDIT_LEG_TOKENS) return null
+        if (!stripped.endsWith("储蓄卡") || !stripped.contains("银行")) return null
+        if (stripped.any { it.isWhitespace() } || stripped.contains('(') || stripped.contains(')')) return null
+        if (NON_BANK_CARD_MARKERS.any { stripped.contains(it) }) return null
+        return stripped
+    }
+
     /** Frozen evidence constants (D-099:1536); never read from the file at runtime. */
     const val CURRENCY_CNY: String = "CNY"
     const val UTC_OFFSET: String = "+08:00"

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,8 +36,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.unifiedledger.domain.TransactionId
-import com.unifiedledger.ui.monthStepEdges
+import com.unifiedledger.ui.MonthStepEdges
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -48,9 +50,10 @@ fun DarkLedgerTabScreen(
     dataVersion: Int,
     onOpenTransaction: (TransactionId) -> Unit,
     modifier: Modifier = Modifier,
+    requestedMonth: YearMonth? = null,
+    onRequestedMonthChange: (YearMonth) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
-    var requestedMonth by remember { mutableStateOf<YearMonth?>(null) }
     var reloadNonce by remember { mutableStateOf(0) }
     var monthData by remember { mutableStateOf<DarkLedgerMonthData?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -157,8 +160,9 @@ fun DarkLedgerTabScreen(
                         data = data,
                         loadingMore = loadingMore,
                         loadMoreError = loadMoreError,
-                        onPreviousMonth = { requestedMonth = it },
-                        onNextMonth = { requestedMonth = it },
+                        onPreviousMonth = onRequestedMonthChange,
+                        onNextMonth = onRequestedMonthChange,
+                        onSelectMonth = onRequestedMonthChange,
                         onLoadMore = onLoadMore,
                         onOpenTransaction = onOpenTransaction,
                     )
@@ -175,10 +179,12 @@ private fun DarkLedgerLoadedContent(
     loadMoreError: String?,
     onPreviousMonth: (YearMonth) -> Unit,
     onNextMonth: (YearMonth) -> Unit,
+    onSelectMonth: (YearMonth) -> Unit,
     onLoadMore: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
 ) {
-    val edges = monthStepEdges(data.month, data.currentMonth, data.selectableMonths)
+    var showMonthPicker by remember { mutableStateOf(false) }
+    val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 20.dp),
@@ -189,8 +195,10 @@ private fun DarkLedgerLoadedContent(
                 month = data.month,
                 previous = edges.previous,
                 next = edges.next,
+                canPickMonth = data.selectableMonths.isNotEmpty(),
                 onPreviousMonth = onPreviousMonth,
                 onNextMonth = onNextMonth,
+                onOpenMonthPicker = { showMonthPicker = true },
             )
         }
         item(key = "summary") {
@@ -198,7 +206,17 @@ private fun DarkLedgerLoadedContent(
         }
         if (data.isEmptyMonth) {
             item(key = "empty") {
-                DarkLedgerEmptyCard(text = "这个月还没有记账")
+                val latestMonth = darkEmptyMonthSuggestion(data)
+                if (latestMonth != null) {
+                    DarkLedgerEmptyCard(
+                        text = "这个月还没有记账",
+                        latestMonthText = "最近有账单的月份：${latestMonth.year}年${latestMonth.month.ordinal + 1}月",
+                        actionText = "前往查看",
+                        onAction = { onSelectMonth(latestMonth) },
+                    )
+                } else {
+                    DarkLedgerEmptyCard(text = "这个月还没有记账")
+                }
             }
         }
         data.dayGroups.forEach { group ->
@@ -229,6 +247,20 @@ private fun DarkLedgerLoadedContent(
             }
         }
     }
+    if (showMonthPicker) {
+        DarkMonthPickerDialog(
+            currentMonth = data.month,
+            selectableMonths = data.selectableMonths,
+            onDismiss = { showMonthPicker = false },
+            onSelectMonth = { picked ->
+                darkMonthPickerSelect(
+                    picked = picked,
+                    onSelectMonth = onSelectMonth,
+                    onDismiss = { showMonthPicker = false },
+                )
+            },
+        )
+    }
 }
 
 @Composable
@@ -236,8 +268,10 @@ private fun DarkLedgerMonthBar(
     month: YearMonth,
     previous: YearMonth?,
     next: YearMonth?,
+    canPickMonth: Boolean,
     onPreviousMonth: (YearMonth) -> Unit,
     onNextMonth: (YearMonth) -> Unit,
+    onOpenMonthPicker: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
@@ -250,14 +284,38 @@ private fun DarkLedgerMonthBar(
             enabled = previous != null,
             onClick = { previous?.let(onPreviousMonth) },
         )
-        Text(
-            text = "${month.year}年${month.month.ordinal + 1}月",
-            color = colors.ink,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f),
-        )
+        Box(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(
+                        enabled = canPickMonth,
+                        role = Role.Button,
+                        onClickLabel = "选择月份",
+                        onClick = onOpenMonthPicker,
+                    ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = darkMonthPickerLabel(month),
+                    color = if (canPickMonth) colors.ink else colors.muted,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "▾",
+                    color = if (canPickMonth) colors.muted else colors.faint,
+                    fontSize = 12.sp,
+                )
+            }
+        }
         DarkMonthArrow(
             text = ">",
             contentDescription = "下一月",
@@ -559,11 +617,111 @@ private fun DarkLedgerPillButton(
     }
 }
 
+internal fun darkAdjacentMonthEdges(
+    current: YearMonth,
+    selectableMonths: List<YearMonth>,
+): MonthStepEdges =
+    MonthStepEdges(
+        previous = selectableMonths.lastOrNull { it < current },
+        next = selectableMonths.firstOrNull { it > current },
+    )
+
+internal fun darkMonthPickerMonths(selectableMonths: List<YearMonth>): List<YearMonth> = selectableMonths.reversed()
+
+internal fun darkMonthPickerLabel(month: YearMonth): String = "${month.year}年${month.month.ordinal + 1}月"
+
+internal fun darkMonthPickerSelect(
+    picked: YearMonth,
+    onSelectMonth: (YearMonth) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    onSelectMonth(picked)
+    onDismiss()
+}
+
 @Composable
-private fun DarkLedgerEmptyCard(text: String) {
+private fun DarkMonthPickerDialog(
+    currentMonth: YearMonth,
+    selectableMonths: List<YearMonth>,
+    onDismiss: () -> Unit,
+    onSelectMonth: (YearMonth) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(20.dp)
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.line2, shape)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "选择月份",
+                color = colors.ink,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(
+                    items = darkMonthPickerMonths(selectableMonths),
+                    key = { "${it.year}-${it.month.ordinal}" },
+                ) { month ->
+                    val selected = month == currentMonth
+                    val itemShape = RoundedCornerShape(12.dp)
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(itemShape)
+                                .background(if (selected) colors.accentSoft else colors.surface2)
+                                .border(1.dp, if (selected) colors.accent else colors.line2, itemShape)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "选择${darkMonthPickerLabel(month)}",
+                                    onClick = { onSelectMonth(month) },
+                                ).padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = darkMonthPickerLabel(month),
+                            color = if (selected) colors.accentText else colors.ink,
+                            fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Text(
+                                text = "当前",
+                                color = colors.accentText,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun darkEmptyMonthSuggestion(data: DarkLedgerMonthData): YearMonth? = data.latestActivityMonth?.takeIf { it != data.month }
+
+@Composable
+private fun DarkLedgerEmptyCard(
+    text: String,
+    latestMonthText: String? = null,
+    actionText: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(16.dp)
-    Box(
+    Column(
         modifier =
             Modifier
                 .fillMaxWidth()
@@ -571,7 +729,8 @@ private fun DarkLedgerEmptyCard(text: String) {
                 .background(colors.surface)
                 .border(1.dp, colors.line, shape)
                 .padding(horizontal = 16.dp, vertical = 22.dp),
-        contentAlignment = Alignment.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = text,
@@ -579,6 +738,17 @@ private fun DarkLedgerEmptyCard(text: String) {
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
         )
+        if (latestMonthText != null) {
+            Text(
+                text = latestMonthText,
+                color = colors.ink2,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (actionText != null && onAction != null) {
+            DarkLedgerPillButton(text = actionText, onClick = onAction)
+        }
     }
 }
 

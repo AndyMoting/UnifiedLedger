@@ -145,6 +145,64 @@ object WechatBillParser {
         inputRef: String,
         ordinal: Int,
         row: BoundedXlsxReader.Row,
+    ): List<WechatRowResult> {
+        val typeToken = textOf(row.getCell(1))
+        val principal = parseSingleDataRow(inputRef, ordinal, row)
+        if (typeToken == "零钱提现" &&
+            principal is WechatRowResult.Accepted &&
+            principal.completeness == ImportCompleteness.VALID_COMPLETE &&
+            principal.facts.fundingState == ImportFundingState.SETTLED
+        ) {
+            val derivedFee =
+                principal.readableFields?.let { fields ->
+                    deriveWithdrawalFeeRow(ordinal, principal, fields)
+                }
+            if (derivedFee != null) return listOf(principal, derivedFee)
+        }
+        return listOf(principal)
+    }
+
+    private fun deriveWithdrawalFeeRow(
+        ordinal: Int,
+        principal: WechatRowResult.Accepted,
+        principalReadableFields: ImportReadableFields,
+    ): WechatRowResult.Accepted? {
+        val feeText = WechatSourceTokens.withdrawalFeeAmountText(principalReadableFields.remarkText.orEmpty()) ?: return null
+        val feeAmount = parseAmountText(feeText) ?: return null
+        if (feeAmount.minor <= 0L) return null
+        return WechatRowResult.Accepted(
+            recordOrdinal = WechatSourceTokens.TRANSFER_FEE_ORDINAL_OFFSET + ordinal,
+            recordKind = ImportRecordKind.ORDINARY_FLOW_SOURCE,
+            facts =
+                ImportSourceFacts(
+                    amountMinor = feeAmount.minor,
+                    currencyCode = principal.facts.currencyCode,
+                    currencyPrecision = feeAmount.precision,
+                    occurredAt = principal.facts.occurredAt,
+                    directionToken = "out",
+                    statusToken = WechatSourceTokens.STATUS_SETTLED,
+                    fundingState = ImportFundingState.SETTLED,
+                    fundingRuleId = IMPORT_FUNDING_RULE_LEGACY_SETTLED,
+                    fundingRuleVersion = 1,
+                ),
+            completeness = ImportCompleteness.VALID_COMPLETE,
+            diagnostics = emptyList(),
+            reviewFlags = WechatSourceTokens.REVIEW_FLAG_TRANSFER_FEE,
+            readableFields =
+                ImportReadableFields(
+                    counterpartyText = principalReadableFields.counterpartyText ?: "微信提现手续费",
+                    itemText = "零钱提现手续费",
+                    paymentMethodText = "零钱",
+                    remarkText = principalReadableFields.remarkText,
+                    accountLinkKey = "零钱",
+                ),
+        )
+    }
+
+    private fun parseSingleDataRow(
+        inputRef: String,
+        ordinal: Int,
+        row: BoundedXlsxReader.Row,
     ): WechatRowResult {
         val typeToken = textOf(row.getCell(1))
         val statusTokenRaw = textOf(row.getCell(7))
@@ -152,7 +210,7 @@ object WechatBillParser {
         val directionMapped = WechatSourceTokens.DIRECTION_TOKEN_MAP[directionRaw]
         // D-376 batch 1: display-only readable texts, computed once per row and carried beside
         // (never inside) the source facts.
-        val readableFields = readableFieldsOf(row)
+        val readableFields = readableFieldsOf(row, typeToken)
         val refundTypePrefix =
             typeToken.removeSuffix(WechatSourceTokens.REFUND_TYPE_SUFFIX).takeIf { it.isNotEmpty() && it != typeToken }
         val qianbaoTxType = isQianbaoTxType(typeToken)
@@ -242,18 +300,27 @@ object WechatBillParser {
             typeToken in WechatSourceTokens.TRANSFER_MISSING_LEG_TX_TYPES &&
                 directionMapped == "out" &&
                 statusTokenRaw == WechatSourceTokens.RETURNED_TRANSFER_STATUS
+        val transferFeeTxType = typeToken in WechatSourceTokens.TRANSFER_FEE_TX_TYPES
+        if (transferFeeTxType && directionMapped == "in") {
+            return WechatRowResult.Rejected(
+                ordinal,
+                listOf(WechatDiagnostics.conflictingSourceFacts(inputRef, ordinal)),
+            )
+        }
         val statusMapped = statusTokenRaw in WechatSourceTokens.SETTLED_STATUS_TOKENS
         val missingTransferLeg = typeToken in WechatSourceTokens.TRANSFER_MISSING_LEG_TX_TYPES
         val settledMissingTransferLeg = missingTransferLeg && statusMapped && directionMapped != null
         val unknownSettledType =
             typeToken.isNotBlank() &&
                 typeToken !in WechatSourceTokens.ACCEPTED_TX_TYPES &&
+                !transferFeeTxType &&
                 !typeToken.startsWith("转入零钱通-来自") &&
                 statusMapped &&
                 directionMapped != null
         val recordKind =
             when {
                 originalExpenseWithRefund -> ImportRecordKind.ORDINARY_FLOW_SOURCE
+                transferFeeTxType -> ImportRecordKind.ORDINARY_FLOW_SOURCE
                 typeToken in WechatSourceTokens.TRANSFER_SELF_TX_TYPES || qianbaoTxType ->
                     ImportRecordKind.TRANSFER_FLOW_SOURCE
                 missingTransferLeg -> ImportRecordKind.TRANSFER_FLOW_SOURCE_MISSING_LEG
@@ -268,25 +335,28 @@ object WechatBillParser {
         val amount =
             parseAmount(row.getCell(5))
                 ?: return WechatRowResult.Rejected(ordinal, listOf(WechatDiagnostics.fieldAmountInvalid(inputRef, ordinal)))
-        // The type owns the direction of a known 零钱通 leg; keep the raw direction solely as a cross-check.
-        val qianbaoTokenDirection = if (qianbaoTxType) expectedSelfTransferDirection(typeToken) else null
-        val effectiveDirection = qianbaoTokenDirection ?: directionMapped
+        // The type owns the direction of a known self-transfer leg (零钱提现/零钱充值 and the
+        // 零钱通 family); keep the raw direction solely as a cross-check. Their fee (手续费) rows
+        // carry a neutral "/" in the direction column, so the token is the direction source there.
+        val tokenDirection = expectedSelfTransferDirection(typeToken)
+        val effectiveDirection = if (transferFeeTxType) "out" else tokenDirection ?: directionMapped
         val sourceDirection = effectiveDirection ?: directionRaw.takeUnless { it.isBlank() || it == "in" || it == "out" } ?: "unresolved_direction"
         // Self-transfer direction matrix check (spec section 2.2; D-372 batch 2b extends the same
         // matrix with the 零钱通 family: the type token text states the direction).
-        if (recordKind == ImportRecordKind.TRANSFER_FLOW_SOURCE) {
-            val expectedDirection = expectedSelfTransferDirection(typeToken)
-            if (directionMapped != null && expectedDirection != null && directionMapped != expectedDirection) {
-                return WechatRowResult.Rejected(
-                    ordinal,
-                    listOf(WechatDiagnostics.conflictingSourceFacts(inputRef, ordinal)),
-                )
-            }
+        if (recordKind == ImportRecordKind.TRANSFER_FLOW_SOURCE &&
+            directionMapped != null &&
+            tokenDirection != null &&
+            directionMapped != tokenDirection
+        ) {
+            return WechatRowResult.Rejected(
+                ordinal,
+                listOf(WechatDiagnostics.conflictingSourceFacts(inputRef, ordinal)),
+            )
         }
         val noFundsRule =
             when {
                 amount.minor == 0L -> WechatSourceTokens.FUNDING_RULE_ZERO_AMOUNT
-                statusTokenRaw == WechatSourceTokens.STATUS_CLOSED && textOf(row.getCell(6)).isBlank() -> WechatSourceTokens.FUNDING_RULE_CLOSED_NO_FUNDS
+                statusTokenRaw == WechatSourceTokens.STATUS_CLOSED && textOf(row.getCell(6)).let { it.isBlank() || it.trim() == "/" } -> WechatSourceTokens.FUNDING_RULE_CLOSED_NO_FUNDS
                 else -> null
             }
         if (noFundsRule != null) return noFundsRow(ordinal, recordKind, amount, occurredAt, sourceDirection, noFundsRule, readableFields)
@@ -335,6 +405,7 @@ object WechatBillParser {
         val reviewFlags =
             when {
                 originalExpenseWithRefund || returnedTransferOriginal -> WechatSourceTokens.REVIEW_FLAG_REFUND_MARKER
+                transferFeeTxType -> WechatSourceTokens.REVIEW_FLAG_TRANSFER_FEE
                 settledMissingTransferLeg -> WechatSourceTokens.REVIEW_FLAG_MISSING_LEG
                 typeToken in WechatSourceTokens.RED_PACKET_TX_TYPES && recordKind == ImportRecordKind.ORDINARY_FLOW_SOURCE ->
                     WechatSourceTokens.REVIEW_FLAG_RED_PACKET
@@ -377,11 +448,21 @@ object WechatBillParser {
      * cell or the WeChat placeholder `/` normalizes to null. The account link key is the same
      * normalized payment-method text (null when the method is absent).
      */
-    private fun readableFieldsOf(row: BoundedXlsxReader.Row): ImportReadableFields {
+    private fun readableFieldsOf(
+        row: BoundedXlsxReader.Row,
+        typeToken: String = textOf(row.getCell(1)),
+    ): ImportReadableFields {
         val paymentMethod = normalizedReadableText(textOf(row.getCell(6)))
+        val rawItem = normalizedReadableText(textOf(row.getCell(3)))
+        val resolvedItem =
+            rawItem ?: when {
+                isQianbaoTxType(typeToken) -> "零钱通"
+                typeToken == "零钱提现" || typeToken == "零钱充值" -> typeToken
+                else -> null
+            }
         return ImportReadableFields(
             counterpartyText = normalizedReadableText(textOf(row.getCell(2))),
-            itemText = normalizedReadableText(textOf(row.getCell(3))),
+            itemText = resolvedItem,
             paymentMethodText = paymentMethod,
             remarkText = normalizedReadableText(textOf(row.getCell(10))),
             accountLinkKey = paymentMethod,
@@ -420,7 +501,10 @@ object WechatBillParser {
     // count of the exact cell text; negative values are out of the frozen domain.
     private fun parseAmount(cell: BoundedXlsxReader.Cell?): ParsedAmount? {
         if (cell == null || cell.type != BoundedXlsxReader.CellType.NUMERIC) return null
-        val raw = rawTextOf(cell)
+        return parseAmountText(rawTextOf(cell))
+    }
+
+    private fun parseAmountText(raw: String): ParsedAmount? {
         if (raw.isEmpty() || !AMOUNT_DECIMAL.matches(raw)) return null
         val precision = if (raw.contains('.')) raw.length - raw.indexOf('.') - 1 else 0
         val minor =
@@ -473,9 +557,11 @@ object WechatBillParser {
     }
 
     // STRING cells read via the shared string table (or the inline/formula-cached string);
-    // every other type via the raw cached value text. Columns 2/3/6/8/9/10 values are never
-    // materialized into output/diagnostics; only their cell presence feeds the row-width
-    // contract.
+    // every other type via the raw cached value text. Per D-376, display-only columns 2/3/6/10
+    // are extracted into ImportReadableFields (never into ImportSourceFacts or diagnostics),
+    // and column 10's strict `服务费¥X.YY` pattern on settled 零钱提现 rows feeds the controlled
+    // derived fee amount; columns 8/9 are never materialized.
+
     private fun textOf(cell: BoundedXlsxReader.Cell?): String =
         when {
             cell == null -> ""

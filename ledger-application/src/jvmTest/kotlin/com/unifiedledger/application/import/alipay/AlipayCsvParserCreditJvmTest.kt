@@ -10,6 +10,7 @@ import com.unifiedledger.application.ImportRecordKind
 import java.nio.charset.Charset
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -656,5 +657,109 @@ class AlipayCsvParserCreditJvmTest {
             ),
             accepted(result.rows, 0).readableFields,
         )
+    }
+
+    // ---- Single explicit non-whitelist bank savings-card link key + preview downgrade ----
+
+    @Test
+    fun singleNonWhitelistBankSavingsCardExtractsStrippedAccountLinkKey() {
+        val rows =
+            listOf(
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-20 08:00:00", "示例银行储蓄卡(0123)"),
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-20 08:01:00", "中国银行储蓄卡(个人余额)"),
+                creditRow("网上支付", "支出", "10.00", "交易成功", "2026-08-20 08:02:00", "示例银行储蓄卡"),
+            )
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        assertEquals(AlipayBatchOutcome.COMPLETE, result.outcome)
+
+        val masked = accepted(result.rows, 0)
+        assertEquals("示例银行储蓄卡", masked.readableFields?.accountLinkKey)
+        assertEquals("示例银行储蓄卡(0123)", masked.readableFields?.paymentMethodText)
+        assertFalse(masked.readableFields?.accountLinkKey?.contains("0123") == true)
+        // The whitelist and payment profile stay untouched: still an unknown funding method.
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD, masked.reviewFlags)
+        assertNull(masked.paymentProfile)
+        assertEquals(ImportFundingState.SETTLED, masked.facts.fundingState)
+        assertEquals("settled", masked.facts.statusToken)
+        assertTrue(masked.diagnostics.isEmpty())
+
+        assertEquals("中国银行储蓄卡", accepted(result.rows, 1).readableFields?.accountLinkKey)
+        assertEquals("示例银行储蓄卡", accepted(result.rows, 2).readableFields?.accountLinkKey)
+    }
+
+    @Test
+    fun singleNonWhitelistBankSavingsCardRefundStaysInPreview() {
+        val rows =
+            listOf(
+                creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-20 09:00:00", "示例银行储蓄卡(0123)"),
+            )
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        val row = accepted(result.rows, 0)
+        assertEquals(ImportRecordKind.ORDINARY_FLOW_SOURCE, row.recordKind)
+        assertEquals("in", row.facts.directionToken)
+        assertEquals(AlipaySourceTokens.STATUS_REFUND_SETTLED_VALUE, row.facts.statusToken)
+        assertEquals(ImportFundingState.SETTLED, row.facts.fundingState)
+        assertEquals(AlipaySourceTokens.FUNDING_RULE_REFUND_INCOME, row.facts.fundingRuleId)
+        assertEquals(ImportCompleteness.VALID_INCOMPLETE, row.completeness)
+        assertEquals(
+            "${AlipaySourceTokens.REVIEW_FLAG_REFUND_INBOUND},${AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD}",
+            row.reviewFlags,
+        )
+        assertNull(row.paymentProfile)
+        assertTrue(row.diagnostics.isEmpty())
+        assertEquals("示例银行储蓄卡", row.readableFields?.accountLinkKey)
+        assertEquals("示例银行储蓄卡(0123)", row.readableFields?.paymentMethodText)
+        assertFalse(row.facts.toString().contains("示例银行"))
+        assertFalse(row.facts.toString().contains("0123"))
+    }
+
+    @Test
+    fun singleNonWhitelistBankSavingsCardCreditRepaymentStaysInPreview() {
+        val rows =
+            listOf(
+                creditRow("信用借还", "不计收支", "56.20", "还款成功", "2026-08-20 10:00:00", "示例银行储蓄卡(0123)"),
+            )
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        val row = accepted(result.rows, 0)
+        assertEquals(ImportRecordKind.CREDIT_REPAYMENT_SOURCE, row.recordKind)
+        assertEquals(v3Facts(5620, "2026-08-20T10:00:00+08:00", "out", "settled"), row.facts)
+        assertEquals(ImportCompleteness.VALID_COMPLETE, row.completeness)
+        assertEquals(emptyList(), row.diagnostics)
+        // The unknown institution never enters the payment profile; the asset leg stays null.
+        assertEquals(ImportPaymentProfile(ImportPaymentVariant.CREDIT_REPAYMENT, null, null), row.paymentProfile)
+        assertEquals(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD, row.reviewFlags)
+        assertEquals("示例银行储蓄卡", row.readableFields?.accountLinkKey)
+        assertEquals("示例银行储蓄卡(0123)", row.readableFields?.paymentMethodText)
+        assertFalse(row.facts.toString().contains("示例银行"))
+        assertFalse(row.paymentProfile.toString().contains("示例银行"))
+        assertFalse(row.readableFields?.accountLinkKey?.contains("0123") == true)
+    }
+
+    @Test
+    fun bankSavingsCardFallbackStillRejectsCreditMarketingMixedAndMalformedLegs() {
+        val rows =
+            listOf(
+                // Refund branch: a credit card, a marketing token, a mixed leg and a malformed mask.
+                creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-20 11:00:00", "信用卡"),
+                creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-20 11:01:00", "红包"),
+                creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-20 11:02:00", "示例银行储蓄卡(0123)&花呗"),
+                creditRow("网上支付", "不计收支", "15.35", "退款成功", "2026-08-20 11:03:00", "示例银行储蓄卡(123)"),
+                // 信用借还 branch: a pure credit leg, a marketing token, a mixed leg and a malformed mask.
+                creditRow("信用借还", "不计收支", "10.00", "还款成功", "2026-08-20 11:04:00", "花呗"),
+                creditRow("信用借还", "不计收支", "10.00", "还款成功", "2026-08-20 11:05:00", "红包"),
+                creditRow("信用借还", "不计收支", "10.00", "还款成功", "2026-08-20 11:06:00", "示例银行储蓄卡(0123)&花呗"),
+                creditRow("信用借还", "不计收支", "10.00", "还款成功", "2026-08-20 11:07:00", "示例银行储蓄卡(123)"),
+            )
+        val result = AlipayCsvParser.parse(inputRef, csvBytes(rows))
+        assertEquals(0, result.rows.count { it is AlipayRowResult.Accepted })
+
+        assertEquals("SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG", rejected(result.rows, 0).diagnostics.single().code)
+        assertEquals("SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG", rejected(result.rows, 1).diagnostics.single().code)
+        assertEquals("SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG", rejected(result.rows, 2).diagnostics.single().code)
+        assertEquals("SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG", rejected(result.rows, 3).diagnostics.single().code)
+        assertEquals("SPINE_ALIPAY_UNSUPPORTED_TX_TYPE", rejected(result.rows, 4).diagnostics.single().code)
+        assertEquals("SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG", rejected(result.rows, 5).diagnostics.single().code)
+        assertEquals("SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG", rejected(result.rows, 6).diagnostics.single().code)
+        assertEquals("SPINE_ALIPAY_UNKNOWN_PAYMENT_LEG", rejected(result.rows, 7).diagnostics.single().code)
     }
 }

@@ -586,8 +586,9 @@ object AlipayCsvParser {
     private fun normalizedReadableText(raw: String): String? = raw.trim().takeUnless { it.isEmpty() || it == "/" }
 
     private fun firstAssetLegToken(paymentMethodText: String): String? {
-        val legs = parsePaymentLegs(paymentMethodText) ?: return null
-        return legs.assetTokens.firstOrNull()
+        val legs = parsePaymentLegs(paymentMethodText)
+        if (legs != null) return legs.assetTokens.firstOrNull()
+        return AlipaySourceTokens.singleBankSavingsCardLinkKey(paymentMethodText)
     }
 
     // D-372 batch 3: the whole payment composition of an ordinary row. Unlike the strict refund
@@ -641,15 +642,18 @@ object AlipayCsvParser {
         fields: List<String>,
         statusRaw: String,
     ): AlipayRowResult {
-        val legs =
-            parsePaymentLegs(fields[7])
-                ?: return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.unknownPaymentLeg(inputRef, ordinal)))
+        val legs = parsePaymentLegs(fields[7])
+        val fallbackBankCard = if (legs == null) AlipaySourceTokens.singleBankSavingsCardLinkKey(fields[7]) else null
+        if (legs == null && fallbackBankCard == null) {
+            return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.unknownPaymentLeg(inputRef, ordinal)))
+        }
         if (fields[5] != AlipaySourceTokens.NEUTRAL_DIRECTION_TOKEN) {
             return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.refundUnsupported(inputRef, ordinal)))
         }
-        val creditOnly = legs.creditTokens.size == 1 && legs.assetTokens.isEmpty()
-        val assetOnly = legs.creditTokens.isEmpty() && legs.assetTokens.size == 1
-        if (!creditOnly && !assetOnly) {
+        val creditOnly = legs != null && legs.creditTokens.size == 1 && legs.assetTokens.isEmpty()
+        val assetOnly = legs != null && legs.creditTokens.isEmpty() && legs.assetTokens.size == 1
+        val assetRefund = assetOnly || fallbackBankCard != null
+        if (!creditOnly && !assetRefund) {
             return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.refundUnsupported(inputRef, ordinal)))
         }
         val occurredAt =
@@ -658,9 +662,11 @@ object AlipayCsvParser {
         val amountMinor =
             parseAmount(fields[6])
                 ?: return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.fieldAmountInvalid(inputRef, ordinal)))
-        if (assetOnly) {
-            // A proven inbound asset refund: only the frozen success status is accepted; any
-            // other status keeps the frozen typed rejection.
+        if (assetRefund) {
+            // A proven inbound asset refund (whitelist asset or single explicit bank savings card):
+            // only the frozen success status is accepted; any other status keeps the frozen typed
+            // rejection. Non-whitelist bank cards keep unknown-payment-method without leaking the
+            // raw institution/mask into facts or paymentProfile.
             if (statusRaw != AlipaySourceTokens.CREDIT_REFUND_STATUS_SUCCESS) {
                 return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.refundUnsupported(inputRef, ordinal)))
             }
@@ -673,6 +679,15 @@ object AlipayCsvParser {
                     AlipaySourceTokens.STATUS_REFUND_SETTLED_VALUE,
                     AlipaySourceTokens.FUNDING_RULE_REFUND_INCOME,
                 )
+            val flags =
+                buildList {
+                    if (decision.fundingState != ImportFundingState.NO_FUNDS) {
+                        add(AlipaySourceTokens.REVIEW_FLAG_REFUND_INBOUND)
+                    }
+                    if (fallbackBankCard != null) {
+                        add(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD)
+                    }
+                }
             return AlipayRowResult.Accepted(
                 ordinal,
                 ImportRecordKind.ORDINARY_FLOW_SOURCE,
@@ -681,14 +696,15 @@ object AlipayCsvParser {
                 // the candidate stays incomplete even though its facts are resolved.
                 ImportCompleteness.VALID_INCOMPLETE,
                 emptyList(),
-                reviewFlags = AlipaySourceTokens.REVIEW_FLAG_REFUND_INBOUND.takeIf { decision.fundingState != ImportFundingState.NO_FUNDS },
+                reviewFlags = flags.joinToString(",").takeIf { it.isNotEmpty() },
             )
         }
+        val creditLegs = requireNotNull(legs)
         val profile =
             ImportPaymentProfile(
                 variant = ImportPaymentVariant.CREDIT_EXPENSE_REFUND,
                 assetLegKindToken = null,
-                creditLegKindToken = legs.creditTokens.single(),
+                creditLegKindToken = creditLegs.creditTokens.single(),
             )
         val decision =
             v3FundingDecision(
@@ -731,16 +747,18 @@ object AlipayCsvParser {
         fields: List<String>,
         statusRaw: String,
     ): AlipayRowResult {
-        val legs =
-            parsePaymentLegs(fields[7])
-                ?: return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.unknownPaymentLeg(inputRef, ordinal)))
+        val legs = parsePaymentLegs(fields[7])
+        val fallbackBankCard = if (legs == null) AlipaySourceTokens.singleBankSavingsCardLinkKey(fields[7]) else null
+        if (legs == null && fallbackBankCard == null) {
+            return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.unknownPaymentLeg(inputRef, ordinal)))
+        }
         if (fields[5] != AlipaySourceTokens.NEUTRAL_DIRECTION_TOKEN) {
             return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.unsupportedTxType(inputRef, ordinal)))
         }
-        if (legs.creditTokens.isNotEmpty()) {
+        if (legs != null && legs.creditTokens.isNotEmpty()) {
             return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.unsupportedTxType(inputRef, ordinal)))
         }
-        if (legs.assetTokens.size > 1) {
+        if (legs != null && legs.assetTokens.size > 1) {
             return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.unknownPaymentLeg(inputRef, ordinal)))
         }
         val occurredAt =
@@ -749,10 +767,13 @@ object AlipayCsvParser {
         val amountMinor =
             parseAmount(fields[6])
                 ?: return AlipayRowResult.Rejected(ordinal, listOf(AlipayDiagnostics.fieldAmountInvalid(inputRef, ordinal)))
+        // A single explicit bank savings card that misses the whitelist is held for preview: the
+        // unknown institution never enters the payment profile (asset leg stays null), only the
+        // safe review flag and the display-side stripped account link key.
         val profile =
             ImportPaymentProfile(
                 variant = ImportPaymentVariant.CREDIT_REPAYMENT,
-                assetLegKindToken = legs.assetTokens.singleOrNull(),
+                assetLegKindToken = legs?.assetTokens?.singleOrNull(),
                 creditLegKindToken = null,
             )
         // D-372 batch 3: 还款成功 is accepted alongside the frozen 还款 token; zero amount,
@@ -775,9 +796,14 @@ object AlipayCsvParser {
             } else {
                 listOf(AlipayDiagnostics.requiredFactUnresolved(inputRef, ordinal, AlipaySourceTokens.FIELD_ROLE_STATUS))
             }
-        val flag =
-            AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT.takeIf {
-                statusRaw == AlipaySourceTokens.STATUS_CLOSED && fields[7].isNotEmpty()
+        val flags =
+            buildList {
+                if (statusRaw == AlipaySourceTokens.STATUS_CLOSED && fields[7].isNotEmpty()) {
+                    add(AlipaySourceTokens.REVIEW_FLAG_CLOSED_WITH_PAYMENT)
+                }
+                if (fallbackBankCard != null) {
+                    add(AlipaySourceTokens.REVIEW_FLAG_UNKNOWN_PAYMENT_METHOD)
+                }
             }
         return AlipayRowResult.Accepted(
             ordinal,
@@ -786,7 +812,7 @@ object AlipayCsvParser {
             if (diagnostics.isEmpty()) ImportCompleteness.VALID_COMPLETE else ImportCompleteness.VALID_INCOMPLETE,
             diagnostics,
             profile,
-            reviewFlags = flag,
+            reviewFlags = flags.joinToString(",").takeIf { it.isNotEmpty() },
         )
     }
 
