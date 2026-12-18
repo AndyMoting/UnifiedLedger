@@ -32,6 +32,7 @@ import com.unifiedledger.ui.shell.DarkLedgerShell
 import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkReadableExportGateway
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.flow.collect
 
@@ -79,8 +80,15 @@ class MainActivity : ComponentActivity() {
                 rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     holder?.safSlot?.deliverOpenDocumentResult?.invoke(uri)
                 }
-            DisposableEffect(holder, importSafLauncher) {
+            val readableExportSaveLauncher =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                ) { uri ->
+                    holder?.safSlot?.deliverReadableExportCreateDocumentResult?.invoke(uri)
+                }
+            DisposableEffect(holder, importSafLauncher, readableExportSaveLauncher) {
                 holder?.safSlot?.launchOpenDocument = importSafLauncher::launch
+                holder?.safSlot?.launchReadableExportCreateDocument = readableExportSaveLauncher::launch
                 onDispose {
                     // The launchers themselves are disposed with the composition; clearing the
                     // slot here would race a recreation that re-points them.
@@ -114,10 +122,15 @@ class MainActivity : ComponentActivity() {
                             onWriteSuccess = { holder?.invalidateAllWidgets() },
                         )
                     }
+                val readableExportGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkReadableExportGateway(leaseScope = activeLedger)
+                    }
                 DarkLedgerShell(
                     entryGateway = gateway,
                     readGateway = readGateway,
                     importGateway = importGateway,
+                    readableExportGateway = readableExportGateway,
                     backHandler = { enabled, back ->
                         BackHandler(enabled = enabled, onBack = back)
                     },

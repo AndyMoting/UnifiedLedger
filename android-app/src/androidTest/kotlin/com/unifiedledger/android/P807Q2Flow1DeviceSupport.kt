@@ -216,45 +216,30 @@ internal object P807Q2Flow1Facts {
     // not see. A divergent copy fails the assertion instead of passing silently (the P805 mirror
     // discipline).
     const val HOME_SEARCH_CAPSULE = "搜索账目"
-    const val DRAWER_OPEN_DESCRIPTION = "打开菜单"
-    const val DRAWER_IMPORT_ROW = "导入账单"
-    const val DRAWER_EXPORT_ROW = "导出账目"
-    const val IMPORT_SCREEN_MARKER = "选择账单文件"
+    const val MINE_AVATAR_DESCRIPTION = "我的"
+    const val TOP_BAR_BACK_DESCRIPTION = "返回"
+    const val EXPORT_ENTRY_TEXT = "导出账目"
+    const val IMPORT_SCREEN_MARKER = "账单导入"
 
-    /** D-376 batch 3B: the self-entry channel's full-width action after its row is selected. */
-    const val PICK_FILE_BUTTON = "导入自填模板"
+    /** The dark import card's full-width action after its format chip is selected. */
+    const val PICK_FILE_BUTTON = "选择账单文件导入"
     const val INTAKE_BATCH_REJECTED = "文件解析失败（诊断码 STRUCTURE_MISMATCH），本次导入已中止。"
 
-    /** D-376 三步 HIG 导入：成功入库后落在明细预览（会话范围只含本次 1 条候选）。 */
-    const val PREVIEW_SESSION_TITLE_ONE = "共 1 笔明细"
-    const val PREVIEW_SUMMARY_PREFIX = "可导入 "
-    const val PREVIEW_CONFIRMED_BADGE = "已确认"
-    const val COMPLETION_OK = "完成"
-    const val COMPLETION_BODY_PREFIX = "成功导入 "
-    const val BATCH_READY_EXPAND = "展开"
-    const val BATCH_READY_EXPAND_DESCRIPTION = "展开可直接入账"
-    const val CANDIDATE_DETAIL_TITLE = "候选详情"
-    const val CANDIDATE_DECISION_COMPLETE = "决策已补全。"
-    const val CANDIDATE_CHECKBOX_DESCRIPTION = "勾选候选"
+    /** The dark account-link step (shown when the session has rows without a payment account). */
+    const val ACCOUNT_LINK_TITLE = "关联账户"
+    const val ACCOUNT_NEXT_BUTTON = "下一步"
+    const val DEFAULT_PAYMENT_ACCOUNT_LABEL = "默认支付账户"
 
-    /** The detail-only selection-row copy; the checkbox is the single 勾选候选 node in its Row. */
-    const val CANDIDATE_SELECTION_HINT = "勾选进入批量确认（须先补齐决策）"
+    /** The dark three-step preview: only this session's rows, pre-filled and batch-confirmable. */
+    const val PREVIEW_TITLE = "确认导入"
+    const val PREVIEW_SUBTITLE_ONE = "当前显示 1 笔，已选 1 笔"
+    const val PREVIEW_META_CATEGORY = "早餐"
+    const val PREVIEW_META_TIME_PREFIX = "2026-11-02 10:00"
+    const val CONFIRM_BATCH_BUTTON_ONE = "导入 1 笔"
+    const val BATCH_RESULT_TITLE = "本次导入结果"
+    const val BATCH_RESULT_SUMMARY_ONE = "已入账 1 · 跳过 0 · 拒绝 0 · 未知 0"
+    const val COMPLETION_VIEW_LEDGER_PREFIX = "查看账本（2026年11月）"
 
-    /** The imported self-entry row's kind line prefix (the imported 7.77 CNY candidate is ordinary_flow). */
-    const val CANDIDATE_IMPORTED_META_PREFIX = "类型 普通收支"
-
-    /**
-     * The self-entry row names 一级分类 餐饮 + 二级分类 早餐, so the D-18/D-19 basis carries the full
-     * path as its source text and resolves it through D-024's path disambiguation: the rendered
-     * category line is `分类：餐饮/早餐 → 早餐（路径消歧）`.
-     */
-    const val CANDIDATE_MATCH_BASIS_CATEGORY = "分类：餐饮/早餐 → 早餐（路径消歧）"
-    const val CANDIDATE_MATCH_BASIS_ACCOUNT = "资金账户：默认支付账户 → 默认支付账户"
-    const val CANDIDATE_BATCH_ENTRY = "进入批量确认"
-    const val BATCH_CONFIRM_TITLE = "批量确认"
-    const val BATCH_BACK_BUTTON = "‹ 返回"
-    const val REVIEW_SURFACE_MARKER = PREVIEW_SESSION_TITLE_ONE
-    const val BATCH_AUTHORIZE_BUTTON = "确认入账（1 项）"
     const val SEARCH_WINDOW_HEADER = "时间窗"
     const val SEARCH_WINDOW_CUSTOM = "自定义起止"
     const val SEARCH_CUSTOM_START_LABEL = "开始日期"
@@ -270,35 +255,16 @@ internal object P807Q2Flow1Facts {
     const val SEARCH_RESULTS_ONE = "搜索结果 · 共 1 笔"
     const val SEARCH_RESULTS_TWO = "搜索结果 · 共 2 笔"
 
-    /**
-     * The transaction detail's toolbar title. HIG (§10.3) states it as the inline toolbar title `详情`;
-     * the pre-HIG screen said `交易详情`, so this constant follows the rendered surface.
-     */
-    const val TRANSACTION_DETAIL_TITLE = "详情"
-
-    /**
-     * The HIG detail's two time-row labels (`higDetailFactRows` in `HigTransactionDetailScreen.kt`);
-     * the P8 role words (`发生时间` / `统计时间`) are no longer rendered on this page.
-     */
-    const val TRANSACTION_DETAIL_OCCURRED_LABEL = "交易时间"
-    const val TRANSACTION_DETAIL_STATISTICS_LABEL = "计入统计时间"
-
-    /** The HIG detail's note-row label (`HIG_DETAIL_NOTE_LABEL`); rendered only for a non-blank note. */
-    const val TRANSACTION_DETAIL_NOTE_LABEL = "商户 / 备注"
-
-    /**
-     * The transaction detail's back affordance. HIG's pushed page carries its exit in the inline
-     * toolbar as the `‹ 上级` text button (§9.1), NOT as a `返回` button; the label is its tab word.
-     */
-    const val TRANSACTION_DETAIL_BACK_LABEL = "‹ 首页"
+    /** The dark transaction detail's title, fact labels and close affordance. */
+    const val TRANSACTION_DETAIL_TITLE = "交易详情"
+    const val TRANSACTION_DETAIL_OCCURRED_LABEL = "发生时间"
+    const val TRANSACTION_DETAIL_STATISTICS_LABEL = "统计时间"
+    const val TRANSACTION_DETAIL_SOURCE_LABEL = "来源"
+    const val TRANSACTION_DETAIL_NOTE_LABEL = "备注"
+    const val TRANSACTION_DETAIL_EMPTY_NOTE = "无备注"
+    const val TRANSACTION_DETAIL_BACK_LABEL = "关闭"
     const val EXPORT_START_BUTTON = "开始导出"
     const val EXPORT_SUCCESS_PREFIX_3 = "已导出 3 笔"
-
-    /**
-     * The readable-export surface's exit. 2026-12-12 外观迁移（D-375）：导出账目已换成推入页，返回是
-     * 内容里的一行「‹ 上一页」，词仍是那个「返回」，节点文本带上推入页的箭头前缀，所以这里跟着渲染
-     * 后的节点文本走（与 [TRANSACTION_DETAIL_BACK_LABEL] 同一种读法）。
-     */
     const val BACK_LABEL = "‹ 返回"
 
     /** The self-entry template's frozen header is the generator's own constant (never a copy). */
@@ -1232,13 +1198,78 @@ internal class P807Q2Flow1Ui(
     fun awaitHomeCapsule(timeoutMillis: Long = HOME_TIMEOUT_MILLIS): Boolean = runCatching { ui.await(timeoutMillis) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess
 
     fun openImport() {
-        ui.openImportViaDrawer()
+        ui.openMine()
         awaitAppText(P807Q2Flow1Facts.IMPORT_SCREEN_MARKER)
     }
 
+    /** Opens the dark shell's 「我的」 screen and taps the named entry row/button. */
     fun openDrawerRow(rowText: String) {
-        ui.click(P807Q2Flow1Facts.DRAWER_OPEN_DESCRIPTION)
-        ui.click(rowText)
+        ui.openMine()
+        seekApp(rowText)
+        clickApp(rowText)
+    }
+
+    fun openReadableExport() {
+        ui.openMine()
+        seekApp(P807Q2Flow1Facts.EXPORT_ENTRY_TEXT)
+        clickApp(P807Q2Flow1Facts.EXPORT_ENTRY_TEXT)
+    }
+
+    /**
+     * Walks the dark three-step import through its optional account-link step: self-entry rows
+     * have no payment-method key, so the default-asset-account choice is confirmed explicitly
+     * before the preview opens.
+     */
+    fun proceedThroughAccountLink(timeoutMillis: Long = NODE_TIMEOUT_MILLIS) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        var onLink = false
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (ui.has(P807Q2Flow1Facts.PREVIEW_TITLE, prefix = true)) return
+            if (ui.has(P807Q2Flow1Facts.ACCOUNT_LINK_TITLE, prefix = true)) {
+                onLink = true
+                break
+            }
+            SystemClock.sleep(POLL_MILLIS)
+        }
+        check(onLink) {
+            "neither the account-link step nor the preview appeared; surface=${surfaceTitle()} " +
+                summarizeDump(dumpUiSnapshot("proceedThroughAccountLink"))
+        }
+        seekApp(P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL)
+        val chip = findAppNode { node -> textOf(node) == P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL }
+        if (chip != null) {
+            tap(chip)
+            settle()
+        }
+        seekApp(P807Q2Flow1Facts.ACCOUNT_NEXT_BUTTON)
+        clickApp(P807Q2Flow1Facts.ACCOUNT_NEXT_BUTTON)
+        awaitAppText(P807Q2Flow1Facts.PREVIEW_TITLE)
+    }
+
+    /** Awaits a visible node whose text starts with [prefix]. */
+    fun awaitAppNodePrefix(
+        prefix: String,
+        timeoutMillis: Long = NODE_TIMEOUT_MILLIS,
+    ): AccessibilityNodeInfo? {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        while (SystemClock.elapsedRealtime() < deadline) {
+            findAppNode { node -> textOf(node).startsWith(prefix) }?.let { return it }
+            SystemClock.sleep(POLL_MILLIS)
+        }
+        return null
+    }
+
+    /** Taps the dark batch-result card's completion action back to the ledger overview. */
+    fun finishImportToHome(timeoutMillis: Long = NODE_TIMEOUT_MILLIS): Boolean {
+        val completion = awaitAppNodePrefix(P807Q2Flow1Facts.COMPLETION_VIEW_LEDGER_PREFIX, timeoutMillis)
+        if (completion == null) {
+            log("${P807Q2Flow1Facts.PREFIX} completion action absent; surface=${surfaceTitle()}")
+            dumpUiSnapshot("finishImportToHome")
+            return false
+        }
+        log("${P807Q2Flow1Facts.PREFIX} completion action ${describeNode(completion)}")
+        tap(completion)
+        return runCatching { ui.await(timeoutMillis) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess
     }
 
     fun awaitAppText(
@@ -1280,47 +1311,6 @@ internal class P807Q2Flow1Ui(
         return null
     }
 
-    /**
-     * Leaves the batch surface back to the HIG import preview. Under D-376 the completed batch
-     * lands on the preview with a completion sheet in front; its 「完成」 acknowledges the sheet and
-     * reveals the preview list. If the sheet is absent (a non-HIG fallback), the surface's own back
-     * affordance or the system back is used. The preview's counted title is awaited after each
-     * attempt, so reaching the surface is observed, never assumed.
-     */
-    fun returnToReviewSurface(timeoutMillis: Long = NODE_TIMEOUT_MILLIS): Boolean {
-        fun atReview(): Boolean = ui.has(P807Q2Flow1Facts.REVIEW_SURFACE_MARKER, prefix = true)
-        if (runCatching { ui.await(timeoutMillis) { ui.has(P807Q2Flow1Facts.COMPLETION_OK) } }.isSuccess) {
-            appNodes().firstOrNull { textOf(it).startsWith(P807Q2Flow1Facts.COMPLETION_BODY_PREFIX) }?.let { body ->
-                log("${P807Q2Flow1Facts.PREFIX} completion ${textOf(body)}")
-            }
-            log("${P807Q2Flow1Facts.PREFIX} acknowledging the completion sheet with ${P807Q2Flow1Facts.COMPLETION_OK}")
-            ui.click(P807Q2Flow1Facts.COMPLETION_OK)
-            if (runCatching { ui.await(timeoutMillis) { atReview() } }.isSuccess) {
-                log("${P807Q2Flow1Facts.PREFIX} review surface reached after the completion sheet")
-                return true
-            }
-        }
-        if (atReview()) return true
-        repeat(2) { attempt ->
-            val backButton = appNodes().firstOrNull { textOf(it) == P807Q2Flow1Facts.BATCH_BACK_BUTTON }
-            if (backButton != null) {
-                log("${P807Q2Flow1Facts.PREFIX} batch page ${P807Q2Flow1Facts.BATCH_BACK_BUTTON} attempt=$attempt ${describeNode(backButton)}")
-                tap(backButton)
-            } else if (ui.has(P807Q2Flow1Facts.BATCH_CONFIRM_TITLE, prefix = true)) {
-                log("${P807Q2Flow1Facts.PREFIX} batch page without a ${P807Q2Flow1Facts.BATCH_BACK_BUTTON} node, system back attempt=$attempt")
-                back()
-            }
-            if (runCatching { ui.await(timeoutMillis) { atReview() } }.isSuccess) {
-                log("${P807Q2Flow1Facts.PREFIX} review surface reached attempt=$attempt")
-                return true
-            }
-            settle()
-        }
-        log("${P807Q2Flow1Facts.PREFIX} review surface never reached; surface=${surfaceTitle()}")
-        dumpUiSnapshot("returnToReviewSurface")
-        return false
-    }
-
     /** The visible lead texts of the current surface (the surface title's evidence on a miss). */
     fun surfaceTitle(): String =
         appNodes()
@@ -1331,93 +1321,6 @@ internal class P807Q2Flow1Ui(
 
     fun clickApp(text: String) {
         ui.click(text)
-    }
-
-    /**
-     * Establishes the selection of THIS detail's candidate. The click target is NOT the window's
-     * first 勾选候选 node: the review list can stay in the tree behind the detail, and its first
-     * selectable row is the seed's 12.34 transfer_flow candidate — clicking that by description is
-     * how an earlier attempt confirmed the wrong candidate (the observed dump: 12.34 moved to
-     * 已确认 / 已拒绝, the imported 7.77 still 待确认). The checkbox is instead anchored
-     * STRUCTURALLY on the detail-only hint copy 「勾选进入批量确认（须先补齐决策）」: both sit in
-     * the same Row, so the checkbox is the single 勾选候选 node inside the hint's nearest ancestor
-     * that contains exactly one. The postcondition is the detail's own entry (exact text
-     * 进入批量确认), not the checkbox's read-back (D-338).
-     */
-    fun selectImportedCandidateForBatch(): Boolean {
-        if (findDetailBatchEntry() != null) {
-            log("${P807Q2Flow1Facts.PREFIX} selection already established (the detail's batch entry is present)")
-            return true
-        }
-        repeat(SELECTION_CLICK_ATTEMPTS) { attempt ->
-            val hint = appNodes().firstOrNull { textOf(it) == P807Q2Flow1Facts.CANDIDATE_SELECTION_HINT }
-            val checkbox = hint?.let(::selectionCheckboxAnchoredOn)
-            if (hint == null || checkbox == null) {
-                log("${P807Q2Flow1Facts.PREFIX} detail selection row absent attempt=$attempt hint=${hint != null}")
-                settle()
-                return@repeat
-            }
-            log("${P807Q2Flow1Facts.PREFIX} detail checkbox attempt=$attempt ${describeNode(checkbox)} hint=${bounds(hint)}")
-            tap(checkbox)
-            if (runCatching { ui.await(PICKER_RETURN_TIMEOUT_MILLIS) { findDetailBatchEntry() != null } }.isSuccess) {
-                log("${P807Q2Flow1Facts.PREFIX} detail selection established attempt=$attempt")
-                return true
-            }
-        }
-        log("${P807Q2Flow1Facts.PREFIX} detail selection never established")
-        dumpUiSnapshot("selectImportedCandidateForBatch")
-        return false
-    }
-
-    /**
-     * The checkbox of the detail's selection Row: structurally the single 勾选候选 node inside the
-     * [anchor]'s nearest ancestor that holds any, else the one in that ancestor sitting on the
-     * anchor's own band and to its left (the Row's checkbox-then-copy order). The detail-only
-     * anchor keeps the list's checkboxes out of the choice.
-     */
-    private fun selectionCheckboxAnchoredOn(anchor: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val band = bounds(anchor)
-        var current: AccessibilityNodeInfo? = anchor.parent
-        repeat(5) {
-            val container = current ?: return null
-            val boxes = collectNodes(container).filter { descriptionOf(it) == P807Q2Flow1Facts.CANDIDATE_CHECKBOX_DESCRIPTION }
-            if (boxes.size == 1) return boxes.single()
-            if (boxes.isNotEmpty()) {
-                return boxes
-                    .filter { box ->
-                        val boxBounds = bounds(box)
-                        boxBounds.centerY() in band.top..band.bottom && boxBounds.right <= band.left
-                    }.minByOrNull { box -> kotlin.math.abs(bounds(box).centerY() - band.centerY()) }
-            }
-            current = container.parent
-        }
-        return null
-    }
-
-    /** The detail's own entry: its visible text is exactly the token (the list entry appends a count). */
-    private fun findDetailBatchEntry(): AccessibilityNodeInfo? = appNodes().firstOrNull { node -> textOf(node) == P807Q2Flow1Facts.CANDIDATE_BATCH_ENTRY }
-
-    /**
-     * Clicks the detail's batch entry by its EXACT text — never a prefix, and not the list-side
-     * entry (whose text carries 「（N 项）」 while its contentDescription shares the token). The
-     * node is read back and logged before the click, then the batch page is awaited.
-     */
-    fun enterBatchConfirmation(timeoutMillis: Long = NODE_TIMEOUT_MILLIS): Boolean {
-        val appeared = runCatching { ui.await(timeoutMillis) { findDetailBatchEntry() != null } }.isSuccess
-        val entry = findDetailBatchEntry()
-        if (!appeared || entry == null) {
-            log("${P807Q2Flow1Facts.PREFIX} detail batch entry absent windows=${describePickerWindows()}")
-            dumpUiSnapshot("enterBatchConfirmation:absent")
-            return false
-        }
-        log("${P807Q2Flow1Facts.PREFIX} detail batch entry ${describeNode(entry)}")
-        tap(entry)
-        val opened = runCatching { ui.await(timeoutMillis) { ui.has(P807Q2Flow1Facts.BATCH_CONFIRM_TITLE, prefix = true) } }.isSuccess
-        if (!opened) {
-            log("${P807Q2Flow1Facts.PREFIX} batch page never opened windows=${describePickerWindows()}")
-            dumpUiSnapshot("enterBatchConfirmation:page")
-        }
-        return opened
     }
 
     /**
@@ -1452,13 +1355,13 @@ internal class P807Q2Flow1Ui(
         ui.settle()
     }
 
-    /** Scrolls the HIG import entry surface back to its 「导入账单」 title. */
+    /** Scrolls the dark import entry surface back to its 「账单导入」 card title. */
     fun backToImportTop() {
         repeat(SEEK_ATTEMPTS) {
-            if (runCatching { ui.seekBackToTop("导入账单", maxSteps = 24, stride = 0.5f) }.isSuccess) return
+            if (runCatching { ui.seekBackToTop("账单导入", maxSteps = 24, stride = 0.5f) }.isSuccess) return
             SystemClock.sleep(1_000)
         }
-        withUiDump("backToImportTop") { ui.seekBackToTop("导入账单", maxSteps = 24, stride = 0.5f) }
+        withUiDump("backToImportTop") { ui.seekBackToTop("账单导入", maxSteps = 24, stride = 0.5f) }
     }
 
     /** Scrolls the current surface back until [marker] is visible again (a top-anchored affordance). */
@@ -1478,8 +1381,20 @@ internal class P807Q2Flow1Ui(
     fun backToHome() {
         if (runCatching { ui.await(500) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess) return
         repeat(4) { attempt ->
-            back()
-            if (runCatching { ui.await(3_000) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess) return
+            // Prefer the surface's own back affordance (contentDescription 返回 on the dark shell's
+            // top bar); the system back channel is the fallback when no such button is present.
+            val backAffordance =
+                appNodes().firstOrNull { node ->
+                    descriptionOf(node) == P807Q2Flow1Facts.TOP_BAR_BACK_DESCRIPTION || textOf(node) == P807Q2Flow1Facts.TOP_BAR_BACK_DESCRIPTION
+                }
+            if (backAffordance != null) {
+                log("${P807Q2Flow1Facts.PREFIX} back affordance attempt=$attempt ${describeNode(backAffordance)}")
+                tap(backAffordance)
+            } else {
+                back()
+            }
+            runCatching { ui.resetAutomationCache() }
+            if (runCatching { ui.await(5_000) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess) return
             log("${P807Q2Flow1Facts.PREFIX} back attempt=$attempt not yet home; surface=${surfaceTitle()}")
         }
         error("${P807Q2Flow1Facts.PREFIX} bounded back actions never returned to the home overview")

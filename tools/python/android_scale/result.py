@@ -54,12 +54,11 @@ def strict_json(path: Path) -> dict:
 
 
 PACKAGE = "com.unifiedledger.android"
-# A home-tab marker that proves the ledger opened and the first frame rendered. The home
-# redesign (#283) dropped the ledger-identity line, so the set covers what the home renders
-# instead: the empty-ledger line, the non-empty flow header, and the transaction list shown
-# while the flow is still loading. Every entry is home-tab copy, so the guard test requires
-# each one in P503OverviewScreen.kt.
-READY_MARKERS = ("账本为空", "流水 · 共 ", "当前交易（最近 ")
+# A home-tab marker that proves the ledger opened and the first frame rendered. The dark
+# shell renders the monthly summary card as its first stable block for both an empty month
+# and a month with rows, so the set covers that copy. Every entry is home-tab copy, and the
+# guard test requires each one in DarkLedgerTabScreen.kt.
+READY_MARKERS = ("本月收支",)
 
 
 def visible_app_texts(xml: str) -> list[str]:
@@ -102,7 +101,7 @@ def app_ui_state(xml: str) -> str:
         return "Error"
     if any(text.startswith(marker) for text in texts for marker in READY_MARKERS):
         return "Ready"
-    return "Starting" if "正在打开本地账本…" in texts else "Unknown"
+    return "Starting" if "正在打开账本…" in texts else "Unknown"
 
 
 def validate_app_ready(directory: Path, report: dict) -> None:

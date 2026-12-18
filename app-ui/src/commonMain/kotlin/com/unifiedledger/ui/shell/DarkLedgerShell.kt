@@ -100,10 +100,13 @@ fun DarkLedgerShell(
     entryGateway: DarkEntryGateway? = null,
     readGateway: DarkLedgerReadGateway? = null,
     importGateway: DarkImportGateway? = null,
+    readableExportGateway: DarkReadableExportGateway? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     var showMine by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var readableExportRunning by remember { mutableStateOf(false) }
     var showEntrySheet by rememberSaveable { mutableStateOf(false) }
     var dataVersion by rememberSaveable { mutableStateOf(0) }
     var ledgerRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
@@ -120,15 +123,18 @@ fun DarkLedgerShell(
         val dockBottomPadding = maxOf(DOCK_MIN_BOTTOM_MARGIN, navBarBottom)
         val contentBottomClearance = dockBottomPadding + DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN
 
-        backHandler(showEntrySheet || selectedDetailTransactionId != null || selectedAccount != null || showMine) {
+        backHandler(showEntrySheet || selectedDetailTransactionId != null || selectedAccount != null || showSearch || showMine) {
             when {
                 showEntrySheet -> showEntrySheet = false
                 selectedDetailTransactionId != null -> selectedDetailId = null
                 selectedAccount != null -> selectedAccount = null
+                showSearch -> showSearch = false
+                showMine && readableExportRunning -> Unit
                 showMine -> {
                     val next = navigation.closeMine()
                     selectedTab = next.selectedTab
                     showMine = next.showMine
+                    readableExportRunning = false
                 }
             }
         }
@@ -178,6 +184,8 @@ fun DarkLedgerShell(
                         selectedTab = next.selectedTab
                         showMine = next.showMine
                     },
+                    readableExportGateway = readableExportGateway,
+                    onReadableExportRunningChange = { readableExportRunning = it },
                 )
             } else {
                 Box(
@@ -201,6 +209,12 @@ fun DarkLedgerShell(
                                     onOpenTransaction = { transactionId ->
                                         selectedDetailId = transactionId.value
                                     },
+                                    onOpenSearch =
+                                        if (readGateway?.searchAvailable == true) {
+                                            { showSearch = true }
+                                        } else {
+                                            null
+                                        },
                                 )
                             DarkShellTab.ASSETS ->
                                 DarkAssetsTabScreen(
@@ -212,7 +226,7 @@ fun DarkLedgerShell(
                             DarkShellTab.INSIGHTS -> DarkTabPlaceholder(selectedTab)
                         }
                     }
-                    if (selectedTab in darkShellMineAvatarTabs && selectedDetailTransactionId == null && selectedAccount == null && !showEntrySheet) {
+                    if (selectedTab in darkShellMineAvatarTabs && selectedDetailTransactionId == null && selectedAccount == null && !showEntrySheet && !showSearch) {
                         DarkMineAvatarButton(
                             onClick = {
                                 val next = navigation.openMine()
@@ -225,7 +239,7 @@ fun DarkLedgerShell(
                 }
             }
 
-            if (!showMine && selectedDetailTransactionId == null && selectedAccount == null) {
+            if (!showMine && !showSearch && selectedDetailTransactionId == null && selectedAccount == null) {
                 DarkFloatingDockBar(
                     selectedTab = selectedTab,
                     onSelectTab = { tab ->
@@ -268,6 +282,15 @@ fun DarkLedgerShell(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+            }
+
+            if (showSearch && !showMine) {
+                DarkSearchSheet(
+                    gateway = readGateway,
+                    onClose = { showSearch = false },
+                    onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
 
             if (selectedDetailTransactionId != null) {

@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ImportCandidateConfirmRequest
 import com.unifiedledger.application.ImportCandidateId
+import com.unifiedledger.application.ImportFileIntakeOutcome
 import com.unifiedledger.application.ImportFormatId
+import com.unifiedledger.application.SelfEntryPrefill
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
@@ -77,6 +79,8 @@ internal fun DarkMineScreen(
     readGateway: DarkLedgerReadGateway? = null,
     onCatalogChanged: () -> Unit = {},
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
+    readableExportGateway: DarkReadableExportGateway? = null,
+    onReadableExportRunningChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -84,10 +88,17 @@ internal fun DarkMineScreen(
         remember(gateway, readGateway) {
             DarkMineController(gateway, readGateway, onCatalogChanged, onConfirmSuccess)
         }
+    val exportController =
+        remember(readableExportGateway) {
+            DarkReadableExportController(readableExportGateway)
+        }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(gateway) {
         controller.load()
+    }
+    LaunchedEffect(exportController.running) {
+        onReadableExportRunningChange(exportController.running)
     }
     DisposableEffect(gateway, scope) {
         val unbind =
@@ -97,7 +108,12 @@ internal fun DarkMineScreen(
         onDispose { unbind() }
     }
     val handleBack: () -> Unit = {
-        if (!controller.goBackStep()) onBack()
+        when {
+            controller.step == DarkMineStep.READABLE_EXPORT -> {
+                if (!exportController.goBack()) controller.closeReadableExport()
+            }
+            !controller.goBackStep() -> onBack()
+        }
     }
 
     Column(
@@ -116,6 +132,7 @@ internal fun DarkMineScreen(
                 DarkMineStep.ENTRY ->
                     DarkMineContent(
                         controller = controller,
+                        exportAvailable = readableExportGateway?.available == true,
                         onLaunchPick = { format -> controller.beginPick(format) },
                         onRefresh = { scope.launch { controller.loadPending() } },
                         onLoadMore = { scope.launch { controller.loadMore() } },
@@ -124,6 +141,7 @@ internal fun DarkMineScreen(
                         onIgnore = { item -> scope.launch { controller.ignoreCandidate(item) } },
                         onConfirmAll = { scope.launch { controller.confirmAllReadyPending() } },
                         onBootstrapCatalog = { scope.launch { controller.bootstrapCatalog() } },
+                        onOpenReadableExport = controller::openReadableExport,
                     )
 
                 DarkMineStep.ACCOUNT_LINK ->
@@ -157,6 +175,12 @@ internal fun DarkMineScreen(
                         onContinueRemaining = { scope.launch { controller.continueRemainingBatch() } },
                         onOpenLedgerMonth = onOpenLedgerMonth,
                     )
+
+                DarkMineStep.READABLE_EXPORT ->
+                    DarkReadableExportPanel(
+                        controller = exportController,
+                        onBack = handleBack,
+                    )
             }
         }
     }
@@ -187,6 +211,7 @@ private fun DarkMineTopBar(onBack: () -> Unit) {
 @Composable
 private fun DarkMineContent(
     controller: DarkMineController,
+    exportAvailable: Boolean,
     onLaunchPick: (ImportFormatId) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -195,6 +220,7 @@ private fun DarkMineContent(
     onIgnore: (DarkImportCandidateItem) -> Unit,
     onConfirmAll: () -> Unit,
     onBootstrapCatalog: () -> Unit,
+    onOpenReadableExport: () -> Unit,
 ) {
     val nextCursor = controller.nextAfterCandidateId
     LazyColumn(
@@ -204,6 +230,12 @@ private fun DarkMineContent(
     ) {
         item(key = "dark-import-card") {
             DarkImportCard(controller = controller, onLaunchPick = onLaunchPick)
+        }
+        item(key = "dark-readable-export-card") {
+            DarkReadableExportEntryCard(
+                available = exportAvailable,
+                onOpen = onOpenReadableExport,
+            )
         }
         item(key = "dark-catalog-bootstrap") {
             DarkCatalogBootstrapCard(controller = controller, onBootstrap = onBootstrapCatalog)
@@ -331,6 +363,42 @@ private fun DarkImportCard(
                 fontSize = 12.sp,
             )
         }
+    }
+}
+
+@Composable
+private fun DarkReadableExportEntryCard(
+    available: Boolean,
+    onOpen: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "数据导出",
+            color = colors.ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "把账目导出成表格文件，用于浏览与对账；导出不会改动账本。",
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        DarkSecondaryButton(
+            text = "导出账目",
+            enabled = available,
+            onClick = onOpen,
+        )
     }
 }
 
@@ -878,6 +946,23 @@ private fun DarkImportConfirmDecision.withAccountSlot(
 
 // ------------------------------------------------------------------ presentation state controller
 
+internal fun darkSelfEntryPrefillsFromOutcome(
+    outcome: ImportFileIntakeOutcome,
+): Map<ImportCandidateId, SelfEntryPrefill> {
+    val records =
+        when (outcome) {
+            is ImportFileIntakeOutcome.Accepted -> outcome.records
+            is ImportFileIntakeOutcome.NoChangeAll -> outcome.records
+            is ImportFileIntakeOutcome.Rejected -> emptyList()
+        }
+    return records
+        .mapNotNull { record ->
+            val candidateId = record.candidateId ?: return@mapNotNull null
+            val prefill = record.selfEntryPrefill ?: return@mapNotNull null
+            candidateId to prefill
+        }.toMap()
+}
+
 internal fun darkImportIntakeSummaryLines(
     displayName: String,
     result: DarkImportIntakeResult,
@@ -914,6 +999,7 @@ internal enum class DarkMineStep {
     ENTRY,
     ACCOUNT_LINK,
     PREVIEW,
+    READABLE_EXPORT,
 }
 
 internal fun darkPendingCandidateReady(
@@ -978,6 +1064,7 @@ internal class DarkMineController(
         private set
     var previewLoading by mutableStateOf(false)
         private set
+    private var intakeSelfEntryPrefills: Map<ImportCandidateId, SelfEntryPrefill> = emptyMap()
     var selectedCandidateIds by mutableStateOf<Set<ImportCandidateId>>(emptySet())
         private set
     var userEditedCategoryCandidateIds by mutableStateOf<Set<ImportCandidateId>>(emptySet())
@@ -1153,7 +1240,19 @@ internal class DarkMineController(
                 }
                 true
             }
+            DarkMineStep.READABLE_EXPORT -> {
+                resetToEntry()
+                true
+            }
         }
+
+    fun openReadableExport() {
+        step = DarkMineStep.READABLE_EXPORT
+    }
+
+    fun closeReadableExport() {
+        resetToEntry()
+    }
 
     private fun resetToEntry() {
         step = DarkMineStep.ENTRY
@@ -1163,6 +1262,7 @@ internal class DarkMineController(
     private fun resetImportSessionState() {
         pendingItems = emptyList()
         drafts = emptyMap()
+        intakeSelfEntryPrefills = emptyMap()
         nextAfterCandidateId = null
         pendingError = null
         pendingSessionInputRef = null
@@ -1342,7 +1442,22 @@ internal class DarkMineController(
                 nextAfterCandidateId = session.nextAfterCandidateId
                 fallbackCategoryIds = session.fallbackCategoryIds
                 pendingError = null
-                val defaults = session.items.associate { item -> item.candidateId to item.defaultDecision }
+                val defaults =
+                    session.items.associate { item ->
+                        val base = item.defaultDecision
+                        val prefill = intakeSelfEntryPrefills[item.candidateId]
+                        item.candidateId to
+                            if (prefill == null) {
+                                base
+                            } else {
+                                base.copy(
+                                    categoryId = prefill.categoryId ?: base.categoryId,
+                                    fundingAccountId = prefill.fundingAccountId ?: base.fundingAccountId,
+                                    fromAccountId = prefill.fromAccountId ?: base.fromAccountId,
+                                    toAccountId = prefill.toAccountId ?: base.toAccountId,
+                                )
+                            }
+                    }
                 drafts = defaults + drafts
                 val visibleIds = visiblePreviewItems.mapTo(mutableSetOf()) { it.candidateId }
                 selectedCandidateIds =
@@ -2037,9 +2152,14 @@ internal class DarkMineController(
                 importMessage = null
                 resetImportSessionState()
                 val sessionRef = result.sessionInputRef
-                if (sessionRef != null) {
+                val accepted =
+                    result.outcome is ImportFileIntakeOutcome.Accepted ||
+                        result.outcome is ImportFileIntakeOutcome.NoChangeAll
+                if (accepted && sessionRef != null) {
+                    intakeSelfEntryPrefills = darkSelfEntryPrefillsFromOutcome(result.outcome)
                     beginImportSession(sessionRef, format.value)
                 } else {
+                    if (!accepted) importMessage = intakeSummaryLines.lastOrNull()
                     loadPending()
                 }
             }

@@ -10,10 +10,13 @@ import com.unifiedledger.application.LedgerFlowPageResult
 import com.unifiedledger.application.LedgerFlowTotalResult
 import com.unifiedledger.application.MonthlyActivityResult
 import com.unifiedledger.application.MonthlyBuckets
+import com.unifiedledger.application.P802_SEARCH_PAGE_SIZE
 import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.application.P806SnapshotResult
 import com.unifiedledger.application.RequestId
+import com.unifiedledger.application.SearchCondition
 import com.unifiedledger.application.SelectableMonthsResult
+import com.unifiedledger.application.TagMerchantFilterCursor
 import com.unifiedledger.application.TransactionDetailResult
 import com.unifiedledger.application.TransactionVoidCommitResolution
 import com.unifiedledger.application.TransactionVoidRequestSnapshot
@@ -93,6 +96,15 @@ interface DarkLedgerReadGateway {
      * 「补齐常用分类与账户」 action that only adds what is still missing.
      */
     suspend fun bootstrapCatalog(manual: Boolean): DarkCatalogBootstrapResult = DarkCatalogBootstrapResult()
+
+    /** Whether the bounded search read is wired on this graph. */
+    val searchAvailable: Boolean get() = false
+
+    /** Reads one bounded search page under the standard operation lease. */
+    suspend fun searchTransactions(
+        condition: SearchCondition,
+        cursor: TagMerchantFilterCursor? = null,
+    ): DarkSearchPageResult = DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
 }
 
 class LedgerLeaseDarkLedgerReadGateway(
@@ -220,6 +232,38 @@ class LedgerLeaseDarkLedgerReadGateway(
         } else {
             DarkCatalogBootstrapper.onShellMounted(leaseScope)
         }
+
+    override val searchAvailable: Boolean
+        get() = leaseScope.surfaces.search
+
+    override suspend fun searchTransactions(
+        condition: SearchCondition,
+        cursor: TagMerchantFilterCursor?,
+    ): DarkSearchPageResult =
+        if (!searchAvailable) {
+            DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
+        } else {
+            leasedOnIo(
+                notReady = { DarkSearchPageResult.Unavailable(DARK_SEARCH_UNAVAILABLE_MESSAGE) },
+                failed = { DarkSearchPageResult.Unavailable(DARK_SEARCH_UNAVAILABLE_MESSAGE) },
+            ) { facade ->
+                loadSearchPageInLease(facade, condition, cursor)
+            }
+        }
+
+    private fun loadSearchPageInLease(
+        facade: P503LedgerFacade,
+        condition: SearchCondition,
+        cursor: TagMerchantFilterCursor?,
+    ): DarkSearchPageResult {
+        val useCase =
+            leaseScope.querySearchPage
+                ?: return DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
+        val result = useCase.query(facade.ledgerId, condition, P802_SEARCH_PAGE_SIZE, cursor)
+        val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
+        val catalog = runCatching { facade.currentAuthoritativeCatalog() }.getOrNull()
+        return darkSearchPageResultFrom(result, snapshot, catalog)
+    }
 
     private fun createAccountInLease(
         facade: P503LedgerFacade,

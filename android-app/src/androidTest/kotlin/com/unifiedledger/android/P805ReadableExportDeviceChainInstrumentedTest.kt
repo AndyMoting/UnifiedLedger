@@ -371,25 +371,25 @@ class P805ReadableExportDeviceChainInstrumentedTest {
             }
         Log.i(TAG, "$V8_PREFIX bringUp=$launched")
 
-        // The home must be ready (the fresh install's empty-ledger copy) before the drawer exists.
+        // The home must be ready (the dark shell's first rendered card) before the entry walk.
         val homeReady =
             awaitNode("$V8_PREFIX home-ready", HOME_READY_TIMEOUT_MILLIS) {
                 collectNodes(appRoot()).firstOrNull { node -> LedgerReadyCopy.matches(node.text?.toString().orEmpty()) }
             }
-        assertNotNull("$V8_PREFIX the home must render its ready copy before the drawer walk", homeReady)
+        assertNotNull("$V8_PREFIX the home must render its ready copy before the entry walk", homeReady)
 
-        // 入口 leg: the top bar's menu button (contentDescription 打开菜单), then the drawer's
-        // 导出账目 row — the D-E8 wired row (the production root wires the readable-export factory).
-        val menuButton =
-            awaitNode("$V8_PREFIX menu-button", NODE_TIMEOUT_MILLIS) { findByContentDescription(appRoot(), DRAWER_OPEN_BUTTON_DESCRIPTION) }
-        assertNotNull("$V8_PREFIX the drawer menu button must be reachable", menuButton)
-        assertTrue("$V8_PREFIX the menu button must accept the accessibility click", clickNode(menuButton!!))
+        // 入口 leg: the top-right avatar (contentDescription 我的), then the 「导出账目」 entry —
+        // the wired action (the production root wires the readable-export factory).
+        val mineButton =
+            awaitNode("$V8_PREFIX mine-button", NODE_TIMEOUT_MILLIS) { findByContentDescription(appRoot(), MINE_BUTTON_DESCRIPTION) }
+        assertNotNull("$V8_PREFIX the mine avatar button must be reachable", mineButton)
+        assertTrue("$V8_PREFIX the mine avatar button must accept the accessibility click", clickNode(mineButton!!))
         val exportRow =
-            awaitNode("$V8_PREFIX drawer-row", NODE_TIMEOUT_MILLIS) { findByText(appRoot(), DRAWER_EXPORT_ROW_TEXT) }
-        assertNotNull("$V8_PREFIX the drawer's 导出账目 row must be reachable", exportRow)
-        assertTrue("$V8_PREFIX the wired 导出账目 row must be enabled", exportRow!!.isEnabled)
-        assertTrue("$V8_PREFIX the wired 导出账目 row must not render the 暂未开放 suffix", findByText(appRoot(), UNWIRED_SUFFIX_TEXT) == null)
-        assertTrue("$V8_PREFIX the 导出账目 row must accept the accessibility click", clickNode(exportRow))
+            awaitNode("$V8_PREFIX export-entry", NODE_TIMEOUT_MILLIS) { findByText(appRoot(), EXPORT_ENTRY_TEXT) }
+        assertNotNull("$V8_PREFIX the 导出账目 entry must be reachable", exportRow)
+        assertTrue("$V8_PREFIX the wired 导出账目 entry must be enabled", exportRow!!.isEnabled)
+        assertTrue("$V8_PREFIX the wired 导出账目 entry must not render the 暂未开放 suffix", findByText(appRoot(), UNWIRED_SUFFIX_TEXT) == null)
+        assertTrue("$V8_PREFIX the 导出账目 entry must accept the accessibility click", clickNode(exportRow))
 
         // The surface markers: the frozen title, the U4 purpose note, the D-E11 consistency note,
         // the two action buttons and the exit — every one visible and reachable in the tree.
@@ -785,10 +785,10 @@ class P805ReadableExportDeviceChainInstrumentedTest {
         const val PURPOSE_NOTE_MIRROR = "导出的账目文件用于浏览与对账，不能用于恢复数据；整机备份请用导出备份"
         const val CONSISTENCY_NOTE_MIRROR = "导出过程中账本发生变动时，文件可能出现重复或缺失行；导出不承诺时点快照。"
 
-        /** The surface and drawer markers the a11y leg walks. */
+        /** The surface and entry markers the a11y leg walks. */
         const val SURFACE_TITLE = "导出账目"
-        const val DRAWER_EXPORT_ROW_TEXT = "导出账目"
-        const val DRAWER_OPEN_BUTTON_DESCRIPTION = "打开菜单"
+        const val EXPORT_ENTRY_TEXT = "导出账目"
+        const val MINE_BUTTON_DESCRIPTION = "我的"
         const val UNWIRED_SUFFIX_TEXT = "暂未开放"
         const val START_BUTTON_TEXT = "开始导出"
         const val CANCEL_BUTTON_TEXT = "取消导出"

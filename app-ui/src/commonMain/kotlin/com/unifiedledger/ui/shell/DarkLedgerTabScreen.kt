@@ -52,6 +52,7 @@ fun DarkLedgerTabScreen(
     modifier: Modifier = Modifier,
     requestedMonth: YearMonth? = null,
     onRequestedMonthChange: (YearMonth) -> Unit = {},
+    onOpenSearch: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     var reloadNonce by remember { mutableStateOf(0) }
@@ -165,6 +166,7 @@ fun DarkLedgerTabScreen(
                         onSelectMonth = onRequestedMonthChange,
                         onLoadMore = onLoadMore,
                         onOpenTransaction = onOpenTransaction,
+                        onOpenSearch = onOpenSearch,
                     )
                 }
             }
@@ -182,6 +184,7 @@ private fun DarkLedgerLoadedContent(
     onSelectMonth: (YearMonth) -> Unit,
     onLoadMore: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
+    onOpenSearch: (() -> Unit)?,
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
     val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
@@ -200,6 +203,11 @@ private fun DarkLedgerLoadedContent(
                 onNextMonth = onNextMonth,
                 onOpenMonthPicker = { showMonthPicker = true },
             )
+        }
+        if (onOpenSearch != null) {
+            item(key = "search-capsule") {
+                DarkLedgerSearchCapsule(onClick = onOpenSearch)
+            }
         }
         item(key = "summary") {
             DarkLedgerSummaryCard(data = data)
@@ -352,6 +360,29 @@ private fun DarkMonthArrow(
             text = text,
             color = if (enabled) colors.ink else colors.faint,
             fontSize = 18.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun DarkLedgerSearchCapsule(onClick: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier =
+            Modifier
+                .clip(shape)
+                .background(colors.surface2)
+                .border(1.dp, colors.line2, shape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "搜索账目",
+            color = colors.accentText,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
     }
