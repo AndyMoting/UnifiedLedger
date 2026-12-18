@@ -69,6 +69,40 @@ class D376ImportAccountLinkStoreTest {
     }
 
     @Test
+    fun unlinkedSessionPaymentCandidatesExcludeNoFundsAndIncludeRoutableIncomplete() {
+        withStore { driver, store ->
+            seedSession(driver, ledgerId.value, inputRef, formatId)
+            // Pending confirmation without a link key or funding account: counted.
+            seedSourceRow(driver, ledgerId.value, inputRef, 0, "source-pending", null)
+            seedCandidate(driver, ledgerId.value, "candidate-pending", "source-pending")
+            // NO_FUNDS (closed/failed) never needs a funding account: excluded.
+            seedSourceRow(driver, ledgerId.value, inputRef, 1, "source-no-funds", null, fundingState = "NO_FUNDS")
+            seedCandidate(driver, ledgerId.value, "candidate-no-funds", "source-no-funds")
+            // A settled WeChat/Alipay incomplete row (e.g. refund inbound) is pre-append routeable
+            // in Step 2, so Step 1's unlinked count includes it.
+            seedSourceRow(driver, ledgerId.value, inputRef, 2, "source-refund", null, fundingState = "SETTLED")
+            seedCandidate(driver, ledgerId.value, "candidate-refund", "source-refund")
+            seedCandidateStatus(driver, ledgerId.value, inputRef, 2, "candidate-refund", "incomplete")
+            // Incomplete NO_FUNDS and unresolved rows are not routeable/importable: excluded.
+            seedSourceRow(driver, ledgerId.value, inputRef, 3, "source-incomplete-no-funds", null, fundingState = "NO_FUNDS")
+            seedCandidate(driver, ledgerId.value, "candidate-incomplete-no-funds", "source-incomplete-no-funds")
+            seedCandidateStatus(driver, ledgerId.value, inputRef, 3, "candidate-incomplete-no-funds", "incomplete")
+            seedSourceRow(driver, ledgerId.value, inputRef, 4, "source-incomplete-unresolved", null)
+            seedCandidate(driver, ledgerId.value, "candidate-incomplete-unresolved", "source-incomplete-unresolved")
+            seedCandidateStatus(driver, ledgerId.value, inputRef, 4, "candidate-incomplete-unresolved", "incomplete")
+            // Already linked by account_link_key: excluded.
+            seedSourceRow(driver, ledgerId.value, inputRef, 5, "source-linked", "示例银行储蓄卡")
+            seedCandidate(driver, ledgerId.value, "candidate-linked", "source-linked")
+
+            assertEquals(2, store.countUnlinkedSessionPaymentCandidates(ledgerId, inputRef))
+            assertEquals(
+                listOf("candidate-pending", "candidate-refund"),
+                store.loadUnlinkedSessionPaymentCandidateIds(ledgerId, inputRef),
+            )
+        }
+    }
+
+    @Test
     fun accountAndMerchantMappingsUpsertInOneFormatAndStayIsolated() {
         withStore { driver, store ->
             seedSession(driver, ledgerId.value, inputRef, formatId)
@@ -351,6 +385,7 @@ class D376ImportAccountLinkStoreTest {
         ordinal: Int,
         sourceId: String,
         accountLinkKey: String?,
+        fundingState: String = "UNRESOLVED",
     ) {
         val requestId = "request-$ledger-$sessionInputRef-$ordinal"
         driver.execute(
@@ -361,8 +396,8 @@ class D376ImportAccountLinkStoreTest {
         val keySql = accountLinkKey?.let { "'${it.replace("'", "''")}'" } ?: "NULL"
         driver.execute(
             null,
-            "INSERT INTO import_source_record(ledger_id, source_id, owner_request_id, input_ref, record_ordinal, record_kind, content_hash, contract_version, completeness, account_link_key) " +
-                "VALUES ('$ledger', '$sourceId', '$requestId', '$sessionInputRef', $ordinal, 'ordinary_flow_source', 'hash-$sourceId', 1, 'valid_incomplete', $keySql)",
+            "INSERT INTO import_source_record(ledger_id, source_id, owner_request_id, input_ref, record_ordinal, record_kind, content_hash, contract_version, completeness, funding_state, account_link_key) " +
+                "VALUES ('$ledger', '$sourceId', '$requestId', '$sessionInputRef', $ordinal, 'ordinary_flow_source', 'hash-$sourceId', 1, 'valid_incomplete', '$fundingState', $keySql)",
             0,
         )
         driver.execute(
@@ -383,6 +418,23 @@ class D376ImportAccountLinkStoreTest {
             null,
             "INSERT INTO import_candidate(ledger_id, candidate_id, source_id, candidate_kind, confidence, rule, rule_version) " +
                 "VALUES ('$ledger', '$candidateId', '$sourceId', 'ordinary_flow', '0.90', 'ordinary_flow_source', 1)",
+            0,
+        )
+    }
+
+    private fun seedCandidateStatus(
+        driver: JdbcSqliteDriver,
+        ledger: String,
+        sessionInputRef: String,
+        ordinal: Int,
+        candidateId: String,
+        status: String,
+    ) {
+        val requestId = "request-$ledger-$sessionInputRef-$ordinal"
+        driver.execute(
+            null,
+            "INSERT INTO import_candidate_status_history(ledger_id, candidate_id, sequence, status_id, status, request_id, operation_class) " +
+                "VALUES ('$ledger', '$candidateId', 1, 'status-$candidateId', '$status', '$requestId', 'creation')",
             0,
         )
     }

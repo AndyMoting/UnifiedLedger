@@ -156,6 +156,7 @@ internal fun importReviewRowFlagBadges(row: ImportReviewRow): List<String> {
     val badges = mutableListOf<String>()
     val marker = row.sessionReviewMarker.orEmpty()
     if (marker.contains("red-packet")) badges += "红包"
+    if (marker.contains("transfer-fee")) badges += "手续费"
     if (marker.contains("refund-marker") || marker.contains("refund-inbound") || importRowIsRefundFallbackCandidate(row)) {
         badges += "退款"
     }
@@ -166,6 +167,7 @@ internal fun importReviewRowFlagBadges(row: ImportReviewRow): List<String> {
 private fun importSessionReviewTokenText(token: String): String =
     when (token) {
         "red-packet" -> "红包"
+        "transfer-fee" -> "手续费"
         "refund-marker" -> "原支出后发生退款/退还，请核对后确认"
         "refund-inbound" -> "退款到账来源，须经关联退款或明示返款入账"
         "refund-original-role-pending" -> "原转账/红包角色待复核"

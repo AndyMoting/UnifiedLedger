@@ -5,17 +5,35 @@ import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import com.unifiedledger.ui.LocalAmountMask
-import com.unifiedledger.ui.LocalAppearanceMode
-import com.unifiedledger.ui.LocalAppearancePreferences
-import com.unifiedledger.ui.P503Theme
-import com.unifiedledger.ui.theme.UiDesignFamily
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.P503StartupState
+import com.unifiedledger.ui.shell.DarkLedgerShell
+import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkReadableExportGateway
+import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.flow.collect
 
 class MainActivity : ComponentActivity() {
@@ -29,7 +47,8 @@ class MainActivity : ComponentActivity() {
         // mode (dark icons on the now-light window background in light mode, light icons in dark
         // mode); transparent scrims are inert at minSdk 34 (> API 29).
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         // P7-09 09.A (spec sections 2.1/2.2): the cold-start share. The Intent that launched this
         // Activity is validated into a neutral request here (before the composition subscribes);
@@ -55,29 +74,69 @@ class MainActivity : ComponentActivity() {
         // data and only describes generic routes; the device leg (launcher task stack, app upgrade,
         // TalkBack) is 09.D's, not claimed here.
         AppShortcuts.publishOnce(this)
+        val holder = ledgerProcessHolderFor(this)
         setContent {
-            // D-374 sections 3.2/3.6: the Activity-scoped appearance port is created once per
-            // composition (its values are read synchronously at construction) and published ABOVE the
-            // theme wrapper, so the pre-Ready startup screen rendered here and the main surface
-            // rendered inside `app()` read the same port and mode. 2026-12-11 界面修订（计划 D14）：
-            // 玻璃档位不再是设置项。
-            val appearance = remember { AndroidAppearancePreferences(applicationContext) }
-            CompositionLocalProvider(
-                LocalAppearancePreferences provides appearance,
-                LocalAppearanceMode provides appearance.appearance(),
-                // D-S2-8 (spec §3.6): the display-only amount mask, read from the same port as the
-                // appearance mode. A settings write is a snapshot write, so this provider recomposes every
-                // amount renderer that reads `LocalAmountMask`. Nothing here can touch a stored amount.
-                LocalAmountMask provides appearance.amountMasked(),
-            ) {
-                // D-134 D2-D1: pre-Ready screens render outside P503App, so the shared dual theme
-                // wraps the whole root; nesting with P503App's inner wrapper is harmless.
-                P503Theme(
-                    designFamily = UiDesignFamily.HIG,
-                    appearance = appearance.appearance(),
-                ) {
-                    app()
+            val importSafLauncher =
+                rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    holder?.safSlot?.deliverOpenDocumentResult?.invoke(uri)
                 }
+            val readableExportSaveLauncher =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                ) { uri ->
+                    holder?.safSlot?.deliverReadableExportCreateDocumentResult?.invoke(uri)
+                }
+            DisposableEffect(holder, importSafLauncher, readableExportSaveLauncher) {
+                holder?.safSlot?.launchOpenDocument = importSafLauncher::launch
+                holder?.safSlot?.launchReadableExportCreateDocument = readableExportSaveLauncher::launch
+                onDispose {
+                    // The launchers themselves are disposed with the composition; clearing the
+                    // slot here would race a recreation that re-points them.
+                }
+            }
+            LaunchedEffect(holder) {
+                holder?.ensureStarted()
+            }
+            val controller = holder?.controller
+            val ledger = controller?.ledger
+            if (controller != null && controller.state == P503StartupState.Ready && ledger != null) {
+                val activeLedger = ledger
+                val gateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkEntryGateway(
+                            leaseScope = activeLedger,
+                            onWriteSuccess = { holder?.invalidateAllWidgets() },
+                        )
+                    }
+                val readGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkLedgerReadGateway(
+                            leaseScope = activeLedger,
+                            onWriteSuccess = { holder?.invalidateAllWidgets() },
+                        )
+                    }
+                val importGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkImportGateway(
+                            leaseScope = activeLedger,
+                            onWriteSuccess = { holder?.invalidateAllWidgets() },
+                        )
+                    }
+                val readableExportGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkReadableExportGateway(leaseScope = activeLedger)
+                    }
+                DarkLedgerShell(
+                    entryGateway = gateway,
+                    readGateway = readGateway,
+                    importGateway = importGateway,
+                    readableExportGateway = readableExportGateway,
+                    backHandler = { enabled, back ->
+                        BackHandler(enabled = enabled, onBack = back)
+                    },
+                )
+            } else {
+                DarkStartupLoading()
             }
         }
     }
@@ -261,6 +320,27 @@ internal fun higPredictiveBackBridge(
             onBack()
         } finally {
             onCancel()
+        }
+    }
+}
+
+@Composable
+private fun DarkStartupLoading() {
+    DarkLedgerTheme {
+        val colors = DarkLedgerTheme.colors
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(colors.bg)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                text = "正在打开账本…",
+                style = TextStyle(color = colors.muted, fontSize = 14.sp),
+            )
         }
     }
 }

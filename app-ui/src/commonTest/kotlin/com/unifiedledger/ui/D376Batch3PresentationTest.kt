@@ -257,6 +257,7 @@ class D376Batch3PresentationTest {
     @Test
     fun previewBadgesMapRawTokensAndResolutionStates() {
         assertEquals(listOf("红包"), higImportPreviewBadges(row(sessionReviewMarker = "review:wechat-red-packet")))
+        assertEquals(listOf("手续费"), higImportPreviewBadges(row(sessionReviewMarker = "review:transfer-fee")))
         assertEquals(listOf("退款"), higImportPreviewBadges(row(sessionReviewMarker = "review:refund-marker")))
         assertEquals(listOf("退款"), higImportPreviewBadges(row(sessionReviewMarker = "review:refund-inbound")))
         assertEquals(listOf("疑似重复"), higImportPreviewBadges(row(duplicateStatus = ImportDuplicateStatus.DEFERRED)))

@@ -34,6 +34,9 @@ object WechatSourceTokens {
     /** Frozen self-transfer type set: wallet↔bank own-asset transfer (spec section 2.1). */
     val TRANSFER_SELF_TX_TYPES: Set<String> = setOf("零钱提现", "零钱充值")
 
+    /** Standalone withdrawal-fee transaction type tokens routed as ordinary expenses. */
+    val TRANSFER_FEE_TX_TYPES: Set<String> = setOf("零钱提现手续费")
+
     /** Frozen missing-leg transfer type set: counterparty is external third party (spec section 2.1). */
     val TRANSFER_MISSING_LEG_TX_TYPES: Set<String> = setOf("转账", "群收款")
 
@@ -122,6 +125,9 @@ object WechatSourceTokens {
     /** D-376 batch 1: a normally settled red-packet row admitted as an ordinary candidate. */
     const val REVIEW_FLAG_RED_PACKET: String = "red-packet"
 
+    /** Withdrawal-fee review marker for derived or standalone transfer-fee expenses. */
+    const val REVIEW_FLAG_TRANSFER_FEE: String = "transfer-fee"
+
     /** D-372 batch 3 safe review markers for the inbound refund source. */
     const val REVIEW_FLAG_REFUND_INBOUND: String = "refund-inbound"
     const val REVIEW_FLAG_REFUND_ORIGINAL_ROLE_PENDING: String = "refund-original-role-pending"
@@ -167,6 +173,12 @@ object WechatSourceTokens {
     /** Frozen bounded-input constants (spec section 1.1; evidence bound plus margin). */
     const val MAX_INPUT_BYTES: Int = 10 * 1024 * 1024
     const val MAX_DATA_ROWS: Int = 10_000
+    const val TRANSFER_FEE_ORDINAL_OFFSET: Int = MAX_DATA_ROWS
+
+    private val WITHDRAWAL_FEE_REMARK = Regex("^服务费[¥￥]([0-9]+\\.[0-9]{2})$")
+
+    /** Extracts the exact decimal text from a strict `服务费¥X.YY` remark, or null otherwise. */
+    fun withdrawalFeeAmountText(remark: String): String? = WITHDRAWAL_FEE_REMARK.matchEntire(remark.trim())?.groupValues?.get(1)
 
     // Frozen diagnostic field roles (spec section 5 safe-location shape).
     const val FIELD_ROLE_OCCURRED_AT: String = "occurred_at"

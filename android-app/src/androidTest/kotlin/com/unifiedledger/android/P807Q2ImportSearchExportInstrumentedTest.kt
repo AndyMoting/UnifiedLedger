@@ -123,12 +123,11 @@ class P807Q2ImportSearchExportInstrumentedTest {
 
         // ---------------------------------------------------------------- leg 1: wrong-header XLSX
         ui.openImport()
-        assertTrue("${P807Q2Flow1Facts.PREFIX} the self-entry format row's 选择文件 must be reachable", ui.pickSelfEntryFormat())
+        assertTrue("${P807Q2Flow1Facts.PREFIX} the self-entry format chip must be reachable", ui.pickSelfEntryFormat())
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the wrong-header XLSX must be selectable in the real system picker",
             ui.pickImportFile(P807Q2Flow1Facts.WRONG_HEADER_FILE),
         )
-        // D-376 三步 HIG 入口页以 typed 失败提示呈现拒绝（不再渲染 P8 的「最近导入：…」会话日志行）。
         ui.awaitAppText(P807Q2Flow1Facts.INTAKE_BATCH_REJECTED)
         ui.awaitAppText(P807Q2Flow1Facts.IMPORT_SCREEN_MARKER)
         val afterRejection = ledger.snapshot()
@@ -141,98 +140,44 @@ class P807Q2ImportSearchExportInstrumentedTest {
 
         // ---------------------------------------------------------------- leg 2: correct file + confirmation
         ui.backToImportTop()
-        assertTrue("${P807Q2Flow1Facts.PREFIX} the self-entry format row must remain reachable after the rejection", ui.pickSelfEntryFormat())
+        assertTrue("${P807Q2Flow1Facts.PREFIX} the self-entry format chip must remain reachable after the rejection", ui.pickSelfEntryFormat())
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the correct XLSX must be selectable in the real system picker",
             ui.pickImportFile(P807Q2Flow1Facts.CORRECT_FILE),
         )
-        // D-376 三步 HIG 导入：自填模板会话进入明细预览，会话范围只含本次导入的 1 条候选。
-        ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_SESSION_TITLE_ONE)
-        ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_SUMMARY_PREFIX)
-        ui.seekApp(candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR))
-        val candidateRow =
-            ui.findAppNode { node -> ui.textOf(node) == candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR) }
+        ui.proceedThroughAccountLink()
+        ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_TITLE)
+        ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_SUBTITLE_ONE)
+        val importedAmountText = candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR)
+        ui.awaitAppText(importedAmountText)
+        // The preview scope holds only this session's one imported candidate, with its pre-filled
+        // category and funding account already resolved in the card's meta line.
+        ui.seekApp(P807Q2Flow1Facts.PREVIEW_META_CATEGORY)
+        val metaRow = ui.findAppNode { node -> ui.textOf(node).startsWith(P807Q2Flow1Facts.PREVIEW_META_CATEGORY) }
         assertNotNull(
-            "${P807Q2Flow1Facts.PREFIX} the imported candidate row must render its exact amount",
-            candidateRow,
+            "${P807Q2Flow1Facts.PREFIX} the imported candidate row must render its pre-filled meta line",
+            metaRow,
         )
-        ui.tap(candidateRow!!)
-        ui.awaitAppText(P807Q2Flow1Facts.CANDIDATE_DETAIL_TITLE)
-        // The self-entry row names its category by the full two-level path, so the basis resolves
-        // through the D-024 path disambiguation (method token "path" → 路径消歧).
-        ui.seekApp(P807Q2Flow1Facts.CANDIDATE_MATCH_BASIS_CATEGORY)
+        val metaText = ui.textOf(metaRow!!)
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the detail must show the confirmed category's match basis",
-            ui.hasAppText(P807Q2Flow1Facts.CANDIDATE_MATCH_BASIS_CATEGORY),
-        )
-        ui.seekApp(P807Q2Flow1Facts.CANDIDATE_MATCH_BASIS_ACCOUNT)
-        assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the detail must show the confirmed funding account's match basis",
-            ui.hasAppText(P807Q2Flow1Facts.CANDIDATE_MATCH_BASIS_ACCOUNT),
-        )
-        ui.seekApp(P807Q2Flow1Facts.CANDIDATE_DECISION_COMPLETE)
-        assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the prefilled self-entry decision must be complete",
-            ui.hasAppText(P807Q2Flow1Facts.CANDIDATE_DECISION_COMPLETE),
-        )
-        // The detail in front of us must be the IMPORTED row, not the seed candidate: 7.77 CNY and
-        // the ordinary_flow kind are the imported self-entry row's own facts (the seed candidate is
-        // a 12.34 transfer_flow). The selection toggle is anchored on this detail's own row, so a
-        // click can never reach the list's first selectable row behind it.
-        assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the opened detail must be the imported 7.77 CNY candidate",
-            ui.hasAppText(candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR)),
+            "${P807Q2Flow1Facts.PREFIX} the pre-filled meta line must carry the resolved category: [$metaText]",
+            metaText.contains(P807Q2Flow1Facts.PREVIEW_META_CATEGORY),
         )
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the opened detail must carry the imported row's ordinary_flow kind",
-            ui.hasAppText(P807Q2Flow1Facts.CANDIDATE_IMPORTED_META_PREFIX),
+            "${P807Q2Flow1Facts.PREFIX} the pre-filled meta line must carry the funding account: [$metaText]",
+            metaText.contains(P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL),
         )
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the imported candidate's own ${P807Q2Flow1Facts.CANDIDATE_CHECKBOX_DESCRIPTION} must establish the batch selection",
-            ui.selectImportedCandidateForBatch(),
-        )
-        assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the selected candidate's batch entry must be clickable",
-            ui.enterBatchConfirmation(),
-        )
-        ui.awaitAppText(P807Q2Flow1Facts.BATCH_CONFIRM_TITLE)
-        assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the confirmation page must carry the selected candidate",
-            !ui.hasAppText("尚未勾选任何候选。"),
-        )
-        // HIG 确认页默认折叠「可直接入账」组。展开按钮的语义是「展开可直接入账」，文本是
-        // 「展开」；在设备无障碍树上两者可能落在不同节点，按文本或内容描述任一命中并等待展开后的行渲染。
-        val expandReady =
-            ui.findAppNode { node ->
-                ui.textOf(node) == P807Q2Flow1Facts.BATCH_READY_EXPAND ||
-                    ui.descriptionOf(node) == P807Q2Flow1Facts.BATCH_READY_EXPAND_DESCRIPTION
-            }
-        assertNotNull(
-            "${P807Q2Flow1Facts.PREFIX} the ready group must expose its expand key",
-            expandReady,
-        )
-        ui.tap(expandReady!!)
-        ui.settle()
-        ui.awaitAppText(candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR))
-        // The authorization page lists exactly the selected item: the imported row's amount, and
-        // never the seed candidate's 12.34.
-        assertNotNull(
-            "${P807Q2Flow1Facts.PREFIX} the authorization page must list the imported 7.77 CNY candidate",
-            ui.findAppNode { node -> ui.textOf(node).contains(candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR)) },
+            "${P807Q2Flow1Facts.PREFIX} the pre-filled meta line must carry the row's time: [$metaText]",
+            metaText.contains(P807Q2Flow1Facts.PREVIEW_META_TIME_PREFIX),
         )
         assertNull(
-            "${P807Q2Flow1Facts.PREFIX} the authorization page must not carry the seed candidate",
-            ui.findAppNode { node -> ui.textOf(node).contains(candidateAmountText(P807Q2Flow1Facts.SEED_CANDIDATE_AMOUNT_MINOR)) },
+            "${P807Q2Flow1Facts.PREFIX} the session preview must never include the seed's pending candidate",
+            ui.awaitNoAppText(candidateAmountText(P807Q2Flow1Facts.SEED_CANDIDATE_AMOUNT_MINOR)),
         )
-        ui.seekApp(P807Q2Flow1Facts.BATCH_AUTHORIZE_BUTTON)
-        assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the authorization page must afford the single-item confirmation",
-            ui.hasAppText(P807Q2Flow1Facts.BATCH_AUTHORIZE_BUTTON),
-        )
-        ui.clickApp(P807Q2Flow1Facts.BATCH_AUTHORIZE_BUTTON)
-        // The design gate comes FIRST: the formal ledger gains exactly one transaction. The UI
-        // summary is recorded after the ledger read-back (it is evidence, not the gate: the summary
-        // block renders below the review rows, on the surface the app returns to).
+        ui.seekApp(P807Q2Flow1Facts.CONFIRM_BATCH_BUTTON_ONE)
+        ui.clickApp(P807Q2Flow1Facts.CONFIRM_BATCH_BUTTON_ONE)
+        // The design gate comes FIRST: the formal ledger gains exactly one transaction.
         val afterConfirmation = awaitConfirmationApplied(ledger)
         assertEquals(
             "${P807Q2Flow1Facts.PREFIX} the confirmation must leave exactly 3 transactions",
@@ -263,40 +208,17 @@ class P807Q2ImportSearchExportInstrumentedTest {
             ),
             afterConfirmation.balances,
         )
-        // UI evidence for the SAME fact: the HIG case lands back on the session's preview list
-        // (the completion sheet is acknowledged by 完成). The session scope holds exactly the one
-        // imported row, now carrying its confirmed badge and its unique 7.77 CNY amount.
+        // UI evidence for the same fact: the dark preview's batch-result card reports the one
+        // confirmed row and its completion action returns to the ledger overview.
+        ui.awaitAppText(P807Q2Flow1Facts.BATCH_RESULT_TITLE)
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the batch surface must return to the import preview surface",
-            ui.returnToReviewSurface(),
+            "${P807Q2Flow1Facts.PREFIX} the batch result card must state the one confirmed row",
+            ui.hasAppText(P807Q2Flow1Facts.BATCH_RESULT_SUMMARY_ONE),
         )
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the completed session preview must carry exactly its one row",
-            ui.hasAppText(P807Q2Flow1Facts.PREVIEW_SESSION_TITLE_ONE),
+            "${P807Q2Flow1Facts.PREFIX} the batch completion action must return to the ledger overview",
+            ui.finishImportToHome(),
         )
-        ui.seekApp(candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR))
-        val resolvedRow =
-            ui.findAppNode { node -> ui.textOf(node) == candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR) }
-        assertNotNull(
-            "${P807Q2Flow1Facts.PREFIX} the preview list must render the imported candidate's 7.77 CNY row",
-            resolvedRow,
-        )
-        ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_CONFIRMED_BADGE)
-        assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the confirmed preview row must carry its 已确认 badge",
-            ui.hasAppText(P807Q2Flow1Facts.PREVIEW_CONFIRMED_BADGE),
-        )
-        log(
-            "${P807Q2Flow1Facts.PREFIX} resolved row text=${ui.textOf(resolvedRow!!)} " +
-                "badge=${P807Q2Flow1Facts.PREVIEW_CONFIRMED_BADGE}",
-        )
-        // The preview summary is OBSERVED, never asserted: log the header line when it is visible.
-        val summary = ui.findAppNode { node -> ui.textOf(node).startsWith(P807Q2Flow1Facts.PREVIEW_SUMMARY_PREFIX) }
-        if (summary != null) {
-            log("${P807Q2Flow1Facts.PREFIX} preview summary=${ui.textOf(summary)}")
-        } else {
-            log("${P807Q2Flow1Facts.PREFIX} preview summary not on this surface; surface=${ui.surfaceTitle()}")
-        }
         val detail =
             ledger.read { facade -> p807Q2Flow1AddedTransaction(facade, seeded.knownTransactionIds) }
         assertEquals("${P807Q2Flow1Facts.PREFIX} the imported row must land as an EXPENSE", TransactionKind.EXPENSE, detail.kind)
@@ -305,10 +227,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
             Instant.parse(P807Q2Flow1Facts.IMPORTED_OCCURRED_AT_INSTANT),
             detail.occurredAt,
         )
-        // P0-5: OrdinaryFlowFormalFactory writes the import source's display note
-        // (buildImportDisplayNote over the persisted ImportReadableFields) into transaction_version.note.
-        // The self-entry sample's 备注 cell is blank and the format has no 商户/商品 text, so the
-        // production builder answers null and the factory stores the frozen empty string.
+        // P0-5: the self-entry sample's 备注 cell is blank, so the display note stays the frozen empty string.
         val correctRow =
             SelfEntryXlsxParser
                 .parse(P807Q2Flow1Facts.CORRECT_FILE, p807Q2Flow1CorrectWorkbook())
@@ -326,9 +245,8 @@ class P807Q2ImportSearchExportInstrumentedTest {
         log("${P807Q2Flow1Facts.PREFIX} confirmed ${afterConfirmation.logLine()} ${expected.logLine()}")
 
         // ---------------------------------------------------------------- leg 3: confirmed-date search
-        ui.backToHome()
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} leaving the import surface must return to the home overview",
+            "${P807Q2Flow1Facts.PREFIX} leaving the import flow must return to the home overview",
             ui.awaitHomeCapsule(),
         )
         ui.clickApp(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE)
@@ -347,19 +265,12 @@ class P807Q2ImportSearchExportInstrumentedTest {
             "${P807Q2Flow1Facts.PREFIX} the custom window's upper bound must be typeable",
             ui.setFieldByLabel(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL, P807Q2Flow1Facts.SEARCH_WINDOW_END),
         )
-        // The submit's own effect criterion is the result surface, with one logged retry (see
-        // P807Q2Flow1Ui.submitSearch): the keyboard is dismissed by the window list, the button is
-        // clicked only while it self-reports enabled and visible, and a miss never becomes an
-        // unbounded wait.
         ui.submitSearch()
         val resultRow =
             ui.findAppNode { node -> ui.textOf(node).startsWith("${transactionKindBusinessName(detail.kind)} · 统计 ") }
         assertNotNull("${P807Q2Flow1Facts.PREFIX} the single search result row must render", resultRow)
         assertEquals(
             "${P807Q2Flow1Facts.PREFIX} the result row must carry the confirmed transaction's statistics time and note",
-            // The shared flow row's ANDROID copy (flowRowHeaderText): Chinese business name · 统计 ·
-            // 上海墙钟 · note. A note that is blank is not rendered, so the confirmed self-entry
-            // row's frozen empty-string note adds no " · " separator.
             searchRowText(detail),
             ui.textOf(resultRow!!),
         )
@@ -370,42 +281,21 @@ class P807Q2ImportSearchExportInstrumentedTest {
             "${P807Q2Flow1Facts.PREFIX} the detail headline must be the exact signed amount",
             ui.hasAppText(transactionHeadline(detail)),
         )
-        // The HIG detail prints each fact as a LABEL node and a VALUE node of one key-value row; the
-        // time-row labels are the page's own plain-language words (交易时间 / 计入统计时间). The SAME
-        // evidence is asserted node by node in the page's own vertical order (类型 -> 交易时间 ->
-        // 计入统计时间 -> 分类 -> legs), so a seek never assumes an upward scroll.
         val times = presentationTimes(detail.occurredAt, detail.statisticsAt)
-        listOf(
-            "类型",
-            transactionKindBusinessName(detail.kind),
-            P807Q2Flow1Facts.TRANSACTION_DETAIL_OCCURRED_LABEL,
-            times.occurred.text(),
-            P807Q2Flow1Facts.TRANSACTION_DETAIL_STATISTICS_LABEL,
-            times.statistics.text(),
-        ).forEach { nodeText ->
-            ui.seekApp(nodeText)
-            assertTrue(
-                "${P807Q2Flow1Facts.PREFIX} the detail must show the label/value node [$nodeText]",
-                ui.hasAppText(nodeText),
-            )
-        }
-        // The confirmed self-entry row's note is empty (see the display-note assertion above), and the
-        // HIG detail renders its 商户 / 备注 row only for a non-blank note, so this surface carries no
-        // such row at all.
-        assertNull(
-            "${P807Q2Flow1Facts.PREFIX} a blank note must not invent a 商户 / 备注 row",
-            ui.awaitNoAppText(P807Q2Flow1Facts.TRANSACTION_DETAIL_NOTE_LABEL),
+        val typeLine = "类型 · ${transactionKindBusinessName(detail.kind)}"
+        ui.seekApp(typeLine)
+        assertTrue(
+            "${P807Q2Flow1Facts.PREFIX} the detail must show its type line [$typeLine]",
+            ui.hasAppText(typeLine),
         )
         detail.legs.forEach { leg ->
             leg.categoryName?.let { name ->
                 ui.seekApp(name)
                 assertTrue(
-                    "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's category chip [$name]",
+                    "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's category [$name]",
                     ui.hasAppText(name),
                 )
             }
-        }
-        detail.legs.forEach { leg ->
             ui.seekApp(leg.accountName)
             assertTrue(
                 "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's account [${leg.accountName}]",
@@ -418,22 +308,30 @@ class P807Q2ImportSearchExportInstrumentedTest {
                 ui.hasAppText(amount),
             )
         }
+        listOf(
+            P807Q2Flow1Facts.TRANSACTION_DETAIL_OCCURRED_LABEL,
+            times.occurred.text(),
+            P807Q2Flow1Facts.TRANSACTION_DETAIL_STATISTICS_LABEL,
+            times.statistics.text(),
+            P807Q2Flow1Facts.TRANSACTION_DETAIL_SOURCE_LABEL,
+            P807Q2Flow1Facts.TRANSACTION_DETAIL_NOTE_LABEL,
+            P807Q2Flow1Facts.TRANSACTION_DETAIL_EMPTY_NOTE,
+        ).forEach { nodeText ->
+            ui.seekApp(nodeText)
+            assertTrue(
+                "${P807Q2Flow1Facts.PREFIX} the detail must show the fact node [$nodeText]",
+                ui.hasAppText(nodeText),
+            )
+        }
         ui.scrollBackTo(P807Q2Flow1Facts.TRANSACTION_DETAIL_BACK_LABEL)
         ui.clickApp(P807Q2Flow1Facts.TRANSACTION_DETAIL_BACK_LABEL)
         ui.awaitAppText(P807Q2Flow1Facts.SEARCH_RESULTS_ONE)
         log("${P807Q2Flow1Facts.PREFIX} search rows=1 detail=${detail.transactionId.value}")
 
-        // ---- the UPPER bound must be OBSERVED, not inferred. The first window's single row lies
-        // inside every plausible bound, so a surface that ignored the upper end would answer 共 1 笔
-        // all the same. This second window brackets both seeded October rows and excludes the
-        // imported November row, so only an applied upper end can answer 共 2 笔 (ignoring it would
-        // answer 共 3 笔); the seed row is matched by the ledger's OWN row copy and the imported row
-        // by the same text prefix as a bounded negative assertion. The detail return restores the
-        // TAP-TIME scroll position and the submitted filter form stays COLLAPSED behind the summary
-        // bar, so the 「修改筛选」 key re-opens the draft condition form before the two custom fields
-        // can be typed again; the form is scrolled into the viewport and its presence is asserted
-        // BEFORE anything is typed into it, so a missing field fails with that cause instead of a
-        // silent setFieldText false.
+        // ---- the UPPER bound must be OBSERVED, not inferred. The second window brackets both
+        // seeded October rows and excludes the imported November row, so only an applied upper
+        // end can answer 共 2 笔. The detail's close returns to the same result surface; the
+        // submitted form stays collapsed behind the summary bar until 「修改筛选」 re-opens it.
         ui.clickApp(P807Q2Flow1Facts.SEARCH_EDIT_FILTERS_LABEL)
         ui.seekApp(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL)
         assertTrue(
@@ -473,11 +371,8 @@ class P807Q2ImportSearchExportInstrumentedTest {
         )
 
         // ---------------------------------------------------------------- leg 4: full-ledger export
-        ui.openDrawerRow(P807Q2Flow1Facts.DRAWER_EXPORT_ROW)
+        ui.openReadableExport()
         ui.awaitAppText(P807Q2Flow1Facts.EXPORT_START_BUTTON)
-        // Freshness before the write: the byte read must return THIS run's workbook, so every
-        // earlier export file is removed before the picker creates the new one. The read channel is
-        // find/cat argv, never a shell (see P807Q2Flow1Command), so the name glob is find's own.
         p807Q2Flow1ClearExportFiles(instrumentation.uiAutomation, log)
         ui.clickApp(P807Q2Flow1Facts.EXPORT_START_BUTTON)
         assertTrue(
@@ -494,6 +389,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
             afterExport,
         )
         ui.clickApp(P807Q2Flow1Facts.BACK_LABEL)
+        ui.backToHome()
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the export surface must return to the home overview",
             ui.awaitHomeCapsule(),

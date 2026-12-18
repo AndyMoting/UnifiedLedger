@@ -50,6 +50,7 @@ import com.unifiedledger.application.EntryPinTarget
 import com.unifiedledger.application.ExpenseDraft
 import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.ExplicitlyConfirmedTransactionCorrection
+import com.unifiedledger.application.IMPORT_FALLBACK_FEE_CATEGORY_NAME
 import com.unifiedledger.application.ImportAccountLinkSummary
 import com.unifiedledger.application.ImportCandidateDetailResult
 import com.unifiedledger.application.ImportCandidateId
@@ -11433,7 +11434,7 @@ private fun computeImportSessionPreviewPrefill(
             allowedIncomeCategories = allowedIncomeCategories,
             linkedRefundCandidateIds = linkedRefundCandidateIds,
         )
-    val fallbackCategories =
+    val standardFallbacks =
         fallbackPort.ensureStandardFallbacks(
             ledgerId = ledgerId,
             needExpenseOther = needs.expenseOther,
@@ -11441,6 +11442,22 @@ private fun computeImportSessionPreviewPrefill(
             needRedPacketExpense = needs.redPacketExpense,
             needRedPacketIncome = needs.redPacketIncome,
         )
+    val fallbackCategories =
+        if (needs.transferFeeExpense && standardFallbacks.transferFeeExpenseCategoryId == null) {
+            val feeCategoryId =
+                fallbackPort.ensureFallbackCategory(
+                    ledgerId = ledgerId,
+                    kind = CategoryKind.EXPENSE,
+                    name = IMPORT_FALLBACK_FEE_CATEGORY_NAME,
+                )
+            if (feeCategoryId != null) {
+                standardFallbacks.copy(transferFeeExpenseCategoryId = feeCategoryId)
+            } else {
+                standardFallbacks
+            }
+        } else {
+            standardFallbacks
+        }
     // 根因修复：fallback 分类会创建新的记账账户，但 session 的目录权威不会自动刷新；
     // 不刷新会让批次完成后的 queryCurrentState 因未知账户返回 InvalidState。必须在同一个
     // lease 内刷新，后续的 options/queryCurrentState 才会看到新分类及其记账账户。
@@ -11453,6 +11470,7 @@ private fun computeImportSessionPreviewPrefill(
             listOfNotNull(
                 fallbackCategories.otherExpenseCategoryId,
                 fallbackCategories.wechatRedPacketExpenseCategoryId,
+                fallbackCategories.transferFeeExpenseCategoryId,
             )
     val allowedIncomeAfterFallback =
         allowedIncomeCategories +

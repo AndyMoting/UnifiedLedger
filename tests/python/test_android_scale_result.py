@@ -47,11 +47,11 @@ from android_scale.runner import (  # noqa: E402
 )
 
 SHA = "a" * 40
-# The three home-tab states the probe must recognise after #283: the empty ledger, the
-# non-empty flow header, and the transaction list shown while the flow is still loading.
-EMPTY_LEDGER_COPY = "账本为空，还没有任何交易。"
-FLOW_HEADER_COPY = "流水 · 共 3 笔"
-CURRENT_TRANSACTION_COPY = "当前交易（最近 0 笔，共 0 笔）"
+# The dark shell's home card copy proves the ledger opened and the first frame rendered,
+# for both an empty month and a month with rows.
+EMPTY_LEDGER_COPY = "本月收支"
+FLOW_HEADER_COPY = "本月收支"
+CURRENT_TRANSACTION_COPY = "本月收支"
 READY_XML = f'<hierarchy rotation="0"><node package="com.unifiedledger.android" text="{EMPTY_LEDGER_COPY}" bounds="[0,0][500,80]" /></hierarchy>'
 
 
@@ -440,8 +440,8 @@ class ReducerRejectsPartialEvidence(unittest.TestCase):
 class ReadyMarkersCoverEveryHomeState(unittest.TestCase):
     """#283 deleted the home's ledger-identity line; the probe must read the copy it renders now."""
 
-    COPIES = ((EMPTY_LEDGER_COPY, "账本为空"), (FLOW_HEADER_COPY, "流水 · 共 "),
-              (CURRENT_TRANSACTION_COPY, "当前交易（最近 "))
+    COPIES = ((EMPTY_LEDGER_COPY, "本月收支"), (FLOW_HEADER_COPY, "本月收支"),
+              (CURRENT_TRANSACTION_COPY, "本月收支"))
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -459,13 +459,13 @@ class ReadyMarkersCoverEveryHomeState(unittest.TestCase):
         # A proof naming a marker the dump does not carry was written, not observed.
         build_valid(self.directory, ready_copy=FLOW_HEADER_COPY)
         host = load(self.directory, "host.json")
-        host["app_ready"]["marker"] = "账本为空"
+        host["app_ready"]["marker"] = "旧版首页文案"
         save(self.directory, "host.json", host)
         with self.assertRaises(ValueError):
             validate_evidence(self.directory, SHA)
 
 
-HOME_SCREEN = Path(__file__).resolve().parents[2] / "app-ui" / "src" / "commonMain" / "kotlin" / "com" / "unifiedledger" / "ui" / "P503OverviewScreen.kt"
+HOME_SCREEN = Path(__file__).resolve().parents[2] / "app-ui" / "src" / "commonMain" / "kotlin" / "com" / "unifiedledger" / "ui" / "shell" / "DarkLedgerTabScreen.kt"
 DEVICE_READY_COPY = Path(__file__).resolve().parents[2] / "android-app" / "src" / "androidTest" / "kotlin" / "com" / "unifiedledger" / "android" / "LedgerReadyCopy.kt"
 
 
@@ -500,7 +500,7 @@ class ReadyMarkersStayInStepWithTheUiCopy(unittest.TestCase):
             set(prefixes), set(READY_MARKERS),
             f"{DEVICE_READY_COPY.name} declares {prefixes} while READY_MARKERS in "
             f"tools/python/android_scale/result.py is {READY_MARKERS}: a home-copy edit must update "
-            f"all three places (P503OverviewScreen.kt, READY_MARKERS, LedgerReadyCopy.PREFIXES)")
+            f"all three places (DarkLedgerTabScreen.kt, READY_MARKERS, LedgerReadyCopy.PREFIXES)")
 
 
 class ReducerRejectsWrongIdentityAndCrashes(unittest.TestCase):

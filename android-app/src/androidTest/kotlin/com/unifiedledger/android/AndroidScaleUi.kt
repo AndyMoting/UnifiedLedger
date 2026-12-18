@@ -478,6 +478,14 @@ internal class AndroidScaleUi(
         clickNode(row)
     }
 
+    /** Opens the dark shell's 「我的」 screen through the top-right avatar. */
+    fun openMine() {
+        await { has("我的") }
+        val avatar = findNode { candidate -> matches(candidate, "我的", false) } ?: error("mine avatar absent: 我的")
+        clickNode(avatar)
+        await(DRAWER_ROW_TIMEOUT_MS) { has("账单导入") }
+    }
+
     /**
      * Clicks [clickText] until the observable postcondition [effectText]
      * surfaces (bounded). The D-216 local runs proved a click performed on a

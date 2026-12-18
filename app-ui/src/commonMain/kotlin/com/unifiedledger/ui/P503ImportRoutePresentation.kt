@@ -406,6 +406,7 @@ internal fun importRouteReviewFlagText(flags: String?): String? {
                     token.contains("refund-fallback-unlinked") -> "未唯一关联原支出，按普通收入「退款返款」入账，原交易未改写"
                     token.contains("missing-leg-as-ordinary") -> "由缺腿转账修正为普通收支"
                     token.contains("red-packet") -> "红包"
+                    token.contains("transfer-fee") -> "手续费"
                     token.contains("refund") -> "退款"
                     else -> token
                 }

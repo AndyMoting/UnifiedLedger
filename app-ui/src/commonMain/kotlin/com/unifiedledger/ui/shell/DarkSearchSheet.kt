@@ -1,0 +1,507 @@
+package com.unifiedledger.ui.shell
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.unifiedledger.application.SearchCondition
+import com.unifiedledger.application.TagMerchantFilterCursor
+import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.P8_SEARCH_CUSTOM_END_LABEL
+import com.unifiedledger.ui.P8_SEARCH_CUSTOM_INVALID_TEXT
+import com.unifiedledger.ui.P8_SEARCH_CUSTOM_START_LABEL
+import com.unifiedledger.ui.P8_SEARCH_EDIT_FILTERS_LABEL
+import com.unifiedledger.ui.P8_SEARCH_EMPTY_TEXT
+import com.unifiedledger.ui.P8_SEARCH_KEYWORD_LABEL
+import com.unifiedledger.ui.P8_SEARCH_LOADING_TEXT
+import com.unifiedledger.ui.P8_SEARCH_SUBMIT_LABEL
+import com.unifiedledger.ui.P8_SEARCH_TITLE
+import com.unifiedledger.ui.P8_SEARCH_WINDOW_HEADER
+import com.unifiedledger.ui.SearchWindowChoice
+import com.unifiedledger.ui.searchWindowLabel
+import com.unifiedledger.ui.searchWindowOf
+import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private const val DARK_SEARCH_SUBMIT_DESCRIPTION = "提交搜索"
+private const val DARK_SEARCH_LOAD_MORE_LABEL = "加载更多"
+
+@Composable
+internal fun DarkSearchSheet(
+    gateway: DarkLedgerReadGateway?,
+    onClose: () -> Unit,
+    onOpenTransaction: (TransactionId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    var keyword by remember { mutableStateOf("") }
+    var windowChoice by remember { mutableStateOf(SearchWindowChoice.LAST_NINETY_DAYS) }
+    var customStartText by remember { mutableStateOf("") }
+    var customEndText by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf(true) }
+    var submitted by remember { mutableStateOf(false) }
+    var submittedSummary by remember { mutableStateOf("") }
+    var submittedCondition by remember { mutableStateOf<SearchCondition?>(null) }
+    var requestToken by remember { mutableStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<DarkSearchResultItem>>(emptyList()) }
+    var totalCount by remember { mutableStateOf(0L) }
+    var nextCursor by remember { mutableStateOf<TagMerchantFilterCursor?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var loadMoreFailure by remember { mutableStateOf<String?>(null) }
+
+    val draftCondition =
+        darkSearchCondition(
+            keyword = keyword,
+            windowChoice = windowChoice,
+            customStartText = customStartText,
+            customEndText = customEndText,
+        )
+    val customWindowInvalid =
+        windowChoice == SearchWindowChoice.CUSTOM &&
+            searchWindowOf(windowChoice, customStartText, customEndText) == null &&
+            (customStartText.isNotBlank() || customEndText.isNotBlank())
+    val submitEnabled = !loading && draftCondition != null
+
+    fun submit(condition: SearchCondition) {
+        if (loading) return
+        val token = requestToken + 1
+        requestToken = token
+        submittedCondition = condition
+        submittedSummary =
+            darkSearchFilterSummary(
+                keyword = keyword,
+                windowChoice = windowChoice,
+                customStartText = customStartText,
+                customEndText = customEndText,
+            )
+        editing = false
+        submitted = true
+        loading = true
+        loadingMore = false
+        failure = null
+        loadMoreFailure = null
+        results = emptyList()
+        totalCount = 0L
+        nextCursor = null
+        scope.launch {
+            val result =
+                try {
+                    gateway?.searchTransactions(condition)
+                        ?: DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (exception: Exception) {
+                    DarkSearchPageResult.Unavailable(DARK_SEARCH_UNAVAILABLE_MESSAGE)
+                }
+            if (requestToken != token) return@launch
+            loading = false
+            applySearchResult(
+                result = result,
+                onLoaded = { data ->
+                    results = data.items
+                    totalCount = data.totalCount
+                    nextCursor = data.nextCursor
+                },
+                onUnavailable = { message -> failure = message },
+            )
+        }
+    }
+
+    fun loadMore() {
+        val condition = submittedCondition ?: return
+        val cursor = nextCursor ?: return
+        if (loading || loadingMore) return
+        loadingMore = true
+        loadMoreFailure = null
+        scope.launch {
+            val result =
+                try {
+                    gateway?.searchTransactions(condition, cursor)
+                        ?: DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (exception: Exception) {
+                    DarkSearchPageResult.Unavailable(DARK_SEARCH_UNAVAILABLE_MESSAGE)
+                }
+            loadingMore = false
+            applySearchResult(
+                result = result,
+                onLoaded = { data ->
+                    val merged = (results + data.items).distinctBy { it.transactionId }
+                    results = merged
+                    totalCount = data.totalCount
+                    nextCursor = data.nextCursor
+                },
+                onUnavailable = { message -> loadMoreFailure = message },
+            )
+        }
+    }
+
+    LaunchedEffect(editing, submitted) {
+        listState.scrollToItem(0)
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(colors.bg)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "search-top") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DarkBackButton(onClick = onClose)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = P8_SEARCH_TITLE,
+                    color = colors.ink,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        if (editing) {
+            item(key = "search-keyword") {
+                DarkSearchField(
+                    label = P8_SEARCH_KEYWORD_LABEL,
+                    value = keyword,
+                    onValueChange = { keyword = it },
+                )
+            }
+            item(key = "search-window") {
+                DarkSearchWindowPicker(
+                    selected = windowChoice,
+                    onSelect = { windowChoice = it },
+                )
+            }
+            if (windowChoice == SearchWindowChoice.CUSTOM) {
+                item(key = "search-custom-start") {
+                    DarkSearchField(
+                        label = P8_SEARCH_CUSTOM_START_LABEL,
+                        value = customStartText,
+                        onValueChange = { customStartText = it },
+                    )
+                }
+                item(key = "search-custom-end") {
+                    DarkSearchField(
+                        label = P8_SEARCH_CUSTOM_END_LABEL,
+                        value = customEndText,
+                        onValueChange = { customEndText = it },
+                    )
+                }
+                if (customWindowInvalid) {
+                    item(key = "search-custom-invalid") {
+                        Text(
+                            text = P8_SEARCH_CUSTOM_INVALID_TEXT,
+                            color = colors.signal,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+            item(key = "search-submit") {
+                DarkPrimaryButton(
+                    text = P8_SEARCH_SUBMIT_LABEL,
+                    enabled = submitEnabled,
+                    onClick = { draftCondition?.let(::submit) },
+                    modifier = Modifier.semantics { contentDescription = DARK_SEARCH_SUBMIT_DESCRIPTION },
+                )
+            }
+        } else {
+            item(key = "search-summary") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = submittedSummary,
+                        color = colors.ink2,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = P8_SEARCH_EDIT_FILTERS_LABEL,
+                        color = colors.accentText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !loading, role = Role.Button) { editing = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            if (loading) {
+                item(key = "search-loading") {
+                    Text(
+                        text = P8_SEARCH_LOADING_TEXT,
+                        color = colors.muted,
+                        fontSize = 13.sp,
+                    )
+                }
+            } else {
+                val errorText = failure
+                if (errorText != null) {
+                    item(key = "search-failure") {
+                        DarkSearchFailureCard(message = errorText)
+                    }
+                } else if (submitted) {
+                    item(key = "search-results-header") {
+                        Text(
+                            text = "搜索结果 · 共 $totalCount 笔",
+                            color = colors.ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (results.isEmpty()) {
+                        item(key = "search-empty") {
+                            Text(
+                                text = P8_SEARCH_EMPTY_TEXT,
+                                color = colors.muted,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                    items(results, key = { it.transactionId.value }) { item ->
+                        DarkSearchResultRow(
+                            item = item,
+                            onClick = { onOpenTransaction(item.transactionId) },
+                        )
+                    }
+                    loadMoreFailure?.let { message ->
+                        item(key = "search-load-more-error") {
+                            Text(
+                                text = message,
+                                color = colors.signal,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    if (nextCursor != null) {
+                        item(key = "search-load-more") {
+                            DarkSecondaryButton(
+                                text = DARK_SEARCH_LOAD_MORE_LABEL,
+                                enabled = !loadingMore,
+                                onClick = ::loadMore,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun applySearchResult(
+    result: DarkSearchPageResult,
+    onLoaded: (DarkSearchPageData) -> Unit,
+    onUnavailable: (String) -> Unit,
+) {
+    when (result) {
+        is DarkSearchPageResult.Loaded -> onLoaded(result.data)
+        is DarkSearchPageResult.Unavailable -> onUnavailable(result.message)
+    }
+}
+
+@Composable
+private fun DarkSearchFailureCard(message: String) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = message,
+            color = colors.signal,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun DarkSearchWindowPicker(
+    selected: SearchWindowChoice,
+    onSelect: (SearchWindowChoice) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = P8_SEARCH_WINDOW_HEADER,
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SearchWindowChoice.entries.forEach { choice ->
+                DarkChip(
+                    text = searchWindowLabel(choice),
+                    selected = selected == choice,
+                    onClick = { onSelect(choice) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DarkSearchField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = colors.ink, fontSize = 13.sp),
+            cursorBrush = SolidColor(colors.accent),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(shape)
+                    .background(colors.surface2)
+                    .border(1.dp, colors.line2, shape)
+                    .semantics { contentDescription = label }
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun DarkSearchResultRow(
+    item: DarkSearchResultItem,
+    onClick: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line, shape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = item.headerText,
+            color = colors.ink,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val badgeLine = darkSearchBadgeLine(item)
+        if (badgeLine != null) {
+            Text(
+                text = badgeLine,
+                color = colors.muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (item.amountLines.isEmpty()) {
+            item.amountAbsenceText?.let { absence ->
+                Text(
+                    text = absence,
+                    color = colors.faint,
+                    fontSize = 12.sp,
+                )
+            }
+        } else {
+            item.amountLines.forEach { line ->
+                Text(
+                    text = "${line.accountName} ${line.text}",
+                    color = if (line.minorUnits < 0L) colors.red else colors.ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+private fun darkSearchBadgeLine(item: DarkSearchResultItem): String? {
+    val parts = ArrayList<String>()
+    parts.addAll(item.categoryBadges)
+    item.remainingBadgesText?.let(parts::add)
+    if (item.hasUnclassified) parts.add("未分类")
+    return if (parts.isEmpty()) null else parts.joinToString(" ")
+}

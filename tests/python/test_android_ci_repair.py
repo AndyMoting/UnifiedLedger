@@ -75,7 +75,7 @@ class HostOrchestration(unittest.TestCase):
         self.assertFalse(any("chown" in call or "restorecon" in call for call in self.calls))
 
     def test_starting_then_ready_precedes_normal_stop(self):
-        observations = iter((READY_XML.replace(EMPTY_LEDGER_COPY, "正在打开本地账本…"), READY_XML))
+        observations = iter((READY_XML.replace(EMPTY_LEDGER_COPY, "正在打开账本…"), READY_XML))
         def controlled(*args, **kwargs):
             if args[:2] == ("exec-out", "cat"):
                 self.calls.append(args)
@@ -94,7 +94,7 @@ class HostOrchestration(unittest.TestCase):
     def test_ready_proof_names_the_marker_that_actually_matched(self):
         # The home renders the empty-state copy or the flow header (#283), so the proof
         # records the prefix the dump carried instead of a fixed constant.
-        for copy, marker in ((EMPTY_LEDGER_COPY, "账本为空"), (FLOW_HEADER_COPY, "流水 · 共 ")):
+        for copy, marker in ((EMPTY_LEDGER_COPY, "本月收支"), (FLOW_HEADER_COPY, "本月收支")):
             xml = ready_xml(copy)
             def controlled(*args, _xml=xml, **kwargs):
                 return _xml if args[:2] == ("exec-out", "cat") else self.adb(*args, **kwargs)
