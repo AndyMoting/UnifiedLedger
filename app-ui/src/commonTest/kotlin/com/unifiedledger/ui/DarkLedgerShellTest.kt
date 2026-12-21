@@ -4,8 +4,10 @@ import androidx.compose.ui.graphics.Color
 import com.unifiedledger.ui.shell.DARK_MINE_LABEL
 import com.unifiedledger.ui.shell.DARK_MINE_PLACEHOLDER
 import com.unifiedledger.ui.shell.DarkShellNavigation
+import com.unifiedledger.ui.shell.DarkShellOverlay
 import com.unifiedledger.ui.shell.DarkShellTab
 import com.unifiedledger.ui.shell.darkShellMineAvatarTabs
+import com.unifiedledger.ui.shell.darkShellTopOverlay
 import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.darkLedgerColorScheme
 import kotlin.test.Test
@@ -103,5 +105,54 @@ class DarkLedgerShellTest {
         assertEquals(colors.signal, scheme.error)
         assertEquals(colors.line2, scheme.outline)
         assertEquals(colors.line, scheme.outlineVariant)
+    }
+
+    @Test
+    fun darkShellTopOverlayPrioritizesOverlaysAboveMine() {
+        assertEquals(
+            DarkShellOverlay.ENTRY_SHEET,
+            darkShellTopOverlay(
+                showEntrySheet = true,
+                hasSelectedDetail = true,
+                hasSelectedAccount = true,
+                showSearch = true,
+            ),
+        )
+        assertEquals(
+            DarkShellOverlay.DETAIL,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = true,
+                hasSelectedAccount = true,
+                showSearch = true,
+            ),
+        )
+        assertEquals(
+            DarkShellOverlay.ACCOUNT,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = true,
+                showSearch = true,
+            ),
+        )
+        assertEquals(
+            DarkShellOverlay.SEARCH,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = false,
+                showSearch = true,
+            ),
+        )
+        assertEquals(
+            null,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = false,
+                showSearch = false,
+            ),
+        )
     }
 }

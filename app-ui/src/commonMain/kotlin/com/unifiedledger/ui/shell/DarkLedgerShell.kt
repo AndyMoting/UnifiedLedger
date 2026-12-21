@@ -63,6 +63,27 @@ internal const val DARK_MINE_PLACEHOLDER = "我的（占位）"
 
 internal val darkShellMineAvatarTabs: Set<DarkShellTab> = DarkShellTab.entries.toSet()
 
+internal enum class DarkShellOverlay {
+    ENTRY_SHEET,
+    DETAIL,
+    ACCOUNT,
+    SEARCH,
+}
+
+internal fun darkShellTopOverlay(
+    showEntrySheet: Boolean,
+    hasSelectedDetail: Boolean,
+    hasSelectedAccount: Boolean,
+    showSearch: Boolean,
+): DarkShellOverlay? =
+    when {
+        showEntrySheet -> DarkShellOverlay.ENTRY_SHEET
+        hasSelectedDetail -> DarkShellOverlay.DETAIL
+        hasSelectedAccount -> DarkShellOverlay.ACCOUNT
+        showSearch -> DarkShellOverlay.SEARCH
+        else -> null
+    }
+
 data class DarkShellNavigation(
     val selectedTab: DarkShellTab = DarkShellTab.LEDGER,
     val showMine: Boolean = false,
@@ -106,7 +127,6 @@ fun DarkLedgerShell(
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     var showMine by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
-    var readableExportRunning by remember { mutableStateOf(false) }
     var showEntrySheet by rememberSaveable { mutableStateOf(false) }
     var dataVersion by rememberSaveable { mutableStateOf(0) }
     var ledgerRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
@@ -123,19 +143,20 @@ fun DarkLedgerShell(
         val dockBottomPadding = maxOf(DOCK_MIN_BOTTOM_MARGIN, navBarBottom)
         val contentBottomClearance = dockBottomPadding + DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN
 
-        backHandler(showEntrySheet || selectedDetailTransactionId != null || selectedAccount != null || showSearch || showMine) {
-            when {
-                showEntrySheet -> showEntrySheet = false
-                selectedDetailTransactionId != null -> selectedDetailId = null
-                selectedAccount != null -> selectedAccount = null
-                showSearch -> showSearch = false
-                showMine && readableExportRunning -> Unit
-                showMine -> {
-                    val next = navigation.closeMine()
-                    selectedTab = next.selectedTab
-                    showMine = next.showMine
-                    readableExportRunning = false
-                }
+        val topOverlay =
+            darkShellTopOverlay(
+                showEntrySheet = showEntrySheet,
+                hasSelectedDetail = selectedDetailTransactionId != null,
+                hasSelectedAccount = selectedAccount != null,
+                showSearch = showSearch,
+            )
+        backHandler(topOverlay != null) {
+            when (topOverlay) {
+                DarkShellOverlay.ENTRY_SHEET -> showEntrySheet = false
+                DarkShellOverlay.DETAIL -> selectedDetailId = null
+                DarkShellOverlay.ACCOUNT -> selectedAccount = null
+                DarkShellOverlay.SEARCH -> showSearch = false
+                null -> Unit
             }
         }
         LaunchedEffect(toastMessage) {
@@ -185,7 +206,8 @@ fun DarkLedgerShell(
                         showMine = next.showMine
                     },
                     readableExportGateway = readableExportGateway,
-                    onReadableExportRunningChange = { readableExportRunning = it },
+                    backHandler = backHandler,
+                    backHandlerEnabled = topOverlay == null,
                 )
             } else {
                 Box(

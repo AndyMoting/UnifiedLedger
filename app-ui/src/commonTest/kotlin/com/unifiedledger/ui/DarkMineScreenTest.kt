@@ -27,6 +27,7 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.ui.ImportBatchItem
 import com.unifiedledger.ui.ImportBatchItemOutcome
+import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE
 import com.unifiedledger.ui.shell.DarkAssetsResult
 import com.unifiedledger.ui.shell.DarkCreateAccountResult
 import com.unifiedledger.ui.shell.DarkImportAccountLink
@@ -47,6 +48,8 @@ import com.unifiedledger.ui.shell.DarkImportIgnoreResult
 import com.unifiedledger.ui.shell.DarkImportIntakeResult
 import com.unifiedledger.ui.shell.DarkImportLinkWriteResult
 import com.unifiedledger.ui.shell.DarkImportPendingPageResult
+import com.unifiedledger.ui.shell.DarkImportPreviewResult
+import com.unifiedledger.ui.shell.DarkImportPreviewSession
 import com.unifiedledger.ui.shell.DarkImportUnknownCheckResult
 import com.unifiedledger.ui.shell.DarkInlineCreateErrorTarget
 import com.unifiedledger.ui.shell.DarkLedgerMonthResult
@@ -54,6 +57,8 @@ import com.unifiedledger.ui.shell.DarkLedgerPageResult
 import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkMineController
 import com.unifiedledger.ui.shell.DarkMineStep
+import com.unifiedledger.ui.shell.DarkReadableExportController
+import com.unifiedledger.ui.shell.DarkReadableExportGateway
 import com.unifiedledger.ui.shell.DarkTransactionDetailResult
 import com.unifiedledger.ui.shell.DarkVoidResult
 import com.unifiedledger.ui.shell.darkImportFormatsEmptyHint
@@ -70,8 +75,11 @@ import com.unifiedledger.ui.shell.darkShanghaiYearMonthOf
 import com.unifiedledger.ui.shell.darkUnlinkedDefaultSelectedLabel
 import com.unifiedledger.ui.shell.darkUnlinkedFooterHint
 import com.unifiedledger.ui.shell.darkUnlinkedFooterHintFor
+import com.unifiedledger.ui.shell.dispatchDarkMineSystemBack
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.YearMonth
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -132,6 +140,15 @@ class DarkMineScreenTest {
         var onProgressStateProbe: (() -> Pair<Int, Int>)? = null
         var recheckResult: DarkImportUnknownCheckResult = DarkImportUnknownCheckResult.StillUnknown("unused")
         var linkWriteResult: DarkImportLinkWriteResult = DarkImportLinkWriteResult.Failed("unused")
+        var previewSessionProvider: ((String, String, AccountId?) -> DarkImportPreviewResult)? = null
+
+        override suspend fun loadPreviewSession(
+            sessionInputRef: String,
+            formatId: String,
+            preferredFundingAccountId: AccountId?,
+        ): DarkImportPreviewResult =
+            previewSessionProvider?.invoke(sessionInputRef, formatId, preferredFundingAccountId)
+                ?: super.loadPreviewSession(sessionInputRef, formatId, preferredFundingAccountId)
 
         override suspend fun createAndLinkAccount(
             formatId: String,
@@ -1706,5 +1723,266 @@ class DarkMineScreenTest {
 
             controller.clearInlineCreateError(linkTarget)
             assertEquals("保存关联失败", controller.footerLinkMessage)
+        }
+
+    @Test
+    fun systemBackStepsBackThroughImportWizardReadableExportAndBlocksWhileExportRunning() =
+        runBlocking {
+            val cashId = AccountId("a-cash")
+            val gateway =
+                FakeDarkImportGateway().apply {
+                    accountLinksResult =
+                        DarkImportAccountLinksResult.Loaded(
+                            links =
+                                listOf(
+                                    DarkImportAccountLink(
+                                        accountLinkKey = "零钱",
+                                        label = "零钱",
+                                        rowCount = 1,
+                                        mappedAccountId = cashId,
+                                        status = DarkImportAccountLinkStatus.LINKED,
+                                    ),
+                                ),
+                            accounts = listOf(DarkImportAccountOption(cashId, "现金", AccountKind.ASSET)),
+                            unlinkedRowCount = 0,
+                        )
+                    previewSessionProvider = { ref, fmt, _ ->
+                        DarkImportPreviewResult.Loaded(
+                            DarkImportPreviewSession(
+                                sessionInputRef = ref,
+                                formatId = fmt,
+                                items = listOf(item(candidateId = candidateId)),
+                                accounts = listOf(DarkImportAccountOption(cashId, "现金", AccountKind.ASSET)),
+                                expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮")),
+                                incomeCategories = emptyList(),
+                                nextAfterCandidateId = null,
+                            ),
+                        )
+                    }
+                }
+            val exportGateway =
+                object : DarkReadableExportGateway {
+                    override val available: Boolean = true
+
+                    override fun launchExport(
+                        scope: CoroutineScope,
+                        cancelRequested: () -> Boolean,
+                        onProgress: (exportedRows: Long, totalRows: Int) -> Unit,
+                        onResult: (com.unifiedledger.application.export.readable.ReadableLedgerExportResult) -> Unit,
+                    ): Boolean = true
+                }
+            val controller = DarkMineController(gateway)
+            val exportController = DarkReadableExportController(exportGateway)
+            var mineClosedCount = 0
+
+            controller.beginImportSession(sessionInputRef, format.value)
+            assertEquals(DarkMineStep.ACCOUNT_LINK, controller.step)
+            controller.proceedToPreview()
+            assertEquals(DarkMineStep.PREVIEW, controller.step)
+
+            dispatchDarkMineSystemBack(controller, exportController) { mineClosedCount += 1 }
+            assertEquals(DarkMineStep.ACCOUNT_LINK, controller.step)
+            assertEquals(0, mineClosedCount)
+
+            dispatchDarkMineSystemBack(controller, exportController) { mineClosedCount += 1 }
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            assertEquals(0, mineClosedCount)
+
+            controller.openReadableExport()
+            assertEquals(DarkMineStep.READABLE_EXPORT, controller.step)
+            exportController.start(CoroutineScope(EmptyCoroutineContext))
+            assertTrue(exportController.running)
+
+            dispatchDarkMineSystemBack(controller, exportController) { mineClosedCount += 1 }
+            assertEquals(DarkMineStep.READABLE_EXPORT, controller.step)
+            assertEquals(0, mineClosedCount)
+
+            val idleExportController = DarkReadableExportController(exportGateway)
+            dispatchDarkMineSystemBack(controller, idleExportController) { mineClosedCount += 1 }
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            assertEquals(0, mineClosedCount)
+
+            dispatchDarkMineSystemBack(controller, idleExportController) { mineClosedCount += 1 }
+            assertEquals(1, mineClosedCount)
+        }
+
+    @Test
+    fun changingUnlinkedDefaultAccountInStep1UpdatesUneditedDraftsAndPreservesManualAccountEdits() =
+        runBlocking {
+            val accountA = AccountId("a-default-1")
+            val accountB = AccountId("a-default-2")
+            val accountCustom = AccountId("a-custom")
+            val candUnedited = ImportCandidateId("cand-unedited")
+            val candEdited = ImportCandidateId("cand-edited")
+            val accountsList =
+                listOf(
+                    DarkImportAccountOption(accountA, "零钱", AccountKind.ASSET),
+                    DarkImportAccountOption(accountB, "储蓄卡", AccountKind.ASSET),
+                    DarkImportAccountOption(accountCustom, "现金", AccountKind.ASSET),
+                )
+            val gateway =
+                FakeDarkImportGateway().apply {
+                    accountLinksResult =
+                        DarkImportAccountLinksResult.Loaded(
+                            links = emptyList(),
+                            accounts = accountsList,
+                            unlinkedRowCount = 2,
+                        )
+                    previewSessionProvider = { ref, fmt, defaultUnlinked ->
+                        DarkImportPreviewResult.Loaded(
+                            DarkImportPreviewSession(
+                                sessionInputRef = ref,
+                                formatId = fmt,
+                                items =
+                                    listOf(
+                                        item(
+                                            candidateId = candUnedited,
+                                            defaultDecision =
+                                                DarkImportConfirmDecision(
+                                                    categoryId = categoryId,
+                                                    fundingAccountId = defaultUnlinked,
+                                                ),
+                                        ),
+                                        item(
+                                            candidateId = candEdited,
+                                            defaultDecision =
+                                                DarkImportConfirmDecision(
+                                                    categoryId = categoryId,
+                                                    fundingAccountId = defaultUnlinked,
+                                                ),
+                                        ),
+                                    ),
+                                accounts = accountsList,
+                                expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮")),
+                                incomeCategories = emptyList(),
+                                nextAfterCandidateId = null,
+                            ),
+                        )
+                    }
+                }
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.selectUnlinkedDefaultAccount(accountA)
+            controller.proceedToPreview()
+
+            assertEquals(accountA, controller.decisionFor(candUnedited).fundingAccountId)
+            assertEquals(accountA, controller.decisionFor(candEdited).fundingAccountId)
+
+            controller.selectPreviewAccount(candEdited, DarkImportAccountSlot.FUNDING, accountCustom)
+            assertEquals(accountCustom, controller.decisionFor(candEdited).fundingAccountId)
+
+            assertTrue(controller.goBackStep())
+            assertEquals(DarkMineStep.ACCOUNT_LINK, controller.step)
+            controller.selectUnlinkedDefaultAccount(accountB)
+            controller.proceedToPreview()
+
+            assertEquals(accountB, controller.decisionFor(candUnedited).fundingAccountId)
+            assertEquals(accountCustom, controller.decisionFor(candEdited).fundingAccountId)
+        }
+
+    @Test
+    fun crossSessionSameCandidateIdDropsPreviousManualAccountSlotEdits() =
+        runBlocking {
+            val accountA = AccountId("a-session-1")
+            val accountB = AccountId("a-session-2")
+            val accountCustom = AccountId("a-session-custom")
+            val candId = ImportCandidateId("cand-shared")
+            val accountsList =
+                listOf(
+                    DarkImportAccountOption(accountA, "现金", AccountKind.ASSET),
+                    DarkImportAccountOption(accountB, "银行卡", AccountKind.ASSET),
+                    DarkImportAccountOption(accountCustom, "零钱", AccountKind.ASSET),
+                )
+            val gateway =
+                FakeDarkImportGateway().apply {
+                    accountLinksResult =
+                        DarkImportAccountLinksResult.Loaded(
+                            links = emptyList(),
+                            accounts = accountsList,
+                            unlinkedRowCount = 1,
+                        )
+                    previewSessionProvider = { ref, fmt, preferred ->
+                        DarkImportPreviewResult.Loaded(
+                            DarkImportPreviewSession(
+                                sessionInputRef = ref,
+                                formatId = fmt,
+                                items =
+                                    listOf(
+                                        item(
+                                            candidateId = candId,
+                                            reviewRow = row(candidateId = candId),
+                                            defaultDecision =
+                                                DarkImportConfirmDecision(
+                                                    categoryId = categoryId,
+                                                    fundingAccountId = preferred,
+                                                ),
+                                        ),
+                                    ),
+                                accounts = accountsList,
+                                expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮")),
+                                incomeCategories = emptyList(),
+                                nextAfterCandidateId = null,
+                            ),
+                        )
+                    }
+                }
+            val controller = DarkMineController(gateway)
+
+            controller.beginImportSession("session-1", format.value)
+            controller.selectUnlinkedDefaultAccount(accountA)
+            controller.proceedToPreview()
+            controller.selectPreviewAccount(candId, DarkImportAccountSlot.FUNDING, accountCustom)
+            assertEquals(accountCustom, controller.decisionFor(candId).fundingAccountId)
+
+            // Returning to an earlier step inside the SAME session preserves the manual slot edit.
+            assertTrue(controller.goBackStep())
+            controller.proceedToPreview()
+            assertEquals(accountCustom, controller.decisionFor(candId).fundingAccountId)
+
+            // A new session with the same candidate id must not inherit the previous manual edit.
+            controller.beginImportSession("session-2", format.value)
+            controller.selectUnlinkedDefaultAccount(accountB)
+            controller.proceedToPreview()
+            assertEquals(accountB, controller.decisionFor(candId).fundingAccountId)
+        }
+
+    @Test
+    fun routePreAppendUnknownRecheckKeepsRequestAndNeverReplaysFormalConfirm() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val pendingItem = item()
+            gateway.pendingResult = pendingPage(pendingItem)
+            val savedRequest =
+                ImportCandidateConfirmRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-route-saved")),
+                    candidateId = candidateId,
+                    expectedContentHash = "sha256:candidate-1",
+                    explicitConfirmedAt = "2026-12-17T08:00:00Z",
+                    decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(categoryId, accountId),
+                    routeSequence = null,
+                    displayNote = "楼下便利店 · 矿泉水",
+                )
+            val routeRequestId = ImportRequestId("route-saved")
+            gateway.confirmResults +=
+                DarkImportConfirmResult.UnknownCommit(
+                    savedRequest = savedRequest,
+                    message = DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE,
+                    routeRequestId = routeRequestId,
+                    routePreAppendUnknown = true,
+                )
+            val controller = DarkMineController(gateway)
+            controller.load()
+
+            controller.confirmCandidate(pendingItem)
+            assertEquals(1, gateway.confirmCalls.size)
+            assertSame(savedRequest, controller.unknownRequests[candidateId])
+            assertEquals(routeRequestId, controller.unknownRouteRequests[candidateId])
+
+            controller.recheckUnknown(pendingItem)
+            // The stale pre-append request must not be sent to the formal confirm entry.
+            assertEquals(1, gateway.confirmCalls.size)
+            assertSame(savedRequest, controller.unknownRequests[candidateId])
+            assertEquals(routeRequestId, controller.unknownRouteRequests[candidateId])
+            assertEquals(DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE, controller.itemMessages[candidateId])
         }
 }

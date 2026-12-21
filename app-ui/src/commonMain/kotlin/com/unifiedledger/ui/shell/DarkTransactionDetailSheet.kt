@@ -57,13 +57,167 @@ import com.unifiedledger.ui.theme.DarkLedgerTheme
 import com.unifiedledger.ui.voidReasonCodeLabel
 import com.unifiedledger.ui.voidReasonDraftRejection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 private const val DETAIL_TOP_BAR_HEIGHT = 52
 private val DETAIL_BACK_SIZE = 36.dp
+internal const val DARK_VOID_SNAPSHOT_UNAVAILABLE_MESSAGE = "暂时无法准备作废核对信息，本次未提交，请稍后重试"
+internal const val DARK_VOID_RECHECK_SNAPSHOT_MISSING_MESSAGE = "缺少核对信息，请刷新详情或重启应用后确认是否已作废"
 
 fun darkRandomRequestId(): RequestId = RequestId("dark-${Random.nextLong().toULong().toString(16)}-${Random.nextLong().toULong().toString(16)}")
+
+/** Supplies the confirm-time snapshot when a void call throws before the gateway can build one. */
+fun interface DarkVoidRequestSnapshotProvider {
+    fun requestVoidSnapshot(
+        transactionId: TransactionId,
+        reason: VoidReason,
+    ): TransactionVoidRequestSnapshot?
+}
+
+internal class DarkTransactionVoidController(
+    private val gateway: DarkLedgerReadGateway?,
+    private val snapshotProvider: DarkVoidRequestSnapshotProvider? = gateway as? DarkVoidRequestSnapshotProvider,
+) {
+    var submitting by mutableStateOf(false)
+        private set
+    var rechecking by mutableStateOf(false)
+        private set
+    var voidMessage by mutableStateOf<String?>(null)
+    var unknownRequestId by mutableStateOf<RequestId?>(null)
+        private set
+    var unknownSnapshot by mutableStateOf<TransactionVoidRequestSnapshot?>(null)
+        private set
+
+    fun clearMessage() {
+        voidMessage = null
+    }
+
+    private fun resolveSnapshot(
+        transactionId: TransactionId,
+        reason: VoidReason,
+    ): TransactionVoidRequestSnapshot? =
+        try {
+            snapshotProvider?.requestVoidSnapshot(transactionId, reason)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            null
+        }
+
+    fun submit(
+        transactionId: TransactionId,
+        reason: VoidReason,
+        newRequestId: () -> RequestId,
+        scope: CoroutineScope,
+        onVoidSuccess: () -> Unit = {},
+    ): Boolean {
+        if (gateway == null || submitting || unknownRequestId != null) return false
+        // Acquire the recheckable snapshot before sending anything; without one an exception would
+        // strand the UI on an unknowable outcome with no usable 「核对结果」 action.
+        val snapshot =
+            resolveSnapshot(transactionId, reason)
+                ?: run {
+                    voidMessage = DARK_VOID_SNAPSHOT_UNAVAILABLE_MESSAGE
+                    return false
+                }
+        val requestId = newRequestId()
+        submitting = true
+        voidMessage = null
+        scope.launch { executeVoid(transactionId, reason, requestId, onVoidSuccess, snapshot) }
+        return true
+    }
+
+    suspend fun executeVoid(
+        transactionId: TransactionId,
+        reason: VoidReason,
+        requestId: RequestId,
+        onVoidSuccess: () -> Unit = {},
+        preResolvedSnapshot: TransactionVoidRequestSnapshot? = null,
+    ) {
+        try {
+            val active = gateway ?: return
+            val snapshot = preResolvedSnapshot ?: resolveSnapshot(transactionId, reason)
+            if (snapshot == null) {
+                voidMessage = DARK_VOID_SNAPSHOT_UNAVAILABLE_MESSAGE
+                return
+            }
+            val result =
+                try {
+                    active.voidTransaction(transactionId, reason, requestId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    voidMessage = DARK_VOID_UNKNOWN_COMMIT_MESSAGE
+                    unknownRequestId = requestId
+                    unknownSnapshot = snapshot
+                    return
+                }
+            when (result) {
+                DarkVoidResult.Created -> onVoidSuccess()
+                is DarkVoidResult.Rejected -> voidMessage = result.message
+                is DarkVoidResult.UnknownCommit -> {
+                    voidMessage = result.message
+                    unknownRequestId = result.requestId
+                    unknownSnapshot = result.snapshot
+                }
+            }
+        } finally {
+            submitting = false
+        }
+    }
+
+    fun recheck(
+        scope: CoroutineScope,
+        onVoidSuccess: () -> Unit = {},
+    ): Boolean {
+        val requestId = unknownRequestId ?: return false
+        if (gateway == null || rechecking) return false
+        val snapshot =
+            unknownSnapshot
+                ?: run {
+                    voidMessage = DARK_VOID_RECHECK_SNAPSHOT_MISSING_MESSAGE
+                    return false
+                }
+        rechecking = true
+        scope.launch { executeRecheck(requestId, snapshot, onVoidSuccess) }
+        return true
+    }
+
+    suspend fun executeRecheck(
+        requestId: RequestId,
+        snapshot: TransactionVoidRequestSnapshot,
+        onVoidSuccess: () -> Unit = {},
+    ) {
+        try {
+            val active = gateway ?: return
+            val result =
+                try {
+                    active.recheckVoid(requestId, snapshot)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkVoidResult.UnknownCommit(DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE, requestId, snapshot)
+                }
+            when (result) {
+                DarkVoidResult.Created -> onVoidSuccess()
+                is DarkVoidResult.Rejected -> {
+                    unknownRequestId = null
+                    unknownSnapshot = null
+                    voidMessage = result.message
+                }
+                is DarkVoidResult.UnknownCommit -> {
+                    unknownRequestId = result.requestId
+                    unknownSnapshot = result.snapshot
+                    voidMessage = result.message
+                }
+            }
+        } finally {
+            rechecking = false
+        }
+    }
+}
 
 @Composable
 fun DarkTransactionDetailSheet(
@@ -74,6 +228,7 @@ fun DarkTransactionDetailSheet(
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
     newRequestId: () -> RequestId = { darkRandomRequestId() },
+    voidSnapshotProvider: DarkVoidRequestSnapshotProvider? = gateway as? DarkVoidRequestSnapshotProvider,
 ) {
     val colors = DarkLedgerTheme.colors
     var detail by remember { mutableStateOf<DarkTransactionDetailData?>(null) }
@@ -83,11 +238,10 @@ fun DarkTransactionDetailSheet(
     var voidExpanded by remember { mutableStateOf(false) }
     var selectedReason by remember { mutableStateOf<VoidReasonCode?>(null) }
     var note by remember { mutableStateOf("") }
-    var submitting by remember { mutableStateOf(false) }
-    var rechecking by remember { mutableStateOf(false) }
-    var voidMessage by remember { mutableStateOf<String?>(null) }
-    var unknownRequestId by remember { mutableStateOf<RequestId?>(null) }
-    var unknownSnapshot by remember { mutableStateOf<TransactionVoidRequestSnapshot?>(null) }
+    val voidController =
+        remember(gateway, voidSnapshotProvider) {
+            DarkTransactionVoidController(gateway = gateway, snapshotProvider = voidSnapshotProvider)
+        }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(gateway, transactionId, reloadKey, reloadNonce) {
@@ -124,71 +278,26 @@ fun DarkTransactionDetailSheet(
         val code = selectedReason
         val active = gateway
         val data = detail
-        if (code != null && active != null && data != null && !submitting && unknownRequestId == null) {
+        if (code != null && active != null && data != null && !voidController.submitting && voidController.unknownRequestId == null) {
             val draft = VoidReasonDraft(code = code, note = note)
             val rejection = voidReasonDraftRejection(draft)
             if (rejection != null) {
-                voidMessage = "请选择作废原因，且说明不超过 $VOID_REASON_NOTE_MAX_LENGTH 字"
+                voidController.voidMessage = "请选择作废原因，且说明不超过 $VOID_REASON_NOTE_MAX_LENGTH 字"
             } else {
                 val reason = VoidReason(code, note.ifEmpty { null })
-                val requestId = newRequestId()
-                submitting = true
-                voidMessage = null
-                scope.launch {
-                    val result =
-                        try {
-                            active.voidTransaction(data.transactionId, reason, requestId)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            DarkVoidResult.Rejected(DARK_VOID_UNKNOWN_COMMIT_MESSAGE)
-                        }
-                    submitting = false
-                    when (result) {
-                        DarkVoidResult.Created -> onVoidSuccess()
-                        is DarkVoidResult.Rejected -> voidMessage = result.message
-                        is DarkVoidResult.UnknownCommit -> {
-                            voidMessage = result.message
-                            unknownRequestId = result.requestId
-                            unknownSnapshot = result.snapshot
-                        }
-                    }
-                }
+                voidController.submit(
+                    transactionId = data.transactionId,
+                    reason = reason,
+                    newRequestId = newRequestId,
+                    scope = scope,
+                    onVoidSuccess = onVoidSuccess,
+                )
             }
         }
     }
 
     val recheckVoid: () -> Unit = {
-        val active = gateway
-        val requestId = unknownRequestId
-        val snapshot = unknownSnapshot
-        if (active != null && requestId != null && snapshot != null && !rechecking) {
-            rechecking = true
-            scope.launch {
-                val result =
-                    try {
-                        active.recheckVoid(requestId, snapshot)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        DarkVoidResult.UnknownCommit(DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE, requestId, snapshot)
-                    }
-                rechecking = false
-                when (result) {
-                    DarkVoidResult.Created -> onVoidSuccess()
-                    is DarkVoidResult.Rejected -> {
-                        unknownRequestId = null
-                        unknownSnapshot = null
-                        voidMessage = result.message
-                    }
-                    is DarkVoidResult.UnknownCommit -> {
-                        unknownRequestId = result.requestId
-                        unknownSnapshot = result.snapshot
-                        voidMessage = result.message
-                    }
-                }
-            }
-        }
+        voidController.recheck(scope = scope, onVoidSuccess = onVoidSuccess)
     }
 
     Column(
@@ -222,22 +331,24 @@ fun DarkTransactionDetailSheet(
                         voidExpanded = voidExpanded,
                         onToggleVoid = {
                             voidExpanded = !voidExpanded
-                            voidMessage = null
+                            voidController.clearMessage()
                         },
                         selectedReason = selectedReason,
                         onSelectReason = {
                             selectedReason = it
-                            voidMessage = null
+                            voidController.clearMessage()
                         },
                         note = note,
                         onNoteChange = {
                             note = if (it.length <= VOID_REASON_NOTE_MAX_LENGTH) it else it.take(VOID_REASON_NOTE_MAX_LENGTH)
-                            voidMessage = null
+                            voidController.clearMessage()
                         },
-                        submitting = submitting,
-                        rechecking = rechecking,
-                        voidMessage = voidMessage,
-                        unknownRequestId = unknownRequestId,
+                        submitting = voidController.submitting,
+                        rechecking = voidController.rechecking,
+                        voidMessage = voidController.voidMessage,
+                        unknownRequestId = voidController.unknownRequestId,
+                        unknownRecheckable =
+                            voidController.unknownRequestId != null && voidController.unknownSnapshot != null,
                         confirmVoid = confirmVoid,
                         recheckVoid = recheckVoid,
                     )
@@ -298,6 +409,7 @@ private fun DarkDetailContent(
     rechecking: Boolean,
     voidMessage: String?,
     unknownRequestId: RequestId?,
+    unknownRecheckable: Boolean,
     confirmVoid: () -> Unit,
     recheckVoid: () -> Unit,
 ) {
@@ -324,6 +436,7 @@ private fun DarkDetailContent(
                 rechecking = rechecking,
                 message = voidMessage,
                 unknown = unknownRequestId != null,
+                unknownRecheckable = unknownRecheckable,
                 confirmVoid = confirmVoid,
                 recheckVoid = recheckVoid,
             )
@@ -442,6 +555,7 @@ private fun DarkVoidSection(
     rechecking: Boolean,
     message: String?,
     unknown: Boolean,
+    unknownRecheckable: Boolean,
     confirmVoid: () -> Unit,
     recheckVoid: () -> Unit,
 ) {
@@ -504,10 +618,18 @@ private fun DarkVoidSection(
                 )
             }
             if (unknown) {
-                DarkVoidRecheckButton(
-                    rechecking = rechecking,
-                    onClick = recheckVoid,
-                )
+                if (unknownRecheckable) {
+                    DarkVoidRecheckButton(
+                        rechecking = rechecking,
+                        onClick = recheckVoid,
+                    )
+                } else {
+                    Text(
+                        text = DARK_VOID_RECHECK_SNAPSHOT_MISSING_MESSAGE,
+                        color = colors.muted,
+                        fontSize = 12.sp,
+                    )
+                }
             } else {
                 DarkVoidConfirmButton(
                     enabled =
