@@ -1,6 +1,6 @@
 # Android HIG 视觉与交互系统设计（iOS 27 / Liquid Glass 范式 · Android 呈现层）
 
-状态：superseded（2026-12-11）。外壳、材质、图标与取值部分由 `docs/specs/2026-12-11-android-visual-shell-revision-design.md`（`D-375`）取代：顶栏、Tab 栏形态与最小化、抽屉宽度与后缀、§7 材质构成与挂载点、§4–§6 的 HIG 族取值、§9.20 图标集、决定 11 的玻璃档位一项。账务呈现、金额掩码、无障碍义务与其余屏版式继续有效。原批准记录见 `D-374`。
+状态：superseded（2026-12-11）。外壳、材质、图标与取值部分由 `docs/specs/archive/2026-12-11-android-visual-shell-revision-design.md`（`D-375`）取代：顶栏、Tab 栏形态与最小化、抽屉宽度与后缀、§7 材质构成与挂载点、§4–§6 的 HIG 族取值、§9.20 图标集、决定 11 的玻璃档位一项。账务呈现、金额掩码、无障碍义务与其余屏版式继续有效。原批准记录见 `D-374`。
 
 日期：2026-12-09
 取值来源：`local/design/ios-hig-design-system.html`（下称 **H**，Git 忽略的本地预览）。本规格中的 `H:行号` 是溯源指针，不是实现期必读材料；实现了本文件的值即满足规格。H 不在仓库内，构建与测试不得依赖它。
@@ -715,7 +715,7 @@
 
 | 对象 | 处置 | 说明 |
 | --- | --- | --- |
-| `docs/specs/2026-11-08-p8-00-visual-nav-baseline-design.md` §2（暗色六屏基线）、§3（暗色 token 集） | **由本规格取代**（Android 端） | 桌面与 `P8` 分支继续沿用其呈现；该规格文件标 superseded |
+| `docs/specs/archive/2026-11-08-p8-00-visual-nav-baseline-design.md` §2（暗色六屏基线）、§3（暗色 token 集） | **由本规格取代**（Android 端） | 桌面与 `P8` 分支继续沿用其呈现；该规格文件标 superseded |
 | `D-301` 决定第 4 条（暗色六屏与 token 冻结） | **收窄** | 只在 Android 的 `HIG` 设计族被本规格取代；三 Tab、导入入侧栏、净资产按币种分块三条继续有效 |
 | `D-136` 第 2 条的玻璃参数（`vibrancy()` + `blur(2.dp)` + `lens(12.dp, 24.dp)`）与「挂点唯一（底部胶囊）」 | **由本规格取代** | 改为 §7.3 的参数与 §7.4 的四挂载点 |
 | `D-136` 的两件式封装结构（采样源 + 玻璃面，`D-134` 的分层原则）与「库符号不外泄」 | **保留** | `HigGlass.kt` 沿用同一分层：`GlassBackdropSource` 与 `GlassSurface` 分离，`com.kyant.backdrop` 符号不出 `glass` 包 |

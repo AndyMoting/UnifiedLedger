@@ -40,18 +40,16 @@
 
 以下依赖方向和源码 import 边界由 `PYTHONPATH=tools/python python -m source_rules .` 自动检查。
 
+图例：`[实际]` 是 `settings.gradle.kts` 中六个可构建模块；目标逻辑职责不是 Gradle 模块，图下另列，不表示现有依赖或许可新增依赖。
+
 ```text
-android-app  -> platform-android  --+
-                                     |
-desktop-app  -> platform-desktop  --+--> app-ui --> ledger-application --> ledger-domain
-                                     |                    ^                 ^
-                                     +--------------------|-----------------+
-                                                          |
-ledger-data -----+----------------------------------------+
-import-core -----+
-reconcile-core --+
-reporting-core --+
+[实际] android-app / desktop-app ──> [实际] app-ui ──> [实际] ledger-application ──> [实际] ledger-domain
+          │                                  └──────────────────> [实际] ledger-domain
+          ├──> [实际] ledger-application / ledger-domain
+          └──> [实际] ledger-data ──> [实际] ledger-application / ledger-domain
 ```
+
+目标逻辑职责：`import-core`、`reconcile-core`、`reporting-core` 只依赖领域或应用契约；`platform-android`、`platform-desktop` 的平台能力目标由对应的实际组合根承担。它们都不是可构建模块，图中不为目标职责绘制实际依赖箭头。
 
 - `ledger-domain` 位于最内层，不依赖其他目标模块。
 - `ledger-application` 依赖领域类型，并定义外部能力端口。
