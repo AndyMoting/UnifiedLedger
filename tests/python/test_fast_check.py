@@ -115,6 +115,28 @@ class ChangedKotlinFilesTests(unittest.TestCase):
         )
 
 
+class TraceScanStepTests(unittest.TestCase):
+    def test_skips_when_bash_is_absent(self):
+        with mock.patch(
+            "fast_check.shutil.which", return_value=None
+        ), mock.patch("fast_check.subprocess.run") as run:
+            status, detail = fast_check.run_trace_scan(Path("."), "HEAD")
+        self.assertEqual("skip", status)
+        self.assertEqual("bash not found on PATH", detail)
+        run.assert_not_called()
+
+    def test_skips_when_trace_script_is_absent(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            with mock.patch(
+                "fast_check.shutil.which", return_value="bash"
+            ), mock.patch("fast_check.subprocess.run") as run:
+                status, detail = fast_check.run_trace_scan(root, "HEAD")
+        self.assertEqual("skip", status)
+        self.assertEqual(f"{fast_check.TRACE_SCRIPT} not found", detail)
+        run.assert_not_called()
+
+
 class KtlintStepTests(unittest.TestCase):
     def test_passes_without_invoking_ktlint_when_nothing_changed(self):
         with mock.patch("fast_check.subprocess.run") as run:
@@ -180,7 +202,13 @@ class KtlintStepTests(unittest.TestCase):
 
 
 class RunFastCheckTests(unittest.TestCase):
-    def invoke(self, skip_trace: bool = False, skip_ktlint: bool = False, **overrides):
+    def invoke(
+        self,
+        skip_trace: bool = False,
+        skip_ktlint: bool = False,
+        require_ktlint: bool = False,
+        **overrides,
+    ):
         defaults = {
             "resolve_base": mock.Mock(return_value="HEAD"),
             "changed_kotlin_files": mock.Mock(return_value=[]),
@@ -195,7 +223,10 @@ class RunFastCheckTests(unittest.TestCase):
             fast_check, **defaults
         ), contextlib.redirect_stdout(io.StringIO()) as output:
             code = fast_check.run_fast_check(
-                Path("."), skip_trace=skip_trace, skip_ktlint=skip_ktlint
+                Path("."),
+                skip_trace=skip_trace,
+                skip_ktlint=skip_ktlint,
+                require_ktlint=require_ktlint,
             )
         return code, output.getvalue()
 
@@ -213,11 +244,121 @@ class RunFastCheckTests(unittest.TestCase):
         self.assertIn("FAIL project_docs", output)
         self.assertIn("1 step(s) failed", output)
 
+    def test_environment_skips_are_counted_with_their_reasons(self):
+        cases = (
+            (
+                "missing Bash",
+                "run_trace_scan",
+                "trace_scan",
+                "bash not found on PATH",
+            ),
+            (
+                "missing trace script",
+                "run_trace_scan",
+                "trace_scan",
+                f"{fast_check.TRACE_SCRIPT} not found",
+            ),
+            (
+                "missing ktlint CLI",
+                "run_ktlint",
+                "ktlint",
+                "ktlint CLI not found on PATH",
+            ),
+        )
+        for label, target, step_name, reason in cases:
+            with self.subTest(label=label):
+                code, output = self.invoke(
+                    **{target: mock.Mock(return_value=("skip", reason))}
+                )
+                self.assertEqual(0, code)
+                self.assertIn("fast-check: 1 step(s) skipped", output)
+                self.assertIn(f"    {step_name}: {reason}", output)
+                self.assertNotIn("all checks passed", output)
+
+    def test_no_kotlin_changes_pass_without_counting_as_a_skip(self):
+        changed = mock.Mock(return_value=[])
+        with mock.patch("fast_check.shutil.which", return_value=None):
+            code, output = self.invoke(
+                run_ktlint=fast_check.run_ktlint,
+                changed_kotlin_files=changed,
+            )
+        self.assertEqual(0, code)
+        changed.assert_called_once()
+        self.assertIn("PASS ktlint", output)
+        self.assertIn("ok (0 changed .kt/.kts files)", output)
+        self.assertIn("all checks passed", output)
+        self.assertNotIn("step(s) skipped", output)
+
+    def test_missing_ktlint_with_changed_kotlin_is_counted_as_skip(self):
+        changed = mock.Mock(return_value=["A.kt"])
+        with mock.patch("fast_check.shutil.which", return_value=None):
+            code, output = self.invoke(
+                run_ktlint=fast_check.run_ktlint,
+                changed_kotlin_files=changed,
+            )
+        self.assertEqual(0, code)
+        changed.assert_called_once()
+        self.assertIn("SKIP ktlint", output)
+        self.assertIn("fast-check: 1 step(s) skipped", output)
+        self.assertIn("    ktlint: ktlint CLI not found on PATH", output)
+        self.assertNotIn("all checks passed", output)
+
+    def test_missing_required_ktlint_fails_instead_of_skipping(self):
+        changed = mock.Mock(return_value=["A.kt"])
+        with mock.patch("fast_check.shutil.which", return_value=None):
+            code, output = self.invoke(
+                run_ktlint=fast_check.run_ktlint,
+                changed_kotlin_files=changed,
+                require_ktlint=True,
+            )
+        self.assertEqual(1, code)
+        changed.assert_called_once()
+        self.assertIn("FAIL ktlint", output)
+        self.assertIn("--require-ktlint", output)
+        self.assertIn("fast-check: 1 step(s) failed", output)
+        self.assertNotIn("step(s) skipped", output)
+        self.assertNotIn("all checks passed", output)
+
+    def test_single_explicit_skip_does_not_report_all_passed(self):
+        code, output = self.invoke(skip_trace=True)
+        self.assertEqual(0, code)
+        self.assertIn("SKIP trace_scan", output)
+        self.assertIn("PASS ktlint", output)
+        self.assertIn("fast-check: 1 step(s) skipped", output)
+        self.assertIn("    trace_scan: disabled by --skip-trace", output)
+        self.assertNotIn("all checks passed", output)
+
+    def test_skip_without_detail_reports_fallback_reason(self):
+        for detail in ("", " \n "):
+            with self.subTest(detail=detail):
+                code, output = self.invoke(
+                    run_trace_scan=mock.Mock(return_value=("skip", detail))
+                )
+                self.assertEqual(0, code)
+                self.assertIn("fast-check: 1 step(s) skipped", output)
+                self.assertIn("    trace_scan: no reason provided", output)
+                self.assertNotIn("all checks passed", output)
+
     def test_skip_flags_mark_steps_skipped(self):
         code, output = self.invoke(skip_trace=True, skip_ktlint=True)
         self.assertEqual(0, code)
         self.assertIn("SKIP trace_scan", output)
         self.assertIn("SKIP ktlint", output)
+        self.assertIn("fast-check: 2 step(s) skipped", output)
+        self.assertIn("    trace_scan: disabled by --skip-trace", output)
+        self.assertIn("    ktlint: disabled by --skip-ktlint", output)
+        self.assertNotIn("all checks passed", output)
+
+    def test_failure_exit_code_is_preserved_when_steps_are_skipped(self):
+        code, output = self.invoke(
+            run_project_docs=mock.Mock(return_value=("fail", "boom")),
+            run_trace_scan=mock.Mock(return_value=("skip", "bash not found on PATH")),
+        )
+        self.assertEqual(1, code)
+        self.assertIn("fast-check: 1 step(s) skipped", output)
+        self.assertIn("    trace_scan: bash not found on PATH", output)
+        self.assertIn("fast-check: 1 step(s) failed", output)
+        self.assertNotIn("all checks passed", output)
 
     def test_invalid_explicit_base_fails_loudly(self):
         code, output = self.invoke(

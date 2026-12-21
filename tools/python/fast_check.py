@@ -257,9 +257,16 @@ def _print_summary(results: list[StepResult]) -> None:
         for extra in lines[1:]:
             print(f"    {extra}")
     failed = sum(1 for result in results if result.status == "fail")
+    skipped = [result for result in results if result.status == "skip"]
+    if skipped:
+        print(f"fast-check: {len(skipped)} step(s) skipped")
+        for result in skipped:
+            detail = result.detail.strip()
+            reason = detail.splitlines()[0] if detail else "no reason provided"
+            print(f"    {result.name}: {reason}")
     if failed:
         print(f"fast-check: {failed} step(s) failed")
-    else:
+    elif not skipped:
         print("fast-check: all checks passed")
 
 
