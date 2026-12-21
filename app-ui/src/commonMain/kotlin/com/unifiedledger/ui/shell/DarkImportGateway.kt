@@ -107,6 +107,8 @@ import com.unifiedledger.ui.runImportUnknownItemCheck
 import com.unifiedledger.ui.selectable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.toLocalDateTime
@@ -122,6 +124,11 @@ internal const val DARK_IMPORT_NOT_READY_MESSAGE = "账本还没准备好，请�
 internal const val DARK_IMPORT_UNAVAILABLE_MESSAGE = "当前版本暂不支持导入账单"
 internal const val DARK_IMPORT_READ_FAILED_MESSAGE = "待确认清单读取失败，请稍后再试"
 internal const val DARK_IMPORT_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对状态」确认，不要重复提交"
+internal const val DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE = "修正入账路线结果未确认，请稍后再核对；在确认路线结果前不会重复提交入账"
+internal const val DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE = "未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
+internal const val DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE = "候选内容已变化，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
+internal const val DARK_IMPORT_ROUTE_MISMATCH_MESSAGE = "候选路线与原请求不一致，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
+internal const val DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE = "未找到候选行，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
 internal const val DARK_IMPORT_CONFIRM_FAILED_MESSAGE = "暂时无法确认入账，请稍后再试"
 internal const val DARK_IMPORT_IGNORE_FAILED_MESSAGE = "暂时无法忽略这条候选，请稍后再试"
 internal const val DARK_IMPORT_PENDING_PAGE_SIZE: Long = 50L
@@ -244,6 +251,13 @@ sealed interface DarkImportBatchResult {
     data class PausedAtUnknown(
         val results: List<DarkImportBatchOutcome>,
         val unknownItem: ImportBatchItem,
+        val remainingItems: List<ImportBatchItem>,
+        val confirmedAt: String,
+        val message: String,
+    ) : DarkImportBatchResult
+
+    data class PartialFailure(
+        val results: List<DarkImportBatchOutcome>,
         val remainingItems: List<ImportBatchItem>,
         val confirmedAt: String,
         val message: String,
@@ -606,6 +620,8 @@ sealed interface DarkImportConfirmResult {
     data class UnknownCommit(
         val savedRequest: ImportCandidateConfirmRequest,
         val message: String,
+        val routeRequestId: ImportRequestId? = null,
+        val routePreAppendUnknown: Boolean = routeRequestId != null,
     ) : DarkImportConfirmResult
 }
 
@@ -640,6 +656,30 @@ interface DarkImportGateway {
         decision: DarkImportConfirmDecision,
         existingRequest: ImportCandidateConfirmRequest? = null,
     ): DarkImportConfirmResult
+
+    /**
+     * Replays an unresolved candidate through the right check path. When the unknown outcome came
+     * from the route pre-append leg, the route result must be re-read first and a formal confirm is
+     * never executed from the stale pre-append request. Implementations without route wiring keep
+     * the old replay behavior.
+     */
+    suspend fun recheckUnknownCandidate(
+        candidateId: ImportCandidateId,
+        decision: DarkImportConfirmDecision,
+        existingRequest: ImportCandidateConfirmRequest,
+        routeRequestId: ImportRequestId? = null,
+        routePreAppendUnknown: Boolean = false,
+    ): DarkImportConfirmResult =
+        if (routePreAppendUnknown || routeRequestId != null) {
+            DarkImportConfirmResult.UnknownCommit(
+                savedRequest = existingRequest,
+                message = DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE,
+                routeRequestId = routeRequestId,
+                routePreAppendUnknown = true,
+            )
+        } else {
+            confirmCandidate(candidateId, decision, existingRequest = existingRequest)
+        }
 
     suspend fun ignoreCandidate(
         candidateId: ImportCandidateId,
@@ -719,7 +759,53 @@ private const val DARK_IMPORT_BATCH_CHUNK_SIZE = 20
 class LedgerLeaseDarkImportGateway(
     private val leaseScope: LedgerLeaseScope,
     private val onWriteSuccess: () -> Unit = {},
+    // Test seam for the candidate-detail read boundary; production keeps null and reads through
+    // facade.queryImportCandidateDetail. Never used to bypass any ledger authorization.
+    private val candidateDetailBoundary: ((LedgerId, ImportCandidateId) -> ImportCandidateDetailResult)? = null,
 ) : DarkImportGateway {
+    // Preserves the original route request id, authorization snapshot and expected route across
+    // UI recheck calls even when the route pre-append outcome was unknown; keyed by ledger +
+    // original confirm request id.
+    private val routeUnknownRequests = MutableStateFlow<Map<String, DarkRouteUnknownSnapshot>>(emptyMap())
+
+    // Positive stage proof: confirm request ids observed entering a formal confirm execution in
+    // this gateway instance. Cache-missing replays without this proof stay fail-closed.
+    private val formalConfirmAttempts = MutableStateFlow<Set<String>>(emptySet())
+
+    private fun routeUnknownKey(
+        ledgerId: LedgerId,
+        confirmRequestId: ImportRequestId,
+    ): String = "${ledgerId.value}:${confirmRequestId.value}"
+
+    private fun markFormalConfirmAttempt(
+        ledgerId: LedgerId,
+        requestId: ImportRequestId,
+    ) {
+        val key = routeUnknownKey(ledgerId, requestId)
+        formalConfirmAttempts.update { it + key }
+    }
+
+    private fun clearFormalConfirmAttempt(
+        ledgerId: LedgerId,
+        requestId: ImportRequestId,
+    ) {
+        val key = routeUnknownKey(ledgerId, requestId)
+        formalConfirmAttempts.update { it - key }
+    }
+
+    private fun hasFormalConfirmAttempt(
+        ledgerId: LedgerId,
+        requestId: ImportRequestId,
+    ): Boolean = formalConfirmAttempts.value.contains(routeUnknownKey(ledgerId, requestId))
+
+    private fun queryCandidateDetailBoundary(
+        facade: P503LedgerFacade,
+        ledgerId: LedgerId,
+        candidateId: ImportCandidateId,
+    ): ImportCandidateDetailResult? =
+        candidateDetailBoundary?.invoke(ledgerId, candidateId)
+            ?: facade.queryImportCandidateDetail?.query(ledgerId, candidateId)
+
     override fun availableFormats(): List<DarkImportFormatOption> {
         val platform = leaseScope.importPlatformKind ?: return emptyList()
         return ImportFormatCapabilities.ALL.mapNotNull { descriptor ->
@@ -752,6 +838,8 @@ class LedgerLeaseDarkImportGateway(
         return try {
             port.launch(ImportFilePickRequest(format, descriptor.mimeFilters))
             true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             false
         }
@@ -767,6 +855,8 @@ class LedgerLeaseDarkImportGateway(
                     is LeaseOutcome.Completed -> outcome.value
                     LeaseOutcome.NotReady -> DarkImportIntakeResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 DarkImportIntakeResult.Unavailable("导入失败，请稍后再试")
             }
@@ -782,6 +872,8 @@ class LedgerLeaseDarkImportGateway(
                     is LeaseOutcome.Completed -> outcome.value
                     LeaseOutcome.NotReady -> DarkImportPendingPageResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 DarkImportPendingPageResult.Unavailable(DARK_IMPORT_READ_FAILED_MESSAGE)
             }
@@ -799,9 +891,19 @@ class LedgerLeaseDarkImportGateway(
                         is LeaseOutcome.Completed -> outcome.value
                         LeaseOutcome.NotReady -> DarkImportConfirmResult.Rejected(DARK_IMPORT_NOT_READY_MESSAGE)
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (failure: Exception) {
                     if (existingRequest != null) {
-                        DarkImportConfirmResult.UnknownCommit(existingRequest, DARK_IMPORT_UNKNOWN_COMMIT_MESSAGE)
+                        val routeKey =
+                            routeUnknownKey(existingRequest.identity.ledgerId, existingRequest.identity.requestId)
+                        val snapshot = routeUnknownRequests.value[routeKey]
+                        DarkImportConfirmResult.UnknownCommit(
+                            savedRequest = snapshot?.savedRequest ?: existingRequest,
+                            message = if (snapshot != null) DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE else DARK_IMPORT_UNKNOWN_COMMIT_MESSAGE,
+                            routeRequestId = snapshot?.routeRequestId,
+                            routePreAppendUnknown = snapshot != null,
+                        )
                     } else {
                         DarkImportConfirmResult.Rejected(DARK_IMPORT_CONFIRM_FAILED_MESSAGE)
                     }
@@ -813,6 +915,80 @@ class LedgerLeaseDarkImportGateway(
         return result
     }
 
+    override suspend fun recheckUnknownCandidate(
+        candidateId: ImportCandidateId,
+        decision: DarkImportConfirmDecision,
+        existingRequest: ImportCandidateConfirmRequest,
+        routeRequestId: ImportRequestId?,
+        routePreAppendUnknown: Boolean,
+    ): DarkImportConfirmResult {
+        val result =
+            withContext(Dispatchers.IO) {
+                try {
+                    when (
+                        val outcome =
+                            leaseScope.leased { facade, _ ->
+                                if (routePreAppendUnknown || routeRequestId != null) {
+                                    recheckRouteUnknownInLease(
+                                        facade = facade,
+                                        candidateId = candidateId,
+                                        existingRequest = existingRequest,
+                                        routeRequestId = routeRequestId,
+                                    )
+                                } else {
+                                    confirmInLease(facade, candidateId, decision, existingRequest)
+                                }
+                            }
+                    ) {
+                        is LeaseOutcome.Completed -> outcome.value
+                        LeaseOutcome.NotReady ->
+                            DarkImportConfirmResult.UnknownCommit(
+                                savedRequest = existingRequest,
+                                message = if (routePreAppendUnknown) DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE else DARK_IMPORT_NOT_READY_MESSAGE,
+                                routeRequestId = routeRequestId,
+                                routePreAppendUnknown = routePreAppendUnknown,
+                            )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkImportConfirmResult.UnknownCommit(
+                        savedRequest = existingRequest,
+                        message = if (routePreAppendUnknown) DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE else "暂时无法核对入账状态，请稍后再试",
+                        routeRequestId = routeRequestId,
+                        routePreAppendUnknown = routePreAppendUnknown,
+                    )
+                }
+            }
+        if (result is DarkImportConfirmResult.Accepted || result is DarkImportConfirmResult.NoChange) {
+            onWriteSuccess()
+        }
+        return result
+    }
+
+    private fun rememberRouteUnknown(
+        ledgerId: LedgerId,
+        snapshot: DarkRouteUnknownSnapshot,
+    ) {
+        val key = routeUnknownKey(ledgerId, snapshot.confirmRequestId)
+        routeUnknownRequests.update { current ->
+            if (current[key] != null) current else current + (key to snapshot)
+        }
+    }
+
+    private fun routeUnknownFailure(
+        snapshot: DarkRouteUnknownSnapshot?,
+        existingRequest: ImportCandidateConfirmRequest,
+        message: String,
+        routePreAppendUnknown: Boolean = true,
+    ): DarkImportConfirmResult.UnknownCommit =
+        DarkImportConfirmResult.UnknownCommit(
+            savedRequest = snapshot?.savedRequest ?: existingRequest,
+            message = message,
+            routeRequestId = snapshot?.routeRequestId,
+            routePreAppendUnknown = routePreAppendUnknown,
+        )
+
     override suspend fun ignoreCandidate(
         candidateId: ImportCandidateId,
         item: DarkImportCandidateItem,
@@ -823,6 +999,8 @@ class LedgerLeaseDarkImportGateway(
                     is LeaseOutcome.Completed -> outcome.value
                     LeaseOutcome.NotReady -> DarkImportIgnoreResult.Failed(DARK_IMPORT_NOT_READY_MESSAGE)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 DarkImportIgnoreResult.Failed(DARK_IMPORT_IGNORE_FAILED_MESSAGE)
             }
@@ -865,6 +1043,8 @@ class LedgerLeaseDarkImportGateway(
                                             updatedAt = facade.ledgerClock.now().toString(),
                                         )
                                         DarkImportLinkWriteResult.Saved(accountId)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
                                     } catch (failure: Exception) {
                                         DarkImportLinkWriteResult.Failed(DARK_IMPORT_ACCOUNT_LINK_FAILED_MESSAGE)
                                     }
@@ -1013,7 +1193,41 @@ class LedgerLeaseDarkImportGateway(
                 }
             val outcome =
                 when (chunkResult) {
-                    is ChunkLeaseResult.Failed -> return DarkImportBatchResult.Unavailable(chunkResult.message)
+                    is ChunkLeaseResult.Failed -> {
+                        if (allOutcomes.isEmpty()) {
+                            return DarkImportBatchResult.Unavailable(chunkResult.message)
+                        }
+                        val remaining =
+                            buildList {
+                                addAll(accumulatedRemaining)
+                                for (nextIndex in chunkIndex until chunks.size) {
+                                    addAll(chunks[nextIndex])
+                                }
+                            }
+                        val confirmedCount = allOutcomes.count { it.outcome is ImportBatchItemOutcome.Confirmed }
+                        val rejectedCount =
+                            allOutcomes.count {
+                                it.outcome is ImportBatchItemOutcome.Rejected ||
+                                    it.outcome is ImportBatchItemOutcome.CheckConflict
+                            }
+                        val skippedCount = allOutcomes.count { it.outcome is ImportBatchItemOutcome.Skipped }
+                        val unknownCount = allOutcomes.count { it.outcome == ImportBatchItemOutcome.Unknown }
+                        val counts =
+                            buildList {
+                                add("已入账 $confirmedCount 笔")
+                                if (rejectedCount > 0) add("未入账 $rejectedCount 笔")
+                                if (skippedCount > 0) add("跳过 $skippedCount 笔")
+                                if (unknownCount > 0) add("未知 $unknownCount 笔")
+                                add("剩余 ${remaining.size} 笔待处理")
+                            }.joinToString("，")
+                        notifyBatchWriteSuccess(allOutcomes)
+                        return DarkImportBatchResult.PartialFailure(
+                            results = allOutcomes,
+                            remainingItems = remaining,
+                            confirmedAt = batch.confirmedAt,
+                            message = "${chunkResult.message}，$counts",
+                        )
+                    }
                     is ChunkLeaseResult.Done -> chunkResult.outcome
                 }
             allOutcomes += outcome.outcomes
@@ -1089,6 +1303,8 @@ class LedgerLeaseDarkImportGateway(
         val rowsResult =
             try {
                 query.queryRowsForCandidates(facade.ledgerId, idsForQuery)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 ImportReviewRowsResult.Unavailable
             }
@@ -1151,7 +1367,14 @@ class LedgerLeaseDarkImportGateway(
         batch: PreparedDarkBatch,
         chunk: List<ImportBatchItem>,
     ): ChunkDispatchOutcome {
-        val useCases = runCatching { facade.importConfirmUseCases?.invoke() }.getOrNull()
+        val useCases =
+            try {
+                facade.importConfirmUseCases?.invoke()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
         val preAppendRoute: ((ImportBatchItem, ImportReviewRow, ImportDecisionDraft) -> ImportBatchRoutePreAppendOutcome)? =
             if (facade.replaceImportCandidateRoute != null) {
                 { item, row, draft -> preAppendDarkBatchRoute(facade, facade.ledgerId, item, row, draft, batch.routeCreatedAt) }
@@ -1225,10 +1448,19 @@ class LedgerLeaseDarkImportGateway(
         val summaries =
             try {
                 read.loadSessionAccountLinks(facade.ledgerId, sessionInputRef)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 return DarkImportAccountLinksResult.Unavailable("账户关联读取失败，请稍后再试")
             }
-        val unlinked = runCatching { read.countUnlinkedSessionPaymentCandidates(facade.ledgerId, sessionInputRef) }.getOrDefault(0)
+        val unlinked =
+            try {
+                read.countUnlinkedSessionPaymentCandidates(facade.ledgerId, sessionInputRef)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                0
+            }
         val accounts = darkImportAccountsForLinks(facade)
         val byId = accounts.associateBy { it.accountId }
         val links =
@@ -1255,7 +1487,15 @@ class LedgerLeaseDarkImportGateway(
 
     private fun darkImportAccountsForLinks(facade: P503LedgerFacade): List<DarkImportAccountOption> {
         val accounts = LinkedHashMap<AccountId, DarkImportAccountOption>()
-        runCatching { facade.catalogSnapshot() }.getOrNull()?.manageableAccounts.orEmpty().forEach { account ->
+        val snapshot =
+            try {
+                facade.catalogSnapshot()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        snapshot?.manageableAccounts.orEmpty().forEach { account ->
             accounts[account.accountId] =
                 DarkImportAccountOption(
                     accountId = account.accountId,
@@ -1264,9 +1504,30 @@ class LedgerLeaseDarkImportGateway(
                     active = account.active,
                 )
         }
-        val expenseOptions = runCatching { facade.optionsProvider.queryOptions() }.getOrNull()
-        val incomeOptions = runCatching { facade.incomeOptionsProvider.queryOptions() }.getOrNull()
-        val transferOptions = runCatching { facade.transferOptionsProvider.queryOptions() }.getOrNull()
+        val expenseOptions =
+            try {
+                facade.optionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        val incomeOptions =
+            try {
+                facade.incomeOptionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        val transferOptions =
+            try {
+                facade.transferOptionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
 
         fun add(option: PaymentAccountOption) {
             if (option.accountId !in accounts) {
@@ -1292,11 +1553,18 @@ class LedgerLeaseDarkImportGateway(
         var attempts = 0
         while (attempts <= DARK_IMPORT_CREATE_MAX_RETRIES) {
             val snapshot =
-                runCatching { facade.catalogSnapshot() }.getOrNull()
-                    ?: return DarkImportLinkWriteResult.Failed(DARK_IMPORT_NOT_READY_MESSAGE)
+                try {
+                    facade.catalogSnapshot()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    null
+                } ?: return DarkImportLinkWriteResult.Failed(DARK_IMPORT_NOT_READY_MESSAGE)
             val result =
                 try {
                     command.createAccount(facade.ledgerId, name, kind, snapshot.catalogVersion)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (failure: Exception) {
                     return DarkImportLinkWriteResult.Failed(DARK_IMPORT_CREATE_ACCOUNT_FAILED_MESSAGE)
                 }
@@ -1316,6 +1584,8 @@ class LedgerLeaseDarkImportGateway(
                             updatedAt = facade.ledgerClock.now().toString(),
                         )
                         DarkImportLinkWriteResult.Saved(accountId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (failure: Exception) {
                         DarkImportLinkWriteResult.Failed("账户已新建，但没能记住关联，请再选一次")
                     }
@@ -1342,12 +1612,26 @@ class LedgerLeaseDarkImportGateway(
         kind: AccountKind,
         name: String,
     ): AccountId? {
-        runCatching { facade.catalogSnapshot() }
-            .getOrNull()
+        val snapshot =
+            try {
+                facade.catalogSnapshot()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        snapshot
             ?.manageableAccounts
             ?.firstOrNull { it.kind == kind && it.name == name }
             ?.let { return it.accountId }
-        val catalog = runCatching { facade.currentAuthoritativeCatalog() }.getOrNull() ?: return null
+        val catalog =
+            try {
+                facade.currentAuthoritativeCatalog()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            } ?: return null
         return catalog.accounts
             .firstOrNull { account ->
                 account.ledgerId == facade.ledgerId &&
@@ -1380,32 +1664,97 @@ class LedgerLeaseDarkImportGateway(
     )
 
     private fun loadInitialImportOptions(facade: P503LedgerFacade): DarkImportOptionBundle {
-        val catalog = runCatching { facade.currentAuthoritativeCatalog() }.getOrNull()
+        val catalog =
+            try {
+                facade.currentAuthoritativeCatalog()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
         val expenseOptions =
-            catalog?.let { QueryManualExpenseOptions(facade.ledgerId, it).queryOptions() }
-                ?: runCatching { facade.optionsProvider.queryOptions() }.getOrNull()
+            try {
+                catalog?.let { QueryManualExpenseOptions(facade.ledgerId, it).queryOptions() }
+                    ?: facade.optionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
         val incomeOptions =
-            catalog?.let { QueryManualIncomeOptions(facade.ledgerId, it).queryOptions() }
-                ?: runCatching { facade.incomeOptionsProvider.queryOptions() }.getOrNull()
+            try {
+                catalog?.let { QueryManualIncomeOptions(facade.ledgerId, it).queryOptions() }
+                    ?: facade.incomeOptionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
         return DarkImportOptionBundle(expenseOptions, incomeOptions, transferOptions = null)
     }
 
     private fun loadRefreshedImportOptions(
         facade: P503LedgerFacade,
         initial: DarkImportOptionBundle,
-    ): DarkImportOptionBundle =
-        DarkImportOptionBundle(
-            expenseOptions = runCatching { facade.optionsProvider.queryOptions() }.getOrNull() ?: initial.expenseOptions,
-            incomeOptions = runCatching { facade.incomeOptionsProvider.queryOptions() }.getOrNull() ?: initial.incomeOptions,
-            transferOptions = runCatching { facade.transferOptionsProvider.queryOptions() }.getOrNull(),
+    ): DarkImportOptionBundle {
+        val expenseOptions =
+            try {
+                facade.optionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        val incomeOptions =
+            try {
+                facade.incomeOptionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        val transferOptions =
+            try {
+                facade.transferOptionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        return DarkImportOptionBundle(
+            expenseOptions = expenseOptions ?: initial.expenseOptions,
+            incomeOptions = incomeOptions ?: initial.incomeOptions,
+            transferOptions = transferOptions,
         )
+    }
 
-    private fun loadFinalImportOptions(facade: P503LedgerFacade): DarkImportOptionBundle =
-        DarkImportOptionBundle(
-            expenseOptions = runCatching { facade.optionsProvider.queryOptions() }.getOrNull(),
-            incomeOptions = runCatching { facade.incomeOptionsProvider.queryOptions() }.getOrNull(),
-            transferOptions = runCatching { facade.transferOptionsProvider.queryOptions() }.getOrNull(),
-        )
+    private fun loadFinalImportOptions(facade: P503LedgerFacade): DarkImportOptionBundle {
+        val expenseOptions =
+            try {
+                facade.optionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        val incomeOptions =
+            try {
+                facade.incomeOptionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        val transferOptions =
+            try {
+                facade.transferOptionsProvider.queryOptions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        return DarkImportOptionBundle(expenseOptions, incomeOptions, transferOptions)
+    }
 
     private fun darkImportAllowedScope(options: DarkImportOptionBundle): DarkImportAllowedScope =
         DarkImportAllowedScope(
@@ -1555,6 +1904,8 @@ class LedgerLeaseDarkImportGateway(
             val page =
                 try {
                     query.querySessionPage(ledgerId, sessionInputRef, DARK_IMPORT_PREVIEW_PAGE_SIZE, afterCandidateId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (failure: Exception) {
                     ImportReviewRowsPageResult.Unavailable
                 }
@@ -1590,6 +1941,8 @@ class LedgerLeaseDarkImportGateway(
         val page =
             try {
                 loadAllPreviewSessionPage(query, facade.ledgerId, sessionInputRef)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 ImportReviewRowsPageResult.Unavailable
             }
@@ -1599,13 +1952,23 @@ class LedgerLeaseDarkImportGateway(
         val rows = page.rows.filter { it.sessionSelectedOverride != false }
         val savedDrafts = restoreSavedDrafts(facade, sessionInputRef, rows)
         val sessionLinks =
-            runCatching { facade.importAccountLinkRead?.loadSessionAccountLinks(facade.ledgerId, sessionInputRef) }
-                .getOrNull()
-                .orEmpty()
+            try {
+                facade.importAccountLinkRead?.loadSessionAccountLinks(facade.ledgerId, sessionInputRef)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }.orEmpty()
         val accountMappings = LinkedHashMap<String, AccountId>()
-        runCatching { facade.importAccountLinkRead?.loadAccountMappings(facade.ledgerId, formatId) }
-            .getOrNull()
-            ?.let(accountMappings::putAll)
+        val inlineMappings =
+            try {
+                facade.importAccountLinkRead?.loadAccountMappings(facade.ledgerId, formatId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        inlineMappings?.let(accountMappings::putAll)
         sessionLinks.forEach { link ->
             link.mappedAccountId?.let { accountMappings[link.accountLinkKey] = it }
         }
@@ -1647,9 +2010,13 @@ class LedgerLeaseDarkImportGateway(
         rows: List<ImportReviewRow>,
     ): Map<ImportCandidateId, ImportDecisionDraft> {
         val inputs =
-            runCatching { facade.importSessionPrefillRead?.loadSessionDecisionDrafts(facade.ledgerId, sessionInputRef) }
-                .getOrNull()
-                .orEmpty()
+            try {
+                facade.importSessionPrefillRead?.loadSessionDecisionDrafts(facade.ledgerId, sessionInputRef)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }.orEmpty()
         return restoreImportDecisionDrafts(rows, inputs)
     }
 
@@ -1657,26 +2024,37 @@ class LedgerLeaseDarkImportGateway(
         facade: P503LedgerFacade,
         formatId: String,
     ): Map<String, CategoryId> =
-        runCatching { facade.importMerchantMemory?.loadMerchantCategories(facade.ledgerId, formatId) }
-            .getOrNull()
-            .orEmpty()
+        try {
+            facade.importMerchantMemory?.loadMerchantCategories(facade.ledgerId, formatId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            null
+        }.orEmpty()
 
     private fun loadPreviewLegacyMappings(facade: P503LedgerFacade) =
-        runCatching { facade.importSessionPrefillRead?.loadAllImportMappings(facade.ledgerId) }
-            .getOrNull()
-            .orEmpty()
+        try {
+            facade.importSessionPrefillRead?.loadAllImportMappings(facade.ledgerId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            null
+        }.orEmpty()
 
     private fun linkedRefundCandidateIds(
         facade: P503LedgerFacade,
         rows: List<ImportReviewRow>,
     ): Set<ImportCandidateId> =
         buildSet {
-            val detailQuery = facade.queryImportCandidateDetail
             for (row in rows) {
                 if (row.route != null || !importRowIsRefundFallbackCandidate(row)) continue
                 val detail =
-                    detailQuery?.let { query ->
-                        runCatching { query.query(facade.ledgerId, row.candidateId) }.getOrNull()
+                    try {
+                        queryCandidateDetailBoundary(facade, facade.ledgerId, row.candidateId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        null
                     }
                 val routing = (detail as? ImportCandidateDetailResult.Found)?.detail?.refundRouting
                 if (routing is ImportRefundRouting.Linked) add(row.candidateId)
@@ -1695,7 +2073,7 @@ class LedgerLeaseDarkImportGateway(
                 needs.transferFeeExpense
         if (!requested) return ImportFallbackCategories()
         val standard =
-            runCatching {
+            try {
                 facade.importFallbackCategory?.ensureStandardFallbacks(
                     ledgerId = facade.ledgerId,
                     needExpenseOther = needs.expenseOther,
@@ -1703,17 +2081,25 @@ class LedgerLeaseDarkImportGateway(
                     needRedPacketExpense = needs.redPacketExpense,
                     needRedPacketIncome = needs.redPacketIncome,
                 )
-            }.getOrNull() ?: ImportFallbackCategories()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            } ?: ImportFallbackCategories()
         val categories =
             if (needs.transferFeeExpense && standard.transferFeeExpenseCategoryId == null) {
                 val feeCategoryId =
-                    runCatching {
+                    try {
                         facade.importFallbackCategory?.ensureFallbackCategory(
                             ledgerId = facade.ledgerId,
                             kind = CategoryKind.EXPENSE,
                             name = IMPORT_FALLBACK_FEE_CATEGORY_NAME,
                         )
-                    }.getOrNull()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        null
+                    }
                 if (feeCategoryId != null) {
                     standard.copy(transferFeeExpenseCategoryId = feeCategoryId)
                 } else {
@@ -1722,7 +2108,13 @@ class LedgerLeaseDarkImportGateway(
             } else {
                 standard
             }
-        runCatching { facade.refreshCatalog() }
+        try {
+            facade.refreshCatalog()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Best-effort catalog refresh after creating fallback categories.
+        }
         return categories
     }
 
@@ -1795,23 +2187,38 @@ class LedgerLeaseDarkImportGateway(
     ) {
         if (userEditedCategoryCandidateIds.isEmpty()) return
         val memory = facade.importMerchantMemory ?: return
-        val catalog = runCatching { facade.currentAuthoritativeCatalog() }.getOrNull() ?: return
+        val catalog =
+            try {
+                facade.currentAuthoritativeCatalog()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            } ?: return
         val expenseAllowed =
-            runCatching {
+            try {
                 QueryManualExpenseOptions(facade.ledgerId, catalog)
                     .queryOptions()
                     .expenseCategories
                     .map { it.categoryId }
                     .toSet()
-            }.getOrDefault(emptySet())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emptySet()
+            }
         val incomeAllowed =
-            runCatching {
+            try {
                 QueryManualIncomeOptions(facade.ledgerId, catalog)
                     .queryOptions()
                     .incomeCategories
                     .map { it.categoryId }
                     .toSet()
-            }.getOrDefault(emptySet())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emptySet()
+            }
         val memories =
             collectUserMerchantCategoryMemories(
                 rows = rows,
@@ -1822,7 +2229,13 @@ class LedgerLeaseDarkImportGateway(
                 excludedFallbackCategoryIds = fallbackCategoryIds,
             )
         if (memories.isEmpty()) return
-        runCatching { memory.saveMerchantCategories(facade.ledgerId, formatId, memories, updatedAt) }
+        try {
+            memory.saveMerchantCategories(facade.ledgerId, formatId, memories, updatedAt)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Best-effort memory write; the already-confirmed decision is unaffected.
+        }
     }
 
     private fun preAppendDarkBatchRoute(
@@ -1832,6 +2245,7 @@ class LedgerLeaseDarkImportGateway(
         row: ImportReviewRow,
         draft: ImportDecisionDraft,
         createdAt: String,
+        onRequestBuilt: ((ImportRouteRevisionRequest, String?) -> Unit)? = null,
     ): ImportBatchRoutePreAppendOutcome {
         if (!importBatchNeedsRoutePreAppend(row)) return ImportBatchRoutePreAppendOutcome.NotNeeded
         val requestId =
@@ -1844,7 +2258,13 @@ class LedgerLeaseDarkImportGateway(
         val routing =
             if (isRefund) {
                 val detail =
-                    runCatching { facade.queryImportCandidateDetail?.query(ledgerId, item.candidateId) }.getOrNull()
+                    try {
+                        queryCandidateDetailBoundary(facade, ledgerId, item.candidateId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        null
+                    }
                 (detail as? ImportCandidateDetailResult.Found)?.detail?.refundRouting
             } else {
                 null
@@ -1911,7 +2331,10 @@ class LedgerLeaseDarkImportGateway(
             )
         val result =
             try {
+                onRequestBuilt?.invoke(request, inheritedCategoryId)
                 replace.execute(request)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 return ImportBatchRoutePreAppendOutcome.Unknown
             }
@@ -1962,6 +2385,8 @@ class LedgerLeaseDarkImportGateway(
         val rowsResult =
             try {
                 query.queryRowsForCandidates(facade.ledgerId, listOf(item.candidateId.value))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 ImportReviewRowsResult.Unavailable
             }
@@ -1973,7 +2398,14 @@ class LedgerLeaseDarkImportGateway(
             mapOf(
                 item.candidateId to (item.draft ?: darkDraftFor(row, decisions[item.candidateId], facade)),
             )
-        val useCases = runCatching { facade.importConfirmUseCases?.invoke() }.getOrNull()
+        val useCases =
+            try {
+                facade.importConfirmUseCases?.invoke()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
         val context =
             importUnknownCheckContext(
                 item = item,
@@ -2077,10 +2509,18 @@ class LedgerLeaseDarkImportGateway(
                         catalog = facade.importIntakeCatalog?.invoke(),
                     ),
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 return DarkImportIntakeResult.Unavailable("导入失败，请稍后再试")
             }
-        runCatching { facade.importIntakeStatisticsRefresh() }
+        try {
+            facade.importIntakeStatisticsRefresh()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Best-effort statistics refresh after an accepted intake.
+        }
         return DarkImportIntakeResult.Intaken(outcome = outcome, sessionInputRef = session.inputRef)
     }
 
@@ -2097,6 +2537,8 @@ class LedgerLeaseDarkImportGateway(
                 } else {
                     query.queryPage(facade.ledgerId, DARK_IMPORT_PENDING_PAGE_SIZE, afterCandidateId)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 ImportReviewRowsPageResult.Unavailable
             }
@@ -2160,20 +2602,31 @@ class LedgerLeaseDarkImportGateway(
         val mappings = LinkedHashMap<String, AccountId>()
         val boundAssetIds = ArrayList<AccountId>()
         if (formatId != null) {
-            runCatching { facade.importAccountLinkRead?.loadAccountMappings(facade.ledgerId, formatId) }
-                .getOrNull()
-                ?.let(mappings::putAll)
+            val formatMappings =
+                try {
+                    facade.importAccountLinkRead?.loadAccountMappings(facade.ledgerId, formatId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    null
+                }
+            formatMappings?.let(mappings::putAll)
         }
         val refs = (sessionRefs + rows.map { it.sourceInputRef }).filter { it.isNotBlank() }.distinct()
         refs.forEach { ref ->
-            runCatching { facade.importAccountLinkRead?.loadSessionAccountLinks(facade.ledgerId, ref) }
-                .getOrNull()
-                .orEmpty()
-                .forEach { link ->
-                    val mapped = link.mappedAccountId ?: return@forEach
-                    mappings[link.accountLinkKey] = mapped
-                    boundAssetIds += mapped
-                }
+            val sessionLinks =
+                try {
+                    facade.importAccountLinkRead?.loadSessionAccountLinks(facade.ledgerId, ref)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    null
+                }.orEmpty()
+            sessionLinks.forEach { link ->
+                val mapped = link.mappedAccountId ?: return@forEach
+                mappings[link.accountLinkKey] = mapped
+                boundAssetIds += mapped
+            }
         }
         return mappings to boundAssetIds.distinct()
     }
@@ -2186,6 +2639,81 @@ class LedgerLeaseDarkImportGateway(
     ): DarkImportConfirmResult {
         val row = findReviewRow(facade, candidateId)
         var routeKindOverride: ImportRouteKind? = null
+        if (existingRequest != null) {
+            val routeSnapshots = routeUnknownRequests.value
+            val routeKey = routeUnknownKey(facade.ledgerId, existingRequest.identity.requestId)
+            val snapshot = routeSnapshots[routeKey]
+            val rowRoute = row?.route
+            if (snapshot != null) {
+                if (row == null) {
+                    return routeUnknownFailure(snapshot, existingRequest, DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE)
+                }
+                if (rowRoute == null) {
+                    return routeUnknownFailure(snapshot, existingRequest, DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE)
+                }
+                val reason =
+                    when {
+                        row.contentHash != snapshot.contentHash -> DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE
+                        !darkRouteProjectionMatches(rowRoute, snapshot.expectedRoute) ->
+                            if (snapshot.expectedRoute == null) {
+                                DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE
+                            } else {
+                                DARK_IMPORT_ROUTE_MISMATCH_MESSAGE
+                            }
+                        else -> DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE
+                    }
+                return routeUnknownFailure(snapshot, existingRequest, reason)
+            }
+            // Cache lost: without positive stage proof that this exact request id entered the
+            // formal confirm stage, fail closed. Do not use the current row's
+            // importBatchNeedsRoutePreAppend() heuristics to decide whether the route check may
+            // be skipped.
+            if (!hasFormalConfirmAttempt(facade.ledgerId, existingRequest.identity.requestId)) {
+                val reason =
+                    if (row == null) {
+                        DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE
+                    } else {
+                        DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE
+                    }
+                return routeUnknownFailure(
+                    snapshot = null,
+                    existingRequest = existingRequest,
+                    message = reason,
+                    routePreAppendUnknown = true,
+                )
+            }
+            // Formal stage proven: still require the current row/hash/route to bind the replay.
+            if (row == null) {
+                return routeUnknownFailure(
+                    snapshot = null,
+                    existingRequest = existingRequest,
+                    message = "暂未读取到该候选，无法核对原确认结果；请稍后重试核对",
+                    routePreAppendUnknown = false,
+                )
+            }
+            val requestHasRoute = existingRequest.routeSequence != null
+            val rowHashMatches = row.contentHash == existingRequest.expectedContentHash
+            val rowRouteSequence = rowRoute?.sequence
+            val routeMatches =
+                if (requestHasRoute) {
+                    rowRouteSequence != null && rowRouteSequence == existingRequest.routeSequence
+                } else {
+                    rowRoute == null
+                }
+            if (!rowHashMatches || !routeMatches) {
+                val reason =
+                    when {
+                        !rowHashMatches -> "候选内容已变化，暂不重放原确认请求，请核查候选详情"
+                        else -> "候选路线与原确认请求不一致，暂不重放原确认请求，请核查候选详情"
+                    }
+                return routeUnknownFailure(
+                    snapshot = null,
+                    existingRequest = existingRequest,
+                    message = reason,
+                    routePreAppendUnknown = false,
+                )
+            }
+        }
         val savedRequest =
             existingRequest
                 ?: if (row != null && importBatchNeedsRoutePreAppend(row)) {
@@ -2204,8 +2732,24 @@ class LedgerLeaseDarkImportGateway(
                             rowPresentAtAuthorization = true,
                             routeRequestId = facade.importRouteRequestIdSource?.invoke()?.let(::ImportRequestId),
                         )
+                    var attemptedRouteRequest: ImportRouteRevisionRequest? = null
+                    var attemptedInheritedCategoryId: String? = null
                     val routeSnapshot =
-                        when (val pre = preAppendDarkBatchRoute(facade, facade.ledgerId, item, row, draft, now)) {
+                        when (
+                            val pre =
+                                preAppendDarkBatchRoute(
+                                    facade = facade,
+                                    ledgerId = facade.ledgerId,
+                                    item = item,
+                                    row = row,
+                                    draft = draft,
+                                    createdAt = now,
+                                    onRequestBuilt = { request, inheritedCategoryId ->
+                                        attemptedRouteRequest = request
+                                        attemptedInheritedCategoryId = inheritedCategoryId
+                                    },
+                                )
+                        ) {
                             ImportBatchRoutePreAppendOutcome.NotNeeded -> null
                             is ImportBatchRoutePreAppendOutcome.Ready -> {
                                 routeKindOverride = pre.route.kind
@@ -2215,8 +2759,37 @@ class LedgerLeaseDarkImportGateway(
                                 return DarkImportConfirmResult.Rejected(importBatchOutcomeReasonText(pre.code))
                             is ImportBatchRoutePreAppendOutcome.Skipped ->
                                 return DarkImportConfirmResult.Rejected(importBatchOutcomeReasonText(pre.code))
-                            ImportBatchRoutePreAppendOutcome.Unknown ->
-                                return DarkImportConfirmResult.Rejected("修正入账路线时结果未确认，请稍后重试")
+                            ImportBatchRoutePreAppendOutcome.Unknown -> {
+                                val unknownRequest =
+                                    buildPreAppendUnknownRequest(
+                                        facade = facade,
+                                        candidateId = candidateId,
+                                        row = row,
+                                        decision = decision,
+                                        draft = draft,
+                                        confirmRequestId = confirmRequestId,
+                                        confirmedAt = now,
+                                    )
+                                val snapshot =
+                                    DarkRouteUnknownSnapshot(
+                                        confirmRequestId = ImportRequestId(confirmRequestId),
+                                        routeRequestId = item.routeRequestId,
+                                        contentHash = row.contentHash,
+                                        expectedRoute =
+                                            attemptedRouteRequest?.let { request ->
+                                                darkRouteTargetSnapshotOf(request, attemptedInheritedCategoryId)
+                                            },
+                                        confirmedAtText = now,
+                                        savedRequest = unknownRequest,
+                                    )
+                                rememberRouteUnknown(facade.ledgerId, snapshot)
+                                return DarkImportConfirmResult.UnknownCommit(
+                                    savedRequest = snapshot.savedRequest,
+                                    message = DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE,
+                                    routeRequestId = snapshot.routeRequestId,
+                                    routePreAppendUnknown = true,
+                                )
+                            }
                         }
                     when (
                         val built =
@@ -2242,9 +2815,25 @@ class LedgerLeaseDarkImportGateway(
         val useCases =
             try {
                 facade.importConfirmUseCases?.invoke()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 return if (existingRequest != null) {
-                    DarkImportConfirmResult.UnknownCommit(existingRequest, "暂时无法核对入账状态，请稍后再试")
+                    val snapshot =
+                        routeUnknownRequests.value[
+                            routeUnknownKey(facade.ledgerId, existingRequest.identity.requestId),
+                        ]
+                    routeUnknownFailure(
+                        snapshot = snapshot,
+                        existingRequest = existingRequest,
+                        message =
+                            if (snapshot != null) {
+                                DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE
+                            } else {
+                                "暂时无法核对入账状态，请稍后再试"
+                            },
+                        routePreAppendUnknown = snapshot != null,
+                    )
                 } else {
                     DarkImportConfirmResult.Rejected(DARK_IMPORT_CONFIRM_FAILED_MESSAGE)
                 }
@@ -2256,16 +2845,95 @@ class LedgerLeaseDarkImportGateway(
                 } else {
                     DarkImportConfirmResult.Rejected("当前版本暂不支持该类型入账")
                 }
+        markFormalConfirmAttempt(facade.ledgerId, savedRequest.identity.requestId)
         return try {
-            when (val result = useCase.execute(savedRequest)) {
-                is ImportCandidateDecisionResult.Accepted -> DarkImportConfirmResult.Accepted(result.receipt)
-                is ImportCandidateDecisionResult.NoChange -> DarkImportConfirmResult.NoChange(result.receipt)
-                is ImportCandidateDecisionResult.Rejected ->
-                    DarkImportConfirmResult.Rejected(importBatchOutcomeReasonText(result.diagnostic.code))
-            }
+            val result =
+                when (val decisionResult = useCase.execute(savedRequest)) {
+                    is ImportCandidateDecisionResult.Accepted -> DarkImportConfirmResult.Accepted(decisionResult.receipt)
+                    is ImportCandidateDecisionResult.NoChange -> DarkImportConfirmResult.NoChange(decisionResult.receipt)
+                    is ImportCandidateDecisionResult.Rejected ->
+                        DarkImportConfirmResult.Rejected(importBatchOutcomeReasonText(decisionResult.diagnostic.code))
+                }
+            clearFormalConfirmAttempt(facade.ledgerId, savedRequest.identity.requestId)
+            result
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             DarkImportConfirmResult.UnknownCommit(savedRequest, DARK_IMPORT_UNKNOWN_COMMIT_MESSAGE)
         }
+    }
+
+    private fun recheckRouteUnknownInLease(
+        facade: P503LedgerFacade,
+        candidateId: ImportCandidateId,
+        existingRequest: ImportCandidateConfirmRequest,
+        routeRequestId: ImportRequestId?,
+    ): DarkImportConfirmResult {
+        val confirmRequestId = existingRequest.identity.requestId
+        val stored = routeUnknownRequests.value[routeUnknownKey(facade.ledgerId, confirmRequestId)]
+        val snapshot =
+            stored
+                ?: DarkRouteUnknownSnapshot(
+                    confirmRequestId = confirmRequestId,
+                    routeRequestId = routeRequestId,
+                    contentHash = existingRequest.expectedContentHash,
+                    expectedRoute = null,
+                    confirmedAtText = existingRequest.explicitConfirmedAt.orEmpty(),
+                    savedRequest = existingRequest,
+                )
+        rememberRouteUnknown(facade.ledgerId, snapshot)
+        val row = findReviewRow(facade, candidateId)
+        val rowRoute = row?.route
+        if (row == null) {
+            return routeUnknownFailure(snapshot, existingRequest, DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE)
+        }
+        if (rowRoute == null) {
+            return routeUnknownFailure(snapshot, existingRequest, DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE)
+        }
+        val reason =
+            when {
+                row.contentHash != snapshot.contentHash -> DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE
+                !darkRouteProjectionMatches(rowRoute, snapshot.expectedRoute) ->
+                    if (snapshot.expectedRoute == null) {
+                        DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE
+                    } else {
+                        DARK_IMPORT_ROUTE_MISMATCH_MESSAGE
+                    }
+                else -> DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE
+            }
+        // Fail closed: ImportRouteProjection exposes no route request id, so even matching route
+        // fields/hash cannot prove the landed route is the exact original route request. Never
+        // auto-execute a formal confirm from here; keep the original authorization snapshot intact.
+        return routeUnknownFailure(snapshot, existingRequest, reason)
+    }
+
+    private fun buildPreAppendUnknownRequest(
+        facade: P503LedgerFacade,
+        candidateId: ImportCandidateId,
+        row: ImportReviewRow,
+        decision: DarkImportConfirmDecision,
+        draft: ImportDecisionDraft,
+        confirmRequestId: String,
+        confirmedAt: String,
+    ): ImportCandidateConfirmRequest {
+        val existingRouteFields =
+            row.route?.let { importBatchRouteSnapshot(row)?.let(::importBatchRouteDecisionFields) }
+        val decisionFields =
+            existingRouteFields
+                ?: darkDecisionFieldsFor(row, decision)
+                ?: ImportConfirmDecisionFields.OrdinaryFlow(
+                    categoryId = draft.categoryId ?: decision.categoryId ?: CategoryId(""),
+                    fundingAccountId = draft.fundingAccountId ?: decision.fundingAccountId ?: AccountId(""),
+                )
+        return ImportCandidateConfirmRequest(
+            identity = ImportRequestIdentity(facade.ledgerId, ImportRequestId(confirmRequestId)),
+            candidateId = candidateId,
+            expectedContentHash = row.contentHash,
+            explicitConfirmedAt = confirmedAt,
+            decisionFields = decisionFields,
+            routeSequence = row.route?.sequence,
+            displayNote = buildImportDisplayNote(row.readableFields),
+        )
     }
 
     private fun findReviewRow(
@@ -2273,8 +2941,13 @@ class LedgerLeaseDarkImportGateway(
         candidateId: ImportCandidateId,
     ): ImportReviewRow? {
         val result =
-            runCatching { facade.queryImportReviewRows?.query(facade.ledgerId) }.getOrNull()
-                as? ImportReviewRowsResult.Rows
+            try {
+                facade.queryImportReviewRows?.query(facade.ledgerId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            } as? ImportReviewRowsResult.Rows
         return result?.rows?.firstOrNull { it.candidateId == candidateId }
     }
 
@@ -2349,6 +3022,8 @@ class LedgerLeaseDarkImportGateway(
                 val result =
                     try {
                         query.query(facade.ledgerId, candidateId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (failure: Exception) {
                         ImportDuplicateReviewsResult.Unavailable
                     }
@@ -2385,6 +3060,8 @@ class LedgerLeaseDarkImportGateway(
             val outcome =
                 try {
                     reviewUseCase.execute(request)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (failure: Exception) {
                     return DarkImportIgnoreResult.Failed("忽略失败，请稍后再试")
                 }
@@ -2405,6 +3082,8 @@ class LedgerLeaseDarkImportGateway(
         val result =
             try {
                 port.recordSelection(facade.ledgerId, item.sourceInputRef, ordinal, selected = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 null
             }
@@ -2415,6 +3094,62 @@ class LedgerLeaseDarkImportGateway(
             null -> DarkImportIgnoreResult.Failed(DARK_IMPORT_IGNORE_FAILED_MESSAGE)
         }
     }
+}
+
+private data class DarkRouteTargetSnapshot(
+    val routeKind: ImportRouteKind,
+    val categoryId: CategoryId? = null,
+    val fundingAccountId: AccountId? = null,
+    val fromAccountId: AccountId? = null,
+    val toAccountId: AccountId? = null,
+    val originalTransactionId: TransactionId? = null,
+    val reviewFlags: String? = null,
+    val inheritedCategoryId: String? = null,
+)
+
+private data class DarkRouteUnknownSnapshot(
+    val confirmRequestId: ImportRequestId,
+    val routeRequestId: ImportRequestId?,
+    val contentHash: String,
+    val expectedRoute: DarkRouteTargetSnapshot?,
+    val confirmedAtText: String,
+    val savedRequest: ImportCandidateConfirmRequest,
+)
+
+private fun darkRouteTargetSnapshotOf(
+    request: ImportRouteRevisionRequest,
+    inheritedCategoryId: String?,
+): DarkRouteTargetSnapshot =
+    DarkRouteTargetSnapshot(
+        routeKind = request.routeKind,
+        categoryId = request.categoryId,
+        fundingAccountId = request.fundingAccountId,
+        fromAccountId = request.fromAccountId,
+        toAccountId = request.toAccountId,
+        originalTransactionId = request.originalTransactionId,
+        reviewFlags = request.reviewFlags,
+        inheritedCategoryId = inheritedCategoryId,
+    )
+
+/**
+ * Compares every route field the read projection exposes with the original request. The current
+ * read model (`ImportRouteProjection`) does NOT expose a route request id, so a field match alone
+ * can never prove the landed route came from the exact original request; callers must still fail
+ * closed until a read model carries comparable request identity.
+ */
+private fun darkRouteProjectionMatches(
+    route: ImportRouteProjection,
+    expected: DarkRouteTargetSnapshot?,
+): Boolean {
+    if (expected == null) return false
+    return route.kind == expected.routeKind &&
+        route.categoryId == expected.categoryId?.value &&
+        route.fundingAccountId == expected.fundingAccountId?.value &&
+        route.fromAccountId == expected.fromAccountId?.value &&
+        route.toAccountId == expected.toAccountId?.value &&
+        route.originalTransactionId == expected.originalTransactionId?.value &&
+        route.reviewFlags == expected.reviewFlags &&
+        (expected.inheritedCategoryId == null || route.inheritedCategoryId == expected.inheritedCategoryId)
 }
 
 private sealed interface DarkConfirmRequestBuild {
@@ -2467,7 +3202,13 @@ private fun loadSessionDrafts(
 ): Map<ImportCandidateId, ImportDecisionDraftInput> {
     if (sessionInputRef == null) return emptyMap()
     val port = facade.importSessionPrefillRead ?: return emptyMap()
-    return runCatching { port.loadSessionDecisionDrafts(facade.ledgerId, sessionInputRef) }.getOrDefault(emptyMap())
+    return try {
+        port.loadSessionDecisionDrafts(facade.ledgerId, sessionInputRef)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        emptyMap()
+    }
 }
 
 private fun darkImportAccounts(
@@ -2477,8 +3218,15 @@ private fun darkImportAccounts(
     facade: P503LedgerFacade,
 ): List<DarkImportAccountOption> {
     val accounts = LinkedHashMap<AccountId, DarkImportAccountOption>()
-    runCatching { facade.catalogSnapshot() }
-        .getOrNull()
+    val snapshot =
+        try {
+            facade.catalogSnapshot()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            null
+        }
+    snapshot
         ?.manageableAccounts
         .orEmpty()
         .forEach { account ->

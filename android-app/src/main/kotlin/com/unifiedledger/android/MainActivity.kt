@@ -12,23 +12,47 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.application.TransactionVoidRequestSnapshot
+import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.TransactionVoidFactKind
+import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.ui.P503StartupState
+import com.unifiedledger.ui.PointerMissingRecoveryState
+import com.unifiedledger.ui.PointerRecoveryCandidateVerdict
+import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkLedgerShell
+import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
 import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
@@ -99,7 +123,8 @@ class MainActivity : ComponentActivity() {
             }
             val controller = holder?.controller
             val ledger = controller?.ledger
-            if (controller != null && controller.state == P503StartupState.Ready && ledger != null) {
+            val startupView = darkStartupViewFor(controller?.state, ledgerReady = ledger != null)
+            if (controller != null && startupView == DarkStartupView.Shell && ledger != null) {
                 val activeLedger = ledger
                 val gateway =
                     remember(activeLedger) {
@@ -110,9 +135,16 @@ class MainActivity : ComponentActivity() {
                     }
                 val readGateway =
                     remember(activeLedger) {
-                        LedgerLeaseDarkLedgerReadGateway(
-                            leaseScope = activeLedger,
-                            onWriteSuccess = { holder?.invalidateAllWidgets() },
+                        val delegate =
+                            LedgerLeaseDarkLedgerReadGateway(
+                                leaseScope = activeLedger,
+                                onWriteSuccess = { holder?.invalidateAllWidgets() },
+                            )
+                        DarkReadGatewayWithVoidSnapshot(
+                            delegate = delegate,
+                            // A null snapshot (ledger not ready) is rejected by the void controller
+                            // before it sends an unresolvable request.
+                            ledgerId = { runCatching { activeLedger.ledgerId }.getOrNull() },
                         )
                     }
                 val importGateway =
@@ -136,7 +168,13 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             } else {
-                DarkStartupLoading()
+                DarkStartupGate(
+                    view = startupView,
+                    onRetry = { controller?.start() },
+                    onExit = { finish() },
+                    onAdoptPointer = { controller?.adoptPointerRecovery() },
+                    onDiscardAndReUpgrade = { controller?.discardPointerRecoveryAndReUpgrade() },
+                )
             }
         }
     }
@@ -321,6 +359,237 @@ internal fun higPredictiveBackBridge(
         } finally {
             onCancel()
         }
+    }
+}
+
+private class DarkReadGatewayWithVoidSnapshot(
+    private val delegate: LedgerLeaseDarkLedgerReadGateway,
+    private val ledgerId: () -> LedgerId?,
+) : DarkLedgerReadGateway by delegate,
+    DarkVoidRequestSnapshotProvider {
+    override fun requestVoidSnapshot(
+        transactionId: TransactionId,
+        reason: VoidReason,
+    ): TransactionVoidRequestSnapshot? =
+        ledgerId()?.let { id ->
+            TransactionVoidRequestSnapshot(
+                ledgerId = id,
+                transactionId = transactionId,
+                factKind = TransactionVoidFactKind.VOID,
+                reason = reason,
+            )
+        }
+}
+
+internal sealed interface DarkStartupView {
+    data object Loading : DarkStartupView
+
+    data object Shell : DarkStartupView
+
+    data class StartupError(
+        val title: String,
+        val message: String,
+        val showRetry: Boolean = true,
+    ) : DarkStartupView
+
+    data class PointerRecovery(
+        val title: String,
+        val message: String,
+        val candidateLines: List<String>,
+        val showAdopt: Boolean,
+        val showDiscard: Boolean,
+    ) : DarkStartupView
+}
+
+internal fun darkStartupViewFor(
+    state: P503StartupState?,
+    ledgerReady: Boolean,
+): DarkStartupView =
+    when (state) {
+        null ->
+            DarkStartupView.StartupError(
+                title = "无法打开本地账本",
+                message = "本地数据库不可用。请退出后重启应用。",
+                showRetry = false,
+            )
+        P503StartupState.StartupError ->
+            DarkStartupView.StartupError(
+                title = "无法打开本地账本",
+                message = "本地数据库不可用。请重试，或退出后重启应用。",
+            )
+        P503StartupState.Starting -> DarkStartupView.Loading
+        P503StartupState.Ready -> if (ledgerReady) DarkStartupView.Shell else DarkStartupView.Loading
+        is P503StartupState.PointerRecovery -> darkPointerRecoveryView(state.state)
+    }
+
+internal fun darkPointerRecoveryCandidateLines(state: PointerMissingRecoveryState): List<String> =
+    state.candidates.map { candidate ->
+        val verdict =
+            when (candidate.verdict) {
+                PointerRecoveryCandidateVerdict.Adoptable -> "可采纳"
+                PointerRecoveryCandidateVerdict.WrongVersion -> "版本过旧（不可采纳，可废弃后重跑旧库升级）"
+                PointerRecoveryCandidateVerdict.Unusable -> "无法验证"
+            }
+        "代目录 gen-${candidate.generation}：$verdict"
+    }
+
+private fun darkPointerRecoveryView(state: PointerMissingRecoveryState): DarkStartupView.PointerRecovery =
+    DarkStartupView.PointerRecovery(
+        title = "需要恢复账本指针",
+        message =
+            "缺少活动代指针，但磁盘上存在候选代目录。「采纳已验证目录」会启用通过校验的代目录；" +
+                "「废弃并重新升级」仅在需要时重跑旧库升级。请选择恢复方式。",
+        candidateLines = darkPointerRecoveryCandidateLines(state),
+        showAdopt = state.adoptableGeneration != null,
+        showDiscard = state.legacyUpgradeAvailable && state.adoptableGeneration == null,
+    )
+
+@Composable
+private fun DarkStartupGate(
+    view: DarkStartupView,
+    onRetry: () -> Unit,
+    onExit: () -> Unit,
+    onAdoptPointer: () -> Unit,
+    onDiscardAndReUpgrade: () -> Unit,
+) {
+    if (view == DarkStartupView.Loading) {
+        DarkStartupLoading()
+        return
+    }
+    if (view == DarkStartupView.Shell) return
+    DarkLedgerTheme {
+        val colors = DarkLedgerTheme.colors
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(colors.bg)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (view) {
+                    DarkStartupView.Loading,
+                    DarkStartupView.Shell,
+                    -> Unit
+                    is DarkStartupView.StartupError -> {
+                        DarkStartupHeading(title = view.title, message = view.message)
+                        if (view.showRetry) {
+                            DarkStartupActionButton(text = "重试", primary = true, onClick = onRetry)
+                        }
+                        DarkStartupActionButton(text = "退出", primary = !view.showRetry, onClick = onExit)
+                    }
+                    is DarkStartupView.PointerRecovery -> {
+                        DarkStartupHeading(title = view.title, message = view.message)
+                        if (view.candidateLines.isNotEmpty()) {
+                            DarkStartupCandidateCard(lines = view.candidateLines)
+                        }
+                        if (view.showAdopt) {
+                            DarkStartupActionButton(
+                                text = "采纳已验证目录",
+                                primary = true,
+                                onClick = onAdoptPointer,
+                            )
+                        }
+                        if (view.showDiscard) {
+                            DarkStartupActionButton(
+                                text = "废弃并重新升级",
+                                primary = true,
+                                onClick = onDiscardAndReUpgrade,
+                            )
+                        }
+                        DarkStartupActionButton(text = "重试", primary = !view.showAdopt && !view.showDiscard, onClick = onRetry)
+                        DarkStartupActionButton(text = "退出", primary = false, onClick = onExit)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DarkStartupHeading(
+    title: String,
+    message: String,
+) {
+    val colors = DarkLedgerTheme.colors
+    BasicText(
+        text = title,
+        style = TextStyle(color = colors.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+    )
+    BasicText(
+        text = message,
+        style =
+            TextStyle(
+                color = colors.ink2,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                textAlign = TextAlign.Center,
+            ),
+    )
+}
+
+@Composable
+private fun DarkStartupCandidateCard(lines: List<String>) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        lines.forEach { line ->
+            BasicText(
+                text = line,
+                style = TextStyle(color = colors.ink2, fontSize = 13.sp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DarkStartupActionButton(
+    text: String,
+    primary: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .height(46.dp)
+                .clip(shape)
+                .background(if (primary) colors.accent else colors.surface2)
+                .border(1.dp, if (primary) colors.accent else colors.line2, shape)
+                .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = text,
+            style =
+                TextStyle(
+                    color = if (primary) colors.accentOn else colors.accentText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+        )
     }
 }
 

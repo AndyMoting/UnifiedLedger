@@ -47,6 +47,7 @@ import com.unifiedledger.application.ImportCandidateConfirmRequest
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportFileIntakeOutcome
 import com.unifiedledger.application.ImportFormatId
+import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.SelfEntryPrefill
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
@@ -71,6 +72,20 @@ import kotlinx.datetime.YearMonth
 // Import never auto-confirms: a candidate is only booked after the explicit 「确认入账」 tap, and an
 // UnknownCommit keeps its exact ImportCandidateConfirmRequest for the inline 「核对状态」 replay.
 
+internal fun dispatchDarkMineSystemBack(
+    controller: DarkMineController,
+    exportController: DarkReadableExportController,
+    onBack: () -> Unit,
+) {
+    if (exportController.running) return
+    when {
+        controller.step == DarkMineStep.READABLE_EXPORT -> {
+            if (!exportController.goBack()) controller.closeReadableExport()
+        }
+        !controller.goBackStep() -> onBack()
+    }
+}
+
 @Composable
 internal fun DarkMineScreen(
     gateway: DarkImportGateway?,
@@ -80,7 +95,10 @@ internal fun DarkMineScreen(
     onCatalogChanged: () -> Unit = {},
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
     readableExportGateway: DarkReadableExportGateway? = null,
+    // Retained with a default for source compatibility; the current shell caller does not consume it.
     onReadableExportRunningChange: (Boolean) -> Unit = {},
+    backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    backHandlerEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -114,6 +132,9 @@ internal fun DarkMineScreen(
             }
             !controller.goBackStep() -> onBack()
         }
+    }
+    backHandler(backHandlerEnabled) {
+        dispatchDarkMineSystemBack(controller, exportController, onBack)
     }
 
     Column(
@@ -1069,6 +1090,7 @@ internal class DarkMineController(
         private set
     var userEditedCategoryCandidateIds by mutableStateOf<Set<ImportCandidateId>>(emptySet())
         private set
+    private var userEditedAccountSlots by mutableStateOf<Map<ImportCandidateId, Set<DarkImportAccountSlot>>>(emptyMap())
     var fallbackCategoryIds by mutableStateOf<Set<CategoryId>>(emptySet())
         private set
     var filterUnbooked by mutableStateOf(false)
@@ -1140,6 +1162,8 @@ internal class DarkMineController(
     var recheckBusyIds by mutableStateOf<Set<ImportCandidateId>>(emptySet())
         private set
     var unknownRequests by mutableStateOf<Map<ImportCandidateId, ImportCandidateConfirmRequest>>(emptyMap())
+        private set
+    var unknownRouteRequests by mutableStateOf<Map<ImportCandidateId, ImportRequestId?>>(emptyMap())
         private set
     var itemMessages by mutableStateOf<Map<ImportCandidateId, String>>(emptyMap())
         private set
@@ -1267,6 +1291,7 @@ internal class DarkMineController(
         pendingError = null
         pendingSessionInputRef = null
         unknownRequests = emptyMap()
+        unknownRouteRequests = emptyMap()
         itemMessages = emptyMap()
         confirmBusyIds = emptySet()
         ignoreBusyIds = emptySet()
@@ -1284,6 +1309,7 @@ internal class DarkMineController(
         unlinkedAccountCreateBusy = false
         selectedCandidateIds = emptySet()
         userEditedCategoryCandidateIds = emptySet()
+        userEditedAccountSlots = emptyMap()
         fallbackCategoryIds = emptySet()
         filterUnbooked = false
         filterUnlinkedAccounts = false
@@ -1310,6 +1336,13 @@ internal class DarkMineController(
         sessionInputRef: String,
         formatId: String,
     ) {
+        val sessionChanged =
+            activeSessionInputRef != sessionInputRef || activeSessionFormatId != formatId
+        if (sessionChanged) {
+            // Manual account-slot edits belong to the previous import session only; returning to
+            // an earlier wizard step within the SAME session still preserves them.
+            userEditedAccountSlots = emptyMap()
+        }
         activeSessionInputRef = sessionInputRef
         activeSessionFormatId = formatId
         pendingSessionInputRef = sessionInputRef
@@ -1458,7 +1491,16 @@ internal class DarkMineController(
                                 )
                             }
                     }
-                drafts = defaults + drafts
+                val mergedDrafts = LinkedHashMap(drafts)
+                for ((candidateId, defaultDecision) in defaults) {
+                    mergedDrafts[candidateId] =
+                        mergePreviewDraft(
+                            defaultDecision = defaultDecision,
+                            existing = drafts[candidateId],
+                            editedSlots = userEditedAccountSlots[candidateId].orEmpty(),
+                        )
+                }
+                drafts = mergedDrafts
                 val visibleIds = visiblePreviewItems.mapTo(mutableSetOf()) { it.candidateId }
                 selectedCandidateIds =
                     session.items
@@ -1775,12 +1817,14 @@ internal class DarkMineController(
             return
         }
         val updated = LinkedHashMap(drafts)
+        val editedSlots = LinkedHashMap(userEditedAccountSlots)
         val appliedIds = mutableSetOf<ImportCandidateId>()
         var applied = 0
         for (item in targets) {
             val slot = item.accountSlots.filter { it.accountKind == account.kind }.singleOrNull() ?: continue
             val current = updated[item.candidateId] ?: item.defaultDecision
             updated[item.candidateId] = current.withAccountSlot(slot, account.accountId)
+            editedSlots[item.candidateId] = (editedSlots[item.candidateId] ?: emptySet()) + slot
             appliedIds += item.candidateId
             applied += 1
         }
@@ -1789,6 +1833,7 @@ internal class DarkMineController(
             return
         }
         drafts = updated
+        userEditedAccountSlots = editedSlots
         if (appliedIds.isNotEmpty()) itemMessages = itemMessages - appliedIds
         previewNotice = "已为 $applied 笔明细指定「${account.label}」"
     }
@@ -1916,6 +1961,16 @@ internal class DarkMineController(
                     remainingItems = result.remainingItems,
                     confirmedAt = result.confirmedAt,
                     unknownItem = result.unknownItem,
+                    message = result.message,
+                    append = append,
+                )
+            }
+            is DarkImportBatchResult.PartialFailure -> {
+                applyBatchOutcomes(
+                    outcomes = result.results,
+                    remainingItems = result.remainingItems,
+                    confirmedAt = result.confirmedAt,
+                    unknownItem = null,
                     message = result.message,
                     append = append,
                 )
@@ -2242,7 +2297,31 @@ internal class DarkMineController(
         val current = decisionFor(candidateId)
         val next = current.withAccountSlot(slot, accountId)
         drafts = drafts + (candidateId to next)
+        val existingSlots = userEditedAccountSlots[candidateId].orEmpty()
+        userEditedAccountSlots = userEditedAccountSlots + (candidateId to (existingSlots + slot))
         clearItemMessage(candidateId)
+    }
+
+    private fun mergePreviewDraft(
+        defaultDecision: DarkImportConfirmDecision,
+        existing: DarkImportConfirmDecision?,
+        editedSlots: Set<DarkImportAccountSlot>,
+    ): DarkImportConfirmDecision {
+        if (existing == null) return defaultDecision
+        var merged =
+            defaultDecision.copy(
+                categoryId = existing.categoryId ?: defaultDecision.categoryId,
+                originalTransactionId = existing.originalTransactionId ?: defaultDecision.originalTransactionId,
+                assetLegMinor = existing.assetLegMinor ?: defaultDecision.assetLegMinor,
+                creditLegMinor = existing.creditLegMinor ?: defaultDecision.creditLegMinor,
+                confirmedAtText = existing.confirmedAtText.ifBlank { defaultDecision.confirmedAtText },
+            )
+        for (slot in editedSlots) {
+            existing.accountIdFor(slot)?.let { accountId ->
+                merged = merged.withAccountSlot(slot, accountId)
+            }
+        }
+        return merged
     }
 
     fun clearItemMessage(candidateId: ImportCandidateId) {
@@ -2325,14 +2404,31 @@ internal class DarkMineController(
                 }
         recheckBusyIds = recheckBusyIds + candidateId
         clearItemMessage(candidateId)
+        val routeUnknown = unknownRouteRequests.containsKey(candidateId)
+        val routeRequestId = unknownRouteRequests[candidateId]
         val result =
             try {
-                currentGateway.confirmCandidate(candidateId, decisionFor(candidateId), existingRequest = existing)
+                if (routeUnknown) {
+                    currentGateway.recheckUnknownCandidate(
+                        candidateId = candidateId,
+                        decision = decisionFor(candidateId),
+                        existingRequest = existing,
+                        routeRequestId = routeRequestId,
+                        routePreAppendUnknown = true,
+                    )
+                } else {
+                    currentGateway.confirmCandidate(candidateId, decisionFor(candidateId), existingRequest = existing)
+                }
             } catch (cancelled: CancellationException) {
                 recheckBusyIds = recheckBusyIds - candidateId
                 throw cancelled
             } catch (failure: Exception) {
-                DarkImportConfirmResult.UnknownCommit(existing, "暂时无法核对入账状态，请稍后再试")
+                DarkImportConfirmResult.UnknownCommit(
+                    savedRequest = existing,
+                    message = if (routeUnknown) DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE else "暂时无法核对入账状态，请稍后再试",
+                    routeRequestId = routeRequestId,
+                    routePreAppendUnknown = routeUnknown,
+                )
             }
         recheckBusyIds = recheckBusyIds - candidateId
         handleConfirmResult(item, result, recheck = true)
@@ -2351,6 +2447,7 @@ internal class DarkMineController(
                 val month = darkShanghaiYearMonthOf(item.row.occurredAt)
                 if (month != null) confirmedMonths[candidateId] = month
                 unknownRequests = unknownRequests - candidateId
+                unknownRouteRequests = unknownRouteRequests - candidateId
                 removeItem(candidateId)
                 val collector = pendingSuccessMonths
                 if (collector != null) {
@@ -2362,11 +2459,20 @@ internal class DarkMineController(
             is DarkImportConfirmResult.Rejected -> {
                 if (recheck) {
                     unknownRequests = unknownRequests - candidateId
+                    unknownRouteRequests = unknownRouteRequests - candidateId
                 }
                 setItemMessage(candidateId, result.message)
             }
             is DarkImportConfirmResult.UnknownCommit -> {
                 unknownRequests = unknownRequests + (candidateId to result.savedRequest)
+                if (result.routePreAppendUnknown || result.routeRequestId != null) {
+                    val preservedRouteRequestId =
+                        result.routeRequestId
+                            ?: unknownRouteRequests.takeIf { it.containsKey(candidateId) }?.get(candidateId)
+                    unknownRouteRequests = unknownRouteRequests + (candidateId to preservedRouteRequestId)
+                } else {
+                    unknownRouteRequests = unknownRouteRequests - candidateId
+                }
                 setItemMessage(candidateId, result.message)
             }
         }
@@ -2409,6 +2515,8 @@ internal class DarkMineController(
         itemMessages = itemMessages - candidateId
         selectedCandidateIds = selectedCandidateIds - candidateId
         userEditedCategoryCandidateIds = userEditedCategoryCandidateIds - candidateId
+        userEditedAccountSlots = userEditedAccountSlots - candidateId
+        unknownRouteRequests = unknownRouteRequests - candidateId
     }
 
     private fun setItemMessage(

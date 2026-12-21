@@ -60,10 +60,117 @@ import com.unifiedledger.ui.searchWindowLabel
 import com.unifiedledger.ui.searchWindowOf
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 private const val DARK_SEARCH_SUBMIT_DESCRIPTION = "提交搜索"
 private const val DARK_SEARCH_LOAD_MORE_LABEL = "加载更多"
+
+internal class DarkSearchController(
+    private val gateway: DarkLedgerReadGateway?,
+) {
+    var submitted by mutableStateOf(false)
+        private set
+    var submittedSummary by mutableStateOf("")
+        private set
+    var submittedCondition by mutableStateOf<SearchCondition?>(null)
+        private set
+    var requestToken by mutableStateOf(0)
+        private set
+    var loading by mutableStateOf(false)
+        private set
+    var loadingMore by mutableStateOf(false)
+        private set
+    var results by mutableStateOf<List<DarkSearchResultItem>>(emptyList())
+        private set
+    var totalCount by mutableStateOf(0L)
+        private set
+    var nextCursor by mutableStateOf<TagMerchantFilterCursor?>(null)
+        private set
+    var failure by mutableStateOf<String?>(null)
+        private set
+    var loadMoreFailure by mutableStateOf<String?>(null)
+        private set
+
+    fun submit(
+        condition: SearchCondition,
+        summary: String,
+        scope: CoroutineScope,
+    ): Boolean {
+        if (loading) return false
+        val token = requestToken + 1
+        requestToken = token
+        submittedCondition = condition
+        submittedSummary = summary
+        submitted = true
+        loading = true
+        loadingMore = false
+        failure = null
+        loadMoreFailure = null
+        results = emptyList()
+        totalCount = 0L
+        nextCursor = null
+        scope.launch {
+            try {
+                val result = runSearch(condition, cursor = null)
+                if (requestToken != token) return@launch
+                applySearchResult(
+                    result = result,
+                    onLoaded = { data ->
+                        results = data.items
+                        totalCount = data.totalCount
+                        nextCursor = data.nextCursor
+                    },
+                    onUnavailable = { message -> failure = message },
+                )
+            } finally {
+                if (requestToken == token) loading = false
+            }
+        }
+        return true
+    }
+
+    fun loadMore(scope: CoroutineScope): Boolean {
+        val condition = submittedCondition ?: return false
+        val cursor = nextCursor ?: return false
+        if (loading || loadingMore) return false
+        val token = requestToken
+        loadingMore = true
+        loadMoreFailure = null
+        scope.launch {
+            try {
+                val result = runSearch(condition, cursor)
+                if (requestToken != token) return@launch
+                applySearchResult(
+                    result = result,
+                    onLoaded = { data ->
+                        val merged = (results + data.items).distinctBy { it.transactionId }
+                        results = merged
+                        totalCount = data.totalCount
+                        nextCursor = data.nextCursor
+                    },
+                    onUnavailable = { message -> loadMoreFailure = message },
+                )
+            } finally {
+                if (requestToken == token) loadingMore = false
+            }
+        }
+        return true
+    }
+
+    private suspend fun runSearch(
+        condition: SearchCondition,
+        cursor: TagMerchantFilterCursor?,
+    ): DarkSearchPageResult =
+        try {
+            gateway?.searchTransactions(condition, cursor)
+                ?: DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (exception: Exception) {
+            DarkSearchPageResult.Unavailable(DARK_SEARCH_UNAVAILABLE_MESSAGE)
+        }
+}
 
 @Composable
 internal fun DarkSearchSheet(
@@ -75,22 +182,12 @@ internal fun DarkSearchSheet(
     val colors = DarkLedgerTheme.colors
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val controller = remember(gateway) { DarkSearchController(gateway) }
     var keyword by remember { mutableStateOf("") }
     var windowChoice by remember { mutableStateOf(SearchWindowChoice.LAST_NINETY_DAYS) }
     var customStartText by remember { mutableStateOf("") }
     var customEndText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf(true) }
-    var submitted by remember { mutableStateOf(false) }
-    var submittedSummary by remember { mutableStateOf("") }
-    var submittedCondition by remember { mutableStateOf<SearchCondition?>(null) }
-    var requestToken by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var loadingMore by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<List<DarkSearchResultItem>>(emptyList()) }
-    var totalCount by remember { mutableStateOf(0L) }
-    var nextCursor by remember { mutableStateOf<TagMerchantFilterCursor?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var loadMoreFailure by remember { mutableStateOf<String?>(null) }
 
     val draftCondition =
         darkSearchCondition(
@@ -103,84 +200,20 @@ internal fun DarkSearchSheet(
         windowChoice == SearchWindowChoice.CUSTOM &&
             searchWindowOf(windowChoice, customStartText, customEndText) == null &&
             (customStartText.isNotBlank() || customEndText.isNotBlank())
-    val submitEnabled = !loading && draftCondition != null
+    val submitEnabled = !controller.loading && draftCondition != null
 
     fun submit(condition: SearchCondition) {
-        if (loading) return
-        val token = requestToken + 1
-        requestToken = token
-        submittedCondition = condition
-        submittedSummary =
+        val summary =
             darkSearchFilterSummary(
                 keyword = keyword,
                 windowChoice = windowChoice,
                 customStartText = customStartText,
                 customEndText = customEndText,
             )
-        editing = false
-        submitted = true
-        loading = true
-        loadingMore = false
-        failure = null
-        loadMoreFailure = null
-        results = emptyList()
-        totalCount = 0L
-        nextCursor = null
-        scope.launch {
-            val result =
-                try {
-                    gateway?.searchTransactions(condition)
-                        ?: DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (exception: Exception) {
-                    DarkSearchPageResult.Unavailable(DARK_SEARCH_UNAVAILABLE_MESSAGE)
-                }
-            if (requestToken != token) return@launch
-            loading = false
-            applySearchResult(
-                result = result,
-                onLoaded = { data ->
-                    results = data.items
-                    totalCount = data.totalCount
-                    nextCursor = data.nextCursor
-                },
-                onUnavailable = { message -> failure = message },
-            )
-        }
+        if (controller.submit(condition, summary, scope)) editing = false
     }
 
-    fun loadMore() {
-        val condition = submittedCondition ?: return
-        val cursor = nextCursor ?: return
-        if (loading || loadingMore) return
-        loadingMore = true
-        loadMoreFailure = null
-        scope.launch {
-            val result =
-                try {
-                    gateway?.searchTransactions(condition, cursor)
-                        ?: DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (exception: Exception) {
-                    DarkSearchPageResult.Unavailable(DARK_SEARCH_UNAVAILABLE_MESSAGE)
-                }
-            loadingMore = false
-            applySearchResult(
-                result = result,
-                onLoaded = { data ->
-                    val merged = (results + data.items).distinctBy { it.transactionId }
-                    results = merged
-                    totalCount = data.totalCount
-                    nextCursor = data.nextCursor
-                },
-                onUnavailable = { message -> loadMoreFailure = message },
-            )
-        }
-    }
-
-    LaunchedEffect(editing, submitted) {
+    LaunchedEffect(editing, controller.submitted) {
         listState.scrollToItem(0)
     }
 
@@ -264,7 +297,7 @@ internal fun DarkSearchSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = submittedSummary,
+                        text = controller.submittedSummary,
                         color = colors.ink2,
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f),
@@ -277,12 +310,12 @@ internal fun DarkSearchSheet(
                         modifier =
                             Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !loading, role = Role.Button) { editing = true }
+                                .clickable(enabled = !controller.loading, role = Role.Button) { editing = true }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
             }
-            if (loading) {
+            if (controller.loading) {
                 item(key = "search-loading") {
                     Text(
                         text = P8_SEARCH_LOADING_TEXT,
@@ -291,21 +324,21 @@ internal fun DarkSearchSheet(
                     )
                 }
             } else {
-                val errorText = failure
+                val errorText = controller.failure
                 if (errorText != null) {
                     item(key = "search-failure") {
                         DarkSearchFailureCard(message = errorText)
                     }
-                } else if (submitted) {
+                } else if (controller.submitted) {
                     item(key = "search-results-header") {
                         Text(
-                            text = "搜索结果 · 共 $totalCount 笔",
+                            text = "搜索结果 · 共 ${controller.totalCount} 笔",
                             color = colors.ink,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    if (results.isEmpty()) {
+                    if (controller.results.isEmpty()) {
                         item(key = "search-empty") {
                             Text(
                                 text = P8_SEARCH_EMPTY_TEXT,
@@ -314,13 +347,13 @@ internal fun DarkSearchSheet(
                             )
                         }
                     }
-                    items(results, key = { it.transactionId.value }) { item ->
+                    items(controller.results, key = { it.transactionId.value }) { item ->
                         DarkSearchResultRow(
                             item = item,
                             onClick = { onOpenTransaction(item.transactionId) },
                         )
                     }
-                    loadMoreFailure?.let { message ->
+                    controller.loadMoreFailure?.let { message ->
                         item(key = "search-load-more-error") {
                             Text(
                                 text = message,
@@ -329,12 +362,12 @@ internal fun DarkSearchSheet(
                             )
                         }
                     }
-                    if (nextCursor != null) {
+                    if (controller.nextCursor != null) {
                         item(key = "search-load-more") {
                             DarkSecondaryButton(
                                 text = DARK_SEARCH_LOAD_MORE_LABEL,
-                                enabled = !loadingMore,
-                                onClick = ::loadMore,
+                                enabled = !controller.loadingMore,
+                                onClick = { controller.loadMore(scope) },
                             )
                         }
                     }
