@@ -47,7 +47,18 @@ $env:GRADLE_OPTS='-Xmx1024m'
 
 `ci.yml` 只在 `pull_request` 上触发（另留 `workflow_dispatch` 供人工重跑）；合并推送 `main` 后由 `Merge tree guard` 兜底：merge commit 按第二父树比较，squash 提交按 squash 证据比较，证据完整即零动作（只扫描落地提交），无法判定或证据不全时触发一次全量 CI。
 
-本机只保留快速反馈：`project_docs`、`source_rules`，以及可选的 `bash tools/ci/trace-scan.sh` 本地预检；受影响模块的聚焦定向测试归 CI。完整 `check`、ktlint、Android/KMP 编译、Debug APK、完整 Python 测试、Desktop build、迁移校验与 Windows JVM 测试由 CI 执行。
+本机快速反馈可用 `fast_check`，无需启动 Gradle、模拟器或联网：
+
+```powershell
+$env:PYTHONPATH="tools\python"
+python -m fast_check
+```
+
+默认依次运行 `source_rules`、`project_docs`、快速离线契约测试、trace scan 和独立 `ktlint` CLI。快速契约测试只覆盖 `CONTRACT_TEST_MODULES` 中列出的离线套件；`--full-tests` 再加入较慢的 `test_source_rules` 与 `test_trace_scan_scope` 回归套件。两者都只属于本地快速反馈，不等于 CI 的完整 Python 测试。
+
+独立 `ktlint` CLI 仅处理本次变更的 `.kt`/`.kts` 文件。需要自动格式化时，在提交准备阶段使用 `python -m fast_check --format`；只读检查不加 `--format`。格式化会改写文件，之后必须重跑受影响检查并复核最终差异。存在 Kotlin 变更但 CLI 缺失时，该步骤默认记为 SKIP，`--require-ktlint` 可改为失败；没有 Kotlin 变更时，该步骤直接以 0 个文件通过，不依赖 CLI，也不算 SKIP。任何 SKIP 都不能当成该项通过：汇总会列出跳过数与原因，并在有跳过时不再报告全部通过。独立 CLI 不替代 CI 的 Gradle `ktlintCheck`。
+
+受影响模块的聚焦定向测试归 CI。完整 `check`、Gradle `ktlintCheck`、Android/KMP 编译、Debug APK、完整 Python 测试、Desktop build、迁移校验与 Windows JVM 测试由 CI 执行。
 
 PR run 检出并验证的是该 PR 的预览合并树（`Merge <head> into <base>`），因此发布证据是「合并树与该 PR tip 树逐字节相同」：
 
@@ -221,15 +232,13 @@ CI 专属并行与分片：`ci.yml` 把 Kotlin 验证拆成多个 job，`ledger-
 
 ### 语言
 
-本仓的文档写给要据此行动的人。五条：
+本仓文档用清楚中文说明行动和结果：
 
-1. **先事实，后理由。** 一行一件事：谁做了什么、结果是什么；数字、run id、路径照抄。理由跟一句，且是能被检验的那句。
-2. **用日常词。** 直接写「做完了」「还没做」「没验证的部分」「用户同意开始」，不用行话。真正的术语保留：`shard`、`golden`、`probe`、`run id`。
-3. **名词不叠三层。** 一个短语最多两层修饰；三个以上名词连排就拆成句子。
-4. **括号只放证据。** 行号、run id、数字、文件名进括号；自我辩解、免责声明、软化语气不进。
-5. **一段一结论。** 结论放第一句；理由留读得懂的那半。
+1. 先写事实、结果和可核对的证据，再写理由；数字、run id 和路径按原文记录。
+2. 使用日常词；必要的术语和 API 名保留英文。拆开堆叠的名词，一段围绕一个结论。
+3. 括号用于定位证据，不写自我辩解或软化措辞。
 
-进度日志的新条目按四段写：**做了什么 / 结果数字 / 还没做的 / 下一件**。旧条目按 append-only 不回改。
+进度日志只追加新条目，不回改旧条目；新条目写清做了什么、结果、未完成项和下一步，证据须可核对。
 
 ## 分支
 
@@ -260,11 +269,12 @@ CI 专属并行与分片：`ci.yml` 把 Kotlin 验证拆成多个 job，`ledger-
 
 ## 提交前检查
 
-1. 本机不跑测试：受影响模块的聚焦测试、聚合检查、ktlint、迁移校验与 Windows JVM 测试全部由 CI 承担。
-2. 运行 `project_docs` 与 `source_rules`，两者都必须 exit 0。
-3. 使用 `git diff --check` 检查空白错误，并复核暂存 diff 和工作树状态。
-4. 复核提交信息和跟踪文件没有个人数据、本机信息、外部实现、临时计划、会话内容或开发过程署名；可用 `bash tools/ci/trace-scan.sh` 做本地预检。
-5. 推送任务分支并创建 Pull Request；修复轮在每轮修改完成后一次推送，以末次推送的 run 作为 required checks 证据。
+1. 本机可用 `python -m fast_check` 获取快速反馈，包括快速契约测试等离线检查，不能以此替代 CI 全套任务。完整 Gradle 测试、聚合检查、Gradle `ktlintCheck`、迁移校验与 Windows JVM 测试由 CI 承担。
+2. `project_docs` 与 `source_rules` 都必须 exit 0；使用 `fast_check` 时已包含这两步，仍应核对汇总列出的 SKIP 数、原因和退出码。
+3. 需要自动格式化变更的 Kotlin 文件时，在提交准备阶段使用 `python -m fast_check --format`；只读检查不加 `--format`。格式化后重跑受影响检查并复核最终差异；独立 ktlint CLI 不替代 CI 的 Gradle `ktlintCheck`。
+4. 使用 `git diff --check` 检查空白错误，并复核暂存 diff 和工作树状态。
+5. 复核提交信息和跟踪文件没有个人数据、本机信息、外部实现、临时计划、会话内容或开发过程署名；可用 `bash tools/ci/trace-scan.sh` 做本地预检。
+6. 推送任务分支并创建 Pull Request；修复轮在每轮修改完成后一次推送，以末次推送的 run 作为 required checks 证据。
 
 ## 隐私与测试数据
 
