@@ -78,6 +78,7 @@ import com.unifiedledger.ui.ImportDuplicateReviewIds
 import com.unifiedledger.ui.ImportFilePickRequest
 import com.unifiedledger.ui.ImportFilePickResult
 import com.unifiedledger.ui.ImportPickReadFailure
+import com.unifiedledger.ui.ImportTemplateDownloadResult
 import com.unifiedledger.ui.ImportUnknownCheckOutcome
 import com.unifiedledger.ui.LeaseOutcome
 import com.unifiedledger.ui.LedgerLeaseScope
@@ -847,6 +848,13 @@ interface DarkImportGateway {
         formatId: String?,
         candidateId: ImportCandidateId,
     ): DarkImportCandidateItem? = null
+
+    val templateDownloadAvailable: Boolean
+        get() = false
+
+    fun launchTemplateDownload(): Boolean = false
+
+    fun subscribeTemplateResults(listener: (ImportTemplateDownloadResult) -> Unit): () -> Unit = {}
 }
 
 private const val DARK_IMPORT_BATCH_CHUNK_SIZE = 20
@@ -921,6 +929,27 @@ class LedgerLeaseDarkImportGateway(
         val channel = leaseScope.importPickResultChannel ?: return {}
         channel.subscribe(listener)
         return { if (listener != null) channel.subscribe(null) }
+    }
+
+    override val templateDownloadAvailable: Boolean
+        get() = leaseScope.importTemplateTargetPort != null
+
+    override fun launchTemplateDownload(): Boolean {
+        val port = leaseScope.importTemplateTargetPort ?: return false
+        return try {
+            port.writeTemplate()
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            false
+        }
+    }
+
+    override fun subscribeTemplateResults(listener: (ImportTemplateDownloadResult) -> Unit): () -> Unit {
+        val channel = leaseScope.importTemplateResultChannel ?: return {}
+        channel.subscribe(listener)
+        return { channel.subscribe(null) }
     }
 
     override fun launchFilePick(format: ImportFormatId): Boolean {

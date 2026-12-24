@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,10 +39,157 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+internal class DarkAssetAccountManageController(
+    private val gateway: DarkCatalogGateway?,
+    private val onCatalogChanged: () -> Unit = {},
+) {
+    val available: Boolean
+        get() = gateway?.available == true
+
+    var expandedAccountId by mutableStateOf<AccountId?>(null)
+        private set
+
+    var renameText by mutableStateOf("")
+        private set
+
+    var pendingToggleAccount by mutableStateOf<DarkAssetAccountItem?>(null)
+        private set
+
+    var busyAccountId by mutableStateOf<AccountId?>(null)
+        private set
+
+    val isBusy: Boolean
+        get() = busyAccountId != null
+
+    var feedbackAccountId by mutableStateOf<AccountId?>(null)
+        private set
+
+    var feedbackMessage by mutableStateOf<String?>(null)
+        private set
+
+    var feedbackIsError by mutableStateOf(false)
+        private set
+
+    fun toggleExpand(account: DarkAssetAccountItem) {
+        if (!available || isBusy) return
+        if (expandedAccountId == account.accountId) {
+            expandedAccountId = null
+            pendingToggleAccount = null
+        } else {
+            expandedAccountId = account.accountId
+            renameText = account.name
+            pendingToggleAccount = null
+            if (feedbackAccountId != account.accountId) {
+                feedbackMessage = null
+                feedbackIsError = false
+            }
+        }
+    }
+
+    fun updateRenameText(text: String) {
+        if (isBusy) return
+        renameText = text
+    }
+
+    fun requestToggleActive(account: DarkAssetAccountItem) {
+        if (!available || isBusy) return
+        pendingToggleAccount = account
+        feedbackAccountId = account.accountId
+        feedbackMessage = null
+        feedbackIsError = false
+    }
+
+    fun cancelToggleActive() {
+        if (isBusy) return
+        pendingToggleAccount = null
+    }
+
+    fun submitRename(
+        scope: CoroutineScope,
+        account: DarkAssetAccountItem,
+    ): Job? {
+        val active = gateway ?: return null
+        if (!active.available || isBusy) return null
+        val trimmed = renameText.trim()
+        if (trimmed.isEmpty()) {
+            feedbackAccountId = account.accountId
+            feedbackMessage = "名称不能为空"
+            feedbackIsError = true
+            return null
+        }
+        busyAccountId = account.accountId
+        feedbackAccountId = account.accountId
+        feedbackMessage = null
+        feedbackIsError = false
+        return scope.launch {
+            val result =
+                try {
+                    active.renameAccount(account.accountId, trimmed)
+                } catch (cancelled: CancellationException) {
+                    busyAccountId = null
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkCatalogCommandResult.Failed(DARK_CATALOG_COMMAND_FAILED_MESSAGE)
+                }
+            busyAccountId = null
+            when (result) {
+                is DarkCatalogCommandResult.Succeeded -> {
+                    feedbackMessage = "已重命名账户"
+                    feedbackIsError = false
+                    pendingToggleAccount = null
+                    onCatalogChanged()
+                }
+                is DarkCatalogCommandResult.Failed -> {
+                    feedbackMessage = result.message
+                    feedbackIsError = true
+                }
+            }
+        }
+    }
+
+    fun confirmToggleActive(scope: CoroutineScope): Job? {
+        val active = gateway ?: return null
+        val target = pendingToggleAccount ?: return null
+        if (!active.available || isBusy) return null
+        val nextActive = !target.active
+        busyAccountId = target.accountId
+        feedbackAccountId = target.accountId
+        feedbackMessage = null
+        feedbackIsError = false
+        return scope.launch {
+            val result =
+                try {
+                    active.setAccountActive(target.accountId, nextActive)
+                } catch (cancelled: CancellationException) {
+                    busyAccountId = null
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkCatalogCommandResult.Failed(DARK_CATALOG_COMMAND_FAILED_MESSAGE)
+                }
+            busyAccountId = null
+            when (result) {
+                is DarkCatalogCommandResult.Succeeded -> {
+                    pendingToggleAccount = null
+                    feedbackMessage = if (nextActive) "账户已启用" else "账户已停用"
+                    feedbackIsError = false
+                    onCatalogChanged()
+                }
+                is DarkCatalogCommandResult.Failed -> {
+                    feedbackMessage = result.message
+                    feedbackIsError = true
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun DarkAssetsTabScreen(
@@ -49,6 +198,8 @@ fun DarkAssetsTabScreen(
     modifier: Modifier = Modifier,
     onDataChanged: () -> Unit = {},
     onSelectAccount: (DarkAssetAccountItem) -> Unit = {},
+    catalogGateway: DarkCatalogGateway? = null,
+    onCatalogChanged: () -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     var assets by remember { mutableStateOf<DarkAssetsData?>(null) }
@@ -61,6 +212,17 @@ fun DarkAssetsTabScreen(
     var creating by remember { mutableStateOf(false) }
     var createMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val latestOnCatalogChanged = rememberUpdatedState(onCatalogChanged)
+    val manageController =
+        remember(catalogGateway) {
+            DarkAssetAccountManageController(
+                gateway = catalogGateway,
+                onCatalogChanged = {
+                    latestOnCatalogChanged.value()
+                    reloadNonce += 1
+                },
+            )
+        }
 
     LaunchedEffect(readGateway, dataVersion, reloadNonce) {
         val active = readGateway
@@ -160,6 +322,8 @@ fun DarkAssetsTabScreen(
                     onSelectKind = { createKind = it },
                     onSubmitCreate = submitCreate,
                     onSelectAccount = onSelectAccount,
+                    manageController = manageController,
+                    scope = scope,
                 )
             }
         }
@@ -179,6 +343,8 @@ private fun DarkAssetsLoaded(
     onSelectKind: (AccountKind) -> Unit,
     onSubmitCreate: () -> Unit,
     onSelectAccount: (DarkAssetAccountItem) -> Unit = {},
+    manageController: DarkAssetAccountManageController? = null,
+    scope: CoroutineScope? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     LazyColumn(
@@ -224,6 +390,8 @@ private fun DarkAssetsLoaded(
                 DarkAssetAccountRow(
                     account = account,
                     onClick = { darkOpenAssetAccountFlow(account, onSelectAccount) },
+                    manageController = manageController,
+                    scope = scope,
                 )
             }
         }
@@ -235,6 +403,8 @@ private fun DarkAssetsLoaded(
                 DarkAssetAccountRow(
                     account = account,
                     onClick = { darkOpenAssetAccountFlow(account, onSelectAccount) },
+                    manageController = manageController,
+                    scope = scope,
                 )
             }
         }
@@ -393,52 +563,269 @@ internal fun darkOpenAssetAccountFlow(
 private fun DarkAssetAccountRow(
     account: DarkAssetAccountItem,
     onClick: () -> Unit = {},
+    manageController: DarkAssetAccountManageController? = null,
+    scope: CoroutineScope? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(14.dp)
-    Row(
+    val controller = manageController
+    val coroutineScope = scope
+    Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line, shape)
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "查看账户流水",
-                    onClick = onClick,
-                ).padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+                .border(1.dp, colors.line, shape),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "查看账户流水",
+                        onClick = onClick,
+                    ).padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = account.displayName,
+                    color = if (account.active) colors.ink else colors.muted,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = account.kindLabel,
+                    color = colors.faint,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
             Text(
-                text = account.displayName,
-                color = if (account.active) colors.ink else colors.muted,
+                text = account.balanceText,
+                color = if (account.minorUnits < 0L) colors.red else colors.ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.width(6.dp))
             Text(
-                text = account.kindLabel,
+                text = ">",
                 color = colors.faint,
-                fontSize = 11.sp,
-                maxLines = 1,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
             )
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = account.balanceText,
-            color = if (account.minorUnits < 0L) colors.red else colors.ink,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
+        if (controller != null && coroutineScope != null && controller.available) {
+            val expanded = controller.expandedAccountId == account.accountId
+            val busy = controller.busyAccountId == account.accountId
+            val pendingToggle = controller.pendingToggleAccount?.accountId == account.accountId
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(colors.line))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (account.active) "当前在用" else "已停用",
+                    color = if (account.active) colors.muted else colors.faint,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                DarkAssetManageAction(
+                    text = if (expanded) "收起管理" else "管理账户",
+                    enabled = !controller.isBusy,
+                    onClick = { controller.toggleExpand(account) },
+                )
+            }
+            if (expanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DarkAssetRenameField(
+                        value = controller.renameText,
+                        enabled = !busy,
+                        onValueChange = controller::updateRenameText,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            DarkSecondaryButton(
+                                text = "取消",
+                                enabled = !busy,
+                                onClick = {
+                                    controller.cancelToggleActive()
+                                    controller.toggleExpand(account)
+                                },
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            DarkPrimaryButton(
+                                text = if (busy) "正在保存…" else "保存名称",
+                                enabled = !busy && controller.renameText.isNotBlank(),
+                                onClick = { controller.submitRename(coroutineScope, account) },
+                            )
+                        }
+                    }
+                    if (pendingToggle) {
+                        Text(
+                            text =
+                                if (account.active) {
+                                    "确认停用「${account.name}」？停用后记账时将不再出现在可选账户中。"
+                                } else {
+                                    "确认重新启用「${account.name}」？"
+                                },
+                            color = colors.ink2,
+                            fontSize = 12.sp,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                DarkSecondaryButton(
+                                    text = "暂不处理",
+                                    enabled = !busy,
+                                    onClick = controller::cancelToggleActive,
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                DarkAssetManageAction(
+                                    text =
+                                        if (busy) {
+                                            "正在处理…"
+                                        } else if (account.active) {
+                                            "确认停用"
+                                        } else {
+                                            "确认启用"
+                                        },
+                                    enabled = !busy,
+                                    destructive = account.active,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { controller.confirmToggleActive(coroutineScope) },
+                                )
+                            }
+                        }
+                    } else {
+                        DarkAssetManageAction(
+                            text =
+                                if (busy) {
+                                    "正在处理…"
+                                } else if (account.active) {
+                                    "停用账户"
+                                } else {
+                                    "启用账户"
+                                },
+                            enabled = !busy,
+                            destructive = account.active,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { controller.requestToggleActive(account) },
+                        )
+                    }
+                    if (controller.feedbackAccountId == account.accountId) {
+                        controller.feedbackMessage?.let { message ->
+                            Text(
+                                text = message,
+                                color = if (controller.feedbackIsError) colors.signal else colors.ink2,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DarkAssetRenameField(
+    value: String,
+    enabled: Boolean,
+    onValueChange: (String) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(shape)
+                .background(colors.surface2)
+                .border(1.dp, if (enabled) colors.line2 else colors.line, shape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = "账户名称",
+                color = colors.faint,
+                fontSize = 14.sp,
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = true,
+            textStyle = TextStyle(color = if (enabled) colors.ink else colors.muted, fontSize = 14.sp),
+            cursorBrush = SolidColor(colors.accent),
+            modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.width(6.dp))
+    }
+}
+
+@Composable
+private fun DarkAssetManageAction(
+    text: String,
+    enabled: Boolean,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    val bgColor =
+        when {
+            !enabled -> colors.surface3
+            destructive -> colors.signalSoft
+            else -> colors.surface2
+        }
+    val borderColor =
+        when {
+            !enabled -> colors.line
+            destructive -> colors.signal
+            else -> colors.line2
+        }
+    val textColor =
+        when {
+            !enabled -> colors.faint
+            destructive -> colors.signal
+            else -> colors.accentText
+        }
+    Box(
+        modifier =
+            modifier
+                .heightIn(min = 44.dp)
+                .clip(shape)
+                .background(bgColor)
+                .border(1.dp, borderColor, shape)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
-            text = ">",
-            color = colors.faint,
-            fontSize = 14.sp,
+            text = text,
+            color = textColor,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )
     }

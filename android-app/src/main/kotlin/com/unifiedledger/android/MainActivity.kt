@@ -47,14 +47,21 @@ import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.ui.P503StartupState
 import com.unifiedledger.ui.PointerMissingRecoveryState
 import com.unifiedledger.ui.PointerRecoveryCandidateVerdict
+import com.unifiedledger.ui.shell.DarkBackupRestoreHost
 import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkLedgerShell
 import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
+import com.unifiedledger.ui.shell.LedgerLeaseDarkBackupRestoreGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkCatalogGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkInsightsGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReadableExportGateway
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collect
 
 class MainActivity : ComponentActivity() {
@@ -101,15 +108,39 @@ class MainActivity : ComponentActivity() {
                 rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     holder?.safSlot?.deliverOpenDocumentResult?.invoke(uri)
                 }
+            val backupSaveLauncher =
+                rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+                    holder?.safSlot?.deliverCreateDocumentResult?.invoke(uri)
+                }
+            val templateSaveLauncher =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                ) { uri ->
+                    holder?.safSlot?.deliverTemplateCreateDocumentResult?.invoke(uri)
+                }
             val readableExportSaveLauncher =
                 rememberLauncherForActivityResult(
                     ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
                 ) { uri ->
                     holder?.safSlot?.deliverReadableExportCreateDocumentResult?.invoke(uri)
                 }
-            DisposableEffect(holder, importSafLauncher, readableExportSaveLauncher) {
+            val restoreSourceLauncher =
+                rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    holder?.safSlot?.deliverRestoreSourceResult?.invoke(uri)
+                }
+            DisposableEffect(
+                holder,
+                importSafLauncher,
+                backupSaveLauncher,
+                templateSaveLauncher,
+                readableExportSaveLauncher,
+                restoreSourceLauncher,
+            ) {
                 holder?.safSlot?.launchOpenDocument = importSafLauncher::launch
+                holder?.safSlot?.launchCreateDocument = backupSaveLauncher::launch
+                holder?.safSlot?.launchTemplateCreateDocument = templateSaveLauncher::launch
                 holder?.safSlot?.launchReadableExportCreateDocument = readableExportSaveLauncher::launch
+                holder?.safSlot?.launchRestoreSource = restoreSourceLauncher::launch
                 onDispose {
                     // The launchers themselves are disposed with the composition; clearing the
                     // slot here would race a recreation that re-points them.
@@ -155,16 +186,49 @@ class MainActivity : ComponentActivity() {
                     remember(activeLedger) {
                         LedgerLeaseDarkReadableExportGateway(leaseScope = activeLedger)
                     }
+                val backupRestoreGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkBackupRestoreGateway(
+                            leaseScope = activeLedger,
+                            onRestoreCommitted = { holder?.invalidateAllWidgets() },
+                        )
+                    }
+                val catalogGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkCatalogGateway(
+                            leaseScope = activeLedger,
+                            onWriteSuccess = { holder?.invalidateAllWidgets() },
+                        )
+                    }
+                val insightsGateway =
+                    remember(activeLedger) {
+                        LedgerLeaseDarkInsightsGateway(leaseScope = activeLedger)
+                    }
+                val restoreConfirmHost =
+                    remember(holder) {
+                        holder?.let(DarkRestoreConfirmHostRegistry::hostFor)
+                    }
                 DarkLedgerShell(
                     entryGateway = gateway,
                     readGateway = readGateway,
                     importGateway = importGateway,
                     readableExportGateway = readableExportGateway,
+                    backupRestoreGateway = backupRestoreGateway,
+                    onRestoreCommitted = {
+                        holder?.let(DarkRestoreConfirmHostRegistry::release)
+                    },
+                    restoreConfirmHost = restoreConfirmHost,
+                    catalogGateway = catalogGateway,
+                    // Bootstrap-only widget notification; catalog writes invalidate through
+                    // LedgerLeaseDarkCatalogGateway.onWriteSuccess exactly once.
+                    onCatalogChanged = { holder?.invalidateAllWidgets() },
+                    insightsGateway = insightsGateway,
                     externalNavigationChannel = holder?.externalNavigationChannel,
                     inboundHostToken = this@MainActivity,
                     backHandler = { enabled, back ->
                         BackHandler(enabled = enabled, onBack = back)
                     },
+                    onExit = { finish() },
                 )
             } else {
                 DarkStartupGate(
@@ -358,6 +422,23 @@ internal fun higPredictiveBackBridge(
         } finally {
             onCancel()
         }
+    }
+}
+
+/**
+ * M-02: process-scoped restore-confirm host keyed by the process ledger holder (never an Activity
+ * context). The confirm coroutine and its final result survive Activity recreation; a committed
+ * restore clears the host's consumed outcome promptly while keeping the empty carrier reusable for
+ * the next restore.
+ */
+private object DarkRestoreConfirmHostRegistry {
+    private val hosts = java.util.concurrent.ConcurrentHashMap<Any, DarkBackupRestoreHost>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    fun hostFor(owner: Any): DarkBackupRestoreHost = hosts[owner] ?: DarkBackupRestoreHost(scope).also { hosts[owner] = it }
+
+    fun release(owner: Any) {
+        hosts[owner]?.clear()
     }
 }
 

@@ -853,6 +853,7 @@ class LedgerLeaseScope(
             val facade = owner.facade ?: return LedgerSurfaces()
             return LedgerSurfaces(
                 ledgerView = facade.queryMonthlyActivity != null || facade.queryLedgerEntryRows != null,
+                monthlyActivity = facade.queryMonthlyActivity != null,
                 recycleBin = facade.queryRecycleBin != null,
                 catalogCommands = facade.executeCatalogCommand != null,
                 counterpartyCommands = facade.counterpartyCommands != null,
@@ -1102,7 +1103,15 @@ class LedgerLeaseScope(
      * the candidate page, the stored binding, or the fresh detail); the write itself is the
      * claim-first `ImportRouteReplacementCommitPort` the caller already carries.
      */
-    fun <T> leasedCurrentGraphRead(block: (P503LedgerFacade, Generation) -> T): LeaseOutcome<T> =
+    fun <T> leasedCurrentGraphRead(block: (P503LedgerFacade, Generation) -> T): LeaseOutcome<T> = leasedCurrentGraph(block)
+
+    /**
+     * The generic acquire-first operation lease: the lease is acquired FIRST and the facade is
+     * resolved only while that lease is held, so a graph switch can never pair an old facade with
+     * a newer generation. The block receives the lease generation and the outcome carries it back
+     * for the caller's landing check ([isCurrentGeneration]); the lease is always released.
+     */
+    fun <T> leasedCurrentGraph(block: (P503LedgerFacade, Generation) -> T): LeaseOutcome<T> =
         when (val acquired = owner.acquireLease()) {
             LeaseAcquireResult.RuntimeNotReady -> LeaseOutcome.NotReady
             is LeaseAcquireResult.Acquired -> {
@@ -1164,6 +1173,8 @@ sealed interface LeaseOutcome<out T> {
  */
 data class LedgerSurfaces(
     val ledgerView: Boolean = false,
+    /** N-03: the precise monthly-activity query capability; `ledgerView` keeps its broader meaning. */
+    val monthlyActivity: Boolean = false,
     val recycleBin: Boolean = false,
     val catalogCommands: Boolean = false,
     val counterpartyCommands: Boolean = false,
