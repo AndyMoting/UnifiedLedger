@@ -70,6 +70,7 @@ import com.unifiedledger.ui.ImportDecisionDraft
 import com.unifiedledger.ui.ImportFilePickResult
 import com.unifiedledger.ui.ImportIntakePipelineOutcome
 import com.unifiedledger.ui.ImportIntakeSessionSummary
+import com.unifiedledger.ui.ImportTemplateDownloadResult
 import com.unifiedledger.ui.PickedImportFile
 import com.unifiedledger.ui.importCandidateMissingAccountSlots
 import com.unifiedledger.ui.importExpenseAndIncomeFilterIncludes
@@ -94,11 +95,31 @@ internal fun dispatchDarkMineSystemBack(
     controller: DarkMineController,
     exportController: DarkReadableExportController,
     onBack: () -> Unit,
+) = dispatchDarkMineSystemBack(controller, exportController, null, onBack)
+
+internal fun dispatchDarkMineSystemBack(
+    controller: DarkMineController,
+    exportController: DarkReadableExportController,
+    backupRestoreController: DarkBackupRestoreController?,
+    onBack: () -> Unit,
+    categoryManagementController: DarkCategoryManagementController? = null,
 ) {
+    if (backupRestoreController?.isTerminal == true) return
     if (exportController.running) return
+    if (backupRestoreController?.isBusy == true) return
+    if (categoryManagementController?.isBusy == true) return
+    if (controller.templateDownloadRunning) return
     when {
         controller.step == DarkMineStep.READABLE_EXPORT -> {
             if (!exportController.goBack()) controller.closeReadableExport()
+        }
+        controller.step == DarkMineStep.BACKUP_RESTORE -> {
+            if (backupRestoreController?.goBack() != true) {
+                controller.closeBackupRestore(backupRestoreController)
+            }
+        }
+        controller.step == DarkMineStep.CATEGORY_MANAGEMENT -> {
+            if (categoryManagementController?.goBack() != true) controller.closeCategoryManagement()
         }
         !controller.goBackStep() -> {
             if (controller.leaveBlockMessage() != null) {
@@ -125,8 +146,14 @@ internal fun launchGuardedMineLeave(
     scope: CoroutineScope,
     onShareDeliverySettled: (String?) -> Unit = {},
     onUnknownStateChange: (DarkMineUnknownState) -> Unit = {},
+    backupRestoreBusy: Boolean = false,
+    categoryManagementBusy: Boolean = false,
+    templateDownloadRunning: Boolean = false,
+    restoreTerminalActive: Boolean = false,
     navigate: () -> Unit,
 ): Job? {
+    if (backupRestoreBusy || categoryManagementBusy || templateDownloadRunning || restoreTerminalActive) return null
+
     fun completeLeave() {
         val deliveryId = controller.pendingShareIdForUi
         controller.releasePendingShareDelivery()
@@ -159,11 +186,19 @@ internal const val DARK_IMPORT_LEAVE_UNKNOWN_BLOCKED_MESSAGE = "有提交结果�
 internal const val DARK_IMPORT_LEAVE_BUSY_BLOCKED_MESSAGE = "正在处理入账请求，请稍候再离开"
 internal const val DARK_IMPORT_LEAVE_CANCELLED_MESSAGE = "已取消离开，请稍后重试"
 internal const val DARK_IMPORT_BATCH_SNAPSHOT_CHANGED_MESSAGE = "明细或草稿已变化，请重新确认入账"
+internal const val DARK_RESTORE_ENTRY_DRAFT_BLOCKED_MESSAGE = "还有未保存的草稿，请先保存或处理后再备份恢复"
+internal const val DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE = "有提交结果未确认的明细，请先核对状态后再备份恢复"
+internal const val DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE = "正在提交入账请求，请稍候再打开备份恢复"
 
 internal data class DarkImportActivityState(
     val inProgress: Boolean = false,
     val hasUnsavedDrafts: Boolean = false,
     val hasUnknownRequests: Boolean = false,
+    val backupExportRunning: Boolean = false,
+    val restorePreflightRunning: Boolean = false,
+    val restoreConfirmRunning: Boolean = false,
+    val categoryManagementBusy: Boolean = false,
+    val templateDownloadRunning: Boolean = false,
 )
 
 @Composable
@@ -176,6 +211,9 @@ internal fun DarkMineScreen(
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
     readableExportGateway: DarkReadableExportGateway? = null,
     onReadableExportRunningChange: (Boolean) -> Unit = {},
+    backupRestoreGateway: DarkBackupRestoreGateway? = null,
+    onRestoreCommitted: () -> Unit = {},
+    catalogGateway: DarkCatalogGateway? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     backHandlerEnabled: Boolean = true,
     modifier: Modifier = Modifier,
@@ -185,23 +223,33 @@ internal fun DarkMineScreen(
     hoistedUnknownState: DarkMineUnknownState = DarkMineUnknownState(),
     onUnknownStateChange: (DarkMineUnknownState) -> Unit = {},
     onReady: () -> Unit = {},
+    ledgerGenerationKey: Int = 0,
+    restoreConfirmHost: DarkBackupRestoreHost? = null,
+    onRestoreTerminal: (DarkRestoreTerminalState) -> Unit = {},
+    onCatalogBootstrapChanged: () -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
-    val initialHoistedUnknownState = remember(gateway, readGateway) { hoistedUnknownState }
+    val initialHoistedUnknownState = remember(gateway, readGateway, ledgerGenerationKey) { hoistedUnknownState }
     val controllerSaver =
-        remember(gateway, readGateway) {
-            darkMineControllerSaver(gateway, readGateway, onCatalogChanged, onConfirmSuccess)
+        remember(gateway, readGateway, ledgerGenerationKey) {
+            darkMineControllerSaver(
+                gateway,
+                readGateway,
+                onCatalogChanged,
+                onConfirmSuccess,
+                onCatalogBootstrapChanged,
+            )
         }
     val controller =
-        rememberSaveable(gateway, readGateway, saver = controllerSaver) {
-            DarkMineController(gateway, readGateway, onCatalogChanged, onConfirmSuccess).apply {
+        rememberSaveable(gateway, readGateway, ledgerGenerationKey, saver = controllerSaver) {
+            DarkMineController(gateway, readGateway, onCatalogChanged, onCatalogBootstrapChanged, onConfirmSuccess).apply {
                 applyHoistedUnknownState(initialHoistedUnknownState)
             }
         }
-    var savedExportRunning by rememberSaveable(readableExportGateway) { mutableStateOf(false) }
-    val restoredExportWasRunning = remember(readableExportGateway) { savedExportRunning }
-    val restoredExportNotice = remember(readableExportGateway) { darkExportNoticeOnRestore(restoredExportWasRunning, false) }
-    var exportInterruptedNoticeVisible by remember(readableExportGateway) {
+    var savedExportRunning by rememberSaveable(readableExportGateway, ledgerGenerationKey) { mutableStateOf(false) }
+    val restoredExportWasRunning = remember(readableExportGateway, ledgerGenerationKey) { savedExportRunning }
+    val restoredExportNotice = remember(readableExportGateway, ledgerGenerationKey) { darkExportNoticeOnRestore(restoredExportWasRunning, false) }
+    var exportInterruptedNoticeVisible by remember(readableExportGateway, ledgerGenerationKey) {
         mutableStateOf(restoredExportNotice.notice != null)
     }
     LaunchedEffect(readableExportGateway, restoredExportNotice) {
@@ -209,7 +257,7 @@ internal fun DarkMineScreen(
     }
     val latestExportRunningChange = rememberUpdatedState(onReadableExportRunningChange)
     val exportController =
-        remember(readableExportGateway) {
+        remember(readableExportGateway, ledgerGenerationKey) {
             DarkReadableExportController(readableExportGateway) { running ->
                 savedExportRunning = running
                 if (running) exportInterruptedNoticeVisible = false
@@ -217,6 +265,58 @@ internal fun DarkMineScreen(
             }
         }
     val scope = rememberCoroutineScope()
+    var savedBackupExportRunning by rememberSaveable(backupRestoreGateway, ledgerGenerationKey) { mutableStateOf(false) }
+    var savedRestorePreflightRunning by rememberSaveable(backupRestoreGateway, ledgerGenerationKey) { mutableStateOf(false) }
+    val restoredBackupExportWasRunning = remember(backupRestoreGateway, ledgerGenerationKey) { savedBackupExportRunning }
+    val restoredRestorePreflightWasRunning = remember(backupRestoreGateway, ledgerGenerationKey) { savedRestorePreflightRunning }
+    val latestRestoreCommitted = rememberUpdatedState(onRestoreCommitted)
+    val latestRestoreTerminal = rememberUpdatedState(onRestoreTerminal)
+    val backupRestoreController =
+        remember(backupRestoreGateway, ledgerGenerationKey, restoreConfirmHost) {
+            DarkBackupRestoreController(
+                gateway = backupRestoreGateway,
+                onRestoreCommitted = { latestRestoreCommitted.value() },
+                onRestoreTerminal = { state -> latestRestoreTerminal.value(state) },
+                host = restoreConfirmHost,
+                restoreGuard = { controller.restoreEntryBlockMessage() },
+                onOperationRunningChange = { exportRunning, preflightRunning ->
+                    savedBackupExportRunning = exportRunning
+                    savedRestorePreflightRunning = preflightRunning
+                },
+            )
+        }
+    LaunchedEffect(restoreConfirmHost, restoreConfirmHost?.confirmRunning, restoreConfirmHost?.confirmOutcome) {
+        backupRestoreController.syncWithHost()
+    }
+    LaunchedEffect(backupRestoreGateway, ledgerGenerationKey) {
+        darkBackupExportInterruptedNotice(restoredBackupExportWasRunning, backupRestoreController.exportRunning)?.let {
+            backupRestoreController.noteInterruptedOperation(it)
+        }
+        darkRestorePreflightInterruptedNotice(restoredRestorePreflightWasRunning, backupRestoreController.preflightRunning)?.let {
+            backupRestoreController.noteInterruptedOperation(it)
+        }
+        savedBackupExportRunning = backupRestoreController.exportRunning
+        savedRestorePreflightRunning = backupRestoreController.preflightRunning
+    }
+    var savedTemplateDownloadRunning by rememberSaveable(gateway, ledgerGenerationKey) { mutableStateOf(false) }
+    val restoredTemplateDownloadWasRunning = remember(gateway, ledgerGenerationKey) { savedTemplateDownloadRunning }
+    LaunchedEffect(gateway, ledgerGenerationKey) {
+        if (darkTemplateDownloadInterruptedNotice(restoredTemplateDownloadWasRunning, controller.templateDownloadRunning) != null) {
+            controller.noteTemplateDownloadInterrupted()
+        }
+        savedTemplateDownloadRunning = controller.templateDownloadRunning
+    }
+    LaunchedEffect(controller.templateDownloadRunning) {
+        savedTemplateDownloadRunning = controller.templateDownloadRunning
+    }
+    val latestCatalogChanged = rememberUpdatedState(onCatalogChanged)
+    val categoryManagementController =
+        remember(catalogGateway, ledgerGenerationKey) {
+            DarkCategoryManagementController(
+                gateway = catalogGateway,
+                onCatalogChanged = { latestCatalogChanged.value() },
+            )
+        }
     val draftPersistJobs = remember { mutableMapOf<ImportCandidateId, Job>() }
 
     fun scheduleDraftPersist(candidateId: ImportCandidateId) {
@@ -229,10 +329,10 @@ internal fun DarkMineScreen(
             }
     }
 
-    var mineRestoreCompleted by remember(gateway, readGateway) { mutableStateOf(false) }
-    var shareDeliveryHandled by remember(gateway, readGateway) { mutableStateOf(shareDeliveryId == null) }
-    var mineReadyReported by remember(gateway, readGateway) { mutableStateOf(false) }
-    LaunchedEffect(gateway, readGateway) {
+    var mineRestoreCompleted by remember(gateway, readGateway, ledgerGenerationKey) { mutableStateOf(false) }
+    var shareDeliveryHandled by remember(gateway, readGateway, ledgerGenerationKey) { mutableStateOf(shareDeliveryId == null) }
+    var mineReadyReported by remember(gateway, readGateway, ledgerGenerationKey) { mutableStateOf(false) }
+    LaunchedEffect(gateway, readGateway, ledgerGenerationKey) {
         controller.applyHoistedUnknownState(initialHoistedUnknownState)
         try {
             controller.startOrRestore()
@@ -250,6 +350,11 @@ internal fun DarkMineScreen(
             inProgress = controller.isImportWorkBusy,
             hasUnsavedDrafts = controller.hasUnsavedDraftChanges,
             hasUnknownRequests = controller.hasUnknownCommitState,
+            backupExportRunning = backupRestoreController.exportRunning,
+            restorePreflightRunning = backupRestoreController.preflightRunning,
+            restoreConfirmRunning = backupRestoreController.confirmRunning,
+            categoryManagementBusy = categoryManagementController.isBusy,
+            templateDownloadRunning = controller.templateDownloadRunning,
         )
     val unknownState =
         DarkMineUnknownState(
@@ -274,20 +379,44 @@ internal fun DarkMineScreen(
             } ?: {}
         onDispose { unbind() }
     }
+    DisposableEffect(gateway) {
+        val unbind =
+            gateway?.subscribeTemplateResults { result ->
+                controller.handleTemplateDownloadResult(result)
+                savedTemplateDownloadRunning = false
+            } ?: {}
+        onDispose { unbind() }
+    }
     val leaveMine: () -> Unit = {
         launchGuardedMineLeave(
             controller = controller,
             scope = scope,
             onShareDeliverySettled = onShareDeliverySettled,
             onUnknownStateChange = onUnknownStateChange,
+            backupRestoreBusy = backupRestoreController.isBusy,
+            categoryManagementBusy = categoryManagementController.isBusy,
+            templateDownloadRunning = controller.templateDownloadRunning,
+            restoreTerminalActive = backupRestoreController.isTerminal,
             navigate = onBack,
         )
     }
     val handleBack: () -> Unit = {
-        dispatchDarkMineSystemBack(controller, exportController, leaveMine)
+        dispatchDarkMineSystemBack(
+            controller = controller,
+            exportController = exportController,
+            backupRestoreController = backupRestoreController,
+            categoryManagementController = categoryManagementController,
+            onBack = leaveMine,
+        )
     }
     backHandler(backHandlerEnabled) {
-        dispatchDarkMineSystemBack(controller, exportController, leaveMine)
+        dispatchDarkMineSystemBack(
+            controller = controller,
+            exportController = exportController,
+            backupRestoreController = backupRestoreController,
+            categoryManagementController = categoryManagementController,
+            onBack = leaveMine,
+        )
     }
 
     Column(
@@ -337,6 +466,15 @@ internal fun DarkMineScreen(
                         onRecheckAllUnknown = { scope.launch { controller.recheckAllUnknown() } },
                         onBootstrapCatalog = { scope.launch { controller.bootstrapCatalog() } },
                         onOpenReadableExport = controller::openReadableExport,
+                        backupAvailable = backupRestoreController.backupAvailable,
+                        restoreAvailable = backupRestoreController.restoreAvailable,
+                        onOpenBackupRestore = { controller.openBackupRestore() },
+                        categoryManagementAvailable = categoryManagementController.available,
+                        onOpenCategoryManagement = controller::openCategoryManagement,
+                        onLaunchTemplateDownload = {
+                            controller.launchTemplateDownload()
+                            savedTemplateDownloadRunning = controller.templateDownloadRunning
+                        },
                         onSelectCategory = { candidateId, categoryId ->
                             controller.selectCategory(candidateId, categoryId)
                             scheduleDraftPersist(candidateId)
@@ -432,10 +570,26 @@ internal fun DarkMineScreen(
                                 scope = scope,
                                 onShareDeliverySettled = onShareDeliverySettled,
                                 onUnknownStateChange = onUnknownStateChange,
+                                backupRestoreBusy = backupRestoreController.isBusy,
+                                categoryManagementBusy = categoryManagementController.isBusy,
+                                templateDownloadRunning = controller.templateDownloadRunning,
+                                restoreTerminalActive = backupRestoreController.isTerminal,
                                 navigate = { onOpenLedgerMonth(month) },
                             )
                         },
                         onRetryRefundOriginalOptions = { scope.launch { controller.retryRefundOriginalOptions() } },
+                    )
+
+                DarkMineStep.BACKUP_RESTORE ->
+                    DarkBackupRestorePanel(
+                        controller = backupRestoreController,
+                        onBack = handleBack,
+                    )
+
+                DarkMineStep.CATEGORY_MANAGEMENT ->
+                    DarkCategoryManagementPanel(
+                        controller = categoryManagementController,
+                        onBack = handleBack,
                     )
 
                 DarkMineStep.READABLE_EXPORT ->
@@ -505,6 +659,12 @@ private fun DarkMineContent(
     onRecheckAllUnknown: () -> Unit = {},
     onBootstrapCatalog: () -> Unit,
     onOpenReadableExport: () -> Unit,
+    backupAvailable: Boolean = false,
+    restoreAvailable: Boolean = false,
+    onOpenBackupRestore: () -> Unit = {},
+    categoryManagementAvailable: Boolean = false,
+    onOpenCategoryManagement: () -> Unit = {},
+    onLaunchTemplateDownload: () -> Unit = {},
     onSelectCategory: (ImportCandidateId, CategoryId) -> Unit = { candidateId, categoryId -> controller.selectCategory(candidateId, categoryId) },
     onSelectAccount: (ImportCandidateId, DarkImportAccountSlot, AccountId) -> Unit = { candidateId, slot, accountId ->
         controller.selectAccount(candidateId, slot, accountId)
@@ -527,7 +687,11 @@ private fun DarkMineContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "dark-import-card") {
-            DarkImportCard(controller = controller, onLaunchPick = onLaunchPick)
+            DarkImportCard(
+                controller = controller,
+                onLaunchPick = onLaunchPick,
+                onLaunchTemplateDownload = onLaunchTemplateDownload,
+            )
         }
         if (controller.hasUnknownCommitState) {
             item(key = "dark-unknown-recovery") {
@@ -541,6 +705,19 @@ private fun DarkMineContent(
             DarkReadableExportEntryCard(
                 available = exportAvailable,
                 onOpen = onOpenReadableExport,
+            )
+        }
+        item(key = "dark-backup-restore-card") {
+            DarkBackupRestoreEntryCard(
+                backupAvailable = backupAvailable,
+                restoreAvailable = restoreAvailable,
+                onOpen = onOpenBackupRestore,
+            )
+        }
+        item(key = "dark-category-management-card") {
+            DarkCategoryManagementEntryCard(
+                available = categoryManagementAvailable,
+                onOpen = onOpenCategoryManagement,
             )
         }
         item(key = "dark-catalog-bootstrap") {
@@ -611,6 +788,7 @@ private fun DarkMineContent(
 
 @Composable
 private fun DarkImportCard(
+    onLaunchTemplateDownload: () -> Unit = {},
     controller: DarkMineController,
     onLaunchPick: (ImportFormatId) -> Unit,
 ) {
@@ -661,6 +839,20 @@ private fun DarkImportCard(
                 modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
                 color = colors.accent,
                 trackColor = colors.surface3,
+            )
+        }
+        if (controller.templateDownloadAvailable) {
+            DarkSecondaryButton(
+                text = if (controller.templateDownloadRunning) "正在准备导入模板…" else "获取导入模板",
+                enabled = !controller.importing && !controller.templateDownloadRunning,
+                onClick = onLaunchTemplateDownload,
+            )
+        }
+        controller.templateDownloadMessage?.let { message ->
+            Text(
+                text = message,
+                color = if (controller.templateDownloadIsError) colors.signal else colors.ink2,
+                fontSize = 12.sp,
             )
         }
         controller.importMessage?.let { message ->
@@ -1393,6 +1585,8 @@ internal enum class DarkMineStep {
     ACCOUNT_LINK,
     PREVIEW,
     READABLE_EXPORT,
+    BACKUP_RESTORE,
+    CATEGORY_MANAGEMENT,
 }
 
 /**
@@ -1921,11 +2115,12 @@ internal fun darkMineControllerSaver(
     readGateway: DarkLedgerReadGateway?,
     onCatalogChanged: () -> Unit,
     onConfirmSuccess: (YearMonth?) -> Unit,
+    onCatalogBootstrapChanged: () -> Unit = onCatalogChanged,
 ): Saver<DarkMineController, Any> =
     listSaver(
         save = { controller -> darkMineSavedStateToSaveable(controller.snapshotForSave()) },
         restore = { values ->
-            DarkMineController(gateway, readGateway, onCatalogChanged, onConfirmSuccess).apply {
+            DarkMineController(gateway, readGateway, onCatalogChanged, onCatalogBootstrapChanged, onConfirmSuccess).apply {
                 applySavedState(darkMineSavedStateFromSaveable(values))
             }
         },
@@ -1996,6 +2191,7 @@ internal class DarkMineController(
     private val gateway: DarkImportGateway?,
     private val readGateway: DarkLedgerReadGateway? = null,
     private val onCatalogChanged: () -> Unit = {},
+    private val onCatalogBootstrapChanged: () -> Unit = onCatalogChanged,
     private val onConfirmSuccess: (YearMonth?) -> Unit = {},
 ) {
     var step by mutableStateOf(DarkMineStep.ENTRY)
@@ -2556,7 +2752,13 @@ internal class DarkMineController(
         val ref = activeSessionInputRef?.takeIf { it.isNotBlank() }
         val format = activeSessionFormatId?.takeIf { it.isNotBlank() }
         if (ref == null || format == null) {
-            step = if (snapshot.step == DarkMineStep.READABLE_EXPORT) DarkMineStep.READABLE_EXPORT else DarkMineStep.ENTRY
+            step =
+                when (snapshot.step) {
+                    DarkMineStep.READABLE_EXPORT -> DarkMineStep.READABLE_EXPORT
+                    DarkMineStep.BACKUP_RESTORE -> DarkMineStep.BACKUP_RESTORE
+                    DarkMineStep.CATEGORY_MANAGEMENT -> DarkMineStep.CATEGORY_MANAGEMENT
+                    else -> DarkMineStep.ENTRY
+                }
             if (step == DarkMineStep.ENTRY) loadPending()
             return
         }
@@ -2587,6 +2789,8 @@ internal class DarkMineController(
                 loadRefundOriginalOptionsIfNeeded()
             }
             DarkMineStep.READABLE_EXPORT -> step = DarkMineStep.READABLE_EXPORT
+            DarkMineStep.BACKUP_RESTORE -> step = DarkMineStep.BACKUP_RESTORE
+            DarkMineStep.CATEGORY_MANAGEMENT -> step = DarkMineStep.CATEGORY_MANAGEMENT
             DarkMineStep.ENTRY -> {
                 step = DarkMineStep.ENTRY
                 loadPending()
@@ -2764,11 +2968,105 @@ internal class DarkMineController(
                 }
                 true
             }
+            DarkMineStep.BACKUP_RESTORE -> {
+                resetToEntry()
+                true
+            }
             DarkMineStep.READABLE_EXPORT -> {
                 resetToEntry()
                 true
             }
+            DarkMineStep.CATEGORY_MANAGEMENT -> {
+                resetToEntry()
+                true
+            }
         }
+    }
+
+    val templateDownloadAvailable: Boolean
+        get() = gateway?.templateDownloadAvailable == true
+
+    var templateDownloadMessage by mutableStateOf<String?>(null)
+        private set
+
+    var templateDownloadIsError by mutableStateOf(false)
+        private set
+
+    var templateDownloadRunning by mutableStateOf(false)
+        private set
+
+    fun launchTemplateDownload() {
+        val active = gateway ?: return
+        if (!active.templateDownloadAvailable || templateDownloadRunning) return
+        templateDownloadMessage = null
+        templateDownloadIsError = false
+        // Set running before launch: a synchronous callback may already settle the download and
+        // clear this flag, so a later `true` return must never set it back to true.
+        templateDownloadRunning = true
+        val launched =
+            try {
+                active.launchTemplateDownload()
+            } catch (cancelled: CancellationException) {
+                templateDownloadRunning = false
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        if (!launched) {
+            templateDownloadRunning = false
+            templateDownloadMessage = "暂时无法保存导入模板，请稍后再试"
+            templateDownloadIsError = true
+        }
+    }
+
+    fun handleTemplateDownloadResult(result: ImportTemplateDownloadResult) {
+        templateDownloadRunning = false
+        when (result) {
+            is ImportTemplateDownloadResult.Succeeded -> {
+                templateDownloadMessage = "导入模板已保存（${result.bytes} 字节）"
+                templateDownloadIsError = false
+            }
+            ImportTemplateDownloadResult.Cancelled -> {
+                templateDownloadMessage = "已取消保存导入模板"
+                templateDownloadIsError = false
+            }
+            ImportTemplateDownloadResult.WriteFailed -> {
+                templateDownloadMessage = "导入模板写入失败，请重试"
+                templateDownloadIsError = true
+            }
+        }
+    }
+
+    fun noteTemplateDownloadInterrupted() {
+        templateDownloadRunning = false
+        templateDownloadMessage = DARK_TEMPLATE_DOWNLOAD_INTERRUPTED_NOTICE
+        templateDownloadIsError = false
+    }
+
+    fun restoreEntryBlockMessage(): String? =
+        when {
+            isFormalCommitHandoffActive || sessionSwitchPending -> DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
+            hasUnknownCommitState -> DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
+            hasUnsavedDraftChanges -> DARK_RESTORE_ENTRY_DRAFT_BLOCKED_MESSAGE
+            else -> null
+        }
+
+    fun openBackupRestore(): Boolean {
+        val blocked = restoreEntryBlockMessage()
+        if (blocked != null) {
+            importMessage = blocked
+            return false
+        }
+        importMessage = null
+        invalidateRestore()
+        step = DarkMineStep.BACKUP_RESTORE
+        return true
+    }
+
+    fun closeBackupRestore(backupRestoreController: DarkBackupRestoreController? = null) {
+        backupRestoreController?.clearOnClose()
+        invalidateRestore()
+        resetToEntry()
     }
 
     fun openReadableExport() {
@@ -2777,6 +3075,16 @@ internal class DarkMineController(
     }
 
     fun closeReadableExport() {
+        invalidateRestore()
+        resetToEntry()
+    }
+
+    fun openCategoryManagement() {
+        invalidateRestore()
+        step = DarkMineStep.CATEGORY_MANAGEMENT
+    }
+
+    fun closeCategoryManagement() {
         invalidateRestore()
         resetToEntry()
     }
@@ -4188,7 +4496,7 @@ internal class DarkMineController(
             }
         catalogBootstrapBusy = false
         catalogBootstrapMessage = if (result.changed) "已补齐常用分类与账户" else "常用分类与账户已经齐全"
-        if (result.changed) onCatalogChanged()
+        if (result.changed) onCatalogBootstrapChanged()
     }
 
     suspend fun loadFormats() {

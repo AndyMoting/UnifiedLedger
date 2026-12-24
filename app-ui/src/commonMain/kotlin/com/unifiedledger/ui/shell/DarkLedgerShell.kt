@@ -190,6 +190,11 @@ internal data class DarkShellBusyState(
     val importUnsavedDrafts: Boolean = false,
     val importUnknownPending: Boolean = false,
     val exportRunning: Boolean = false,
+    val backupExportRunning: Boolean = false,
+    val restorePreflightRunning: Boolean = false,
+    val restoreConfirmRunning: Boolean = false,
+    val categoryManagementBusy: Boolean = false,
+    val templateDownloadRunning: Boolean = false,
 ) {
     val isBusy: Boolean
         get() =
@@ -198,7 +203,12 @@ internal data class DarkShellBusyState(
                 importInProgress ||
                 importUnsavedDrafts ||
                 importUnknownPending ||
-                exportRunning
+                exportRunning ||
+                backupExportRunning ||
+                restorePreflightRunning ||
+                restoreConfirmRunning ||
+                categoryManagementBusy ||
+                templateDownloadRunning
 }
 
 internal fun darkShellShouldDeferExternalNavigation(
@@ -206,14 +216,74 @@ internal fun darkShellShouldDeferExternalNavigation(
     busy: DarkShellBusyState,
     editorReadinessPending: Boolean = false,
     mineReadinessPending: Boolean = false,
-): Boolean = busy.isBusy || editorReadinessPending || mineReadinessPending
+    restoreTerminalActive: Boolean = false,
+): Boolean = restoreTerminalActive || busy.isBusy || editorReadinessPending || mineReadinessPending
 
 internal fun darkShellShouldDrainDeferredNavigation(
     busy: DarkShellBusyState,
     pendingRequest: ExternalNavigationRequest?,
     editorReadinessPending: Boolean = false,
     mineReadinessPending: Boolean = false,
-): Boolean = pendingRequest != null && !busy.isBusy && !editorReadinessPending && !mineReadinessPending
+    restoreTerminalActive: Boolean = false,
+): Boolean =
+    !restoreTerminalActive &&
+        pendingRequest != null &&
+        !busy.isBusy &&
+        !editorReadinessPending &&
+        !mineReadinessPending
+
+internal fun darkShellBusyStateFromActivity(
+    current: DarkShellBusyState,
+    activity: DarkImportActivityState,
+): DarkShellBusyState =
+    current.copy(
+        importInProgress = activity.inProgress,
+        importUnsavedDrafts = activity.hasUnsavedDrafts,
+        importUnknownPending = activity.hasUnknownRequests,
+        backupExportRunning = activity.backupExportRunning,
+        restorePreflightRunning = activity.restorePreflightRunning,
+        restoreConfirmRunning = activity.restoreConfirmRunning,
+        categoryManagementBusy = activity.categoryManagementBusy,
+        templateDownloadRunning = activity.templateDownloadRunning,
+    )
+
+/** N-01: the host terminal state wins over saved state so it survives process-scoped recreation. */
+internal fun darkShellRestoreTerminal(
+    hostTerminal: DarkRestoreTerminalState?,
+    savedEncoded: String?,
+): DarkRestoreTerminalState? = hostTerminal ?: darkDecodeRestoreTerminalState(savedEncoded)
+
+/** N-04: production state transition after a committed restore switches ledger generation. */
+internal data class DarkShellRestoreCommitTransition(
+    val dataVersion: Int,
+    val ledgerGenerationKey: Int,
+    val shellBusyState: DarkShellBusyState,
+    val hoistedUnknownRequestsEncoded: String = "",
+    val hoistedUnknownRouteRequestsEncoded: String = "",
+    val hoistedBatchUnknownItemEncoded: String = "",
+    val hoistedBatchConfirmedAt: String = "",
+)
+
+internal fun darkShellRestoreCommitTransition(
+    dataVersion: Int,
+    ledgerGenerationKey: Int,
+    shellBusyState: DarkShellBusyState,
+): DarkShellRestoreCommitTransition =
+    DarkShellRestoreCommitTransition(
+        dataVersion = dataVersion + 1,
+        ledgerGenerationKey = ledgerGenerationKey + 1,
+        shellBusyState =
+            shellBusyState.copy(
+                importInProgress = false,
+                importUnsavedDrafts = false,
+                importUnknownPending = false,
+                backupExportRunning = false,
+                restorePreflightRunning = false,
+                restoreConfirmRunning = false,
+                categoryManagementBusy = false,
+                templateDownloadRunning = false,
+            ),
+    )
 
 /** Settles a delivered share only when the completion still matches the retained delivery id. */
 internal fun darkSettleShareDeliveryId(
@@ -314,12 +384,24 @@ fun DarkLedgerShell(
     externalNavigationChannel: ExternalNavigationChannel? = null,
     inboundHostToken: Any? = null,
     onExternalNavigation: (ExternalNavigationRequest) -> Unit = {},
+    backupRestoreGateway: DarkBackupRestoreGateway? = null,
+    onRestoreCommitted: () -> Unit = {},
+    restoreConfirmHost: DarkBackupRestoreHost? = null,
+    catalogGateway: DarkCatalogGateway? = null,
+    // Bootstrap-only widget notification: catalog writes through DarkCatalogGateway use its own
+    // onWriteSuccess callback, so this external hook only covers the legacy bootstrap path.
+    onCatalogChanged: () -> Unit = {},
+    insightsGateway: DarkInsightsGateway? = null,
+    onExit: () -> Unit = {},
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     var showMine by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showEntrySheet by rememberSaveable { mutableStateOf(false) }
     var dataVersion by rememberSaveable { mutableStateOf(0) }
+    var ledgerGenerationKey by rememberSaveable { mutableStateOf(0) }
+    var restoreTerminalEncoded by rememberSaveable { mutableStateOf<String?>(null) }
+    val restoreTerminal = darkShellRestoreTerminal(restoreConfirmHost?.terminalState, restoreTerminalEncoded)
     var ledgerRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
     var selectedAccount by remember { mutableStateOf<DarkAssetAccountItem?>(null) }
     var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -397,14 +479,22 @@ fun DarkLedgerShell(
     val latestBusyState = rememberUpdatedState(shellBusyState)
     val latestEditorReadinessPending = rememberUpdatedState(editorReadinessPending)
     val latestMineReadinessPending = rememberUpdatedState(mineReadinessPending)
+    val latestRestoreTerminal = rememberUpdatedState(restoreTerminal)
     val incomingNavigationHandler =
         rememberUpdatedState<(ExternalNavigationRequest) -> Unit> { request ->
-            if (
+            if (latestRestoreTerminal.value != null) {
+                (request as? ExternalNavigationRequest.OpenImport)?.let { shared ->
+                    if (shared.deliveryId != pendingShareDeliveryId) {
+                        importGateway?.releaseSharedImport(shared.deliveryId)
+                    }
+                }
+            } else if (
                 darkShellShouldDeferExternalNavigation(
                     request,
                     latestBusyState.value,
                     latestEditorReadinessPending.value,
                     latestMineReadinessPending.value,
+                    restoreTerminalActive = false,
                 )
             ) {
                 // M-05: only release a previously deferred, un-claimed share request that is being
@@ -429,15 +519,32 @@ fun DarkLedgerShell(
             externalNavigationChannel?.subscribeShareRejections(inboundHostToken, null)
         }
     }
-    LaunchedEffect(pendingExternalNavigation, shellBusyState.isBusy, editorReadinessPending, mineReadinessPending) {
+    LaunchedEffect(pendingExternalNavigation, shellBusyState, editorReadinessPending, mineReadinessPending, restoreTerminal) {
         val pending = pendingExternalNavigation
-        if (darkShellShouldDrainDeferredNavigation(shellBusyState, pending, editorReadinessPending, mineReadinessPending)) {
+        if (
+            darkShellShouldDrainDeferredNavigation(
+                shellBusyState,
+                pending,
+                editorReadinessPending,
+                mineReadinessPending,
+                restoreTerminalActive = restoreTerminal != null,
+            )
+        ) {
             pendingExternalNavigationEncoded = null
             latestApplyExternalNavigation.value(pending!!)
         }
     }
 
     DarkLedgerTheme {
+        if (restoreTerminal != null) {
+            backHandler(true) { }
+            DarkRestoreTerminalScreen(
+                terminal = restoreTerminal,
+                onExit = onExit,
+                modifier = Modifier.fillMaxSize(),
+            )
+            return@DarkLedgerTheme
+        }
         val colors = DarkLedgerTheme.colors
         val density = LocalDensity.current
         val navBarBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
@@ -484,7 +591,10 @@ fun DarkLedgerShell(
                 } catch (failure: Exception) {
                     DarkCatalogBootstrapResult()
                 }
-            if (result.changed) dataVersion += 1
+            if (result.changed) {
+                dataVersion += 1
+                onCatalogChanged()
+            }
         }
 
         Box(
@@ -494,132 +604,151 @@ fun DarkLedgerShell(
                     .background(colors.bg),
         ) {
             if (showMine) {
-                DarkMineScreen(
-                    gateway = importGateway,
-                    onBack = {
-                        pendingShareDeliveryId?.let { deliveryId ->
-                            importGateway?.releaseSharedImport(deliveryId)
-                        }
-                        pendingShareDeliveryId = null
-                        shellBusyState =
-                            shellBusyState.copy(
-                                importInProgress = false,
-                                importUnsavedDrafts = false,
-                                importUnknownPending = false,
-                            )
-                        val next = navigation.closeMine()
-                        selectedTab = next.selectedTab
-                        mineReady = false
-                        showMine = next.showMine
-                    },
-                    onConfirmSuccess = { month ->
-                        dataVersion += 1
-                        toastMessage = "已确认入账"
-                        if (month != null) ledgerRequestedMonth = month
-                    },
-                    readGateway = readGateway,
-                    onCatalogChanged = { dataVersion += 1 },
-                    onOpenLedgerMonth = { month ->
-                        pendingShareDeliveryId?.let { deliveryId ->
-                            importGateway?.releaseSharedImport(deliveryId)
-                        }
-                        pendingShareDeliveryId = null
-                        shellBusyState =
-                            shellBusyState.copy(
-                                importInProgress = false,
-                                importUnsavedDrafts = false,
-                                importUnknownPending = false,
-                            )
-                        ledgerRequestedMonth = month
-                        val next = navigation.selectTab(DarkShellTab.LEDGER)
-                        selectedTab = next.selectedTab
-                        mineReady = false
-                        showMine = next.showMine
-                    },
-                    readableExportGateway = readableExportGateway,
-                    onReadableExportRunningChange = { running ->
-                        val next = shellBusyState.copy(exportRunning = running)
-                        if (next != shellBusyState) shellBusyState = next
-                    },
-                    backHandler = backHandler,
-                    backHandlerEnabled = topOverlay == null,
-                    shareDeliveryId = pendingShareDeliveryId,
-                    onShareDeliverySettled = { settledId ->
-                        pendingShareDeliveryId = darkSettleShareDeliveryId(pendingShareDeliveryId, settledId)
-                    },
-                    onImportActivityChange = { activity ->
-                        val next =
-                            shellBusyState.copy(
-                                importInProgress = activity.inProgress,
-                                importUnsavedDrafts = activity.hasUnsavedDrafts,
-                                importUnknownPending = activity.hasUnknownRequests,
-                            )
-                        if (next != shellBusyState) shellBusyState = next
-                    },
-                    hoistedUnknownState = hoistedUnknownState,
-                    onUnknownStateChange = { state ->
-                        val requestsEncoded = darkEncodeUnknownRequests(state.unknownRequests)
-                        val routesEncoded = darkEncodeUnknownRouteRequests(state.unknownRouteRequests)
-                        val batchEncoded = state.batchUnknownItem?.let(::darkEncodeBatchItem).orEmpty()
-                        val confirmedAt = state.batchConfirmedAt.orEmpty()
-                        if (requestsEncoded != hoistedUnknownRequestsEncoded) hoistedUnknownRequestsEncoded = requestsEncoded
-                        if (routesEncoded != hoistedUnknownRouteRequestsEncoded) hoistedUnknownRouteRequestsEncoded = routesEncoded
-                        if (batchEncoded != hoistedBatchUnknownItemEncoded) hoistedBatchUnknownItemEncoded = batchEncoded
-                        if (confirmedAt != hoistedBatchConfirmedAt) hoistedBatchConfirmedAt = confirmedAt
-                    },
-                    onReady = { if (showMine) mineReady = true },
-                )
-            } else {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(bottom = contentBottomClearance),
-                ) {
-                    val customTabContent = tabContent
-                    if (customTabContent != null) {
-                        customTabContent(selectedTab)
-                    } else {
-                        when (selectedTab) {
-                            DarkShellTab.LEDGER ->
-                                DarkLedgerTabScreen(
-                                    readGateway = readGateway,
-                                    dataVersion = dataVersion,
-                                    requestedMonth = ledgerRequestedMonth,
-                                    onRequestedMonthChange = { ledgerRequestedMonth = it },
-                                    onOpenTransaction = { transactionId ->
-                                        selectedDetailId = transactionId.value
-                                    },
-                                    onOpenSearch =
-                                        if (readGateway?.searchAvailable == true) {
-                                            { showSearch = true }
-                                        } else {
-                                            null
-                                        },
+                key(ledgerGenerationKey) {
+                    DarkMineScreen(
+                        gateway = importGateway,
+                        onBack = {
+                            pendingShareDeliveryId?.let { deliveryId ->
+                                importGateway?.releaseSharedImport(deliveryId)
+                            }
+                            pendingShareDeliveryId = null
+                            shellBusyState =
+                                shellBusyState.copy(
+                                    importInProgress = false,
+                                    importUnsavedDrafts = false,
+                                    importUnknownPending = false,
+                                    backupExportRunning = false,
+                                    restorePreflightRunning = false,
+                                    restoreConfirmRunning = false,
+                                    categoryManagementBusy = false,
+                                    templateDownloadRunning = false,
                                 )
-                            DarkShellTab.ASSETS ->
-                                DarkAssetsTabScreen(
-                                    readGateway = readGateway,
-                                    dataVersion = dataVersion,
-                                    onDataChanged = { dataVersion += 1 },
-                                    onSelectAccount = { account -> selectedAccount = account },
+                            val next = navigation.closeMine()
+                            selectedTab = next.selectedTab
+                            mineReady = false
+                            showMine = next.showMine
+                        },
+                        onConfirmSuccess = { month ->
+                            dataVersion += 1
+                            toastMessage = "已确认入账"
+                            if (month != null) ledgerRequestedMonth = month
+                        },
+                        readGateway = readGateway,
+                        onCatalogChanged = { dataVersion += 1 },
+                        onCatalogBootstrapChanged = {
+                            dataVersion += 1
+                            onCatalogChanged()
+                        },
+                        onOpenLedgerMonth = { month ->
+                            pendingShareDeliveryId?.let { deliveryId ->
+                                importGateway?.releaseSharedImport(deliveryId)
+                            }
+                            pendingShareDeliveryId = null
+                            shellBusyState =
+                                shellBusyState.copy(
+                                    importInProgress = false,
+                                    importUnsavedDrafts = false,
+                                    importUnknownPending = false,
+                                    backupExportRunning = false,
+                                    restorePreflightRunning = false,
+                                    restoreConfirmRunning = false,
+                                    categoryManagementBusy = false,
+                                    templateDownloadRunning = false,
                                 )
-                            DarkShellTab.INSIGHTS -> DarkTabPlaceholder(selectedTab)
-                        }
-                    }
-                    if (selectedTab in darkShellMineAvatarTabs && selectedDetailTransactionId == null && selectedAccount == null && !showEntrySheet && !showSearch) {
-                        DarkMineAvatarButton(
-                            onClick = {
-                                val next = navigation.openMine()
-                                selectedTab = next.selectedTab
-                                if (!showMine) mineReady = false
-                                showMine = next.showMine
-                            },
-                            modifier = Modifier.align(Alignment.TopEnd).padding(AVATAR_MARGIN),
-                        )
-                    }
+                            ledgerRequestedMonth = month
+                            val next = navigation.selectTab(DarkShellTab.LEDGER)
+                            selectedTab = next.selectedTab
+                            mineReady = false
+                            showMine = next.showMine
+                        },
+                        readableExportGateway = readableExportGateway,
+                        backupRestoreGateway = backupRestoreGateway,
+                        onRestoreCommitted = {
+                            val restored =
+                                darkShellRestoreCommitTransition(dataVersion, ledgerGenerationKey, shellBusyState)
+                            dataVersion = restored.dataVersion
+                            ledgerGenerationKey = restored.ledgerGenerationKey
+                            hoistedUnknownRequestsEncoded = restored.hoistedUnknownRequestsEncoded
+                            hoistedUnknownRouteRequestsEncoded = restored.hoistedUnknownRouteRequestsEncoded
+                            hoistedBatchUnknownItemEncoded = restored.hoistedBatchUnknownItemEncoded
+                            hoistedBatchConfirmedAt = restored.hoistedBatchConfirmedAt
+                            shellBusyState = restored.shellBusyState
+                            pendingShareDeliveryId?.let { deliveryId ->
+                                importGateway?.releaseSharedImport(deliveryId)
+                            }
+                            pendingShareDeliveryId = null
+                            mineReady = false
+                            toastMessage = "恢复已完成，新账本已就绪"
+                            onRestoreCommitted()
+                        },
+                        onRestoreTerminal = { terminal ->
+                            restoreTerminalEncoded = darkEncodeRestoreTerminalState(terminal)
+                            darkReleasedShareDeliveryOnReplace(pendingExternalNavigation, null)
+                                ?.let { dropped -> importGateway?.releaseSharedImport(dropped) }
+                            pendingExternalNavigationEncoded = null
+                            pendingShareDeliveryId?.let { deliveryId ->
+                                importGateway?.releaseSharedImport(deliveryId)
+                            }
+                            pendingShareDeliveryId = null
+                            showEntrySheet = false
+                            showSearch = false
+                            selectedDetailId = null
+                            selectedAccount = null
+                        },
+                        ledgerGenerationKey = ledgerGenerationKey,
+                        restoreConfirmHost = restoreConfirmHost,
+                        catalogGateway = catalogGateway,
+                        onReadableExportRunningChange = { running ->
+                            val next = shellBusyState.copy(exportRunning = running)
+                            if (next != shellBusyState) shellBusyState = next
+                        },
+                        backHandler = backHandler,
+                        backHandlerEnabled = topOverlay == null,
+                        shareDeliveryId = pendingShareDeliveryId,
+                        onShareDeliverySettled = { settledId ->
+                            pendingShareDeliveryId = darkSettleShareDeliveryId(pendingShareDeliveryId, settledId)
+                        },
+                        onImportActivityChange = { activity ->
+                            val next = darkShellBusyStateFromActivity(shellBusyState, activity)
+                            if (next != shellBusyState) shellBusyState = next
+                        },
+                        hoistedUnknownState = hoistedUnknownState,
+                        onUnknownStateChange = { state ->
+                            val requestsEncoded = darkEncodeUnknownRequests(state.unknownRequests)
+                            val routesEncoded = darkEncodeUnknownRouteRequests(state.unknownRouteRequests)
+                            val batchEncoded = state.batchUnknownItem?.let(::darkEncodeBatchItem).orEmpty()
+                            val confirmedAt = state.batchConfirmedAt.orEmpty()
+                            if (requestsEncoded != hoistedUnknownRequestsEncoded) hoistedUnknownRequestsEncoded = requestsEncoded
+                            if (routesEncoded != hoistedUnknownRouteRequestsEncoded) hoistedUnknownRouteRequestsEncoded = routesEncoded
+                            if (batchEncoded != hoistedBatchUnknownItemEncoded) hoistedBatchUnknownItemEncoded = batchEncoded
+                            if (confirmedAt != hoistedBatchConfirmedAt) hoistedBatchConfirmedAt = confirmedAt
+                        },
+                        onReady = { if (showMine) mineReady = true },
+                    )
                 }
+            } else {
+                DarkLedgerShellMainContent(
+                    selectedTab = selectedTab,
+                    tabContent = tabContent,
+                    readGateway = readGateway,
+                    catalogGateway = catalogGateway,
+                    insightsGateway = insightsGateway,
+                    dataVersion = dataVersion,
+                    ledgerRequestedMonth = ledgerRequestedMonth,
+                    showMineAvatar = selectedDetailTransactionId == null && selectedAccount == null && !showEntrySheet && !showSearch,
+                    contentBottomClearance = contentBottomClearance,
+                    onRequestedMonthChange = { ledgerRequestedMonth = it },
+                    onDataVersionIncrement = { dataVersion += 1 },
+                    onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
+                    onOpenSearch = { showSearch = true },
+                    onSelectAccount = { account -> selectedAccount = account },
+                    onOpenMine = {
+                        val next = navigation.openMine()
+                        selectedTab = next.selectedTab
+                        if (!showMine) mineReady = false
+                        showMine = next.showMine
+                    },
+                )
             }
 
             if (!showMine && !showSearch && selectedDetailTransactionId == null && selectedAccount == null) {
@@ -643,124 +772,251 @@ fun DarkLedgerShell(
                 )
             }
 
-            if (showEntrySheet) {
-                DarkQuickEntrySheet(
-                    gateway = entryGateway,
-                    onDismiss = {
-                        showEntrySheet = false
-                        quickEntryReady = false
-                        shellBusyState =
-                            shellBusyState.copy(
-                                quickEntryHasUnsavedInput = false,
-                                quickEntryBusy = false,
-                            )
-                    },
-                    onSaved = {
-                        showEntrySheet = false
-                        quickEntryReady = false
-                        shellBusyState =
-                            shellBusyState.copy(
-                                quickEntryHasUnsavedInput = false,
-                                quickEntryBusy = false,
-                            )
-                        dataVersion += 1
-                        toastMessage = "已记下"
-                    },
-                    modifier = Modifier.fillMaxSize().imePadding(),
-                    reloadKey = dataVersion,
-                    initialKind = entrySheetInitialKind,
-                    navigationRequestKey = entrySheetRequestKey,
-                    onActivityChange = { activity ->
-                        quickEntryReady = true
-                        val next =
-                            shellBusyState.copy(
-                                quickEntryHasUnsavedInput = activity.hasUnsavedInput,
-                                quickEntryBusy = activity.busy,
-                            )
-                        if (next != shellBusyState) shellBusyState = next
-                    },
-                )
-            }
+            DarkLedgerShellOverlays(
+                showMine = showMine,
+                showEntrySheet = showEntrySheet,
+                entryGateway = entryGateway,
+                entrySheetInitialKind = entrySheetInitialKind,
+                entrySheetRequestKey = entrySheetRequestKey,
+                dataVersion = dataVersion,
+                selectedAccount = selectedAccount,
+                readGateway = readGateway,
+                showSearch = showSearch,
+                selectedDetailTransactionId = selectedDetailTransactionId,
+                onDismissEntrySheet = {
+                    showEntrySheet = false
+                    quickEntryReady = false
+                    shellBusyState =
+                        shellBusyState.copy(
+                            quickEntryHasUnsavedInput = false,
+                            quickEntryBusy = false,
+                        )
+                },
+                onEntrySaved = {
+                    showEntrySheet = false
+                    quickEntryReady = false
+                    shellBusyState =
+                        shellBusyState.copy(
+                            quickEntryHasUnsavedInput = false,
+                            quickEntryBusy = false,
+                        )
+                    dataVersion += 1
+                    toastMessage = "已记下"
+                },
+                onEntryActivityChange = { activity ->
+                    quickEntryReady = true
+                    val next =
+                        shellBusyState.copy(
+                            quickEntryHasUnsavedInput = activity.hasUnsavedInput,
+                            quickEntryBusy = activity.busy,
+                        )
+                    if (next != shellBusyState) shellBusyState = next
+                },
+                onDismissAccount = { selectedAccount = null },
+                onCloseSearch = { showSearch = false },
+                onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
+                onDismissDetail = { selectedDetailId = null },
+                onVoidSuccess = {
+                    dataVersion += 1
+                    selectedDetailId = null
+                    toastMessage = "已作废"
+                },
+            )
 
-            val openAccount = selectedAccount
-            if (!showMine && openAccount != null) {
-                key(openAccount.accountId.value) {
-                    DarkAccountFlowSheet(
-                        gateway = readGateway,
-                        account = openAccount,
-                        onDismiss = { selectedAccount = null },
-                        onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
-                        reloadKey = dataVersion,
-                        modifier = Modifier.fillMaxSize(),
+            DarkLedgerShellBanners(
+                showMine = showMine,
+                shareRejection = shareRejection,
+                hoistedUnknownCount = hoistedUnknownCount,
+                toastMessage = toastMessage,
+                contentBottomClearance = contentBottomClearance,
+                onDismissShareRejection = { shareRejection = null },
+                onOpenMine = {
+                    val next = navigation.openMine()
+                    selectedTab = next.selectedTab
+                    mineReady = false
+                    showMine = next.showMine
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DarkLedgerShellBanners(
+    showMine: Boolean,
+    shareRejection: ShareRejectionReason?,
+    hoistedUnknownCount: Int,
+    toastMessage: String?,
+    contentBottomClearance: Dp,
+    onDismissShareRejection: () -> Unit,
+    onOpenMine: () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        shareRejection?.let { reason ->
+            DarkShareRejectionBanner(
+                message = darkShareRejectionMessage(reason),
+                onDismiss = onDismissShareRejection,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+
+        if (!showMine && hoistedUnknownCount > 0) {
+            DarkShellUnknownIndicator(
+                count = hoistedUnknownCount,
+                onOpen = onOpenMine,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+
+        toastMessage?.let { message ->
+            DarkToast(
+                message = message,
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = contentBottomClearance),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DarkLedgerShellMainContent(
+    selectedTab: DarkShellTab,
+    tabContent: (@Composable (DarkShellTab) -> Unit)?,
+    readGateway: DarkLedgerReadGateway?,
+    catalogGateway: DarkCatalogGateway?,
+    insightsGateway: DarkInsightsGateway?,
+    dataVersion: Int,
+    ledgerRequestedMonth: YearMonth?,
+    showMineAvatar: Boolean,
+    contentBottomClearance: Dp,
+    onRequestedMonthChange: (YearMonth?) -> Unit,
+    onDataVersionIncrement: () -> Unit,
+    onOpenTransaction: (TransactionId) -> Unit,
+    onOpenSearch: () -> Unit,
+    onSelectAccount: (DarkAssetAccountItem) -> Unit,
+    onOpenMine: () -> Unit,
+) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(bottom = contentBottomClearance),
+    ) {
+        if (tabContent != null) {
+            tabContent(selectedTab)
+        } else {
+            when (selectedTab) {
+                DarkShellTab.LEDGER ->
+                    DarkLedgerTabScreen(
+                        readGateway = readGateway,
+                        dataVersion = dataVersion,
+                        requestedMonth = ledgerRequestedMonth,
+                        onRequestedMonthChange = onRequestedMonthChange,
+                        onOpenTransaction = onOpenTransaction,
+                        onOpenSearch = if (readGateway?.searchAvailable == true) onOpenSearch else null,
                     )
-                }
-            }
-
-            if (showSearch && !showMine) {
-                DarkSearchSheet(
-                    gateway = readGateway,
-                    onClose = { showSearch = false },
-                    onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
-                    modifier = Modifier.fillMaxSize().imePadding(),
-                )
-            }
-
-            if (selectedDetailTransactionId != null) {
-                val transactionId = selectedDetailTransactionId
-                key(transactionId.value) {
-                    DarkTransactionDetailSheet(
-                        gateway = readGateway,
-                        transactionId = transactionId,
-                        onDismiss = { selectedDetailId = null },
-                        onVoidSuccess = {
-                            dataVersion += 1
-                            selectedDetailId = null
-                            toastMessage = "已作废"
-                        },
-                        reloadKey = dataVersion,
-                        modifier = Modifier.fillMaxSize(),
+                DarkShellTab.ASSETS ->
+                    DarkAssetsTabScreen(
+                        readGateway = readGateway,
+                        dataVersion = dataVersion,
+                        onDataChanged = onDataVersionIncrement,
+                        onSelectAccount = onSelectAccount,
+                        catalogGateway = catalogGateway,
+                        onCatalogChanged = onDataVersionIncrement,
                     )
-                }
+                DarkShellTab.INSIGHTS ->
+                    DarkInsightsTabScreen(
+                        insightsGateway = insightsGateway,
+                        dataVersion = dataVersion,
+                    )
             }
+        }
+        if (selectedTab in darkShellMineAvatarTabs && showMineAvatar) {
+            DarkMineAvatarButton(
+                onClick = onOpenMine,
+                modifier = Modifier.align(Alignment.TopEnd).padding(AVATAR_MARGIN),
+            )
+        }
+    }
+}
 
-            shareRejection?.let { reason ->
-                DarkShareRejectionBanner(
-                    message = darkShareRejectionMessage(reason),
-                    onDismiss = { shareRejection = null },
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                )
-            }
+@Composable
+private fun DarkLedgerShellOverlays(
+    showMine: Boolean,
+    showEntrySheet: Boolean,
+    entryGateway: DarkEntryGateway?,
+    entrySheetInitialKind: DarkEntryKind,
+    entrySheetRequestKey: Int,
+    dataVersion: Int,
+    selectedAccount: DarkAssetAccountItem?,
+    readGateway: DarkLedgerReadGateway?,
+    showSearch: Boolean,
+    selectedDetailTransactionId: TransactionId?,
+    onDismissEntrySheet: () -> Unit,
+    onEntrySaved: () -> Unit,
+    onEntryActivityChange: (DarkQuickEntryActivityState) -> Unit,
+    onDismissAccount: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onOpenTransaction: (TransactionId) -> Unit,
+    onDismissDetail: () -> Unit,
+    onVoidSuccess: () -> Unit,
+) {
+    if (showEntrySheet) {
+        DarkQuickEntrySheet(
+            gateway = entryGateway,
+            onDismiss = onDismissEntrySheet,
+            onSaved = onEntrySaved,
+            modifier = Modifier.fillMaxSize().imePadding(),
+            reloadKey = dataVersion,
+            initialKind = entrySheetInitialKind,
+            navigationRequestKey = entrySheetRequestKey,
+            onActivityChange = onEntryActivityChange,
+        )
+    }
 
-            if (!showMine && hoistedUnknownCount > 0) {
-                DarkShellUnknownIndicator(
-                    count = hoistedUnknownCount,
-                    onOpen = {
-                        val next = navigation.openMine()
-                        selectedTab = next.selectedTab
-                        mineReady = false
-                        showMine = next.showMine
-                    },
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                )
-            }
+    if (!showMine && selectedAccount != null) {
+        key(selectedAccount.accountId.value) {
+            DarkAccountFlowSheet(
+                gateway = readGateway,
+                account = selectedAccount,
+                onDismiss = onDismissAccount,
+                onOpenTransaction = onOpenTransaction,
+                reloadKey = dataVersion,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
 
-            toastMessage?.let { message ->
-                DarkToast(
-                    message = message,
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = contentBottomClearance),
-                )
-            }
+    if (showSearch && !showMine) {
+        DarkSearchSheet(
+            gateway = readGateway,
+            onClose = onCloseSearch,
+            onOpenTransaction = onOpenTransaction,
+            modifier = Modifier.fillMaxSize().imePadding(),
+        )
+    }
+
+    if (selectedDetailTransactionId != null) {
+        key(selectedDetailTransactionId.value) {
+            DarkTransactionDetailSheet(
+                gateway = readGateway,
+                transactionId = selectedDetailTransactionId,
+                onDismiss = onDismissDetail,
+                onVoidSuccess = onVoidSuccess,
+                reloadKey = dataVersion,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }
