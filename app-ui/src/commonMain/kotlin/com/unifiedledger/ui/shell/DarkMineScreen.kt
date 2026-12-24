@@ -3,7 +3,6 @@ package com.unifiedledger.ui.shell
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -53,6 +51,8 @@ import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportConfirmDecisionFields
 import com.unifiedledger.application.ImportFileIntakeOutcome
 import com.unifiedledger.application.ImportFormatId
+import com.unifiedledger.application.ImportIntakeRecordDisposition
+import com.unifiedledger.application.ImportIntakeRecordSummary
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRow
@@ -74,6 +74,7 @@ import com.unifiedledger.ui.ImportTemplateDownloadResult
 import com.unifiedledger.ui.PickedImportFile
 import com.unifiedledger.ui.importCandidateMissingAccountSlots
 import com.unifiedledger.ui.importExpenseAndIncomeFilterIncludes
+import com.unifiedledger.ui.importIntakeRecordLines
 import com.unifiedledger.ui.importIntakeSessionLines
 import com.unifiedledger.ui.importReviewRowSelectedByDefault
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -794,6 +795,7 @@ private fun DarkImportCard(
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(18.dp)
+    var rejectedExpanded by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier =
             Modifier
@@ -867,6 +869,14 @@ private fun DarkImportCard(
                 text = line,
                 color = colors.ink2,
                 fontSize = 12.sp,
+            )
+        }
+        if (controller.intakeRejectedLines.isNotEmpty()) {
+            DarkImportRejectedDisclosure(
+                lines = controller.intakeRejectedLines,
+                rejectedCount = controller.intakeRejectedCount,
+                expanded = rejectedExpanded,
+                onToggle = { rejectedExpanded = !rejectedExpanded },
             )
         }
     }
@@ -1316,9 +1326,10 @@ private fun DarkOptionChips(
             color = colors.muted,
             fontSize = 11.sp,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(state = rememberScrollState()),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             options.forEach { option ->
                 DarkChip(
@@ -1579,6 +1590,37 @@ internal fun darkImportIntakeSummaryLines(
             )
         is DarkImportIntakeResult.Unavailable -> listOf(result.message)
     }
+
+internal fun darkImportRejectedRecordLines(
+    result: DarkImportIntakeResult,
+    displayLimit: Int = 50,
+): List<String> {
+    val rejected = darkImportRejectedRecords(result)
+    if (rejected.isEmpty()) return emptyList()
+    return importIntakeRecordLines(rejected, displayLimit = displayLimit)
+}
+
+internal fun darkImportRejectedRecordCount(result: DarkImportIntakeResult): Int = darkImportRejectedRecords(result).size
+
+private fun darkImportRejectedRecords(result: DarkImportIntakeResult): List<ImportIntakeRecordSummary> {
+    val records =
+        when (result) {
+            is DarkImportIntakeResult.Intaken ->
+                when (val outcome = result.outcome) {
+                    is ImportFileIntakeOutcome.Accepted -> outcome.records
+                    is ImportFileIntakeOutcome.NoChangeAll -> outcome.records
+                    is ImportFileIntakeOutcome.Rejected -> emptyList()
+                }
+            is DarkImportIntakeResult.ExceedsLimit,
+            is DarkImportIntakeResult.ReadFailed,
+            is DarkImportIntakeResult.Unavailable,
+            -> emptyList()
+        }
+    return records.filter {
+        it.disposition == ImportIntakeRecordDisposition.PARSER_REJECTED ||
+            it.disposition == ImportIntakeRecordDisposition.INTAKE_REJECTED
+    }
+}
 
 internal enum class DarkMineStep {
     ENTRY,
@@ -2250,6 +2292,8 @@ internal class DarkMineController(
         private set
     var batchProgressTotal by mutableStateOf(0)
         private set
+    var batchCompletionVersion by mutableStateOf(0L)
+        private set
     var previewNotice by mutableStateOf<String?>(null)
         private set
     var batchResults by mutableStateOf<List<DarkImportBatchOutcome>>(emptyList())
@@ -2287,6 +2331,10 @@ internal class DarkMineController(
     var importMessage by mutableStateOf<String?>(null)
         private set
     var intakeSummaryLines by mutableStateOf<List<String>>(emptyList())
+        private set
+    var intakeRejectedLines by mutableStateOf<List<String>>(emptyList())
+        private set
+    var intakeRejectedCount by mutableStateOf(0)
         private set
     var pendingItems by mutableStateOf<List<DarkImportCandidateItem>>(emptyList())
         private set
@@ -3108,6 +3156,8 @@ internal class DarkMineController(
         nextAfterCandidateId = null
         pendingError = null
         pendingSessionInputRef = null
+        intakeRejectedLines = emptyList()
+        intakeRejectedCount = 0
         unknownRequests = preservedUnknownRequests
         unknownRouteRequests = preservedUnknownRouteRequests
         itemMessages = emptyMap()
@@ -4346,6 +4396,7 @@ internal class DarkMineController(
             }
             is DarkImportBatchResult.Unavailable -> {
                 batchMessage = result.message
+                batchCompletionVersion += 1
             }
         }
     }
@@ -4393,6 +4444,21 @@ internal class DarkMineController(
             val latestMonth = confirmedOutcomes.mapNotNull { confirmedMonths[it.item.candidateId] }.maxOrNull()
             onConfirmSuccess(latestMonth)
         }
+        syncBatchPreviewNotice(merged)
+        batchCompletionVersion += 1
+    }
+
+    private fun syncBatchPreviewNotice(results: List<DarkImportBatchOutcome>) {
+        val summary = darkImportBatchSummary(results)
+        previewNotice =
+            if (
+                results.isNotEmpty() &&
+                (summary.skipped > 0 || summary.rejected > 0 || summary.unknown > 0)
+            ) {
+                summary.text
+            } else {
+                null
+            }
     }
 
     private fun mergeBatchResults(
@@ -4441,6 +4507,7 @@ internal class DarkMineController(
                         }
                     }
                 batchUnknownItem = null
+                syncBatchPreviewNotice(batchResults)
                 selectedCandidateIds = selectedCandidateIds - item.candidateId
                 previewSelectionOverrides = previewSelectionOverrides - item.candidateId
                 selectionEditVersions.remove(item.candidateId)
@@ -4468,6 +4535,7 @@ internal class DarkMineController(
                         }
                     }
                 batchUnknownItem = null
+                syncBatchPreviewNotice(batchResults)
                 batchMessage = "核对发现请求冲突，这笔未入账"
             }
             is DarkImportUnknownCheckResult.StillUnknown -> {
@@ -4686,6 +4754,8 @@ internal class DarkMineController(
         importing = true
         importMessage = null
         intakeSummaryLines = emptyList()
+        intakeRejectedLines = emptyList()
+        intakeRejectedCount = 0
         try {
             val result =
                 try {
@@ -4696,6 +4766,10 @@ internal class DarkMineController(
                     DarkImportIntakeResult.Unavailable("导入失败，请稍后再试")
                 }
             intakeSummaryLines = darkImportIntakeSummaryLines(file.displayName, result)
+            val rejectedLines = darkImportRejectedRecordLines(result)
+            val rejectedCount = darkImportRejectedRecordCount(result)
+            intakeRejectedLines = rejectedLines
+            intakeRejectedCount = rejectedCount
             when (result) {
                 is DarkImportIntakeResult.Intaken -> {
                     if (hasUnsavedDraftChanges && !flushPendingChanges()) {
@@ -4711,6 +4785,8 @@ internal class DarkMineController(
                     }
                     importMessage = null
                     resetImportSessionState(preserveUnknown = true)
+                    intakeRejectedLines = rejectedLines
+                    intakeRejectedCount = rejectedCount
                     val sessionRef = result.sessionInputRef
                     val accepted =
                         result.outcome is ImportFileIntakeOutcome.Accepted ||
