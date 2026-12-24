@@ -3,6 +3,8 @@ package com.unifiedledger.android
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +34,9 @@ private const val COMPLETION_WAIT_MILLIS = 60_000L
 /** Bounded scroll budgets for the top/bottom trips and the stationary walk. */
 private const val SCROLL_REVEAL_ATTEMPTS = 240
 private const val WALK_SCAN_LIMIT = 4000
+
+/** Steps in each forward or backward leg of the initial pending-header sweep. */
+private const val INITIAL_SWEEP_STEPS = 8
 
 /**
  * The 加载更多 page-crossing contract of the dark shell's pending-candidate list, measured on the
@@ -140,15 +145,49 @@ class ImportReviewPagingInstrumentedTest {
 
     private fun pendingCountText(count: Int): String = "待确认候选（$count）"
 
+    /**
+     * Waits until the pending header names [count]. The dark 「我的」 screen stacks the
+     * backup/restore, category-management and template-download cards above the pending
+     * header in its LazyColumn, so the header can sit below the initial viewport, be
+     * disposed after an accidental scroll past it, or still be loading while the first
+     * async page read lands. Sweep down a few steps, then back toward the top, re-checking
+     * with a forced cache reset after every step and pausing briefly when a step moves
+     * nothing so the async load can settle instead of spending the budget in a tight loop.
+     */
     private fun awaitInitialPendingCount(
         ui: AndroidScaleUi,
         count: Int,
+        timeoutMillis: Long = COMPLETION_WAIT_MILLIS,
     ) {
         val header = pendingCountText(count)
-        if (!ui.has(header)) {
-            runCatching { ui.seek(header, forward = true, maxScrolls = 12) }
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        var steps = 0
+        var forward = true
+        var legSteps = 0
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (ui.has(header)) return
+            steps++
+            legSteps++
+            val semanticMoved = semanticScrollBatch(ui, forward = forward, steps = 1, settleAfter = false)
+            runCatching { ui.resetAutomationCache() }
+            if (ui.has(header)) return
+            if (semanticMoved) {
+                pauseWithin(deadline, 60)
+            } else {
+                val gestureMoved = inputScrollGesture(ui, forward = forward, fraction = 0.5f)
+                runCatching { ui.resetAutomationCache() }
+                if (ui.has(header)) return
+                pauseWithin(deadline, if (gestureMoved) 60 else 160)
+            }
+            if (legSteps >= INITIAL_SWEEP_STEPS) {
+                legSteps = 0
+                forward = !forward
+            }
         }
-        ui.await(COMPLETION_WAIT_MILLIS) { ui.has(header) }
+        error(
+            "initial pending header [$header] was not reached within ${timeoutMillis}ms after $steps seek steps; " +
+                "visible=${ui.visibleTexts(ui.root()).take(12)}",
+        )
     }
 
     /**
@@ -204,6 +243,7 @@ class ImportReviewPagingInstrumentedTest {
         ui: AndroidScaleUi,
         forward: Boolean,
         steps: Int = 4,
+        settleAfter: Boolean = true,
     ): Boolean {
         val container = runCatching { ui.scrollable() }.getOrNull() ?: return false
         val action =
@@ -218,8 +258,81 @@ class ImportReviewPagingInstrumentedTest {
             if (!container.performAction(action)) return moved
             moved = true
         }
-        if (moved) ui.settle()
+        if (moved && settleAfter) ui.settle()
         return moved
+    }
+
+    /**
+     * One drag gesture over the scroll container's bounds, injected directly so it never calls
+     * `ui.settle()` (whose 180s budget exceeds the sweep deadline). The caller handles cache
+     * refresh and a bounded pause; this helper only injects and releases the gesture.
+     */
+    private fun inputScrollGesture(
+        ui: AndroidScaleUi,
+        forward: Boolean,
+        fraction: Float = 0.5f,
+    ): Boolean {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val container = runCatching { ui.scrollable() }.getOrNull() ?: return false
+        val bounds = Rect().also(container::getBoundsInScreen)
+        if (bounds.width() <= 0 || bounds.height() <= 100) return false
+        val distance = bounds.height() * fraction
+        val center = bounds.centerY().toFloat()
+        val start = center + (if (forward) distance / 2 else -distance / 2)
+        val finish = center - (if (forward) distance / 2 else -distance / 2)
+        val down = SystemClock.uptimeMillis()
+        val x = bounds.centerX().toFloat()
+        var pressed = false
+        var released = false
+        try {
+            for (step in 0..12) {
+                val action = if (step == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE
+                val event =
+                    MotionEvent.obtain(down, down + step * 15, action, x, start + (finish - start) * step / 12, 0).apply {
+                        source = InputDevice.SOURCE_TOUCHSCREEN
+                    }
+                val injected =
+                    try {
+                        automation.injectInputEvent(event, true)
+                    } finally {
+                        event.recycle()
+                    }
+                if (!injected) return pressed
+                pressed = true
+            }
+            val up =
+                MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, finish, 0).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN
+                }
+            released =
+                try {
+                    automation.injectInputEvent(up, true)
+                } finally {
+                    up.recycle()
+                }
+            return released
+        } finally {
+            if (pressed && !released) {
+                val up =
+                    MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, finish, 0).apply {
+                        source = InputDevice.SOURCE_TOUCHSCREEN
+                    }
+                try {
+                    runCatching { automation.injectInputEvent(up, true) }
+                } finally {
+                    up.recycle()
+                }
+            }
+        }
+    }
+
+    /** Sleeps at most [millis], never past [deadline]. */
+    private fun pauseWithin(
+        deadline: Long,
+        millis: Long,
+    ) {
+        val remaining = deadline - SystemClock.elapsedRealtime()
+        if (remaining > 0) SystemClock.sleep(minOf(millis, remaining))
     }
 
     /** Scrolls forward to the footer affordance and clicks it. */
