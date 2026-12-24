@@ -532,7 +532,7 @@ internal class DarkRouteReplacementController(
     ) {
         submitting = false
         submitUnknown = false
-        receipt = receipt
+        this.receipt = receipt
         frozenRequest = request
         notice = null
         checkOutcome = RouteReplacementCheckOutcome.NONE

@@ -1156,7 +1156,7 @@ class FakeDarkTagMerchantGateway(
         val newRevision = current.annotationRevision + 1
         annotations[transactionId] =
             current.copy(
-                tagIds = tagIds.toList(),
+                tagIds = tagIds,
                 merchantId = merchantId,
                 annotationRevision = newRevision,
                 retainedTagIds = tagIds,

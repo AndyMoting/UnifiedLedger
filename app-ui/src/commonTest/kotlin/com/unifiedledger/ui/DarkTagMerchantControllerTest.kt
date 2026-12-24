@@ -522,12 +522,12 @@ class DarkTagMerchantControllerTest {
             assertEquals("新往来", newItem.name)
             assertTrue(controller.catalog!!.counterparties.any { it.id == newItem.id })
 
-            assertEquals(DarkCounterpartyCommandOutcome.Accepted, controller.renameCounterparty(newItem, "改名往来"))
+            assertIs<DarkCounterpartyCommandOutcome.Accepted>(controller.renameCounterparty(newItem, "改名往来"))
             val renamed = controller.catalog!!.counterparties.first { it.id == newItem.id }
             assertEquals("改名往来", renamed.name)
             assertEquals("名称不能为空", assertIs<DarkCounterpartyCommandOutcome.Rejected>(controller.renameCounterparty(renamed, " ")).message)
 
-            assertEquals(DarkCounterpartyCommandOutcome.Accepted, controller.setCounterpartyActive(renamed, false))
+            assertIs<DarkCounterpartyCommandOutcome.Accepted>(controller.setCounterpartyActive(renamed, false))
             val disabled = controller.catalog!!.counterparties.first { it.id == newItem.id }
             assertTrue(!disabled.active)
             // Append-only: no counterparty was removed or tombstoned.
