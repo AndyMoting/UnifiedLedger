@@ -84,6 +84,7 @@ internal fun DarkImportPreviewPanel(
     var accountAssignExpanded by rememberSaveable { mutableStateOf(false) }
     var rejectedExpanded by rememberSaveable { mutableStateOf(false) }
     val visible = controller.visiblePreviewItems
+    val sameMinuteTransferIds = darkSameMinuteSameAmountTransferCandidateIds(visible.map { it.row })
     val selectable = visible.filter { it.selectable }
     val nonSelectable = visible.filterNot { it.selectable }
     val selectedCount = controller.selectedCandidateIds.size
@@ -367,6 +368,7 @@ internal fun DarkImportPreviewPanel(
                     decision = controller.decisionFor(item.candidateId),
                     selected = item.candidateId in controller.selectedCandidateIds,
                     editable = !controller.batchRunning,
+                    sameMinuteTransferHint = item.candidateId in sameMinuteTransferIds,
                     categoryEdited = item.candidateId in controller.userEditedCategoryCandidateIds,
                     accounts = controller.accounts,
                     expenseCategories = controller.expenseCategories,
@@ -635,6 +637,7 @@ private fun DarkPreviewSelectableCard(
     decision: DarkImportConfirmDecision,
     selected: Boolean,
     editable: Boolean = true,
+    sameMinuteTransferHint: Boolean = false,
     categoryEdited: Boolean,
     accounts: List<DarkImportAccountOption>,
     expenseCategories: List<DarkImportCategoryOption>,
@@ -722,6 +725,13 @@ private fun DarkPreviewSelectableCard(
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(role = Role.Button) { expanded = !expanded }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+        if (sameMinuteTransferHint) {
+            Text(
+                text = DARK_IMPORT_SAME_MINUTE_TRANSFER_HINT,
+                color = colors.amber,
+                fontSize = 11.sp,
             )
         }
         if (expanded) {

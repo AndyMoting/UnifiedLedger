@@ -110,6 +110,7 @@ import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_MISMATCH_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_IMPORT_SAME_MINUTE_TRANSFER_HINT
 import com.unifiedledger.ui.shell.DarkImportAccountLinkStatus
 import com.unifiedledger.ui.shell.DarkImportAccountLinksResult
 import com.unifiedledger.ui.shell.DarkImportAccountOption
@@ -127,6 +128,7 @@ import com.unifiedledger.ui.shell.DarkMineStep
 import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.shell.darkApplyPlatformImportFallbacks
+import com.unifiedledger.ui.shell.darkSameMinuteSameAmountTransferCandidateIds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -451,11 +453,39 @@ class DarkImportFlowTest {
     private class FakeImportReadPort : ImportReviewReadPort {
         var rows: List<ImportReviewRow> = emptyList()
         var sessionPageBehavior: ((String, Long, String?) -> ImportReviewRowsPage)? = null
+        var ledgerPageBehavior: ((Long, String?) -> ImportReviewRowsPage)? = null
         var candidateIdQueryCount = 0
         var candidateIdQueryError: Throwable? = null
+        var ledgerCountCalls = 0
+        var sessionCountCalls = 0
         val details = mutableMapOf<ImportCandidateId, ImportCandidateDetailRow>()
 
         override fun loadImportReviewRows(ledgerId: LedgerId): List<ImportReviewRow> = rows
+
+        override fun countImportReviewRows(
+            ledgerId: LedgerId,
+            onlyExpenseAndIncome: Boolean,
+        ): Int? {
+            ledgerCountCalls += 1
+            return null
+        }
+
+        override fun countImportReviewRowsForSession(
+            ledgerId: LedgerId,
+            sessionInputRef: String,
+            onlyExpenseAndIncome: Boolean,
+        ): Int? {
+            sessionCountCalls += 1
+            return null
+        }
+
+        override fun loadImportReviewPage(
+            ledgerId: LedgerId,
+            pageSize: Long,
+            afterCandidateId: String?,
+        ): ImportReviewRowsPage =
+            ledgerPageBehavior?.invoke(pageSize, afterCandidateId)
+                ?: throw UnsupportedOperationException("ledger page read is not stubbed in this test")
 
         override fun loadImportReviewRowsForSessionPage(
             ledgerId: LedgerId,
@@ -1645,7 +1675,9 @@ class DarkImportFlowTest {
             assertEquals(bankId, topUpItem.defaultDecision.fromAccountId)
             assertEquals(wechatBalanceId, topUpItem.defaultDecision.toAccountId)
             val qianbaoItem = items.getValue("cand-qianbao-bank")
-            assertNull(qianbaoItem.defaultDecision.fromAccountId)
+            // No 零钱通 account exists in this fixture, so the linked bank leg still prefills
+            // partially (never both legs unselected) and the 零钱通 target stays for the user.
+            assertEquals(bankId, qianbaoItem.defaultDecision.fromAccountId)
             assertNull(qianbaoItem.defaultDecision.toAccountId)
 
             val controller = DarkMineController(world.gateway)
@@ -1684,6 +1716,399 @@ class DarkImportFlowTest {
             dedupedController.beginImportSession("sess-2", "wechat-xlsx")
             assertEquals(2, dedupedController.pendingItems.size)
             assertTrue(dedupedController.selectedCandidateIds.isEmpty())
+        }
+
+    @Test
+    fun wechatQianbaoTransferPrefillsQianbaoAndExplicitlyLinkedLegs() {
+        val wechatBalanceId = AccountId("a-wechat-balance")
+        val qianbaoId = AccountId("a-qianbao")
+        val accounts =
+            listOf(
+                DarkImportAccountOption(bankId, "银行卡", AccountKind.ASSET, active = true),
+                DarkImportAccountOption(wechatBalanceId, "微信零钱", AccountKind.ASSET, active = true),
+                DarkImportAccountOption(qianbaoId, "零钱通", AccountKind.ASSET, active = true),
+            )
+        val expenseCategories = listOf(DarkImportCategoryOption(otherLeafId, "其他支出"))
+        val outUnlinked =
+            row(
+                "cand-qb-out",
+                candidateKind = "transfer_flow",
+                direction = "out",
+                itemText = "零钱通",
+                accountLinkKey = "/",
+            )
+        val inUnlinked =
+            row(
+                "cand-qb-in",
+                candidateKind = "transfer_flow",
+                direction = "in",
+                itemText = "零钱通",
+                accountLinkKey = "/",
+            )
+        val outLinked =
+            row(
+                "cand-qb-bank-out",
+                candidateKind = "transfer_flow",
+                direction = "out",
+                itemText = "零钱通",
+                accountLinkKey = "示例银行(0001)",
+            )
+        val inPaymentText =
+            row(
+                "cand-qb-payment-in",
+                candidateKind = "transfer_flow",
+                direction = "in",
+                accountLinkKey = "/",
+            ).copy(readableFields = ImportReadableFields(paymentMethodText = "零钱通", accountLinkKey = "/"))
+
+        val drafts =
+            darkApplyPlatformImportFallbacks(
+                rows = listOf(outUnlinked, inUnlinked, outLinked, inPaymentText),
+                drafts = emptyMap(),
+                accounts = accounts,
+                expenseCategories = expenseCategories,
+                incomeCategories = emptyList(),
+                fallbackCategories = ImportFallbackCategories(),
+                formatId = "wechat-xlsx",
+                accountMappings = mapOf("示例银行(0001)" to bankId),
+            )
+
+        val outDecision = drafts.getValue(outUnlinked.candidateId)
+        assertNull(outDecision.fromAccountId)
+        assertEquals(qianbaoId, outDecision.toAccountId)
+        val inDecision = drafts.getValue(inUnlinked.candidateId)
+        assertEquals(qianbaoId, inDecision.fromAccountId)
+        assertNull(inDecision.toAccountId)
+        val outLinkedDecision = drafts.getValue(outLinked.candidateId)
+        assertEquals(bankId, outLinkedDecision.fromAccountId)
+        assertEquals(qianbaoId, outLinkedDecision.toAccountId)
+        val inPaymentDecision = drafts.getValue(inPaymentText.candidateId)
+        assertEquals(qianbaoId, inPaymentDecision.fromAccountId)
+        assertNull(inPaymentDecision.toAccountId)
+    }
+
+    @Test
+    fun wechatQianbaoUnlinkedBankTransferDoesNotFallBackToWechatBalance() {
+        val wechatBalanceId = AccountId("a-wechat-balance")
+        val qianbaoId = AccountId("a-qianbao")
+        val accounts =
+            listOf(
+                DarkImportAccountOption(wechatBalanceId, "微信零钱", AccountKind.ASSET, active = true),
+                DarkImportAccountOption(qianbaoId, "零钱通", AccountKind.ASSET, active = true),
+            )
+        val bankFundedOut =
+            row(
+                "cand-qb-bank-unlinked-out",
+                candidateKind = "transfer_flow",
+                direction = "out",
+                itemText = "零钱通",
+                accountLinkKey = "/",
+            ).copy(readableFields = ImportReadableFields(itemText = "零钱通", paymentMethodText = "/", accountLinkKey = "/"))
+        val bankFundedIn =
+            row(
+                "cand-qb-bank-unlinked-in",
+                candidateKind = "transfer_flow",
+                direction = "in",
+                itemText = "零钱通",
+                accountLinkKey = "/",
+            ).copy(readableFields = ImportReadableFields(itemText = "零钱通", paymentMethodText = "/", accountLinkKey = "/"))
+
+        val drafts =
+            darkApplyPlatformImportFallbacks(
+                rows = listOf(bankFundedOut, bankFundedIn),
+                drafts = emptyMap(),
+                accounts = accounts,
+                expenseCategories = emptyList(),
+                incomeCategories = emptyList(),
+                fallbackCategories = ImportFallbackCategories(),
+                formatId = "wechat-xlsx",
+            )
+
+        val outDecision = drafts.getValue(bankFundedOut.candidateId)
+        assertNull(outDecision.fromAccountId, "an unlinked 零钱通 row must not be silently funded from 微信零钱")
+        assertEquals(qianbaoId, outDecision.toAccountId)
+        val inDecision = drafts.getValue(bankFundedIn.candidateId)
+        assertEquals(qianbaoId, inDecision.fromAccountId)
+        assertNull(inDecision.toAccountId, "an unlinked 零钱通 outflow must not be silently landed in 微信零钱")
+    }
+
+    @Test
+    fun wechatQianbaoTransferAllowsPartialPrefillAndMappedQianbaoAccount() {
+        val wechatBalanceId = AccountId("a-wechat-balance")
+        val qianbaoId = AccountId("a-mapped-qianbao")
+        val accountsWithoutQianbao =
+            listOf(
+                DarkImportAccountOption(bankId, "银行卡", AccountKind.ASSET, active = true),
+                DarkImportAccountOption(wechatBalanceId, "微信零钱", AccountKind.ASSET, active = true),
+            )
+        val accountsWithMappedQianbao =
+            accountsWithoutQianbao +
+                DarkImportAccountOption(qianbaoId, "示例理财", AccountKind.ASSET, active = true)
+        val outLinked =
+            row(
+                "cand-qb-bank-out",
+                candidateKind = "transfer_flow",
+                direction = "out",
+                itemText = "零钱通",
+                accountLinkKey = "示例银行(0001)",
+            )
+        val inLinked =
+            row(
+                "cand-qb-bank-in",
+                candidateKind = "transfer_flow",
+                direction = "in",
+                itemText = "零钱通",
+                accountLinkKey = "示例银行(0001)",
+            )
+        val outUnlinked =
+            row(
+                "cand-qb-mapped-out",
+                candidateKind = "transfer_flow",
+                direction = "out",
+                itemText = "零钱通",
+                accountLinkKey = "/",
+            )
+
+        val mappedDrafts =
+            darkApplyPlatformImportFallbacks(
+                rows = listOf(outLinked, inLinked, outUnlinked),
+                drafts = emptyMap(),
+                accounts = accountsWithMappedQianbao,
+                expenseCategories = emptyList(),
+                incomeCategories = emptyList(),
+                fallbackCategories = ImportFallbackCategories(),
+                formatId = "wechat-xlsx",
+                accountMappings = mapOf("示例银行(0001)" to bankId, "零钱通" to qianbaoId),
+            )
+        val outLinkedDecision = mappedDrafts.getValue(outLinked.candidateId)
+        assertEquals(bankId, outLinkedDecision.fromAccountId)
+        assertEquals(qianbaoId, outLinkedDecision.toAccountId)
+        val inLinkedDecision = mappedDrafts.getValue(inLinked.candidateId)
+        assertEquals(qianbaoId, inLinkedDecision.fromAccountId)
+        assertEquals(bankId, inLinkedDecision.toAccountId)
+        val mappedOutDecision = mappedDrafts.getValue(outUnlinked.candidateId)
+        assertNull(mappedOutDecision.fromAccountId)
+        assertEquals(qianbaoId, mappedOutDecision.toAccountId)
+
+        val partialDrafts =
+            darkApplyPlatformImportFallbacks(
+                rows = listOf(outLinked, inLinked),
+                drafts = emptyMap(),
+                accounts = accountsWithoutQianbao,
+                expenseCategories = emptyList(),
+                incomeCategories = emptyList(),
+                fallbackCategories = ImportFallbackCategories(),
+                formatId = "wechat-xlsx",
+                accountMappings = mapOf("示例银行(0001)" to bankId),
+            )
+        val partialOut = partialDrafts.getValue(outLinked.candidateId)
+        assertEquals(bankId, partialOut.fromAccountId)
+        assertNull(partialOut.toAccountId)
+        val partialIn = partialDrafts.getValue(inLinked.candidateId)
+        assertNull(partialIn.fromAccountId)
+        assertEquals(bankId, partialIn.toAccountId)
+
+        val sameLegGuardDraft =
+            ImportDecisionDraft(
+                fromAccountId = qianbaoId,
+                toAccountId = null,
+            )
+        val guardedDrafts =
+            darkApplyPlatformImportFallbacks(
+                rows = listOf(outUnlinked),
+                drafts = mapOf(outUnlinked.candidateId to sameLegGuardDraft),
+                accounts = accountsWithoutQianbao + DarkImportAccountOption(qianbaoId, "零钱通", AccountKind.ASSET, active = true),
+                expenseCategories = emptyList(),
+                incomeCategories = emptyList(),
+                fallbackCategories = ImportFallbackCategories(),
+                formatId = "wechat-xlsx",
+                accountMappings = mapOf("零钱通" to qianbaoId),
+            )
+        val guardedDecision = guardedDrafts.getValue(outUnlinked.candidateId)
+        assertEquals(qianbaoId, guardedDecision.fromAccountId)
+        assertNull(guardedDecision.toAccountId)
+    }
+
+    @Test
+    fun sameMinuteSameAmountTransferCandidateIdsGroupsMatchingTransferRowsOnly() {
+        val base = row("cand-t1", candidateKind = "transfer_flow", amountMinor = 5_000L)
+        val first = base.copy(occurredAt = "2026-12-16T10:00:10+08:00")
+        val second =
+            base.copy(
+                candidateId = ImportCandidateId("cand-t2"),
+                occurredAt = "2026-12-16T02:00:49Z",
+                contentHash = "sha256:cand-t2",
+            )
+        val nextMinute =
+            base.copy(
+                candidateId = ImportCandidateId("cand-t3"),
+                occurredAt = "2026-12-16T02:01:00Z",
+                contentHash = "sha256:cand-t3",
+            )
+        val otherAmount =
+            base.copy(
+                candidateId = ImportCandidateId("cand-t4"),
+                amountMinor = 5_001L,
+                contentHash = "sha256:cand-t4",
+            )
+        val otherCurrency =
+            base.copy(
+                candidateId = ImportCandidateId("cand-t5"),
+                currencyCode = "USD",
+                contentHash = "sha256:cand-t5",
+            )
+        val missingLeg =
+            base.copy(
+                candidateId = ImportCandidateId("cand-t6"),
+                candidateKind = "transfer_flow_missing_leg",
+                contentHash = "sha256:cand-t6",
+            )
+        val ordinary =
+            base.copy(
+                candidateId = ImportCandidateId("cand-o1"),
+                candidateKind = "ordinary_flow",
+                contentHash = "sha256:cand-o1",
+            )
+        val badTime =
+            base.copy(
+                candidateId = ImportCandidateId("cand-t7"),
+                occurredAt = "not-a-time",
+                contentHash = "sha256:cand-t7",
+            )
+        val badTimeSecond =
+            badTime.copy(
+                candidateId = ImportCandidateId("cand-t8"),
+                contentHash = "sha256:cand-t8",
+            )
+
+        assertEquals(
+            setOf(first.candidateId, second.candidateId),
+            darkSameMinuteSameAmountTransferCandidateIds(
+                listOf(
+                    first,
+                    second,
+                    nextMinute,
+                    otherAmount,
+                    otherCurrency,
+                    missingLeg,
+                    ordinary,
+                    badTime,
+                    badTimeSecond,
+                ),
+            ),
+        )
+        assertEquals("同分钟同金额转账，请核对是否重复", DARK_IMPORT_SAME_MINUTE_TRANSFER_HINT)
+    }
+
+    @Test
+    fun pendingPagingAdvancesPastNonPendingPagesAndClearsStaleCursor() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-pending", counterparty = "示例商户", accountLinkKey = "wechat")
+            val confirmedRow =
+                row("cand-confirmed", counterparty = "已确认", accountLinkKey = "wechat")
+                    .copy(candidateStatus = "confirmed")
+            val requests = mutableListOf<String?>()
+            world.readPort.ledgerPageBehavior = { _, afterCandidateId ->
+                requests += afterCandidateId
+                when (afterCandidateId) {
+                    null -> ImportReviewRowsPage(listOf(pendingRow), "cand-pending")
+                    "cand-pending" -> ImportReviewRowsPage(listOf(confirmedRow), null)
+                    else -> ImportReviewRowsPage(emptyList(), null)
+                }
+            }
+            world.fallbackPort.result = ImportFallbackCategories(otherExpenseCategoryId = otherLeafId)
+
+            val loaded =
+                assertIs<DarkImportPendingPageResult.Loaded>(
+                    world.gateway.loadPendingCandidates(null, null),
+                )
+
+            assertEquals(listOf("cand-pending"), loaded.items.map { it.candidateId.value })
+            assertNull(loaded.nextAfterCandidateId)
+            assertEquals(listOf(null, "cand-pending"), requests)
+            assertEquals(0, world.readPort.ledgerCountCalls, "the pending paging loop must not pay for an unused total count")
+        }
+
+    @Test
+    fun pendingPagingTreatsRepeatedCursorAsEnd() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-pending", counterparty = "示例商户", accountLinkKey = "wechat")
+            val requests = mutableListOf<String?>()
+            world.readPort.ledgerPageBehavior = { _, afterCandidateId ->
+                requests += afterCandidateId
+                if (afterCandidateId == null) {
+                    ImportReviewRowsPage(listOf(pendingRow), "cand-pending")
+                } else {
+                    ImportReviewRowsPage(emptyList(), "cand-pending")
+                }
+            }
+            world.fallbackPort.result = ImportFallbackCategories(otherExpenseCategoryId = otherLeafId)
+
+            val loaded =
+                assertIs<DarkImportPendingPageResult.Loaded>(
+                    world.gateway.loadPendingCandidates(null, null),
+                )
+
+            assertEquals(listOf("cand-pending"), loaded.items.map { it.candidateId.value })
+            assertNull(loaded.nextAfterCandidateId)
+            assertEquals(listOf(null, "cand-pending"), requests)
+        }
+
+    @Test
+    fun pendingPagingDeduplicatesRepeatedNonEmptyPageRows() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-pending", counterparty = "示例商户", accountLinkKey = "wechat")
+            val requests = mutableListOf<String?>()
+            world.readPort.ledgerPageBehavior = { _, afterCandidateId ->
+                requests += afterCandidateId
+                when (afterCandidateId) {
+                    null -> ImportReviewRowsPage(listOf(pendingRow), "cand-pending")
+                    "cand-pending" -> ImportReviewRowsPage(listOf(pendingRow), "cand-next")
+                    else -> ImportReviewRowsPage(emptyList(), null)
+                }
+            }
+            world.fallbackPort.result = ImportFallbackCategories(otherExpenseCategoryId = otherLeafId)
+
+            val loaded =
+                assertIs<DarkImportPendingPageResult.Loaded>(
+                    world.gateway.loadPendingCandidates(null, null),
+                )
+
+            assertEquals(listOf("cand-pending"), loaded.items.map { it.candidateId.value })
+            assertNull(loaded.nextAfterCandidateId)
+            assertEquals(listOf(null, "cand-pending", "cand-next"), requests)
+        }
+
+    @Test
+    fun pendingPagingStopsOncePendingPageIsFull() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRows =
+                (1..50).map { index ->
+                    row("cand-$index", counterparty = "示例商户$index", accountLinkKey = "wechat")
+                }
+            var requests = 0
+            world.readPort.ledgerPageBehavior = { _, _ ->
+                requests += 1
+                ImportReviewRowsPage(pendingRows, "cand-next")
+            }
+            world.fallbackPort.result = ImportFallbackCategories(otherExpenseCategoryId = otherLeafId)
+
+            val loaded =
+                assertIs<DarkImportPendingPageResult.Loaded>(
+                    world.gateway.loadPendingCandidates(null, null),
+                )
+
+            assertEquals(50, loaded.items.size)
+            assertEquals("cand-next", loaded.nextAfterCandidateId)
+            assertEquals(1, requests)
         }
 
     @Test

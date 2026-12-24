@@ -71,6 +71,43 @@ class QueryImportReviewRowsPageTest {
     }
 
     @Test
+    fun countFreePageSkipsTheTotalCountQueries() {
+        val port =
+            CountingPort { afterCandidateId ->
+                ImportReviewRowsPage(listOf(row("candidate-1")), afterCandidateId)
+            }
+        val query = QueryImportReviewRows(port)
+
+        val ledgerPage =
+            assertIs<ImportReviewRowsPageResult.Page>(
+                query.queryPage(ledgerId, pageSize = 50, afterCandidateId = null, includeTotalCount = false),
+            )
+        assertNull(ledgerPage.totalCount)
+        assertEquals(0, port.ledgerCountCalls)
+
+        val sessionPage =
+            assertIs<ImportReviewRowsPageResult.Page>(
+                query.querySessionPage(
+                    ledgerId,
+                    "session-1",
+                    pageSize = 50,
+                    afterCandidateId = null,
+                    includeTotalCount = false,
+                ),
+            )
+        assertNull(sessionPage.totalCount)
+        assertEquals(0, port.sessionCountCalls)
+
+        // Default behavior stays counted and backwards compatible.
+        val counted =
+            assertIs<ImportReviewRowsPageResult.Page>(
+                query.queryPage(ledgerId, pageSize = 50, afterCandidateId = null),
+            )
+        assertEquals(7, counted.totalCount)
+        assertEquals(1, port.ledgerCountCalls)
+    }
+
+    @Test
     fun theUnimplementedDefaultIsUnavailableToo() {
         // The port's own default throws; the use case must map that to Unavailable as well, so a
         // composition that never wired paging cannot clear the list.
@@ -82,6 +119,44 @@ class QueryImportReviewRowsPageTest {
         assertIs<ImportReviewRowsPageResult.Unavailable>(
             QueryImportReviewRows(port).queryPage(ledgerId, pageSize = 50, afterCandidateId = null),
         )
+    }
+
+    private class CountingPort(
+        private val page: (String?) -> ImportReviewRowsPage,
+    ) : ImportReviewReadPort {
+        var ledgerCountCalls = 0
+        var sessionCountCalls = 0
+
+        override fun loadImportReviewPage(
+            ledgerId: LedgerId,
+            pageSize: Long,
+            afterCandidateId: String?,
+        ): ImportReviewRowsPage = page(afterCandidateId)
+
+        override fun countImportReviewRows(
+            ledgerId: LedgerId,
+            onlyExpenseAndIncome: Boolean,
+        ): Int {
+            ledgerCountCalls += 1
+            return 7
+        }
+
+        override fun loadImportReviewRowsForSessionPageByFilter(
+            ledgerId: LedgerId,
+            sessionInputRef: String,
+            pageSize: Long,
+            afterCandidateId: String?,
+            onlyExpenseAndIncome: Boolean,
+        ): ImportReviewRowsPage = page(afterCandidateId)
+
+        override fun countImportReviewRowsForSession(
+            ledgerId: LedgerId,
+            sessionInputRef: String,
+            onlyExpenseAndIncome: Boolean,
+        ): Int {
+            sessionCountCalls += 1
+            return 9
+        }
     }
 
     private fun row(candidateId: String): ImportReviewRow =

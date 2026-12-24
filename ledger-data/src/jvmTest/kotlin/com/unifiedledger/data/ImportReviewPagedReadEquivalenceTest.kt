@@ -363,6 +363,37 @@ class ImportReviewPagedReadEquivalenceTest {
     }
 
     @Test
+    fun ledgerPageCursorUsesFoldedCandidateCountNotRawRowCount() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val database = LedgerDatabase(driver)
+            intake(database, driver, duplicateHeavyDescriptors("cursor"))
+            val reader = SqlDelightImportReviewReadAdapter(database, pageSize = 5)
+
+            val first = reader.loadImportReviewPage(ledgerId, pageSize = 5, afterCandidateId = null)
+            assertEquals(5, first.rows.size)
+            assertTrue(first.nextAfterCandidateId != null)
+
+            val second =
+                reader.loadImportReviewPage(
+                    ledgerId,
+                    pageSize = 5,
+                    afterCandidateId = first.nextAfterCandidateId,
+                )
+            // Three remaining candidates, one of which folds six raw projection rows: the raw
+            // batch has 8 rows (> pageSize) while the folded candidate count is only 3.
+            assertEquals(3, second.rows.size)
+            assertNull(
+                second.nextAfterCandidateId,
+                "the keyset end is a folded-candidate-count decision, never the raw row count",
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun multiDuplicateGroupFoldsAcrossEveryPageBoundary() {
         // P704OOM-T-BATCH-01a (sub-item of BATCH-01): a duplicate-heavy library — six records of
         // ONE business tuple, so the last candidate carries five duplicate rows — read at

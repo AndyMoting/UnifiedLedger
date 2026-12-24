@@ -682,6 +682,7 @@ private fun DarkMineContent(
     onRetryRefundOriginalOptions: () -> Unit = {},
 ) {
     val nextCursor = controller.nextAfterCandidateId
+    val sameMinuteTransferIds = darkSameMinuteSameAmountTransferCandidateIds(controller.pendingItems.map { it.row })
     LazyColumn(
         modifier = Modifier.fillMaxSize().fillMaxWidth(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
@@ -752,6 +753,7 @@ private fun DarkMineContent(
             DarkCandidateCard(
                 item = item,
                 decision = controller.decisionFor(item.candidateId),
+                sameMinuteTransferHint = item.candidateId in sameMinuteTransferIds,
                 accounts = controller.accounts,
                 expenseCategories = controller.expenseCategories,
                 incomeCategories = controller.incomeCategories,
@@ -1087,6 +1089,7 @@ private fun DarkCandidateCard(
     item: DarkImportCandidateItem,
     decision: DarkImportConfirmDecision,
     accounts: List<DarkImportAccountOption>,
+    sameMinuteTransferHint: Boolean = false,
     expenseCategories: List<DarkImportCategoryOption>,
     incomeCategories: List<DarkImportCategoryOption>,
     refundOriginalOptions: List<DarkImportRefundOriginalOption>,
@@ -1122,6 +1125,13 @@ private fun DarkCandidateCard(
     ) {
         DarkCandidateHeader(item = item)
         DarkCandidateBadges(item = item)
+        if (sameMinuteTransferHint) {
+            Text(
+                text = DARK_IMPORT_SAME_MINUTE_TRANSFER_HINT,
+                color = colors.amber,
+                fontSize = 11.sp,
+            )
+        }
         item.statusHint?.let { hint ->
             Text(
                 text = hint,

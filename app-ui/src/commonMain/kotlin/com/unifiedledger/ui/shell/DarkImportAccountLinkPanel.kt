@@ -54,6 +54,17 @@ internal fun darkUnlinkedDefaultSelectedLabel(
     return mapped?.let { "已选默认：${it.label}" }
 }
 
+internal fun darkMatchingExistingAccount(
+    accounts: List<DarkImportAccountOption>,
+    rawName: String,
+): DarkImportAccountOption? {
+    val name = rawName.trim()
+    if (name.isEmpty()) return null
+    return accounts.firstOrNull { it.label.trim().equals(name, ignoreCase = true) }
+}
+
+internal fun darkExistingAccountLinkActionText(label: String): String = "直接关联已有账户「$label」"
+
 internal fun darkUnlinkedFooterHint(
     unlinkedRowCount: Int,
     selectedDefaultAccountLabel: String?,
@@ -223,14 +234,18 @@ private fun DarkAccountLinkCard(
     var createKind by rememberSaveable(link.accountLinkKey) { mutableStateOf(AccountKind.ASSET) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    fun dismissCreateForm() {
+        creating = false
+        createName = ""
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
     var lastHandledSuccessVersion by remember(link.accountLinkKey) { mutableStateOf(createSuccessVersion) }
     LaunchedEffect(createSuccessVersion) {
         if (createSuccessVersion > lastHandledSuccessVersion) {
             lastHandledSuccessVersion = createSuccessVersion
-            creating = false
-            createName = ""
-            focusManager.clearFocus()
-            keyboardController?.hide()
+            dismissCreateForm()
         }
     }
     Column(
@@ -324,6 +339,27 @@ private fun DarkAccountLinkCard(
                     }.padding(vertical = 4.dp),
         )
         if (creating) {
+            val existingNameMatch = darkMatchingExistingAccount(accounts, createName)
+            if (existingNameMatch != null) {
+                Text(
+                    text = darkExistingAccountLinkActionText(existingNameMatch.label),
+                    color = colors.accentText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.accentSoft)
+                            .clickable(enabled = !busy, role = Role.Button) {
+                                if (!busy) {
+                                    onClearCreateError()
+                                    onSelectAccount(link.accountLinkKey, existingNameMatch.accountId)
+                                    dismissCreateForm()
+                                }
+                            }.padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
             DarkInlineAccountCreateForm(
                 name = createName,
                 kind = createKind,

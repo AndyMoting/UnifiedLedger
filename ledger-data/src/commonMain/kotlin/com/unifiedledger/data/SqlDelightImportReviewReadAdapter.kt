@@ -241,9 +241,14 @@ class SqlDelightImportReviewReadAdapter(
             val rows = foldCandidateRuns(batch) { row -> row.toColumns() }
             ImportReviewRowsPage(
                 rows = rows,
+                // Candidate-boundary exhaustion, matching the session page below: the query's
+                // LIMIT bounds CANDIDATES, so `rows.size` is the page's candidate count while
+                // `batch.size` also counts duplicate projection rows. Comparing `batch.size` kept
+                // a live cursor after the keyset ended whenever the last page's candidates carried
+                // duplicates (the stale 「加载更多」 bug).
                 // `maxOf` (Kotlin UTF-16 order) mirrors the whole-list read's cursor choice, NOT
                 // `last()` (SQLite BINARY order): the two disagree on supplementary-plane ids.
-                nextAfterCandidateId = if (batch.size.toLong() < pageSize) null else batch.maxOf { it.candidate_id },
+                nextAfterCandidateId = if (rows.size.toLong() < pageSize) null else batch.maxOf { it.candidate_id },
             )
         }
     }

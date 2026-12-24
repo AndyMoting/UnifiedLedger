@@ -348,7 +348,7 @@ interface ImportReviewReadPort {
      * candidates than `pageSize` — that page is the keyset's end. The exact boundary is owed here
      * because the group round ends on a null cursor only (a "short" page is no signal: a page's
      * projection rows can outnumber `pageSize` once candidates carry duplicates), which is
-     * `P704B4-T-CURSOR-01`; [loadImportReviewPage] keeps its frozen conservative comparison. A
+     * `P704B4-T-CURSOR-01`; [loadImportReviewPage] uses the same folded-candidate-count boundary. A
      * session with no candidate — including a handle that names no source on this ledger — is a
      * LEGAL EMPTY page (no rows, null cursor), never a failure: this read has no absent verdict, and
      * the group total is a count read, never this page's row count.
@@ -646,18 +646,24 @@ class QueryImportReviewRows(
     /**
      * A-PERF (D-293): one page of the review list. Same fail-loud mapping as [query] — a failing or
      * unimplemented paged read is [ImportReviewRowsResult.Unavailable], never an empty page (an empty
-     * page means "exhausted" and would silently truncate the list).
+     * page means "exhausted" and would silently truncate the list). [includeTotalCount] false skips
+     * the fallback total-count query for paging loops that consume only rows and cursor.
      */
     fun queryPage(
         ledgerId: LedgerId,
         pageSize: Long,
         afterCandidateId: String?,
+        includeTotalCount: Boolean = true,
     ): ImportReviewRowsPageResult =
         try {
             val page = readPort.loadImportReviewPage(ledgerId, pageSize, afterCandidateId)
             val totalCount =
                 page.totalCount
-                    ?: runCatching { readPort.countImportReviewRows(ledgerId, onlyExpenseAndIncome = false) }.getOrNull()
+                    ?: if (includeTotalCount) {
+                        runCatching { readPort.countImportReviewRows(ledgerId, onlyExpenseAndIncome = false) }.getOrNull()
+                    } else {
+                        null
+                    }
             ImportReviewRowsPageResult.Page(page.rows, page.nextAfterCandidateId, totalCount)
         } catch (failure: Exception) {
             ImportReviewRowsPageResult.Unavailable
@@ -683,6 +689,11 @@ class QueryImportReviewRows(
          * LIMIT), so paging cannot stop short (ACC-COUNT-01).
          */
         onlyExpenseAndIncome: Boolean = false,
+        /**
+         * The pending-list paging loop consumes rows and cursor only; false skips the unused
+         * total-count query on every page. True preserves the existing counted-page behavior.
+         */
+        includeTotalCount: Boolean = true,
     ): ImportReviewRowsPageResult =
         try {
             val page =
@@ -695,9 +706,13 @@ class QueryImportReviewRows(
                 )
             val totalCount =
                 page.totalCount
-                    ?: runCatching {
-                        readPort.countImportReviewRowsForSession(ledgerId, sessionInputRef, onlyExpenseAndIncome)
-                    }.getOrNull()
+                    ?: if (includeTotalCount) {
+                        runCatching {
+                            readPort.countImportReviewRowsForSession(ledgerId, sessionInputRef, onlyExpenseAndIncome)
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
             ImportReviewRowsPageResult.Page(page.rows, page.nextAfterCandidateId, totalCount)
         } catch (failure: Exception) {
             ImportReviewRowsPageResult.Unavailable
