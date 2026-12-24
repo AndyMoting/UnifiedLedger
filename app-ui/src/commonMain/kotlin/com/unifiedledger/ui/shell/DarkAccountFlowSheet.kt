@@ -165,15 +165,28 @@ fun DarkAccountFlowSheet(
     onOpenTransaction: (TransactionId) -> Unit,
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
+    reconciliationGateway: DarkReconciliationGateway? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     var reloadNonce by remember { mutableStateOf(0) }
+    var showReconciliation by remember(gateway, account.accountId, reconciliationGateway) { mutableStateOf(false) }
     val controller = remember(gateway, account.accountId) { DarkAccountFlowController(gateway, account.accountId) }
     val scope = rememberCoroutineScope()
     val onLoadMore: () -> Unit = { scope.launch { controller.loadMore() } }
 
     LaunchedEffect(gateway, account.accountId, reloadKey, reloadNonce) {
         controller.reload()
+    }
+
+    if (showReconciliation && reconciliationGateway != null) {
+        DarkReconciliationSheet(
+            gateway = reconciliationGateway,
+            account = account,
+            onDismiss = { showReconciliation = false },
+            modifier = modifier.fillMaxSize(),
+            onChanged = { reloadNonce += 1 },
+        )
+        return
     }
 
     Column(
@@ -184,7 +197,11 @@ fun DarkAccountFlowSheet(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        DarkAccountFlowTopBar(onDismiss = onDismiss)
+        DarkAccountFlowTopBar(
+            onDismiss = onDismiss,
+            showReconciliation = reconciliationGateway?.available == true,
+            onOpenReconciliation = { showReconciliation = true },
+        )
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -229,7 +246,11 @@ fun DarkAccountFlowSheet(
 }
 
 @Composable
-private fun DarkAccountFlowTopBar(onDismiss: () -> Unit) {
+private fun DarkAccountFlowTopBar(
+    onDismiss: () -> Unit,
+    showReconciliation: Boolean = false,
+    onOpenReconciliation: (() -> Unit)? = null,
+) {
     val colors = DarkLedgerTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
@@ -242,7 +263,14 @@ private fun DarkAccountFlowTopBar(onDismiss: () -> Unit) {
             color = colors.ink,
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
         )
+        if (showReconciliation && onOpenReconciliation != null) {
+            DarkAccountFlowPillButton(
+                text = "账户对账",
+                onClick = onOpenReconciliation,
+            )
+        }
     }
 }
 

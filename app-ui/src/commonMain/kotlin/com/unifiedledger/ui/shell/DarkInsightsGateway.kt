@@ -1,11 +1,13 @@
 package com.unifiedledger.ui.shell
 
+import com.unifiedledger.application.BudgetCommandResult
 import com.unifiedledger.application.BudgetMonthViewResult
 import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.application.MonthlyActivityResult
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806ReportView
 import com.unifiedledger.application.P806SnapshotResult
+import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.LeaseOutcome
 import com.unifiedledger.ui.LedgerLeaseScope
@@ -28,11 +30,29 @@ interface DarkInsightsGateway {
     /** Whether the monthly-trend surface is wired; a false value renders a permanent hint. */
     val trendAvailable: Boolean get() = available
 
+    /** Whether the budget editor (month read + configuration write) is wired. */
+    val budgetAvailable: Boolean get() = false
+
     suspend fun loadReport(period: P806Period): DarkInsightsReportResult
 
     suspend fun loadMonthlyTrend(months: List<YearMonth>): DarkInsightsTrendResult = DarkInsightsTrendResult.Unavailable
 
     suspend fun loadMonthBudget(month: YearMonth): DarkBudgetProgress? = null
+
+    suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult = DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+
+    suspend fun setBudgetLimit(
+        month: YearMonth,
+        scope: BudgetScope,
+        limitMinorUnits: Long,
+        expectedRevision: Long,
+    ): DarkBudgetWriteResult = DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+
+    suspend fun closeBudget(
+        month: YearMonth,
+        scope: BudgetScope,
+        expectedRevision: Long,
+    ): DarkBudgetWriteResult = DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
 }
 
 internal fun <T> landInsightsAuxiliaryOutcome(
@@ -53,12 +73,16 @@ internal fun <T> landInsightsAuxiliaryOutcome(
 
 class LedgerLeaseDarkInsightsGateway(
     private val leaseScope: LedgerLeaseScope,
+    private val onWriteSuccess: () -> Unit = {},
 ) : DarkInsightsGateway {
     override val available: Boolean
         get() = leaseScope.surfaces.p806Report
 
     override val trendAvailable: Boolean
         get() = leaseScope.surfaces.monthlyActivity
+
+    override val budgetAvailable: Boolean
+        get() = leaseScope.surfaces.budget
 
     /**
      * Reads one report snapshot through the acquire-first report lease order (D-343 section 3.7).
@@ -134,6 +158,137 @@ class LedgerLeaseDarkInsightsGateway(
                 -> null
             }
         }
+
+    /**
+     * Reads the whole budget editor state for [month] through the acquire-first lease order. A
+     * missing surface, unresolvable catalog version, invalid-month read or superseded generation is
+     * a typed [DarkBudgetEditorStateResult.Unavailable] — never an empty or zero editor.
+     */
+    override suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult {
+        if (!budgetAvailable) return DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+        return leasedOnIo<DarkBudgetEditorStateResult>(
+            notReady = { DarkBudgetEditorStateResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
+            failed = { DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE) },
+            stale = { DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_GENERATION_CHANGED_MESSAGE) },
+        ) { facade, _ ->
+            val query =
+                facade.queryBudgetMonth
+                    ?: return@leasedOnIo DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+            val authorityReader =
+                facade.budgetAuthorityReader
+                    ?: return@leasedOnIo DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+            val expectedCatalogVersion =
+                facade.budgetExpectedCatalogVersion()
+                    ?: return@leasedOnIo DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
+            val catalog = facade.currentAuthoritativeCatalog()
+            when (val viewResult = query.queryView(facade.ledgerId, month, expectedCatalogVersion)) {
+                BudgetMonthViewResult.Unavailable ->
+                    DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
+                BudgetMonthViewResult.InvalidState ->
+                    DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_INVALID_MESSAGE)
+                is BudgetMonthViewResult.Success ->
+                    (
+                        darkBudgetEditorStateFrom(
+                            ledgerId = facade.ledgerId,
+                            month = month,
+                            view = viewResult.view,
+                            catalog = catalog,
+                            authorityReader = authorityReader,
+                        )?.let { state -> DarkBudgetEditorStateResult.Loaded(state) }
+                            ?: DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_INVALID_MESSAGE)
+                    )
+            }
+        }
+    }
+
+    override suspend fun setBudgetLimit(
+        month: YearMonth,
+        scope: BudgetScope,
+        limitMinorUnits: Long,
+        expectedRevision: Long,
+    ): DarkBudgetWriteResult =
+        runBudgetWrite { facade ->
+            val save =
+                facade.saveBudgetConfiguration
+                    ?: return@runBudgetWrite null
+            save.setLimit(
+                ledgerId = facade.ledgerId,
+                month = month,
+                scope = scope,
+                limitMinorUnits = limitMinorUnits,
+                expectedRevision = expectedRevision,
+            )
+        }
+
+    override suspend fun closeBudget(
+        month: YearMonth,
+        scope: BudgetScope,
+        expectedRevision: Long,
+    ): DarkBudgetWriteResult =
+        runBudgetWrite { facade ->
+            val save =
+                facade.saveBudgetConfiguration
+                    ?: return@runBudgetWrite null
+            save.close(
+                ledgerId = facade.ledgerId,
+                month = month,
+                scope = scope,
+                expectedRevision = expectedRevision,
+            )
+        }
+
+    /**
+     * One budget configuration write inside the acquire-first lease order. A stale graph discards
+     * the landing WITHOUT invoking [onWriteSuccess]; an accepted or replayed write invokes it once
+     * on the current generation. Cancellation is always rethrown (never an unknown result).
+     */
+    private suspend fun runBudgetWrite(
+        block: (P503LedgerFacade) -> BudgetCommandResult?,
+    ): DarkBudgetWriteResult {
+        if (!budgetAvailable) return DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+        return withContext(Dispatchers.IO) {
+            try {
+                var writeSucceeded = false
+                val outcome =
+                    leaseScope.leasedCurrentGraph<DarkBudgetWriteResult> { facade, generation ->
+                        val result =
+                            block(facade)
+                                ?: return@leasedCurrentGraph DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+                        val currentGeneration = leaseScope.isCurrentGeneration(generation)
+                        val converted =
+                            when (result) {
+                                is BudgetCommandResult.Accepted ->
+                                    DarkBudgetWriteResult.Accepted(result.receipt.newRevision)
+                                is BudgetCommandResult.NoChange ->
+                                    DarkBudgetWriteResult.NoChange(result.receipt.newRevision)
+                                is BudgetCommandResult.Conflict ->
+                                    DarkBudgetWriteResult.Conflict(result.failureCode)
+                                is BudgetCommandResult.Rejected ->
+                                    DarkBudgetWriteResult.Rejected(result.failureCode)
+                            }
+                        if (currentGeneration && (converted is DarkBudgetWriteResult.Accepted || converted is DarkBudgetWriteResult.NoChange)) {
+                            writeSucceeded = true
+                        }
+                        converted
+                    }
+                when (outcome) {
+                    LeaseOutcome.NotReady ->
+                        DarkBudgetWriteResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE)
+                    is LeaseOutcome.Completed ->
+                        if (!leaseScope.isCurrentGeneration(outcome.generation)) {
+                            DarkBudgetWriteResult.Unavailable(DARK_BUDGET_GENERATION_CHANGED_MESSAGE)
+                        } else {
+                            if (writeSucceeded) onWriteSuccess()
+                            outcome.value
+                        }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkBudgetWriteResult.Unavailable(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE)
+            }
+        }
+    }
 
     private sealed interface ReportLeaseOutcome {
         data object Unavailable : ReportLeaseOutcome

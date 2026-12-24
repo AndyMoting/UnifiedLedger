@@ -4,6 +4,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -13,6 +14,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAppearanceMode
+import com.unifiedledger.ui.isDarkAppearance
 
 const val DARK_LEDGER_TABULAR_NUM_FEATURE = "tnum"
 
@@ -57,6 +60,43 @@ data class DarkLedgerColors(
 )
 
 val LocalDarkLedgerColors = staticCompositionLocalOf { DarkLedgerColors() }
+
+/**
+ * The light appearance palette, preserving every semantic role of [DarkLedgerColors]. Text roles
+ * are WCAG AA verified (>= 4.5:1) on [DarkLedgerColors.bg], [DarkLedgerColors.surface] and
+ * [DarkLedgerColors.surface2]; the semantic accents stay readable as text/icon foregrounds on the
+ * light surfaces. All roles are opaque except the overlay/border tokens and glass surface.
+ */
+fun lightLedgerColors(): DarkLedgerColors =
+    DarkLedgerColors(
+        bg = Color(0xFFF5F4EF),
+        bgDeep = Color(0xFFECEAE3),
+        surface = Color(0xFFFFFFFF),
+        surface2 = Color(0xFFF1F0EA),
+        surface3 = Color(0xFFE5E4DC),
+        surfaceGlass = Color(0xEDFFFFFF),
+        ink = Color(0xFF141714),
+        ink2 = Color(0xFF3A4039),
+        muted = Color(0xFF4F574E),
+        faint = Color(0xFF646C62),
+        line = Color(0x17141714),
+        line2 = Color(0x2B141714),
+        accent = Color(0xFF3E57C2),
+        accentStrong = Color(0xFF2F48B0),
+        accentSoft = Color(0x263E57C2),
+        accentOn = Color(0xFFFFFFFF),
+        accentText = Color(0xFF2E489F),
+        signal = Color(0xFFB3261E),
+        signalSoft = Color(0x1FB3261E),
+        green = Color(0xFF1E7A4C),
+        red = Color(0xFFB23A2E),
+        amber = Color(0xFF8A5A00),
+        teal = Color(0xFF146F66),
+        violet = Color(0xFF6449A8),
+        rose = Color(0xFFA63D5B),
+        heroBg = Color(0xFF1F2421),
+        heroInk = Color(0xFFF6F3EA),
+    )
 
 /** Material-independent typography tokens usable from modules without a direct Material 3 dependency. */
 @Immutable
@@ -189,6 +229,35 @@ fun darkLedgerColorScheme(colors: DarkLedgerColors = DarkLedgerColors()): ColorS
         onErrorContainer = colors.signal,
     )
 
+fun lightLedgerColorScheme(colors: DarkLedgerColors = lightLedgerColors()): ColorScheme =
+    lightColorScheme(
+        primary = colors.accent,
+        onPrimary = colors.accentOn,
+        primaryContainer = colors.accentSoft,
+        onPrimaryContainer = colors.accentText,
+        secondary = colors.teal,
+        onSecondary = colors.bgDeep,
+        tertiary = colors.amber,
+        onTertiary = colors.bgDeep,
+        background = colors.bg,
+        onBackground = colors.ink,
+        surface = colors.surface,
+        onSurface = colors.ink,
+        surfaceVariant = colors.surface2,
+        onSurfaceVariant = colors.ink2,
+        surfaceContainerLowest = colors.bgDeep,
+        surfaceContainerLow = colors.surface,
+        surfaceContainer = colors.surface,
+        surfaceContainerHigh = colors.surface2,
+        surfaceContainerHighest = colors.surface3,
+        outline = colors.line2,
+        outlineVariant = colors.line,
+        error = colors.signal,
+        onError = colors.surface,
+        errorContainer = colors.signalSoft,
+        onErrorContainer = colors.signal,
+    )
+
 object DarkLedgerTheme {
     val colors: DarkLedgerColors
         @Composable
@@ -208,17 +277,31 @@ object DarkLedgerTheme {
 
 @Composable
 fun DarkLedgerTheme(
-    colors: DarkLedgerColors = DarkLedgerColors(),
+    colors: DarkLedgerColors? = null,
     textStyles: DarkLedgerTextStyles = DarkLedgerTextStyles(),
     typography: Typography = darkLedgerTypography(textStyles),
+    darkTheme: Boolean = isDarkAppearance(LocalAppearanceMode.current),
     content: @Composable () -> Unit,
 ) {
+    val resolvedColors =
+        colors
+            ?: if (darkTheme) {
+                DarkLedgerColors()
+            } else {
+                lightLedgerColors()
+            }
+    val colorScheme =
+        if (darkTheme) {
+            darkLedgerColorScheme(resolvedColors)
+        } else {
+            lightLedgerColorScheme(resolvedColors)
+        }
     CompositionLocalProvider(
-        LocalDarkLedgerColors provides colors,
+        LocalDarkLedgerColors provides resolvedColors,
         LocalDarkLedgerTextStyles provides textStyles,
     ) {
         MaterialTheme(
-            colorScheme = darkLedgerColorScheme(colors),
+            colorScheme = colorScheme,
             typography = typography,
             content = content,
         )
