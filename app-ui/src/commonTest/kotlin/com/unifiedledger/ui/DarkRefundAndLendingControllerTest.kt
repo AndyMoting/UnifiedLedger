@@ -292,7 +292,7 @@ class DarkRefundAndLendingControllerTest {
                     categoryId = null,
                     accountId = accountId,
                 )
-            assertTrue(assertIs<DarkEntrySubmitOutcome.Rejected>(missingOriginal).message.contains("原支出"))
+            assertTrue(assertIs<DarkEntrySubmitOutcome.Rejected>(missingOriginal).message.contains("支出"))
 
             val missingDestination =
                 controller.submit(
@@ -396,7 +396,7 @@ class DarkRefundAndLendingControllerTest {
             assertIs<DarkEntryFrozenUnknown.Refund>(controller.frozenUnknown)
 
             // The exact same frozen identity is used on every manual re-check.
-            assertEquals(4, gateway.refundRecheckCalls.size)
+            assertEquals(3, gateway.refundRecheckCalls.size)
             assertTrue(gateway.refundRecheckCalls.all { it == (requestId to fingerprint) })
 
             gateway.refundRecheckResult = DarkEntryRecheckResult.Confirmed

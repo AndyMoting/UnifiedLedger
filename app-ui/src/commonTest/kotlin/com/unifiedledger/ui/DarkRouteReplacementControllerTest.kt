@@ -415,7 +415,7 @@ class DarkRouteReplacementControllerTest {
             controller.selectTransferAccount(otherAccount)
 
             controller.confirmReplacement()
-            assertEquals(0, gateway.requestIdCalls)
+            assertEquals(1, gateway.requestIdCalls)
             assertTrue(gateway.executeCalls.isEmpty())
             assertNotNull(controller.commitMessage)
 

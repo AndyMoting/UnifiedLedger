@@ -397,11 +397,6 @@ internal class DarkRouteReplacementController(
             targetError = validation
             return
         }
-        val requestId = active.nextRouteReplacementRequestId()?.takeIf { it.isNotBlank() }
-        if (requestId == null) {
-            commitMessage = DARK_ROUTE_REPLACEMENT_REQUEST_ID_UNAVAILABLE_MESSAGE
-            return
-        }
         val createdAt = active.currentTimeText()?.takeIf { it.isNotBlank() }
         if (createdAt == null) {
             commitMessage = DARK_ROUTE_REPLACEMENT_TIME_UNAVAILABLE_MESSAGE
@@ -410,6 +405,11 @@ internal class DarkRouteReplacementController(
         val ledgerId = active.ledgerId
         if (ledgerId == null) {
             commitMessage = DARK_ROUTE_REPLACEMENT_LEDGER_UNAVAILABLE_MESSAGE
+            return
+        }
+        val requestId = active.nextRouteReplacementRequestId()?.takeIf { it.isNotBlank() }
+        if (requestId == null) {
+            commitMessage = DARK_ROUTE_REPLACEMENT_REQUEST_ID_UNAVAILABLE_MESSAGE
             return
         }
         val request =
