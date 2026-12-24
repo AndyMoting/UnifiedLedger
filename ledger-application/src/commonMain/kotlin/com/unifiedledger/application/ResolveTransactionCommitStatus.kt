@@ -1,6 +1,7 @@
 package com.unifiedledger.application
 
 import com.unifiedledger.domain.LedgerId
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * P7-05.B/C snapshot-aware unknown-commit resolution (spec section 4.2; D-156).
@@ -46,6 +47,8 @@ class ResolveTransactionCorrectionCommitStatus(
         val record =
             try {
                 readPort.findTransactionCorrectionByRequest(ledgerId, requestId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 return TransactionCorrectionCommitResolution.Unavailable
             }
@@ -69,6 +72,8 @@ class ResolveTransactionVoidCommitStatus(
         val record =
             try {
                 readPort.findTransactionVoidByRequest(ledgerId, requestId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 return TransactionVoidCommitResolution.Unavailable
             }

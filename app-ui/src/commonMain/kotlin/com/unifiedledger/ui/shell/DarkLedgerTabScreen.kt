@@ -53,6 +53,7 @@ fun DarkLedgerTabScreen(
     requestedMonth: YearMonth? = null,
     onRequestedMonthChange: (YearMonth) -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
+    onOpenRecycleBin: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     var reloadNonce by remember { mutableStateOf(0) }
@@ -167,6 +168,7 @@ fun DarkLedgerTabScreen(
                         onLoadMore = onLoadMore,
                         onOpenTransaction = onOpenTransaction,
                         onOpenSearch = onOpenSearch,
+                        onOpenRecycleBin = onOpenRecycleBin,
                     )
                 }
             }
@@ -185,6 +187,7 @@ private fun DarkLedgerLoadedContent(
     onLoadMore: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
     onOpenSearch: (() -> Unit)?,
+    onOpenRecycleBin: (() -> Unit)?,
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
     val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
@@ -204,9 +207,23 @@ private fun DarkLedgerLoadedContent(
                 onOpenMonthPicker = { showMonthPicker = true },
             )
         }
-        if (onOpenSearch != null) {
-            item(key = "search-capsule") {
-                DarkLedgerSearchCapsule(onClick = onOpenSearch)
+        if (onOpenSearch != null || onOpenRecycleBin != null) {
+            item(key = "ledger-capsules") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onOpenSearch != null) {
+                        DarkLedgerSearchCapsule(
+                            onClick = onOpenSearch,
+                            modifier = if (onOpenRecycleBin != null) Modifier.weight(1f) else Modifier,
+                        )
+                    }
+                    if (onOpenRecycleBin != null) {
+                        DarkLedgerRecycleBinCapsule(onClick = onOpenRecycleBin)
+                    }
+                }
             }
         }
         item(key = "summary") {
@@ -366,12 +383,15 @@ private fun DarkMonthArrow(
 }
 
 @Composable
-private fun DarkLedgerSearchCapsule(onClick: () -> Unit) {
+private fun DarkLedgerSearchCapsule(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(14.dp)
     Box(
         modifier =
-            Modifier
+            modifier
                 .clip(shape)
                 .background(colors.surface2)
                 .border(1.dp, colors.line2, shape)
@@ -383,6 +403,29 @@ private fun DarkLedgerSearchCapsule(onClick: () -> Unit) {
             text = "搜索账目",
             color = colors.accentText,
             fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun DarkLedgerRecycleBinCapsule(onClick: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier =
+            Modifier
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "回收站",
+            color = colors.muted,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )
     }

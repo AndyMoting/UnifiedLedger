@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.CatalogAdmissionReader
 import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.CategoryTreeView
 import com.unifiedledger.application.CommitOnceInvocationTracker
@@ -11,11 +12,17 @@ import com.unifiedledger.application.ConfirmedManualExpenseCommitPort
 import com.unifiedledger.application.ConfirmedManualExpenseIdSource
 import com.unifiedledger.application.ConfirmedManualExpenseResult
 import com.unifiedledger.application.ConfirmedTransferReceipt
+import com.unifiedledger.application.CorrectTransactionVersionCommitPort
+import com.unifiedledger.application.CorrectTransactionVersionIdSource
 import com.unifiedledger.application.CurrentVersionRow
 import com.unifiedledger.application.ExecuteConfirmedManualExpense
+import com.unifiedledger.application.ExecuteCorrectTransactionVersion
 import com.unifiedledger.application.ExecuteManualExpenseSave
 import com.unifiedledger.application.ExecuteManualExpenseSubmission
+import com.unifiedledger.application.ExecuteRestoreTransaction
 import com.unifiedledger.application.ExecuteVoidTransaction
+import com.unifiedledger.application.ExplicitManualSave
+import com.unifiedledger.application.ExplicitlyConfirmedTransactionCorrection
 import com.unifiedledger.application.ImportCreationConfirmationRow
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LedgerCurrentStateReadPort
@@ -33,10 +40,13 @@ import com.unifiedledger.application.QueryLedgerFlowPage
 import com.unifiedledger.application.QueryManualExpenseOptions
 import com.unifiedledger.application.QueryMonthlyActivity
 import com.unifiedledger.application.QueryTransactionDetail
+import com.unifiedledger.application.QueryTransactionVersionHistory
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
+import com.unifiedledger.application.ResolveTransactionCorrectionCommitStatus
 import com.unifiedledger.application.ResolveTransactionVoidCommitStatus
 import com.unifiedledger.application.SummarizeLedgerActivity
+import com.unifiedledger.application.TransactionCorrectionCommitRecord
 import com.unifiedledger.application.TransactionReconciliationLegRow
 import com.unifiedledger.application.TransactionVoidCommitPort
 import com.unifiedledger.application.TransactionVoidCommitRecord
@@ -63,13 +73,18 @@ import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.P705FailureCode
 import com.unifiedledger.domain.Posting
 import com.unifiedledger.domain.PostingId
+import com.unifiedledger.domain.PostingSetId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.domain.TransactionTimes
+import com.unifiedledger.domain.TransactionVersion
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.domain.VoidReasonCode
 import com.unifiedledger.ui.shell.DARK_DETAIL_NOT_FOUND_MESSAGE
+import com.unifiedledger.ui.shell.DARK_RESTORE_SNAPSHOT_UNAVAILABLE_MESSAGE
+import com.unifiedledger.ui.shell.DARK_VOID_IDENTITY_CONFLICT_MESSAGE
 import com.unifiedledger.ui.shell.DARK_VOID_RECHECK_ABSENT_MESSAGE
 import com.unifiedledger.ui.shell.DarkAssetsData
 import com.unifiedledger.ui.shell.DarkAssetsResult
@@ -78,6 +93,7 @@ import com.unifiedledger.ui.shell.DarkLedgerMonthResult
 import com.unifiedledger.ui.shell.DarkLedgerPageResult
 import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkTransactionDetailResult
+import com.unifiedledger.ui.shell.DarkVersionHistoryItem
 import com.unifiedledger.ui.shell.DarkVoidResult
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.shell.darkCheckedAdd
@@ -85,14 +101,17 @@ import com.unifiedledger.ui.shell.darkCheckedSubtract
 import com.unifiedledger.ui.shell.darkEmptyMonthSuggestion
 import com.unifiedledger.ui.shell.darkGroupEntryItemsByDay
 import com.unifiedledger.ui.shell.darkSortEntryItemsForDisplay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -211,8 +230,16 @@ class DarkLedgerReadTest {
             categories =
                 listOf(
                     CategoryTreeView(
-                        categoryId = CategoryId("c-food"),
+                        categoryId = CategoryId("c-food-root"),
                         parentId = null,
+                        name = "饮食",
+                        kind = CategoryKind.EXPENSE,
+                        active = true,
+                        postingAccountId = null,
+                    ),
+                    CategoryTreeView(
+                        categoryId = CategoryId("c-food"),
+                        parentId = CategoryId("c-food-root"),
                         name = "餐饮",
                         kind = CategoryKind.EXPENSE,
                         active = true,
@@ -229,6 +256,21 @@ class DarkLedgerReadTest {
         var manualCreatedIds: Set<String> = emptySet()
         var importCreatedIds: Set<String> = emptySet()
         var failUnboundedFlowPage: Boolean = false
+        var versions: List<TransactionVersion> = emptyList()
+        var correctionRequestFailure: Exception? = null
+
+        override fun loadTransactionVersions(
+            ledgerId: LedgerId,
+            transactionId: TransactionId,
+        ): List<TransactionVersion> = versions.filter { it.transactionId == transactionId }
+
+        override fun findTransactionCorrectionByRequest(
+            ledgerId: LedgerId,
+            requestId: RequestId,
+        ): TransactionCorrectionCommitRecord? {
+            correctionRequestFailure?.let { throw it }
+            return null
+        }
 
         override fun loadLedgerFlowPage(
             ledgerId: LedgerId,
@@ -377,6 +419,8 @@ class DarkLedgerReadTest {
     private fun facadeFor(
         port: FakeReadPort,
         voidPort: FakeVoidCommitPort? = null,
+        correctionPort: CorrectTransactionVersionCommitPort? = null,
+        restorePort: TransactionVoidCommitPort? = null,
     ): com.unifiedledger.ui.P503LedgerFacade {
         val resolver = ResolveManualExpenseCommitStatus(port)
         val commitPort =
@@ -402,6 +446,27 @@ class DarkLedgerReadTest {
                     clock = clock,
                 )
             }
+        val correctionUseCase =
+            ExecuteCorrectTransactionVersion(
+                commitPort =
+                    correctionPort ?: CorrectTransactionVersionCommitPort { _, _, _ ->
+                        error("unused correction commit")
+                    },
+                idSource = CorrectTransactionVersionIdSource { error("unused correction id source") },
+                admissionReader = CatalogAdmissionReader { catalog },
+            )
+        val restoreUseCase =
+            restorePort?.let {
+                ExecuteRestoreTransaction(
+                    commitPort = it,
+                    idSource =
+                        TransactionVoidFactIdSource {
+                            TransactionVoidFactIds(ConfirmationId("conf-restore"), "fact-restore")
+                        },
+                    clock = clock,
+                    admissionReader = CatalogAdmissionReader { catalog },
+                )
+            }
         return com.unifiedledger.ui.P503LedgerFacade(
             ledgerId = ledgerId,
             currency = cny,
@@ -418,8 +483,12 @@ class DarkLedgerReadTest {
             baseQueryLedgerFlowPage = QueryLedgerFlowPage(port, ledgerId),
             baseQueryMonthlyActivity = QueryMonthlyActivity(port, ledgerId, catalog, clock),
             baseQueryTransactionDetail = QueryTransactionDetail(port, ledgerId, catalog),
+            baseQueryTransactionVersionHistory = QueryTransactionVersionHistory(port, ledgerId),
             voidTransaction = voidUseCase,
             resolveVoidCommitStatus = ResolveTransactionVoidCommitStatus(port),
+            correctTransactionVersion = correctionUseCase,
+            resolveCorrectionCommitStatus = ResolveTransactionCorrectionCommitStatus(port),
+            restoreTransaction = restoreUseCase,
         )
     }
 
@@ -642,6 +711,35 @@ class DarkLedgerReadTest {
             val port = FakeReadPort(listOf(manualRow, importRow))
             port.manualCreatedIds = setOf("t-manual")
             port.importCreatedIds = setOf("t-import")
+            port.versions =
+                listOf(
+                    TransactionVersion(
+                        id = TransactionVersionId("v-t-manual-old"),
+                        transactionId = TransactionId("t-manual"),
+                        versionNumber = 1,
+                        postingSetId = PostingSetId("ps-old"),
+                        times =
+                            TransactionTimes(
+                                occurredAt = Instant.parse("2026-12-09T02:00:00Z"),
+                                statisticsAt = Instant.parse("2026-12-09T02:00:00Z"),
+                                effectiveAt = Instant.parse("2026-12-09T02:00:00Z"),
+                            ),
+                        note = "旧备注",
+                    ),
+                    TransactionVersion(
+                        id = TransactionVersionId("v-t-manual"),
+                        transactionId = TransactionId("t-manual"),
+                        versionNumber = 2,
+                        postingSetId = PostingSetId("ps-new"),
+                        times =
+                            TransactionTimes(
+                                occurredAt = Instant.parse("2026-12-10T02:00:00Z"),
+                                statisticsAt = Instant.parse("2026-12-10T02:00:00Z"),
+                                effectiveAt = Instant.parse("2026-12-10T02:00:00Z"),
+                            ),
+                        note = "午饭",
+                    ),
+                )
             val voidPort = FakeVoidCommitPort()
             val gateway = LedgerLeaseDarkLedgerReadGateway(scopeFor(facadeFor(port, voidPort)))
 
@@ -659,9 +757,52 @@ class DarkLedgerReadTest {
             assertEquals("12.34 CNY", manual.legs.first().amountText)
             assertEquals("-12.34 CNY", manual.legs.last().amountText)
 
+            assertTrue(manual.canEdit)
+            assertEquals(TransactionVersionId("v-t-manual"), manual.currentVersionId)
+            val origin = assertNotNull(manual.editOrigin)
+            assertEquals(TransactionId("t-manual"), origin.transactionId)
+            assertEquals(TransactionVersionId("v-t-manual"), origin.currentVersionId)
+            assertEquals("午饭", origin.note)
+            assertEquals(Instant.parse("2026-12-10T02:00:00Z"), origin.statisticsAt)
+            assertEquals("12.34", origin.amountText)
+            assertEquals(CategoryId("c-food"), origin.categoryId)
+            assertEquals(bankId, origin.fundingAccountId)
+            assertEquals(cny, origin.currency)
+            assertEquals(listOf(CategoryId("c-food") to "餐饮"), manual.editCategoryOptions)
+            assertEquals(
+                listOf(bankId to "银行卡", usdAccountId to "美元现金"),
+                manual.editAccountOptions,
+            )
+            assertEquals(
+                listOf(
+                    DarkVersionHistoryItem(
+                        versionNumber = 1,
+                        isCurrent = false,
+                        occurredAtText = "2026-12-09 10:00",
+                        statisticsAtText = "2026-12-09 10:00",
+                        noteText = "旧备注",
+                    ),
+                    DarkVersionHistoryItem(
+                        versionNumber = 2,
+                        isCurrent = true,
+                        occurredAtText = "2026-12-10 10:00",
+                        statisticsAtText = "2026-12-10 10:00",
+                        noteText = "午饭",
+                    ),
+                ),
+                manual.versionHistory,
+            )
+            assertNull(manual.versionHistoryError)
+
             val imported = assertIs<DarkTransactionDetailResult.Loaded>(gateway.loadTransactionDetail(TransactionId("t-import"))).data
             assertEquals("导入创建", imported.creationEntryLabel)
             assertFalse(imported.canVoid)
+            assertFalse(imported.canEdit)
+            assertNull(imported.editOrigin)
+            assertTrue(imported.editCategoryOptions.isEmpty())
+            assertTrue(imported.editAccountOptions.isEmpty())
+            assertTrue(imported.versionHistory.isEmpty())
+            assertEquals("版本历史不可用：交易数据不一致。", imported.versionHistoryError)
 
             val missing = assertIs<DarkTransactionDetailResult.Unavailable>(gateway.loadTransactionDetail(TransactionId("missing")))
             assertEquals(DARK_DETAIL_NOT_FOUND_MESSAGE, missing.message)
@@ -745,6 +886,132 @@ class DarkLedgerReadTest {
             assertEquals(DarkVoidResult.Created, gateway.recheckVoid(unknown.requestId, unknown.snapshot))
             assertEquals(commitCalls, voidPort.calls.size)
             assertEquals(2, writes)
+        }
+
+    @Test
+    fun gatewayPropagatesCancellationOnCorrectionSubmitAndRecheck() =
+        runBlocking<Unit> {
+            val cancelled = CancellationException("cancelled in gateway")
+            val port = FakeReadPort(emptyList())
+            val correctionPort = CorrectTransactionVersionCommitPort { _, _, _ -> throw cancelled }
+            val gateway =
+                LedgerLeaseDarkLedgerReadGateway(
+                    scopeFor(facadeFor(port, correctionPort = correctionPort)),
+                )
+            val request =
+                ExplicitlyConfirmedTransactionCorrection(
+                    ledgerId = ledgerId,
+                    requestId = RequestId("req-cancel-edit"),
+                    transactionId = TransactionId("t-cancel"),
+                    expectedCurrentVersionId = TransactionVersionId("v-1"),
+                    note = null,
+                    statisticsAt = Instant.parse("2026-12-10T02:00:00Z"),
+                    amount = Money.ofMinor(1_000L, cny),
+                    categoryId = CategoryId("c-food"),
+                    fundingAccountId = bankId,
+                    confirmation = ExplicitManualSave,
+                )
+            assertFailsWith<CancellationException> {
+                gateway.correctTransaction(request)
+            }
+
+            port.correctionRequestFailure = cancelled
+            assertFailsWith<CancellationException> {
+                gateway.recheckCorrection(request.requestId, request.toRequestSnapshot())
+            }
+        }
+
+    @Test
+    fun gatewayPreservesFrozenRestoreSnapshotOnFailureAndPropagatesCancellation() =
+        runBlocking<Unit> {
+            val port = FakeReadPort(emptyList())
+            val restorePort = FakeVoidCommitPort()
+            val gateway =
+                LedgerLeaseDarkLedgerReadGateway(
+                    scopeFor(facadeFor(port, restorePort = restorePort)),
+                )
+            val restoreTransactionId = TransactionId("t-restore")
+            val reason = VoidReason(VoidReasonCode.MIS_ENTERED, "手滑写错")
+            val frozenSnapshot =
+                TransactionVoidRequestSnapshot(
+                    ledgerId = ledgerId,
+                    transactionId = restoreTransactionId,
+                    factKind = TransactionVoidFactKind.RESTORE,
+                    reason = reason,
+                )
+
+            restorePort.onCommit = { _, _ -> error("restore transport lost") }
+            val unknown =
+                assertIs<DarkVoidResult.UnknownCommit>(
+                    gateway.restoreTransaction(restoreTransactionId, reason, RequestId("req-restore"), frozenSnapshot),
+                )
+            assertEquals(RequestId("req-restore"), unknown.requestId)
+            assertSame(frozenSnapshot, unknown.snapshot)
+            assertFalse(unknown.message.contains("手滑"))
+
+            restorePort.onCommit = { _, _ -> throw CancellationException("restore cancelled") }
+            assertFailsWith<CancellationException> {
+                gateway.restoreTransaction(restoreTransactionId, reason, RequestId("req-restore-cancel"), frozenSnapshot)
+            }
+        }
+
+    @Test
+    fun gatewayRejectsMismatchedFrozenRestoreSnapshotBeforeWriting() =
+        runBlocking {
+            val port = FakeReadPort(emptyList())
+            val restorePort = FakeVoidCommitPort()
+            restorePort.onCommit = { _, _ ->
+                VoidTransactionResult.Rejected(
+                    com.unifiedledger.domain.P705FailureCode.P705_TRANSACTION_NOT_FOUND,
+                )
+            }
+            val gateway =
+                LedgerLeaseDarkLedgerReadGateway(
+                    scopeFor(facadeFor(port, restorePort = restorePort)),
+                )
+            val restoreTransactionId = TransactionId("t-restore")
+            val reason = VoidReason(VoidReasonCode.MIS_ENTERED, "手滑写错")
+            val baseSnapshot =
+                TransactionVoidRequestSnapshot(
+                    ledgerId = ledgerId,
+                    transactionId = restoreTransactionId,
+                    factKind = TransactionVoidFactKind.RESTORE,
+                    reason = reason,
+                )
+            val mismatches =
+                listOf(
+                    baseSnapshot.copy(ledgerId = LedgerId("other-ledger")),
+                    baseSnapshot.copy(transactionId = TransactionId("t-other")),
+                    baseSnapshot.copy(factKind = TransactionVoidFactKind.VOID),
+                    baseSnapshot.copy(reason = VoidReason(VoidReasonCode.MIS_ENTERED, "其他原因")),
+                )
+            mismatches.forEachIndexed { index, snapshot ->
+                val rejected =
+                    assertIs<DarkVoidResult.Rejected>(
+                        gateway.restoreTransaction(
+                            restoreTransactionId,
+                            reason,
+                            RequestId("req-restore-mismatch-$index"),
+                            snapshot,
+                        ),
+                    )
+                assertEquals(DARK_VOID_IDENTITY_CONFLICT_MESSAGE, rejected.message)
+            }
+            val missing =
+                assertIs<DarkVoidResult.Rejected>(
+                    gateway.restoreTransaction(
+                        restoreTransactionId,
+                        reason,
+                        RequestId("req-restore-missing"),
+                        null,
+                    ),
+                )
+            assertEquals(DARK_RESTORE_SNAPSHOT_UNAVAILABLE_MESSAGE, missing.message)
+            assertTrue(restorePort.calls.isEmpty())
+
+            val accepted = gateway.restoreTransaction(restoreTransactionId, reason, RequestId("req-restore-match"), baseSnapshot)
+            assertIs<DarkVoidResult.Rejected>(accepted)
+            assertEquals(1, restorePort.calls.size)
         }
 
     // ---------------------------------------------------------------- assets

@@ -75,6 +75,7 @@ internal enum class DarkShellOverlay {
     DETAIL,
     ACCOUNT,
     SEARCH,
+    RECYCLE_BIN,
 }
 
 internal fun darkShellTopOverlay(
@@ -82,13 +83,37 @@ internal fun darkShellTopOverlay(
     hasSelectedDetail: Boolean,
     hasSelectedAccount: Boolean,
     showSearch: Boolean,
+    showRecycleBin: Boolean = false,
 ): DarkShellOverlay? =
     when {
         showEntrySheet -> DarkShellOverlay.ENTRY_SHEET
         hasSelectedDetail -> DarkShellOverlay.DETAIL
         hasSelectedAccount -> DarkShellOverlay.ACCOUNT
         showSearch -> DarkShellOverlay.SEARCH
+        showRecycleBin -> DarkShellOverlay.RECYCLE_BIN
         else -> null
+    }
+
+/** Draw order (lowest z first) matching [darkShellTopOverlay]'s back-dismissal priority. */
+internal val darkShellOverlayRenderOrder: List<DarkShellOverlay> =
+    listOf(
+        DarkShellOverlay.RECYCLE_BIN,
+        DarkShellOverlay.SEARCH,
+        DarkShellOverlay.ACCOUNT,
+        DarkShellOverlay.DETAIL,
+        DarkShellOverlay.ENTRY_SHEET,
+    )
+
+/** Whether Back must be ignored for the current overlay while an in-flight write is submitting. */
+internal fun darkShellOverlayDismissBlocked(
+    overlay: DarkShellOverlay?,
+    detailSubmitting: Boolean,
+    recycleSubmitting: Boolean,
+): Boolean =
+    when (overlay) {
+        DarkShellOverlay.DETAIL -> detailSubmitting
+        DarkShellOverlay.RECYCLE_BIN -> recycleSubmitting
+        else -> false
     }
 
 data class DarkShellNavigation(
@@ -217,7 +242,15 @@ internal fun darkShellShouldDeferExternalNavigation(
     editorReadinessPending: Boolean = false,
     mineReadinessPending: Boolean = false,
     restoreTerminalActive: Boolean = false,
-): Boolean = restoreTerminalActive || busy.isBusy || editorReadinessPending || mineReadinessPending
+    detailSubmitting: Boolean = false,
+    recycleSubmitting: Boolean = false,
+): Boolean =
+    restoreTerminalActive ||
+        busy.isBusy ||
+        editorReadinessPending ||
+        mineReadinessPending ||
+        detailSubmitting ||
+        recycleSubmitting
 
 internal fun darkShellShouldDrainDeferredNavigation(
     busy: DarkShellBusyState,
@@ -225,12 +258,16 @@ internal fun darkShellShouldDrainDeferredNavigation(
     editorReadinessPending: Boolean = false,
     mineReadinessPending: Boolean = false,
     restoreTerminalActive: Boolean = false,
+    detailSubmitting: Boolean = false,
+    recycleSubmitting: Boolean = false,
 ): Boolean =
     !restoreTerminalActive &&
         pendingRequest != null &&
         !busy.isBusy &&
         !editorReadinessPending &&
-        !mineReadinessPending
+        !mineReadinessPending &&
+        !detailSubmitting &&
+        !recycleSubmitting
 
 internal fun darkShellBusyStateFromActivity(
     current: DarkShellBusyState,
@@ -397,6 +434,7 @@ fun DarkLedgerShell(
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     var showMine by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
+    var showRecycleBin by rememberSaveable { mutableStateOf(false) }
     var showEntrySheet by rememberSaveable { mutableStateOf(false) }
     var dataVersion by rememberSaveable { mutableStateOf(0) }
     var ledgerGenerationKey by rememberSaveable { mutableStateOf(0) }
@@ -405,6 +443,9 @@ fun DarkLedgerShell(
     var ledgerRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
     var selectedAccount by remember { mutableStateOf<DarkAssetAccountItem?>(null) }
     var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
+    val unresolvedOperations = remember(ledgerGenerationKey) { DarkUnresolvedOperationHolder() }
+    var detailSubmitting by remember { mutableStateOf(false) }
+    var recycleSubmitting by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var shareRejection by remember { mutableStateOf<ShareRejectionReason?>(null) }
     var pendingShareDeliveryId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -450,8 +491,13 @@ fun DarkLedgerShell(
         }
         showEntrySheet = outcome.showEntrySheet
         showSearch = outcome.showSearch
+        showRecycleBin = false
+        recycleSubmitting = false
         quickEntryReady = false
-        if (outcome.clearDetail) selectedDetailId = null
+        if (outcome.clearDetail) {
+            selectedDetailId = null
+            detailSubmitting = false
+        }
         if (outcome.clearAccount) selectedAccount = null
         if (outcome.resetLedgerMonth) ledgerRequestedMonth = null
         outcome.pendingEntryType?.let { entryType ->
@@ -495,6 +541,8 @@ fun DarkLedgerShell(
                     latestEditorReadinessPending.value,
                     latestMineReadinessPending.value,
                     restoreTerminalActive = false,
+                    detailSubmitting = detailSubmitting,
+                    recycleSubmitting = recycleSubmitting,
                 )
             ) {
                 // M-05: only release a previously deferred, un-claimed share request that is being
@@ -519,7 +567,7 @@ fun DarkLedgerShell(
             externalNavigationChannel?.subscribeShareRejections(inboundHostToken, null)
         }
     }
-    LaunchedEffect(pendingExternalNavigation, shellBusyState, editorReadinessPending, mineReadinessPending, restoreTerminal) {
+    LaunchedEffect(pendingExternalNavigation, shellBusyState, editorReadinessPending, mineReadinessPending, restoreTerminal, detailSubmitting, recycleSubmitting) {
         val pending = pendingExternalNavigation
         if (
             darkShellShouldDrainDeferredNavigation(
@@ -528,6 +576,8 @@ fun DarkLedgerShell(
                 editorReadinessPending,
                 mineReadinessPending,
                 restoreTerminalActive = restoreTerminal != null,
+                detailSubmitting = detailSubmitting,
+                recycleSubmitting = recycleSubmitting,
             )
         ) {
             pendingExternalNavigationEncoded = null
@@ -557,22 +607,32 @@ fun DarkLedgerShell(
                 hasSelectedDetail = selectedDetailTransactionId != null,
                 hasSelectedAccount = selectedAccount != null,
                 showSearch = showSearch,
+                showRecycleBin = showRecycleBin,
             )
         backHandler(topOverlay != null) {
-            when (topOverlay) {
-                DarkShellOverlay.ENTRY_SHEET -> {
-                    showEntrySheet = false
-                    quickEntryReady = false
-                    shellBusyState =
-                        shellBusyState.copy(
-                            quickEntryHasUnsavedInput = false,
-                            quickEntryBusy = false,
-                        )
+            if (!darkShellOverlayDismissBlocked(topOverlay, detailSubmitting, recycleSubmitting)) {
+                when (topOverlay) {
+                    DarkShellOverlay.ENTRY_SHEET -> {
+                        showEntrySheet = false
+                        quickEntryReady = false
+                        shellBusyState =
+                            shellBusyState.copy(
+                                quickEntryHasUnsavedInput = false,
+                                quickEntryBusy = false,
+                            )
+                    }
+                    DarkShellOverlay.DETAIL -> {
+                        selectedDetailId = null
+                        detailSubmitting = false
+                    }
+                    DarkShellOverlay.ACCOUNT -> selectedAccount = null
+                    DarkShellOverlay.SEARCH -> showSearch = false
+                    DarkShellOverlay.RECYCLE_BIN -> {
+                        showRecycleBin = false
+                        recycleSubmitting = false
+                    }
+                    null -> Unit
                 }
-                DarkShellOverlay.DETAIL -> selectedDetailId = null
-                DarkShellOverlay.ACCOUNT -> selectedAccount = null
-                DarkShellOverlay.SEARCH -> showSearch = false
-                null -> Unit
             }
         }
         LaunchedEffect(toastMessage) {
@@ -612,17 +672,7 @@ fun DarkLedgerShell(
                                 importGateway?.releaseSharedImport(deliveryId)
                             }
                             pendingShareDeliveryId = null
-                            shellBusyState =
-                                shellBusyState.copy(
-                                    importInProgress = false,
-                                    importUnsavedDrafts = false,
-                                    importUnknownPending = false,
-                                    backupExportRunning = false,
-                                    restorePreflightRunning = false,
-                                    restoreConfirmRunning = false,
-                                    categoryManagementBusy = false,
-                                    templateDownloadRunning = false,
-                                )
+                            shellBusyState = darkResetMineBusy(shellBusyState)
                             val next = navigation.closeMine()
                             selectedTab = next.selectedTab
                             mineReady = false
@@ -644,17 +694,7 @@ fun DarkLedgerShell(
                                 importGateway?.releaseSharedImport(deliveryId)
                             }
                             pendingShareDeliveryId = null
-                            shellBusyState =
-                                shellBusyState.copy(
-                                    importInProgress = false,
-                                    importUnsavedDrafts = false,
-                                    importUnknownPending = false,
-                                    backupExportRunning = false,
-                                    restorePreflightRunning = false,
-                                    restoreConfirmRunning = false,
-                                    categoryManagementBusy = false,
-                                    templateDownloadRunning = false,
-                                )
+                            shellBusyState = darkResetMineBusy(shellBusyState)
                             ledgerRequestedMonth = month
                             val next = navigation.selectTab(DarkShellTab.LEDGER)
                             selectedTab = next.selectedTab
@@ -692,6 +732,9 @@ fun DarkLedgerShell(
                             pendingShareDeliveryId = null
                             showEntrySheet = false
                             showSearch = false
+                            showRecycleBin = false
+                            recycleSubmitting = false
+                            detailSubmitting = false
                             selectedDetailId = null
                             selectedAccount = null
                         },
@@ -735,23 +778,25 @@ fun DarkLedgerShell(
                     insightsGateway = insightsGateway,
                     dataVersion = dataVersion,
                     ledgerRequestedMonth = ledgerRequestedMonth,
-                    showMineAvatar = selectedDetailTransactionId == null && selectedAccount == null && !showEntrySheet && !showSearch,
+                    showMineAvatar = selectedDetailTransactionId == null && selectedAccount == null && !showEntrySheet && !showSearch && !showRecycleBin,
                     contentBottomClearance = contentBottomClearance,
                     onRequestedMonthChange = { ledgerRequestedMonth = it },
                     onDataVersionIncrement = { dataVersion += 1 },
                     onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
                     onOpenSearch = { showSearch = true },
+                    onOpenRecycleBin = if (readGateway?.recycleBinAvailable == true) ({ showRecycleBin = true }) else null,
                     onSelectAccount = { account -> selectedAccount = account },
                     onOpenMine = {
                         val next = navigation.openMine()
                         selectedTab = next.selectedTab
                         if (!showMine) mineReady = false
+                        showRecycleBin = false
                         showMine = next.showMine
                     },
                 )
             }
 
-            if (!showMine && !showSearch && selectedDetailTransactionId == null && selectedAccount == null) {
+            if (!showMine && !showSearch && !showRecycleBin && selectedDetailTransactionId == null && selectedAccount == null) {
                 DarkFloatingDockBar(
                     selectedTab = selectedTab,
                     onSelectTab = { tab ->
@@ -782,44 +827,52 @@ fun DarkLedgerShell(
                 selectedAccount = selectedAccount,
                 readGateway = readGateway,
                 showSearch = showSearch,
+                showRecycleBin = showRecycleBin,
+                unresolvedOperations = unresolvedOperations,
                 selectedDetailTransactionId = selectedDetailTransactionId,
                 onDismissEntrySheet = {
                     showEntrySheet = false
                     quickEntryReady = false
-                    shellBusyState =
-                        shellBusyState.copy(
-                            quickEntryHasUnsavedInput = false,
-                            quickEntryBusy = false,
-                        )
+                    shellBusyState = darkResetQuickEntryBusy(shellBusyState)
                 },
                 onEntrySaved = {
                     showEntrySheet = false
                     quickEntryReady = false
-                    shellBusyState =
-                        shellBusyState.copy(
-                            quickEntryHasUnsavedInput = false,
-                            quickEntryBusy = false,
-                        )
+                    shellBusyState = darkResetQuickEntryBusy(shellBusyState)
                     dataVersion += 1
                     toastMessage = "已记下"
                 },
                 onEntryActivityChange = { activity ->
                     quickEntryReady = true
-                    val next =
-                        shellBusyState.copy(
-                            quickEntryHasUnsavedInput = activity.hasUnsavedInput,
-                            quickEntryBusy = activity.busy,
-                        )
+                    val next = darkApplyQuickEntryActivity(shellBusyState, activity)
                     if (next != shellBusyState) shellBusyState = next
                 },
                 onDismissAccount = { selectedAccount = null },
                 onCloseSearch = { showSearch = false },
+                onCloseRecycleBin = {
+                    showRecycleBin = false
+                    recycleSubmitting = false
+                },
                 onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
-                onDismissDetail = { selectedDetailId = null },
+                onDismissDetail = {
+                    selectedDetailId = null
+                    detailSubmitting = false
+                },
+                onDetailSubmittingChange = { detailSubmitting = it },
+                onRecycleSubmittingChange = { recycleSubmitting = it },
+                onEditSuccess = {
+                    dataVersion += 1
+                    toastMessage = "已更正"
+                },
                 onVoidSuccess = {
                     dataVersion += 1
                     selectedDetailId = null
+                    detailSubmitting = false
                     toastMessage = "已作废"
+                },
+                onRestoreSuccess = {
+                    dataVersion += 1
+                    toastMessage = "已恢复"
                 },
             )
 
@@ -834,12 +887,32 @@ fun DarkLedgerShell(
                     val next = navigation.openMine()
                     selectedTab = next.selectedTab
                     mineReady = false
+                    showRecycleBin = false
                     showMine = next.showMine
                 },
             )
         }
     }
 }
+
+private fun darkResetMineBusy(current: DarkShellBusyState): DarkShellBusyState =
+    current.copy(
+        importInProgress = false,
+        importUnsavedDrafts = false,
+        importUnknownPending = false,
+        backupExportRunning = false,
+        restorePreflightRunning = false,
+        restoreConfirmRunning = false,
+        categoryManagementBusy = false,
+        templateDownloadRunning = false,
+    )
+
+private fun darkResetQuickEntryBusy(current: DarkShellBusyState): DarkShellBusyState = current.copy(quickEntryHasUnsavedInput = false, quickEntryBusy = false)
+
+private fun darkApplyQuickEntryActivity(
+    current: DarkShellBusyState,
+    activity: DarkQuickEntryActivityState,
+): DarkShellBusyState = current.copy(quickEntryHasUnsavedInput = activity.hasUnsavedInput, quickEntryBusy = activity.busy)
 
 @Composable
 private fun DarkLedgerShellBanners(
@@ -903,6 +976,7 @@ private fun DarkLedgerShellMainContent(
     onDataVersionIncrement: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenRecycleBin: (() -> Unit)?,
     onSelectAccount: (DarkAssetAccountItem) -> Unit,
     onOpenMine: () -> Unit,
 ) {
@@ -925,6 +999,7 @@ private fun DarkLedgerShellMainContent(
                         onRequestedMonthChange = onRequestedMonthChange,
                         onOpenTransaction = onOpenTransaction,
                         onOpenSearch = if (readGateway?.searchAvailable == true) onOpenSearch else null,
+                        onOpenRecycleBin = onOpenRecycleBin,
                     )
                 DarkShellTab.ASSETS ->
                     DarkAssetsTabScreen(
@@ -962,26 +1037,45 @@ private fun DarkLedgerShellOverlays(
     selectedAccount: DarkAssetAccountItem?,
     readGateway: DarkLedgerReadGateway?,
     showSearch: Boolean,
+    showRecycleBin: Boolean,
+    unresolvedOperations: DarkUnresolvedOperationHolder,
     selectedDetailTransactionId: TransactionId?,
     onDismissEntrySheet: () -> Unit,
     onEntrySaved: () -> Unit,
     onEntryActivityChange: (DarkQuickEntryActivityState) -> Unit,
     onDismissAccount: () -> Unit,
     onCloseSearch: () -> Unit,
+    onCloseRecycleBin: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
     onDismissDetail: () -> Unit,
+    onDetailSubmittingChange: (Boolean) -> Unit,
+    onRecycleSubmittingChange: (Boolean) -> Unit,
+    onEditSuccess: () -> Unit,
     onVoidSuccess: () -> Unit,
+    onRestoreSuccess: () -> Unit,
 ) {
-    if (showEntrySheet) {
-        DarkQuickEntrySheet(
-            gateway = entryGateway,
-            onDismiss = onDismissEntrySheet,
-            onSaved = onEntrySaved,
+    // Draw order mirrors darkShellOverlayRenderOrder (lowest top-overlay priority first), so the
+    // topmost surface is always the one Back dismisses first.
+
+    if (showRecycleBin && !showMine) {
+        DarkRecycleBinSheet(
+            gateway = readGateway,
+            onClose = onCloseRecycleBin,
+            reloadKey = dataVersion,
+            onRestoreSuccess = onRestoreSuccess,
+            modifier = Modifier.fillMaxSize(),
+            unresolvedOperations = unresolvedOperations,
+            onSubmittingChange = onRecycleSubmittingChange,
+        )
+    }
+
+    if (showSearch && !showMine) {
+        DarkSearchSheet(
+            gateway = readGateway,
+            onClose = onCloseSearch,
+            onOpenTransaction = onOpenTransaction,
             modifier = Modifier.fillMaxSize().imePadding(),
             reloadKey = dataVersion,
-            initialKind = entrySheetInitialKind,
-            navigationRequestKey = entrySheetRequestKey,
-            onActivityChange = onEntryActivityChange,
         )
     }
 
@@ -998,15 +1092,6 @@ private fun DarkLedgerShellOverlays(
         }
     }
 
-    if (showSearch && !showMine) {
-        DarkSearchSheet(
-            gateway = readGateway,
-            onClose = onCloseSearch,
-            onOpenTransaction = onOpenTransaction,
-            modifier = Modifier.fillMaxSize().imePadding(),
-        )
-    }
-
     if (selectedDetailTransactionId != null) {
         key(selectedDetailTransactionId.value) {
             DarkTransactionDetailSheet(
@@ -1014,10 +1099,26 @@ private fun DarkLedgerShellOverlays(
                 transactionId = selectedDetailTransactionId,
                 onDismiss = onDismissDetail,
                 onVoidSuccess = onVoidSuccess,
+                onEditSuccess = onEditSuccess,
                 reloadKey = dataVersion,
                 modifier = Modifier.fillMaxSize(),
+                unresolvedOperations = unresolvedOperations,
+                onSubmittingChange = onDetailSubmittingChange,
             )
         }
+    }
+
+    if (showEntrySheet) {
+        DarkQuickEntrySheet(
+            gateway = entryGateway,
+            onDismiss = onDismissEntrySheet,
+            onSaved = onEntrySaved,
+            modifier = Modifier.fillMaxSize().imePadding(),
+            reloadKey = dataVersion,
+            initialKind = entrySheetInitialKind,
+            navigationRequestKey = entrySheetRequestKey,
+            onActivityChange = onEntryActivityChange,
+        )
     }
 }
 

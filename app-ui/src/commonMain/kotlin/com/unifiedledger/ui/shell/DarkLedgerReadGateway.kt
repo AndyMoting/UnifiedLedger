@@ -3,7 +3,9 @@ package com.unifiedledger.ui.shell
 import com.unifiedledger.application.BudgetMonthViewResult
 import com.unifiedledger.application.CatalogCommandResult
 import com.unifiedledger.application.CatalogFailureCode
+import com.unifiedledger.application.CorrectTransactionVersionResult
 import com.unifiedledger.application.ExplicitManualSave
+import com.unifiedledger.application.ExplicitlyConfirmedTransactionCorrection
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.LedgerCurrentStateResult
 import com.unifiedledger.application.LedgerFlowPageResult
@@ -17,7 +19,10 @@ import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.SearchCondition
 import com.unifiedledger.application.SelectableMonthsResult
 import com.unifiedledger.application.TagMerchantFilterCursor
+import com.unifiedledger.application.TransactionCorrectionCommitResolution
+import com.unifiedledger.application.TransactionCorrectionRequestSnapshot
 import com.unifiedledger.application.TransactionDetailResult
+import com.unifiedledger.application.TransactionVersionHistoryResult
 import com.unifiedledger.application.TransactionVoidCommitResolution
 import com.unifiedledger.application.TransactionVoidRequestSnapshot
 import com.unifiedledger.application.VoidTransactionRequest
@@ -25,19 +30,37 @@ import com.unifiedledger.application.VoidTransactionResult
 import com.unifiedledger.application.sortLedgerEntryRowsForDisplay
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.ui.LeaseOutcome
 import com.unifiedledger.ui.LedgerLeaseScope
 import com.unifiedledger.ui.P503LedgerFacade
+import com.unifiedledger.ui.TransactionEditEntrance
 import com.unifiedledger.ui.accountFlowFailureText
+import com.unifiedledger.ui.correctionAccountOptions
+import com.unifiedledger.ui.correctionCategoryOptions
 import com.unifiedledger.ui.detailCorrectionAffordancesVisible
+import com.unifiedledger.ui.toRequestSnapshot
+import com.unifiedledger.ui.transactionEditEntrance
+import com.unifiedledger.ui.transactionVersionHistoryFailureText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.YearMonth
 
 private const val DARK_ACCOUNT_CREATE_MAX_RETRIES = 2
+
+private fun TransactionVoidRequestSnapshot.matchesLeasedRestore(
+    ledgerId: LedgerId,
+    transactionId: TransactionId,
+    reason: VoidReason,
+): Boolean =
+    this.ledgerId == ledgerId &&
+        this.transactionId == transactionId &&
+        factKind == TransactionVoidFactKind.RESTORE &&
+        this.reason == reason
 
 sealed interface DarkCreateAccountResult {
     data class Created(
@@ -105,6 +128,56 @@ interface DarkLedgerReadGateway {
         condition: SearchCondition,
         cursor: TagMerchantFilterCursor? = null,
     ): DarkSearchPageResult = DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
+
+    /** The active ledger's id when known, used to freeze request snapshots before a write call. */
+    val ledgerId: LedgerId? get() = null
+
+    /** Whether the recycle-bin read is wired on this graph. */
+    val recycleBinAvailable: Boolean get() = false
+
+    /** Whether the restore write is wired on this graph. */
+    val restoreAvailable: Boolean get() = false
+
+    /** Commits one explicitly confirmed correction; note-only edits reuse the current posting set. */
+    suspend fun correctTransaction(
+        request: ExplicitlyConfirmedTransactionCorrection,
+    ): DarkCorrectionResult = DarkCorrectionResult.Rejected(DARK_EDIT_UNSUPPORTED_MESSAGE)
+
+    /**
+     * Re-checks a lost correction commit against the retained [snapshot] and [requestId]. It never
+     * re-submits and never mints a fresh request id.
+     */
+    suspend fun recheckCorrection(
+        requestId: RequestId,
+        snapshot: TransactionCorrectionRequestSnapshot,
+    ): DarkCorrectionResult = DarkCorrectionResult.UnknownCommit(DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE, requestId, snapshot)
+
+    /** Reads the voided transactions in the query's frozen order. */
+    suspend fun loadRecycleBin(): DarkRecycleBinResult = DarkRecycleBinResult.Unavailable(DARK_RECYCLE_BIN_UNWIRED_MESSAGE)
+
+    /** Restores one voided transaction through the shared append-only restore use case. */
+    suspend fun restoreTransaction(
+        transactionId: TransactionId,
+        reason: VoidReason,
+        requestId: RequestId,
+    ): DarkVoidResult = DarkVoidResult.Rejected(DARK_RESTORE_UNSUPPORTED_MESSAGE)
+
+    /**
+     * Restores one voided transaction using the exact frozen `RESTORE` snapshot captured before
+     * dispatch. Any indeterminate post-dispatch failure keeps that snapshot and request id.
+     */
+    suspend fun restoreTransaction(
+        transactionId: TransactionId,
+        reason: VoidReason,
+        requestId: RequestId,
+        preResolvedSnapshot: TransactionVoidRequestSnapshot?,
+    ): DarkVoidResult = restoreTransaction(transactionId, reason, requestId)
+
+    /** Pre-resolves the recheckable `RESTORE` snapshot before a restore call is sent. */
+    fun requestRestoreSnapshot(
+        transactionId: TransactionId,
+        reason: VoidReason,
+    ): TransactionVoidRequestSnapshot? = null
 }
 
 class LedgerLeaseDarkLedgerReadGateway(
@@ -189,6 +262,121 @@ class LedgerLeaseDarkLedgerReadGateway(
         if (result is DarkVoidResult.Created) onWriteSuccess()
         return result
     }
+
+    override val ledgerId: LedgerId?
+        get() = runCatching { leaseScope.ledgerId }.getOrNull()
+
+    override val recycleBinAvailable: Boolean
+        get() = leaseScope.surfaces.recycleBin
+
+    override val restoreAvailable: Boolean
+        get() = leaseScope.surfaces.restore
+
+    override suspend fun correctTransaction(request: ExplicitlyConfirmedTransactionCorrection): DarkCorrectionResult {
+        val result =
+            leasedOnIo(
+                notReady = { DarkCorrectionResult.Rejected(DARK_LEDGER_NOT_READY_MESSAGE) },
+                failed = {
+                    DarkCorrectionResult.UnknownCommit(
+                        message = DARK_EDIT_UNKNOWN_COMMIT_MESSAGE,
+                        requestId = request.requestId,
+                        snapshot = request.toRequestSnapshot(),
+                    )
+                },
+            ) { facade ->
+                correctInLease(facade, request)
+            }
+        if (result is DarkCorrectionResult.Created) onWriteSuccess()
+        return result
+    }
+
+    override suspend fun recheckCorrection(
+        requestId: RequestId,
+        snapshot: TransactionCorrectionRequestSnapshot,
+    ): DarkCorrectionResult {
+        val result =
+            leasedOnIo(
+                notReady = {
+                    DarkCorrectionResult.UnknownCommit(DARK_LEDGER_NOT_READY_MESSAGE, requestId, snapshot)
+                },
+                failed = {
+                    DarkCorrectionResult.UnknownCommit(DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE, requestId, snapshot)
+                },
+            ) { facade ->
+                recheckCorrectionInLease(facade, requestId, snapshot)
+            }
+        if (result is DarkCorrectionResult.Created) onWriteSuccess()
+        return result
+    }
+
+    override suspend fun loadRecycleBin(): DarkRecycleBinResult =
+        leasedOnIo(
+            notReady = { DarkRecycleBinResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
+            failed = { DarkRecycleBinResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE) },
+        ) { facade ->
+            loadRecycleBinInLease(facade)
+        }
+
+    override suspend fun restoreTransaction(
+        transactionId: TransactionId,
+        reason: VoidReason,
+        requestId: RequestId,
+    ): DarkVoidResult = restoreTransaction(transactionId, reason, requestId, requestRestoreSnapshot(transactionId, reason))
+
+    override suspend fun restoreTransaction(
+        transactionId: TransactionId,
+        reason: VoidReason,
+        requestId: RequestId,
+        preResolvedSnapshot: TransactionVoidRequestSnapshot?,
+    ): DarkVoidResult {
+        val snapshot =
+            preResolvedSnapshot?.takeIf {
+                it.factKind == TransactionVoidFactKind.RESTORE &&
+                    it.transactionId == transactionId &&
+                    it.reason == reason
+            }
+        if (snapshot == null) {
+            return DarkVoidResult.Rejected(
+                if (preResolvedSnapshot == null) {
+                    DARK_RESTORE_SNAPSHOT_UNAVAILABLE_MESSAGE
+                } else {
+                    DARK_VOID_IDENTITY_CONFLICT_MESSAGE
+                },
+            )
+        }
+        val currentLedgerId = runCatching { leaseScope.ledgerId }.getOrNull()
+        if (currentLedgerId != null && snapshot.ledgerId != currentLedgerId) {
+            return DarkVoidResult.Rejected(DARK_VOID_IDENTITY_CONFLICT_MESSAGE)
+        }
+        val result =
+            leasedOnIo(
+                notReady = { DarkVoidResult.Rejected(DARK_LEDGER_NOT_READY_MESSAGE) },
+                failed = {
+                    DarkVoidResult.UnknownCommit(
+                        message = DARK_VOID_UNKNOWN_COMMIT_MESSAGE,
+                        requestId = requestId,
+                        snapshot = snapshot,
+                    )
+                },
+            ) { facade ->
+                restoreInLease(facade, transactionId, reason, requestId, snapshot)
+            }
+        if (result is DarkVoidResult.Created) onWriteSuccess()
+        return result
+    }
+
+    override fun requestRestoreSnapshot(
+        transactionId: TransactionId,
+        reason: VoidReason,
+    ): TransactionVoidRequestSnapshot? =
+        runCatching { leaseScope.ledgerId }.getOrNull()?.let { id ->
+            TransactionVoidRequestSnapshot(
+                ledgerId = id,
+                transactionId = transactionId,
+                factKind = TransactionVoidFactKind.RESTORE,
+                reason = reason,
+            )
+        }
 
     override suspend fun loadAssets(): DarkAssetsResult =
         leasedOnIo(
@@ -348,6 +536,8 @@ class LedgerLeaseDarkLedgerReadGateway(
                     is LeaseOutcome.Completed -> outcome.value
                     LeaseOutcome.NotReady -> notReady()
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 failed()
             }
@@ -459,6 +649,7 @@ class LedgerLeaseDarkLedgerReadGateway(
         return when (val result = query.query(transactionId)) {
             is TransactionDetailResult.Success -> {
                 val detail = result.detail
+                val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
                 val canVoid =
                     detailCorrectionAffordancesVisible(
                         kind = detail.kind,
@@ -468,7 +659,55 @@ class LedgerLeaseDarkLedgerReadGateway(
                         hasVoidTarget = facade.voidTransaction != null,
                         importFieldCorrectionEligible = detail.importFieldCorrectionEligible,
                     ).void
-                DarkTransactionDetailResult.Loaded(darkTransactionDetailData(detail, canVoid))
+                val ordinaryOrigin =
+                    snapshot
+                        ?.let { transactionEditEntrance(detail, it) }
+                        .let { it as? TransactionEditEntrance.Ordinary }
+                        ?.origin
+                val correctionWired =
+                    facade.correctTransactionVersion != null && facade.resolveCorrectionCommitStatus != null
+                val editVisible =
+                    ordinaryOrigin != null &&
+                        detailCorrectionAffordancesVisible(
+                            kind = detail.kind,
+                            creationEntry = detail.creationEntry,
+                            isEffective = true,
+                            hasCorrectionOrigin = true,
+                            hasVoidTarget = facade.voidTransaction != null,
+                            importFieldCorrectionEligible = detail.importFieldCorrectionEligible,
+                        ).edit
+                val canEdit = correctionWired && editVisible
+                val editOrigin = if (canEdit) ordinaryOrigin else null
+                val editCategoryOptions =
+                    if (canEdit && snapshot != null) {
+                        correctionCategoryOptions(snapshot, ordinaryOrigin?.categoryId)
+                    } else {
+                        emptyList()
+                    }
+                val editAccountOptions =
+                    if (canEdit && snapshot != null) correctionAccountOptions(snapshot) else emptyList()
+                val historyResult = facade.queryTransactionVersionHistory?.query(transactionId)
+                val versionHistory =
+                    (historyResult as? TransactionVersionHistoryResult.Success)
+                        ?.history
+                        ?.let(::darkVersionHistoryItems)
+                        .orEmpty()
+                val versionHistoryError =
+                    historyResult
+                        ?.let(::transactionVersionHistoryFailureText)
+                        ?.takeIf { it.isNotEmpty() }
+                DarkTransactionDetailResult.Loaded(
+                    darkTransactionDetailData(
+                        detail = detail,
+                        canVoid = canVoid,
+                        canEdit = canEdit,
+                        editOrigin = editOrigin,
+                        editCategoryOptions = editCategoryOptions,
+                        editAccountOptions = editAccountOptions,
+                        versionHistory = versionHistory,
+                        versionHistoryError = versionHistoryError,
+                    ),
+                )
             }
             TransactionDetailResult.NotFound ->
                 DarkTransactionDetailResult.Unavailable(DARK_DETAIL_NOT_FOUND_MESSAGE)
@@ -476,6 +715,97 @@ class LedgerLeaseDarkLedgerReadGateway(
                 DarkTransactionDetailResult.Unavailable(DARK_DETAIL_INVALID_MESSAGE)
             TransactionDetailResult.Unavailable ->
                 DarkTransactionDetailResult.Unavailable(DARK_DETAIL_READ_FAILED_MESSAGE)
+        }
+    }
+
+    private fun correctInLease(
+        facade: P503LedgerFacade,
+        request: ExplicitlyConfirmedTransactionCorrection,
+    ): DarkCorrectionResult {
+        val useCase =
+            facade.correctTransactionVersion
+                ?: return DarkCorrectionResult.Rejected(DARK_EDIT_UNSUPPORTED_MESSAGE)
+        val snapshot = request.toRequestSnapshot()
+        return try {
+            when (val result = useCase.execute(request)) {
+                is CorrectTransactionVersionResult.Created,
+                is CorrectTransactionVersionResult.NoChange,
+                -> DarkCorrectionResult.Created
+                CorrectTransactionVersionResult.StaleCurrentVersion ->
+                    DarkCorrectionResult.StaleCurrentVersion(DARK_EDIT_STALE_VERSION_MESSAGE)
+                is CorrectTransactionVersionResult.RequestIdentityConflict ->
+                    DarkCorrectionResult.Rejected(DARK_VOID_IDENTITY_CONFLICT_MESSAGE)
+                is CorrectTransactionVersionResult.Rejected ->
+                    DarkCorrectionResult.Rejected(darkCorrectionRejectionMessage(result.code))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            DarkCorrectionResult.UnknownCommit(DARK_EDIT_UNKNOWN_COMMIT_MESSAGE, request.requestId, snapshot)
+        }
+    }
+
+    private fun recheckCorrectionInLease(
+        facade: P503LedgerFacade,
+        requestId: RequestId,
+        snapshot: TransactionCorrectionRequestSnapshot,
+    ): DarkCorrectionResult {
+        val resolver =
+            facade.resolveCorrectionCommitStatus
+                ?: return DarkCorrectionResult.UnknownCommit(
+                    DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE,
+                    requestId,
+                    snapshot,
+                )
+        return darkCorrectionResultFromResolution(
+            requestId = requestId,
+            snapshot = snapshot,
+            resolution = resolver.resolve(facade.ledgerId, requestId, snapshot),
+        )
+    }
+
+    private fun loadRecycleBinInLease(facade: P503LedgerFacade): DarkRecycleBinResult {
+        val query =
+            facade.queryRecycleBin
+                ?: return DarkRecycleBinResult.Unavailable(DARK_RECYCLE_BIN_UNWIRED_MESSAGE)
+        return darkRecycleBinResultFrom(query.query())
+    }
+
+    private fun restoreInLease(
+        facade: P503LedgerFacade,
+        transactionId: TransactionId,
+        reason: VoidReason,
+        requestId: RequestId,
+        snapshot: TransactionVoidRequestSnapshot,
+    ): DarkVoidResult {
+        if (!snapshot.matchesLeasedRestore(facade.ledgerId, transactionId, reason)) {
+            return DarkVoidResult.Rejected(DARK_VOID_IDENTITY_CONFLICT_MESSAGE)
+        }
+        val useCase =
+            facade.restoreTransaction
+                ?: return DarkVoidResult.Rejected(DARK_RESTORE_UNSUPPORTED_MESSAGE)
+        val request =
+            VoidTransactionRequest(
+                ledgerId = facade.ledgerId,
+                requestId = requestId,
+                transactionId = transactionId,
+                reason = reason,
+                confirmation = ExplicitManualSave,
+            )
+        return try {
+            when (val result = useCase.execute(request)) {
+                is VoidTransactionResult.Created,
+                is VoidTransactionResult.NoChange,
+                -> DarkVoidResult.Created
+                is VoidTransactionResult.Rejected ->
+                    DarkVoidResult.Rejected(darkRestoreRejectionMessage(result.code))
+                is VoidTransactionResult.RequestIdentityConflict ->
+                    DarkVoidResult.Rejected(DARK_VOID_IDENTITY_CONFLICT_MESSAGE)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            DarkVoidResult.UnknownCommit(DARK_VOID_UNKNOWN_COMMIT_MESSAGE, requestId, snapshot)
         }
     }
 
@@ -513,6 +843,8 @@ class LedgerLeaseDarkLedgerReadGateway(
                 is VoidTransactionResult.RequestIdentityConflict ->
                     DarkVoidResult.Rejected(DARK_VOID_IDENTITY_CONFLICT_MESSAGE)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             DarkVoidResult.UnknownCommit(DARK_VOID_UNKNOWN_COMMIT_MESSAGE, requestId, snapshot)
         }
@@ -609,3 +941,23 @@ class LedgerLeaseDarkLedgerReadGateway(
         }
     }
 }
+
+/** Maps the snapshot-aware correction re-check resolution; never re-submits or swaps the id. */
+internal fun darkCorrectionResultFromResolution(
+    requestId: RequestId,
+    snapshot: TransactionCorrectionRequestSnapshot,
+    resolution: TransactionCorrectionCommitResolution,
+): DarkCorrectionResult =
+    when (resolution) {
+        is TransactionCorrectionCommitResolution.MatchingReceipt -> DarkCorrectionResult.Created
+        TransactionCorrectionCommitResolution.SnapshotConflict ->
+            DarkCorrectionResult.Rejected(DARK_VOID_IDENTITY_CONFLICT_MESSAGE)
+        TransactionCorrectionCommitResolution.Absent ->
+            DarkCorrectionResult.UnknownCommit(DARK_VOID_RECHECK_ABSENT_MESSAGE, requestId, snapshot)
+        TransactionCorrectionCommitResolution.Unavailable ->
+            DarkCorrectionResult.UnknownCommit(
+                DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE,
+                requestId,
+                snapshot,
+            )
+    }

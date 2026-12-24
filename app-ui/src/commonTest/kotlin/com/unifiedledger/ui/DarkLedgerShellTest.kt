@@ -21,6 +21,8 @@ import com.unifiedledger.ui.shell.darkSettleShareDeliveryId
 import com.unifiedledger.ui.shell.darkShareRejectionMessage
 import com.unifiedledger.ui.shell.darkShellMineAvatarTabs
 import com.unifiedledger.ui.shell.darkShellMineReadinessPending
+import com.unifiedledger.ui.shell.darkShellOverlayDismissBlocked
+import com.unifiedledger.ui.shell.darkShellOverlayRenderOrder
 import com.unifiedledger.ui.shell.darkShellShouldDeferExternalNavigation
 import com.unifiedledger.ui.shell.darkShellShouldDrainDeferredNavigation
 import com.unifiedledger.ui.shell.darkShellTopOverlay
@@ -179,6 +181,81 @@ class DarkLedgerShellTest {
     }
 
     @Test
+    fun recycleBinOverlayIsLowestPriorityAndClosesLast() {
+        assertEquals(
+            DarkShellOverlay.RECYCLE_BIN,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = false,
+                showSearch = false,
+                showRecycleBin = true,
+            ),
+        )
+        assertEquals(
+            DarkShellOverlay.ENTRY_SHEET,
+            darkShellTopOverlay(
+                showEntrySheet = true,
+                hasSelectedDetail = true,
+                hasSelectedAccount = true,
+                showSearch = true,
+                showRecycleBin = true,
+            ),
+        )
+        assertEquals(
+            DarkShellOverlay.DETAIL,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = true,
+                hasSelectedAccount = true,
+                showSearch = true,
+                showRecycleBin = true,
+            ),
+        )
+        assertEquals(
+            DarkShellOverlay.ACCOUNT,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = true,
+                showSearch = true,
+                showRecycleBin = true,
+            ),
+        )
+        assertEquals(
+            DarkShellOverlay.SEARCH,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = false,
+                showSearch = true,
+                showRecycleBin = true,
+            ),
+        )
+        assertNull(
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = false,
+                showSearch = false,
+                showRecycleBin = false,
+            ),
+        )
+        assertEquals(DarkShellOverlay.RECYCLE_BIN, DarkShellOverlay.entries.last())
+    }
+
+    @Test
+    fun overlayRenderOrderMatchesBackPriorityAndDismissalIsBlockedWhileSubmitting() {
+        assertEquals(DarkShellOverlay.entries.reversed(), darkShellOverlayRenderOrder)
+        assertTrue(darkShellOverlayDismissBlocked(DarkShellOverlay.DETAIL, detailSubmitting = true, recycleSubmitting = false))
+        assertFalse(darkShellOverlayDismissBlocked(DarkShellOverlay.DETAIL, detailSubmitting = false, recycleSubmitting = true))
+        assertTrue(darkShellOverlayDismissBlocked(DarkShellOverlay.RECYCLE_BIN, detailSubmitting = false, recycleSubmitting = true))
+        assertFalse(darkShellOverlayDismissBlocked(DarkShellOverlay.RECYCLE_BIN, detailSubmitting = true, recycleSubmitting = false))
+        assertFalse(darkShellOverlayDismissBlocked(DarkShellOverlay.SEARCH, detailSubmitting = true, recycleSubmitting = true))
+        assertFalse(darkShellOverlayDismissBlocked(null, detailSubmitting = true, recycleSubmitting = true))
+    }
+
+    @Test
     fun darkLedgerTypographyConfiguresScaleAndTabularNumbers() {
         val typography = darkLedgerTypography()
         assertEquals(DARK_LEDGER_TABULAR_NUM_FEATURE, typography.displaySmall.fontFeatureSettings)
@@ -262,6 +339,32 @@ class DarkLedgerShellTest {
         assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(importUnsavedDrafts = true)))
         assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(importUnknownPending = true)))
         assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(exportRunning = true)))
+    }
+
+    @Test
+    fun inFlightDetailOrRecycleSubmissionDefersExternalNavigationAndDrain() {
+        val request = ExternalNavigationRequest.OpenImport("delivery-retained")
+        val idle = DarkShellBusyState()
+        assertTrue(darkShellShouldDeferExternalNavigation(request, idle, detailSubmitting = true))
+        assertTrue(darkShellShouldDeferExternalNavigation(request, idle, recycleSubmitting = true))
+        assertFalse(
+            darkShellShouldDeferExternalNavigation(
+                request,
+                idle,
+                detailSubmitting = false,
+                recycleSubmitting = false,
+            ),
+        )
+        assertFalse(darkShellShouldDrainDeferredNavigation(idle, request, detailSubmitting = true))
+        assertFalse(darkShellShouldDrainDeferredNavigation(idle, request, recycleSubmitting = true))
+        assertTrue(
+            darkShellShouldDrainDeferredNavigation(
+                idle,
+                request,
+                detailSubmitting = false,
+                recycleSubmitting = false,
+            ),
+        )
     }
 
     @Test

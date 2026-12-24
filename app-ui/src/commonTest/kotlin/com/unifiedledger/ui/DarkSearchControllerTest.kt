@@ -184,6 +184,62 @@ class DarkSearchControllerTest {
         }
 
     @Test
+    fun refreshRerunsSubmittedConditionKeepingFiltersAfterReload() =
+        runBlocking {
+            val gateway = ScriptedSearchGateway()
+            var count = 0
+            gateway.onSearch = { _, _ ->
+                count += 1
+                loadedPage(listOf(resultItem("v$count")), totalCount = 1L, nextCursor = null)
+            }
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val controller = DarkSearchController(gateway)
+            val condition = SearchCondition(keyword = "午饭")
+
+            assertFalse(controller.refresh(scope))
+            assertTrue(controller.submit(condition, "关键词：午饭", scope))
+            assertEquals(listOf("v1"), controller.results.map { it.transactionId.value })
+
+            assertTrue(controller.refresh(scope))
+            assertEquals(2, gateway.calls.size)
+            assertEquals(listOf(condition, condition), gateway.calls.map { it.first })
+            assertEquals(listOf(null, null), gateway.calls.map { it.second })
+            assertEquals(listOf("v2"), controller.results.map { it.transactionId.value })
+            assertEquals("关键词：午饭", controller.submittedSummary)
+            scope.cancel()
+        }
+
+    @Test
+    fun refreshDuringInFlightSearchSupersedesEarlierRequest() =
+        runBlocking {
+            val firstPage = CompletableDeferred<DarkSearchPageResult>()
+            val refreshedPage = CompletableDeferred<DarkSearchPageResult>()
+            val responses = ArrayDeque(listOf(firstPage, refreshedPage))
+            val gateway = ScriptedSearchGateway()
+            gateway.onSearch = { _, _ -> responses.removeFirst().await() }
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val controller = DarkSearchController(gateway)
+            val condition = SearchCondition(keyword = "午饭")
+
+            assertTrue(controller.submit(condition, "关键词：午饭", scope))
+            assertTrue(controller.loading)
+            assertTrue(controller.refresh(scope))
+            assertEquals(2, gateway.calls.size)
+            assertEquals(listOf(condition, condition), gateway.calls.map { it.first })
+            assertTrue(controller.loading)
+
+            firstPage.complete(loadedPage(listOf(resultItem("stale")), totalCount = 1L, nextCursor = null))
+            assertTrue(controller.loading)
+            assertTrue(controller.results.isEmpty())
+
+            refreshedPage.complete(loadedPage(listOf(resultItem("fresh")), totalCount = 1L, nextCursor = null))
+            assertFalse(controller.loading)
+            assertEquals(listOf("fresh"), controller.results.map { it.transactionId.value })
+            assertEquals("关键词：午饭", controller.submittedSummary)
+            scope.cancel()
+        }
+
+    @Test
     fun cancellationClearsLoadingAndLoadingMoreForCurrentToken() =
         runBlocking {
             val scope = CoroutineScope(Dispatchers.Unconfined)
