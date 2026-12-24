@@ -191,6 +191,22 @@ internal const val DARK_RESTORE_ENTRY_DRAFT_BLOCKED_MESSAGE = "还有未保存�
 internal const val DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE = "有提交结果未确认的明细，请先核对状态后再备份恢复"
 internal const val DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE = "正在提交入账请求，请稍候再打开备份恢复"
 
+internal const val DARK_MINE_APPEARANCE_CARD_KEY = "dark-appearance-card"
+internal const val DARK_MINE_READABLE_EXPORT_CARD_KEY = "dark-readable-export-card"
+internal const val DARK_MINE_BACKUP_RESTORE_CARD_KEY = "dark-backup-restore-card"
+internal const val DARK_MINE_CATEGORY_MANAGEMENT_CARD_KEY = "dark-category-management-card"
+internal const val DARK_MINE_CATALOG_BOOTSTRAP_CARD_KEY = "dark-catalog-bootstrap"
+
+/** The settings cards of the Mine entry screen, top to bottom. */
+internal val DARK_MINE_SETTINGS_CARD_ORDER: List<String> =
+    listOf(
+        DARK_MINE_APPEARANCE_CARD_KEY,
+        DARK_MINE_READABLE_EXPORT_CARD_KEY,
+        DARK_MINE_BACKUP_RESTORE_CARD_KEY,
+        DARK_MINE_CATEGORY_MANAGEMENT_CARD_KEY,
+        DARK_MINE_CATALOG_BOOTSTRAP_CARD_KEY,
+    )
+
 internal data class DarkImportActivityState(
     val inProgress: Boolean = false,
     val hasUnsavedDrafts: Boolean = false,
@@ -703,26 +719,29 @@ private fun DarkMineContent(
                 )
             }
         }
-        item(key = "dark-readable-export-card") {
+        item(key = DARK_MINE_APPEARANCE_CARD_KEY) {
+            DarkAppearanceSection()
+        }
+        item(key = DARK_MINE_READABLE_EXPORT_CARD_KEY) {
             DarkReadableExportEntryCard(
                 available = exportAvailable,
                 onOpen = onOpenReadableExport,
             )
         }
-        item(key = "dark-backup-restore-card") {
+        item(key = DARK_MINE_BACKUP_RESTORE_CARD_KEY) {
             DarkBackupRestoreEntryCard(
                 backupAvailable = backupAvailable,
                 restoreAvailable = restoreAvailable,
                 onOpen = onOpenBackupRestore,
             )
         }
-        item(key = "dark-category-management-card") {
+        item(key = DARK_MINE_CATEGORY_MANAGEMENT_CARD_KEY) {
             DarkCategoryManagementEntryCard(
                 available = categoryManagementAvailable,
                 onOpen = onOpenCategoryManagement,
             )
         }
-        item(key = "dark-catalog-bootstrap") {
+        item(key = DARK_MINE_CATALOG_BOOTSTRAP_CARD_KEY) {
             DarkCatalogBootstrapCard(controller = controller, onBootstrap = onBootstrapCatalog)
         }
         item(key = "dark-pending-header") {

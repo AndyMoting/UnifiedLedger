@@ -933,7 +933,7 @@ private fun DarkCategoryInlineAction(
         }
     val textColor =
         when {
-            !enabled -> colors.faint
+            !enabled -> colors.muted
             destructive -> colors.signal
             else -> colors.ink2
         }
@@ -1201,7 +1201,7 @@ private fun DarkCategoryDestructiveButton(
     ) {
         Text(
             text = text,
-            color = if (enabled) colors.bgDeep else colors.muted,
+            color = if (enabled) colors.accentOn else colors.muted,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
         )

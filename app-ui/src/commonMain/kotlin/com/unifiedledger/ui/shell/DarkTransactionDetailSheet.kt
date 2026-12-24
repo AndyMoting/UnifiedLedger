@@ -1703,7 +1703,7 @@ private fun DarkVoidConfirmButton(
     ) {
         Text(
             text = if (submitting) "提交中…" else "确认作废",
-            color = if (enabled) colors.bgDeep else colors.muted,
+            color = if (enabled) colors.accentOn else colors.muted,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
         )

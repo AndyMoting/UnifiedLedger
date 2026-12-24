@@ -49,7 +49,9 @@ import com.unifiedledger.application.EntryType
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.ExternalNavigationChannel
 import com.unifiedledger.ui.ExternalNavigationRequest
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.ShareRejectionReason
+import com.unifiedledger.ui.isDarkAppearance
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -328,6 +330,9 @@ internal fun darkSettleShareDeliveryId(
     settledDeliveryId: String?,
 ): String? = if (currentDeliveryId != null && currentDeliveryId == settledDeliveryId) null else currentDeliveryId
 
+/** Bumps the shared shell data version after a budget write so Ledger and Insights both reload. */
+internal fun darkShellBumpedDataVersion(dataVersion: Int): Int = dataVersion + 1
+
 internal fun resolveDarkShellExternalNavigation(
     currentTab: DarkShellTab,
     request: ExternalNavigationRequest,
@@ -429,8 +434,10 @@ fun DarkLedgerShell(
     // onWriteSuccess callback, so this external hook only covers the legacy bootstrap path.
     onCatalogChanged: () -> Unit = {},
     insightsGateway: DarkInsightsGateway? = null,
+    reconciliationGateway: DarkReconciliationGateway? = null,
     onExit: () -> Unit = {},
 ) {
+    val darkTheme = isDarkAppearance(LocalAppearancePreferences.current.appearance())
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     var showMine by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
@@ -585,7 +592,7 @@ fun DarkLedgerShell(
         }
     }
 
-    DarkLedgerTheme {
+    DarkLedgerTheme(darkTheme = darkTheme) {
         if (restoreTerminal != null) {
             backHandler(true) { }
             DarkRestoreTerminalScreen(
@@ -641,20 +648,9 @@ fun DarkLedgerShell(
                 toastMessage = null
             }
         }
-        LaunchedEffect(readGateway) {
-            val gateway = readGateway ?: return@LaunchedEffect
-            val result =
-                try {
-                    gateway.bootstrapCatalog(manual = false)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    DarkCatalogBootstrapResult()
-                }
-            if (result.changed) {
-                dataVersion += 1
-                onCatalogChanged()
-            }
+        DarkShellCatalogBootstrapEffect(readGateway) {
+            dataVersion += 1
+            onCatalogChanged()
         }
 
         Box(
@@ -782,6 +778,7 @@ fun DarkLedgerShell(
                     contentBottomClearance = contentBottomClearance,
                     onRequestedMonthChange = { ledgerRequestedMonth = it },
                     onDataVersionIncrement = { dataVersion += 1 },
+                    onBudgetChanged = { dataVersion = darkShellBumpedDataVersion(dataVersion) },
                     onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
                     onOpenSearch = { showSearch = true },
                     onOpenRecycleBin = if (readGateway?.recycleBinAvailable == true) ({ showRecycleBin = true }) else null,
@@ -826,6 +823,7 @@ fun DarkLedgerShell(
                 dataVersion = dataVersion,
                 selectedAccount = selectedAccount,
                 readGateway = readGateway,
+                reconciliationGateway = reconciliationGateway,
                 showSearch = showSearch,
                 showRecycleBin = showRecycleBin,
                 unresolvedOperations = unresolvedOperations,
@@ -915,6 +913,25 @@ private fun darkApplyQuickEntryActivity(
 ): DarkShellBusyState = current.copy(quickEntryHasUnsavedInput = activity.hasUnsavedInput, quickEntryBusy = activity.busy)
 
 @Composable
+private fun DarkShellCatalogBootstrapEffect(
+    readGateway: DarkLedgerReadGateway?,
+    onBootstrapChanged: () -> Unit,
+) {
+    LaunchedEffect(readGateway) {
+        val gateway = readGateway ?: return@LaunchedEffect
+        val result =
+            try {
+                gateway.bootstrapCatalog(manual = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkCatalogBootstrapResult()
+            }
+        if (result.changed) onBootstrapChanged()
+    }
+}
+
+@Composable
 private fun DarkLedgerShellBanners(
     showMine: Boolean,
     shareRejection: ShareRejectionReason?,
@@ -974,6 +991,7 @@ private fun DarkLedgerShellMainContent(
     contentBottomClearance: Dp,
     onRequestedMonthChange: (YearMonth?) -> Unit,
     onDataVersionIncrement: () -> Unit,
+    onBudgetChanged: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
@@ -1014,6 +1032,7 @@ private fun DarkLedgerShellMainContent(
                     DarkInsightsTabScreen(
                         insightsGateway = insightsGateway,
                         dataVersion = dataVersion,
+                        onBudgetChanged = onBudgetChanged,
                     )
             }
         }
@@ -1036,6 +1055,7 @@ private fun DarkLedgerShellOverlays(
     dataVersion: Int,
     selectedAccount: DarkAssetAccountItem?,
     readGateway: DarkLedgerReadGateway?,
+    reconciliationGateway: DarkReconciliationGateway?,
     showSearch: Boolean,
     showRecycleBin: Boolean,
     unresolvedOperations: DarkUnresolvedOperationHolder,
@@ -1088,6 +1108,7 @@ private fun DarkLedgerShellOverlays(
                 onOpenTransaction = onOpenTransaction,
                 reloadKey = dataVersion,
                 modifier = Modifier.fillMaxSize(),
+                reconciliationGateway = reconciliationGateway,
             )
         }
     }

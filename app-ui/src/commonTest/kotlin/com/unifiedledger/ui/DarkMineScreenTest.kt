@@ -35,6 +35,9 @@ import com.unifiedledger.ui.ImportDecisionDraft
 import com.unifiedledger.ui.shell.DARK_IMPORT_DRAFT_SAVE_FAILED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_SHARE_UNAVAILABLE_MESSAGE
+import com.unifiedledger.ui.shell.DARK_MINE_APPEARANCE_CARD_KEY
+import com.unifiedledger.ui.shell.DARK_MINE_READABLE_EXPORT_CARD_KEY
+import com.unifiedledger.ui.shell.DARK_MINE_SETTINGS_CARD_ORDER
 import com.unifiedledger.ui.shell.DarkAssetsResult
 import com.unifiedledger.ui.shell.DarkCreateAccountResult
 import com.unifiedledger.ui.shell.DarkImportAccountLink
@@ -4674,4 +4677,23 @@ class DarkMineScreenTest {
             assertEquals(1, controller.batchSummary?.rejected)
             assertEquals("已入账 0 · 跳过 0 · 拒绝 1 · 未知 0", controller.previewNotice)
         }
+
+    @Test
+    fun appearanceCardSitsAtTheTopOfTheMineSettingsCards() {
+        assertEquals(DARK_MINE_APPEARANCE_CARD_KEY, DARK_MINE_SETTINGS_CARD_ORDER.first())
+        assertEquals(
+            DARK_MINE_SETTINGS_CARD_ORDER.indexOf(DARK_MINE_APPEARANCE_CARD_KEY) + 1,
+            DARK_MINE_SETTINGS_CARD_ORDER.indexOf(DARK_MINE_READABLE_EXPORT_CARD_KEY),
+        )
+        assertEquals(
+            listOf(
+                "dark-appearance-card",
+                "dark-readable-export-card",
+                "dark-backup-restore-card",
+                "dark-category-management-card",
+                "dark-catalog-bootstrap",
+            ),
+            DARK_MINE_SETTINGS_CARD_ORDER,
+        )
+    }
 }

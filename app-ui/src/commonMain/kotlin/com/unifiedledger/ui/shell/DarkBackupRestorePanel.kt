@@ -502,7 +502,7 @@ private fun DarkDestructiveButton(
     ) {
         Text(
             text = text,
-            color = if (enabled) colors.bgDeep else colors.muted,
+            color = if (enabled) colors.accentOn else colors.muted,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
         )
