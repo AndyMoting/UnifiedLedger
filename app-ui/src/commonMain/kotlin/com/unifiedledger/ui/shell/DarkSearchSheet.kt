@@ -98,6 +98,26 @@ internal class DarkSearchController(
         scope: CoroutineScope,
     ): Boolean {
         if (loading) return false
+        startSearch(condition, summary, scope)
+        return true
+    }
+
+    /**
+     * Re-runs the last submitted query with its retained condition (never drops the filters).
+     * Supersedes any in-flight request via the request token so an invalidation is never dropped.
+     */
+    fun refresh(scope: CoroutineScope): Boolean {
+        val condition = submittedCondition ?: return false
+        val summary = submittedSummary
+        startSearch(condition, summary, scope)
+        return true
+    }
+
+    private fun startSearch(
+        condition: SearchCondition,
+        summary: String,
+        scope: CoroutineScope,
+    ) {
         val token = requestToken + 1
         requestToken = token
         submittedCondition = condition
@@ -127,7 +147,6 @@ internal class DarkSearchController(
                 if (requestToken == token) loading = false
             }
         }
-        return true
     }
 
     fun loadMore(scope: CoroutineScope): Boolean {
@@ -178,6 +197,7 @@ internal fun DarkSearchSheet(
     onClose: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
     modifier: Modifier = Modifier,
+    reloadKey: Int = 0,
 ) {
     val colors = DarkLedgerTheme.colors
     val scope = rememberCoroutineScope()
@@ -211,6 +231,10 @@ internal fun DarkSearchSheet(
                 customEndText = customEndText,
             )
         if (controller.submit(condition, summary, scope)) editing = false
+    }
+
+    LaunchedEffect(reloadKey) {
+        if (controller.submitted) controller.refresh(scope)
     }
 
     LaunchedEffect(editing, controller.submitted) {

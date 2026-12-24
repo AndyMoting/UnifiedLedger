@@ -12,8 +12,12 @@ import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.application.P806AccountPostingRow
 import com.unifiedledger.application.PresentationValue
+import com.unifiedledger.application.RecycleBinResult
+import com.unifiedledger.application.RecycleBinRow
 import com.unifiedledger.application.RequestId
+import com.unifiedledger.application.TransactionCorrectionRequestSnapshot
 import com.unifiedledger.application.TransactionDetail
+import com.unifiedledger.application.TransactionVersionHistory
 import com.unifiedledger.application.TransactionVoidRequestSnapshot
 import com.unifiedledger.application.presentationAmountText
 import com.unifiedledger.application.presentationValueText
@@ -22,6 +26,7 @@ import com.unifiedledger.application.projectHomeRow
 import com.unifiedledger.application.transactionKindBusinessName
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.Money
@@ -29,11 +34,16 @@ import com.unifiedledger.domain.P705FailureCode
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.ui.TransactionEditOrigin
 import com.unifiedledger.ui.accountKindText
 import com.unifiedledger.ui.occurredAtLocalDateText
 import com.unifiedledger.ui.p705FailureCodeLabel
 import com.unifiedledger.ui.p8GroupByDay
 import com.unifiedledger.ui.p8ReportingDay
+import com.unifiedledger.ui.recycleBinFailureText
+import com.unifiedledger.ui.recycleBinRestoreAdmissible
+import com.unifiedledger.ui.recycleBinRowText
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import kotlin.time.Instant
@@ -54,15 +64,27 @@ internal const val DARK_ASSETS_UNAVAILABLE_MESSAGE = "资产数据暂时不可�
 internal const val DARK_ASSETS_INVALID_MESSAGE = "资产数据不一致，暂时无法展示"
 internal const val DARK_ASSETS_UNWIRED_MESSAGE = "当前暂不支持读取资产"
 internal const val DARK_VOID_UNSUPPORTED_MESSAGE = "当前暂不支持作废操作"
+internal const val DARK_RESTORE_UNSUPPORTED_MESSAGE = "当前暂不支持恢复操作"
 internal const val DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE = "当前暂不支持查看账户流水"
 internal const val DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE = "暂时读不到账户流水，请稍后再试"
 internal const val DARK_ACCOUNT_FLOW_EMPTY_MESSAGE = "该账户暂无流水记录"
+internal const val DARK_RECYCLE_BIN_UNWIRED_MESSAGE = "当前暂不支持读取回收站"
 internal const val DARK_VOID_IDENTITY_CONFLICT_MESSAGE = "请求身份冲突：本次请求与该请求编号的既有快照不一致。"
 internal const val DARK_VOID_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对结果」确认，不要重复提交"
 internal const val DARK_VOID_RECHECK_ABSENT_MESSAGE = "未找到该次提交记录，可再次核对"
 internal const val DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE = "暂时无法核对，请稍后重试"
+internal const val DARK_EDIT_UNSUPPORTED_MESSAGE = "当前暂不支持更正记录"
+internal const val DARK_EDIT_STALE_VERSION_MESSAGE = "该记录已被更新，请刷新详情后重试"
+internal const val DARK_EDIT_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对结果」确认，不要重复提交"
+internal const val DARK_EDIT_RECHECK_SNAPSHOT_MISSING_MESSAGE = "缺少核对信息，请刷新详情或重启应用后确认是否已更正"
+internal const val DARK_RESTORE_SNAPSHOT_UNAVAILABLE_MESSAGE = "暂时无法准备恢复核对信息，本次未提交，请稍后重试"
+internal const val DARK_RESTORE_RECHECK_SNAPSHOT_MISSING_MESSAGE = "缺少核对信息，请刷新回收站或重启应用后确认是否已恢复"
 
 internal fun darkVoidRejectionMessage(code: P705FailureCode): String = "无法作废：${p705FailureCodeLabel(code)}（${code.code}）"
+
+internal fun darkCorrectionRejectionMessage(code: P705FailureCode): String = "无法更正：${p705FailureCodeLabel(code)}（${code.code}）"
+
+internal fun darkRestoreRejectionMessage(code: P705FailureCode): String = "无法恢复：${p705FailureCodeLabel(code)}（${code.code}）"
 
 // ---------------------------------------------------------------- monthly ledger models
 
@@ -182,6 +204,22 @@ data class DarkTransactionDetailData(
     val creationEntryLabel: String,
     val note: String?,
     val canVoid: Boolean,
+    val currentVersionId: TransactionVersionId? = null,
+    val canEdit: Boolean = false,
+    val editOrigin: TransactionEditOrigin? = null,
+    val editCategoryOptions: List<Pair<CategoryId, String>> = emptyList(),
+    val editAccountOptions: List<Pair<AccountId, String>> = emptyList(),
+    val versionHistory: List<DarkVersionHistoryItem> = emptyList(),
+    val versionHistoryError: String? = null,
+)
+
+/** One read-only financial version row of the detail's `版本历史` block. */
+data class DarkVersionHistoryItem(
+    val versionNumber: Int,
+    val isCurrent: Boolean,
+    val occurredAtText: String,
+    val statisticsAtText: String,
+    val noteText: String?,
 )
 
 sealed interface DarkTransactionDetailResult {
@@ -206,6 +244,50 @@ sealed interface DarkVoidResult {
         val requestId: RequestId,
         val snapshot: TransactionVoidRequestSnapshot,
     ) : DarkVoidResult
+}
+
+/** Result family of the dark-shell transaction correction; stale stays distinct from rejected. */
+sealed interface DarkCorrectionResult {
+    data object Created : DarkCorrectionResult
+
+    data class StaleCurrentVersion(
+        val message: String,
+    ) : DarkCorrectionResult
+
+    data class Rejected(
+        val message: String,
+    ) : DarkCorrectionResult
+
+    data class UnknownCommit(
+        val message: String,
+        val requestId: RequestId,
+        val snapshot: TransactionCorrectionRequestSnapshot,
+    ) : DarkCorrectionResult
+}
+
+// ---------------------------------------------------------------- recycle-bin models
+
+/** One display-ready recycle-bin row; amounts stay in exact minor units and reasons are display-only. */
+data class DarkRecycleBinItem(
+    val transactionId: TransactionId,
+    val title: String,
+    val kindLabel: String,
+    val amountText: String,
+    val reasonText: String,
+    val voidedAtText: String,
+    val dependenciesText: String,
+    val restoreAdmissible: Boolean,
+    val restoreStatusText: String,
+)
+
+sealed interface DarkRecycleBinResult {
+    data class Loaded(
+        val items: List<DarkRecycleBinItem>,
+    ) : DarkRecycleBinResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkRecycleBinResult
 }
 
 // ---------------------------------------------------------------- asset models
@@ -377,6 +459,12 @@ internal fun darkBudgetProgressFrom(view: BudgetMonthView): DarkBudgetProgress? 
 internal fun darkTransactionDetailData(
     detail: TransactionDetail,
     canVoid: Boolean,
+    canEdit: Boolean = false,
+    editOrigin: TransactionEditOrigin? = null,
+    editCategoryOptions: List<Pair<CategoryId, String>> = emptyList(),
+    editAccountOptions: List<Pair<AccountId, String>> = emptyList(),
+    versionHistory: List<DarkVersionHistoryItem> = emptyList(),
+    versionHistoryError: String? = null,
 ): DarkTransactionDetailData =
     DarkTransactionDetailData(
         transactionId = detail.transactionId,
@@ -395,7 +483,55 @@ internal fun darkTransactionDetailData(
         creationEntryLabel = detail.creationEntry.label,
         note = detail.note,
         canVoid = canVoid,
+        currentVersionId = detail.currentVersionId,
+        canEdit = canEdit,
+        editOrigin = editOrigin,
+        editCategoryOptions = editCategoryOptions,
+        editAccountOptions = editAccountOptions,
+        versionHistory = versionHistory,
+        versionHistoryError = versionHistoryError,
     )
+
+internal fun darkVersionHistoryItems(history: TransactionVersionHistory): List<DarkVersionHistoryItem> =
+    history.versions.map { version ->
+        DarkVersionHistoryItem(
+            versionNumber = version.versionNumber,
+            isCurrent = version.id == history.currentVersionId,
+            occurredAtText = presentationWallClockText(version.times.occurredAt),
+            statisticsAtText = presentationWallClockText(version.times.statisticsAt),
+            noteText = version.note,
+        )
+    }
+
+internal fun darkRecycleBinItem(row: RecycleBinRow): DarkRecycleBinItem {
+    val text = recycleBinRowText(row)
+    val amountPosting = row.voided.postings.firstOrNull { it.amount.minorUnits > 0L } ?: row.voided.postings.firstOrNull()
+    return DarkRecycleBinItem(
+        transactionId = row.voided.transactionId,
+        title = text.title,
+        kindLabel = transactionKindBusinessName(row.voided.kind),
+        amountText = amountPosting?.let { presentationAmountText(it.amount.minorUnits, it.amount.currency) }.orEmpty(),
+        reasonText = text.reason,
+        voidedAtText = text.voidTime,
+        dependenciesText = text.dependencies,
+        restoreAdmissible = recycleBinRestoreAdmissible(row),
+        restoreStatusText = text.restoreStatus,
+    )
+}
+
+internal fun darkRecycleBinResultFrom(result: RecycleBinResult): DarkRecycleBinResult =
+    when (result) {
+        is RecycleBinResult.Success -> DarkRecycleBinResult.Loaded(result.rows.map(::darkRecycleBinItem))
+        RecycleBinResult.InvalidState,
+        RecycleBinResult.Unavailable,
+        -> DarkRecycleBinResult.Unavailable(recycleBinFailureText(result) ?: DARK_RECYCLE_BIN_UNWIRED_MESSAGE)
+    }
+
+/** A row offers restore only when the catalog check admits it and the restore surface is wired. */
+internal fun darkRecycleBinRestoreAllowed(
+    item: DarkRecycleBinItem,
+    restoreAvailable: Boolean,
+): Boolean = item.restoreAdmissible && restoreAvailable
 
 internal fun darkAccountPostingItem(row: P806AccountPostingRow): DarkAccountPostingItem =
     DarkAccountPostingItem(

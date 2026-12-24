@@ -172,7 +172,7 @@ class MainActivity : ComponentActivity() {
                             delegate = delegate,
                             // A null snapshot (ledger not ready) is rejected by the void controller
                             // before it sends an unresolvable request.
-                            ledgerId = { runCatching { activeLedger.ledgerId }.getOrNull() },
+                            ledgerIdProvider = { runCatching { activeLedger.ledgerId }.getOrNull() },
                         )
                     }
                 val importGateway =
@@ -444,18 +444,38 @@ private object DarkRestoreConfirmHostRegistry {
 
 private class DarkReadGatewayWithVoidSnapshot(
     private val delegate: LedgerLeaseDarkLedgerReadGateway,
-    private val ledgerId: () -> LedgerId?,
+    private val ledgerIdProvider: () -> LedgerId?,
 ) : DarkLedgerReadGateway by delegate,
     DarkVoidRequestSnapshotProvider {
+    override val ledgerId: LedgerId?
+        get() = ledgerIdProvider()
+
     override fun requestVoidSnapshot(
         transactionId: TransactionId,
         reason: VoidReason,
     ): TransactionVoidRequestSnapshot? =
-        ledgerId()?.let { id ->
+        ledgerIdProvider()?.let { id ->
             TransactionVoidRequestSnapshot(
                 ledgerId = id,
                 transactionId = transactionId,
                 factKind = TransactionVoidFactKind.VOID,
+                reason = reason,
+            )
+        }
+
+    /**
+     * Pre-resolves the `RESTORE` snapshot through the same active-ledger provider as the void
+     * snapshot, so a restore call lost after sending still retains a recheckable snapshot.
+     */
+    override fun requestRestoreSnapshot(
+        transactionId: TransactionId,
+        reason: VoidReason,
+    ): TransactionVoidRequestSnapshot? =
+        ledgerIdProvider()?.let { id ->
+            TransactionVoidRequestSnapshot(
+                ledgerId = id,
+                transactionId = transactionId,
+                factKind = TransactionVoidFactKind.RESTORE,
                 reason = reason,
             )
         }

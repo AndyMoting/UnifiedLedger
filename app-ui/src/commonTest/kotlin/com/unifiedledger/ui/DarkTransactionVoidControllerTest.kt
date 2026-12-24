@@ -126,6 +126,25 @@ class DarkTransactionVoidControllerTest {
         }
 
     @Test
+    fun submissionLifecycleReportsStartAndCompletionDirectly() =
+        runBlocking {
+            val gateway = ThrowingVoidGateway(IllegalStateException("commit transport lost"))
+            val changes = mutableListOf<Boolean>()
+            val controller =
+                DarkTransactionVoidController(
+                    gateway = gateway,
+                    snapshotProvider = snapshotProvider(),
+                    onSubmittingChange = { changes += it },
+                )
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+
+            assertTrue(controller.submit(transactionId, reason, { RequestId("req-void-lifecycle") }, scope))
+            assertEquals(listOf(true, false), changes)
+            assertFalse(controller.submitting)
+            scope.cancel()
+        }
+
+    @Test
     fun voidCancellationPropagatesInsteadOfBecomingUnknownCommit() =
         runBlocking {
             val gateway = ThrowingVoidGateway(CancellationException("cancelled"))
