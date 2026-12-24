@@ -18,14 +18,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,12 +82,20 @@ internal fun DarkImportPreviewPanel(
     val colors = DarkLedgerTheme.colors
     var nonSelectableExpanded by rememberSaveable { mutableStateOf(false) }
     var accountAssignExpanded by rememberSaveable { mutableStateOf(false) }
+    var rejectedExpanded by rememberSaveable { mutableStateOf(false) }
     val visible = controller.visiblePreviewItems
     val selectable = visible.filter { it.selectable }
     val nonSelectable = visible.filterNot { it.selectable }
     val selectedCount = controller.selectedCandidateIds.size
     val selectedVisibleCount = visible.count { it.candidateId in controller.selectedCandidateIds }
     val allSelectableCount = controller.pendingItems.count { it.selectable }
+    val selectionReadiness =
+        darkPreviewSelectionReadiness(
+            selectedCandidateIds = controller.selectedCandidateIds,
+            pendingItems = controller.pendingItems,
+            decisionFor = controller::decisionFor,
+            accounts = controller.accounts,
+        )
     val batchConfirmed = controller.batchSummary?.confirmed ?: 0
     val showFilterAndBatchControls =
         darkPreviewShowFilterAndBatchControls(
@@ -98,6 +109,27 @@ internal fun DarkImportPreviewPanel(
             batchConfirmed = batchConfirmed,
             visibleSelectableCount = selectable.size,
         )
+    val tightCompletion =
+        darkPreviewUseTightCompletionLayout(
+            completionFooter = completionFooter,
+            nonSelectableCount = nonSelectable.size,
+            batchUnknownPending = controller.batchUnknownItem != null,
+        )
+    val listState = rememberLazyListState()
+    var handledBatchCompletionVersion by remember { mutableStateOf(controller.batchCompletionVersion) }
+    LaunchedEffect(controller.batchCompletionVersion) {
+        val version = controller.batchCompletionVersion
+        if (version > handledBatchCompletionVersion) {
+            val shouldScroll =
+                darkPreviewShouldAutoScrollOnBatchCompletion(
+                    previousVersion = handledBatchCompletionVersion,
+                    currentVersion = version,
+                    hasBatchSummary = controller.batchSummary != null,
+                )
+            handledBatchCompletionVersion = version
+            if (shouldScroll) listState.animateScrollToItem(0)
+        }
+    }
     val hiddenHint =
         darkPreviewHiddenHint(
             allItems = controller.pendingItems,
@@ -245,10 +277,26 @@ internal fun DarkImportPreviewPanel(
             )
         }
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = listState,
+            modifier =
+                if (tightCompletion) {
+                    Modifier.weight(1f, fill = false).fillMaxWidth()
+                } else {
+                    Modifier.weight(1f).fillMaxWidth()
+                },
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (controller.intakeRejectedLines.isNotEmpty()) {
+                item(key = "preview-intake-rejected") {
+                    DarkImportRejectedDisclosure(
+                        lines = controller.intakeRejectedLines,
+                        rejectedCount = controller.intakeRejectedCount,
+                        expanded = rejectedExpanded,
+                        onToggle = { rejectedExpanded = !rejectedExpanded },
+                    )
+                }
+            }
             controller.pendingError?.let { error ->
                 item(key = "preview-error") {
                     DarkMineNotice(text = error, error = true)
@@ -301,7 +349,14 @@ internal fun DarkImportPreviewPanel(
                     }
                 }
             }
-            if (!controller.previewLoading && selectable.isEmpty() && nonSelectable.isEmpty()) {
+            if (
+                darkPreviewShowEmptyFilterNotice(
+                    previewLoading = controller.previewLoading,
+                    completionFooter = completionFooter,
+                    selectableCount = selectable.size,
+                    nonSelectableCount = nonSelectable.size,
+                )
+            ) {
                 item(key = "preview-empty") {
                     DarkMineNotice(text = "当前筛选下没有可导入的明细。")
                 }
@@ -365,6 +420,13 @@ internal fun DarkImportPreviewPanel(
                         fontSize = 12.sp,
                     )
                 }
+                darkPreviewIncompleteSelectionHint(selectionReadiness.incompleteCount)?.let { incompleteHint ->
+                    Text(
+                        text = incompleteHint,
+                        color = colors.amber,
+                        fontSize = 12.sp,
+                    )
+                }
             }
             controller.previewNotice?.takeIf { showFilterAndBatchControls }?.let { notice ->
                 DarkMineNotice(text = notice)
@@ -397,6 +459,7 @@ internal fun DarkImportPreviewPanel(
                     latestConfirmedMonth = controller.batchLatestConfirmedMonth,
                     batchProgressDone = controller.batchProgressDone,
                     batchProgressTotal = controller.batchProgressTotal,
+                    selectedIncompleteCount = selectionReadiness.incompleteCount,
                 )
             DarkPrimaryButton(
                 text = footerAction.text,
@@ -460,6 +523,25 @@ internal fun darkPreviewIsCompletionFooter(
     visibleSelectableCount: Int,
 ): Boolean = !batchRunning && batchConfirmed > 0 && visibleSelectableCount == 0
 
+internal fun darkPreviewShowEmptyFilterNotice(
+    previewLoading: Boolean,
+    completionFooter: Boolean,
+    selectableCount: Int,
+    nonSelectableCount: Int,
+): Boolean = !previewLoading && !completionFooter && selectableCount == 0 && nonSelectableCount == 0
+
+internal fun darkPreviewUseTightCompletionLayout(
+    completionFooter: Boolean,
+    nonSelectableCount: Int,
+    batchUnknownPending: Boolean,
+): Boolean = completionFooter && nonSelectableCount == 0 && !batchUnknownPending
+
+internal fun darkPreviewShouldAutoScrollOnBatchCompletion(
+    previousVersion: Long,
+    currentVersion: Long,
+    hasBatchSummary: Boolean,
+): Boolean = currentVersion > previousVersion && hasBatchSummary
+
 internal fun darkPreviewShowFilterAndBatchControls(
     batchRunning: Boolean,
     batchConfirmed: Int,
@@ -481,6 +563,34 @@ internal fun darkPreviewHiddenSelectedHint(
     return "共已选 $selectedCount 笔（当前显示 $visibleSelectedCount 笔，含筛选条件之外的 $hiddenSelectedCount 笔已选记录）"
 }
 
+internal fun darkPreviewIncompleteSelectionHint(selectedIncompleteCount: Int): String? = if (selectedIncompleteCount > 0) "还有 $selectedIncompleteCount 笔必填项未补齐" else null
+
+internal data class DarkPreviewSelectionReadiness(
+    val readyCount: Int,
+    val incompleteCount: Int,
+)
+
+internal fun darkPreviewSelectionReadiness(
+    selectedCandidateIds: Set<ImportCandidateId>,
+    pendingItems: List<DarkImportCandidateItem>,
+    decisionFor: (ImportCandidateId) -> DarkImportConfirmDecision,
+    accounts: List<DarkImportAccountOption>,
+): DarkPreviewSelectionReadiness {
+    if (selectedCandidateIds.isEmpty()) return DarkPreviewSelectionReadiness(readyCount = 0, incompleteCount = 0)
+    val itemsById = pendingItems.associateBy { it.candidateId }
+    var ready = 0
+    var incomplete = 0
+    for (candidateId in selectedCandidateIds) {
+        val item = itemsById[candidateId]
+        if (item != null && darkPendingCandidateReady(item, decisionFor(candidateId), accounts)) {
+            ready += 1
+        } else {
+            incomplete += 1
+        }
+    }
+    return DarkPreviewSelectionReadiness(readyCount = ready, incompleteCount = incomplete)
+}
+
 internal fun darkPreviewFooterAction(
     batchRunning: Boolean,
     previewLoading: Boolean,
@@ -491,6 +601,7 @@ internal fun darkPreviewFooterAction(
     latestConfirmedMonth: YearMonth?,
     batchProgressDone: Int = 0,
     batchProgressTotal: Int = 0,
+    selectedIncompleteCount: Int = 0,
 ): DarkPreviewFooterAction {
     if (batchRunning) {
         val text =
@@ -513,7 +624,7 @@ internal fun darkPreviewFooterAction(
     }
     return DarkPreviewFooterAction(
         text = "导入 $selectedCount 笔",
-        enabled = !previewLoading && selectedCount > 0 && !batchUnknownPending,
+        enabled = !previewLoading && selectedCount > 0 && selectedIncompleteCount <= 0 && !batchUnknownPending,
         completion = false,
     )
 }
@@ -964,6 +1075,46 @@ private fun DarkImportInputField(
             }
         },
     )
+}
+
+internal fun darkImportRejectedDisclosureLabel(
+    rejectedCount: Int,
+    expanded: Boolean,
+): String = if (expanded) "收起未识别原因（$rejectedCount 条）" else "查看未识别原因（$rejectedCount 条）"
+
+@Composable
+internal fun DarkImportRejectedDisclosure(
+    lines: List<String>,
+    rejectedCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = darkImportRejectedDisclosureLabel(rejectedCount = rejectedCount, expanded = expanded),
+            color = colors.accentText,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+        if (expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                lines.forEach { line ->
+                    Text(
+                        text = line,
+                        color = colors.ink2,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

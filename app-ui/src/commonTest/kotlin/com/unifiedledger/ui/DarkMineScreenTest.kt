@@ -10,6 +10,8 @@ import com.unifiedledger.application.ImportEvidenceId
 import com.unifiedledger.application.ImportFileIntakeOutcome
 import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportIntakeRecordDisposition
+import com.unifiedledger.application.ImportIntakeRecordSummary
 import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestId
@@ -74,6 +76,9 @@ import com.unifiedledger.ui.shell.DarkVoidResult
 import com.unifiedledger.ui.shell.darkExportInterruptedNotice
 import com.unifiedledger.ui.shell.darkExportNoticeOnRestore
 import com.unifiedledger.ui.shell.darkImportFormatsEmptyHint
+import com.unifiedledger.ui.shell.darkImportRejectedDisclosureLabel
+import com.unifiedledger.ui.shell.darkImportRejectedRecordCount
+import com.unifiedledger.ui.shell.darkImportRejectedRecordLines
 import com.unifiedledger.ui.shell.darkMineSavedStateFromSaveable
 import com.unifiedledger.ui.shell.darkMineSavedStateToSaveable
 import com.unifiedledger.ui.shell.darkMineUnknownStateFromSaveable
@@ -84,10 +89,15 @@ import com.unifiedledger.ui.shell.darkPlatformDefaultAssetAccount
 import com.unifiedledger.ui.shell.darkPreviewFooterAction
 import com.unifiedledger.ui.shell.darkPreviewHiddenHint
 import com.unifiedledger.ui.shell.darkPreviewHiddenSelectedHint
+import com.unifiedledger.ui.shell.darkPreviewIncompleteSelectionHint
 import com.unifiedledger.ui.shell.darkPreviewIsCompletionFooter
 import com.unifiedledger.ui.shell.darkPreviewItemMetaLine
+import com.unifiedledger.ui.shell.darkPreviewSelectionReadiness
+import com.unifiedledger.ui.shell.darkPreviewShouldAutoScrollOnBatchCompletion
+import com.unifiedledger.ui.shell.darkPreviewShowEmptyFilterNotice
 import com.unifiedledger.ui.shell.darkPreviewShowFilterAndBatchControls
 import com.unifiedledger.ui.shell.darkPreviewShowResultCardOpenLedgerAction
+import com.unifiedledger.ui.shell.darkPreviewUseTightCompletionLayout
 import com.unifiedledger.ui.shell.darkShanghaiYearMonthOf
 import com.unifiedledger.ui.shell.darkUnlinkedDefaultSelectedLabel
 import com.unifiedledger.ui.shell.darkUnlinkedFooterHint
@@ -4267,5 +4277,382 @@ class DarkMineScreenTest {
             assertEquals(1, unknownHoists)
             assertFalse(controller.leavePending)
             assertFalse(controller.hasUnsavedDraftChanges)
+        }
+
+    @Test
+    fun partialBatchPopulatesPreviewNoticeAndAdvancesCompletionVersion() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val confirmedId = ImportCandidateId("candidate-partial-confirmed")
+            val skippedId = ImportCandidateId("candidate-partial-skipped")
+            gateway.pendingResult =
+                pendingPage(
+                    listOf(
+                        item(candidateId = confirmedId, reviewRow = row(candidateId = confirmedId)),
+                        item(candidateId = skippedId, reviewRow = row(candidateId = skippedId)),
+                    ),
+                )
+            gateway.batchResult =
+                DarkImportBatchResult.Completed(
+                    results =
+                        listOf(
+                            DarkImportBatchOutcome(
+                                item = ImportBatchItem(confirmedId, ImportRequestId("req-1")),
+                                outcome = ImportBatchItemOutcome.Confirmed(receipt("receipt-partial-1")),
+                            ),
+                            DarkImportBatchOutcome(
+                                item = ImportBatchItem(skippedId, ImportRequestId("req-2")),
+                                outcome = ImportBatchItemOutcome.Skipped("IMPORT_BATCH_DECISION_INCOMPLETE"),
+                            ),
+                        ),
+                    remainingItems = emptyList(),
+                    confirmedAt = "2026-12-17T04:00:00Z",
+                )
+            val controller = DarkMineController(gateway)
+            assertEquals(0L, controller.batchCompletionVersion)
+
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.confirmBatch()
+
+            assertEquals(1L, controller.batchCompletionVersion)
+            assertEquals("已入账 1 · 跳过 1 · 拒绝 0 · 未知 0", controller.previewNotice)
+            assertEquals(skippedId, controller.pendingItems.single().candidateId)
+            assertTrue(skippedId in controller.selectedCandidateIds)
+
+            // The completion counter keeps advancing monotonically for a follow-up partial batch.
+            gateway.batchResult =
+                DarkImportBatchResult.Completed(
+                    results =
+                        listOf(
+                            DarkImportBatchOutcome(
+                                item = ImportBatchItem(skippedId, ImportRequestId("req-3")),
+                                outcome = ImportBatchItemOutcome.Rejected("SPINE_IMPORT_REJECTED"),
+                            ),
+                        ),
+                    remainingItems = emptyList(),
+                    confirmedAt = "2026-12-17T04:01:00Z",
+                )
+            controller.confirmBatch()
+
+            assertEquals(2L, controller.batchCompletionVersion)
+            assertEquals("已入账 0 · 跳过 0 · 拒绝 1 · 未知 0", controller.previewNotice)
+
+            // Initial composition/restore (previous == current) never auto-scrolls.
+            assertFalse(
+                darkPreviewShouldAutoScrollOnBatchCompletion(
+                    previousVersion = 0,
+                    currentVersion = 0,
+                    hasBatchSummary = true,
+                ),
+            )
+            assertTrue(
+                darkPreviewShouldAutoScrollOnBatchCompletion(
+                    previousVersion = 0,
+                    currentVersion = 1,
+                    hasBatchSummary = true,
+                ),
+            )
+            assertFalse(
+                darkPreviewShouldAutoScrollOnBatchCompletion(
+                    previousVersion = 0,
+                    currentVersion = 1,
+                    hasBatchSummary = false,
+                ),
+            )
+        }
+
+    @Test
+    fun incompleteSelectedRowsDisableConfirmAndCountHiddenSelection() =
+        runBlocking {
+            val readyId = ImportCandidateId("candidate-ready")
+            val incompleteId = ImportCandidateId("candidate-incomplete")
+            val readyItem =
+                item(
+                    candidateId = readyId,
+                    reviewRow = row(candidateId = readyId),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            val incompleteItem =
+                item(
+                    candidateId = incompleteId,
+                    reviewRow = row(candidateId = incompleteId),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId),
+                )
+            val page = pendingPage(listOf(readyItem, incompleteItem))
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = page
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            assertEquals(setOf(readyId, incompleteId), controller.selectedCandidateIds)
+
+            // "未选" hides both selected rows without dropping them from the selection.
+            controller.toggleFilterUnselected()
+            assertTrue(controller.visiblePreviewItems.isEmpty())
+
+            val readiness =
+                darkPreviewSelectionReadiness(
+                    selectedCandidateIds = controller.selectedCandidateIds,
+                    pendingItems = controller.pendingItems,
+                    decisionFor = controller::decisionFor,
+                    accounts = controller.accounts,
+                )
+            assertEquals(1, readiness.readyCount)
+            assertEquals(1, readiness.incompleteCount)
+            assertEquals("还有 1 笔必填项未补齐", darkPreviewIncompleteSelectionHint(readiness.incompleteCount))
+            assertNull(darkPreviewIncompleteSelectionHint(0))
+
+            val blocked =
+                darkPreviewFooterAction(
+                    batchRunning = false,
+                    previewLoading = false,
+                    batchUnknownPending = false,
+                    selectedCount = controller.selectedCandidateIds.size,
+                    visibleSelectableCount = controller.visiblePreviewItems.count { it.selectable },
+                    batchConfirmed = controller.batchSummary?.confirmed ?: 0,
+                    latestConfirmedMonth = controller.batchLatestConfirmedMonth,
+                    selectedIncompleteCount = readiness.incompleteCount,
+                )
+            assertFalse(blocked.enabled)
+            assertEquals("导入 2 笔", blocked.text)
+
+            val readyOnly =
+                darkPreviewFooterAction(
+                    batchRunning = false,
+                    previewLoading = false,
+                    batchUnknownPending = false,
+                    selectedCount = 2,
+                    visibleSelectableCount = 2,
+                    batchConfirmed = 0,
+                    latestConfirmedMonth = null,
+                    selectedIncompleteCount = 0,
+                )
+            assertTrue(readyOnly.enabled)
+            assertEquals("导入 2 笔", readyOnly.text)
+        }
+
+    @Test
+    fun rejectedRecordLinesFilterAndShowDiagnosticCodesThenClearOnSessionReset() =
+        runBlocking {
+            val records =
+                listOf(
+                    ImportIntakeRecordSummary(
+                        recordOrdinal = 1,
+                        disposition = ImportIntakeRecordDisposition.INTAKE_ACCEPTED,
+                    ),
+                    ImportIntakeRecordSummary(
+                        recordOrdinal = 2,
+                        disposition = ImportIntakeRecordDisposition.PARSER_REJECTED,
+                        diagnosticCode = "ALIPAY_ROW_UNRECOGNIZED",
+                        diagnosticSeverity = "error",
+                        diagnosticScope = "row",
+                        diagnosticFieldRole = "amount",
+                    ),
+                    ImportIntakeRecordSummary(
+                        recordOrdinal = 3,
+                        disposition = ImportIntakeRecordDisposition.INTAKE_REJECTED,
+                        diagnosticCode = "AMOUNT_MISSING",
+                    ),
+                )
+            val result =
+                DarkImportIntakeResult.Intaken(
+                    outcome = ImportFileIntakeOutcome.Accepted(records = records, newCandidateIds = emptyList()),
+                    sessionInputRef = sessionInputRef,
+                )
+            val expectedLines =
+                listOf(
+                    "第 2 条：单行无法解析（诊断码 ALIPAY_ROW_UNRECOGNIZED）。",
+                    "第 3 条：提交前校验未通过（诊断码 AMOUNT_MISSING）。",
+                )
+            assertEquals(expectedLines, darkImportRejectedRecordLines(result))
+
+            val gateway = FakeDarkImportGateway()
+            gateway.intakeResult = result
+            gateway.pendingResult = pendingPage(emptyList())
+            val controller = DarkMineController(gateway)
+            controller.load()
+            controller.beginPick(format)
+            controller.handlePickResult(ImportFilePickResult.Picked(pickedFile()))
+
+            assertEquals(expectedLines, controller.intakeRejectedLines)
+            assertEquals(2, controller.intakeRejectedCount)
+            assertTrue(controller.intakeSummaryLines.any { it.contains("格式未识别 1 条") })
+            assertTrue(controller.intakeSummaryLines.any { it.contains("提交前校验未通过 1 条") })
+
+            gateway.intakeResult =
+                DarkImportIntakeResult.Intaken(
+                    outcome = ImportFileIntakeOutcome.Accepted(records = emptyList(), newCandidateIds = emptyList()),
+                    sessionInputRef = sessionInputRef,
+                )
+            controller.beginPick(format)
+            controller.handlePickResult(ImportFilePickResult.Picked(pickedFile()))
+
+            assertTrue(controller.intakeRejectedLines.isEmpty())
+            assertEquals(0, controller.intakeRejectedCount)
+        }
+
+    @Test
+    fun rejectedRecordLinesCapAtFiftyAndAddOverflowNote() {
+        val records =
+            (1..55).map { ordinal ->
+                ImportIntakeRecordSummary(
+                    recordOrdinal = ordinal,
+                    disposition = ImportIntakeRecordDisposition.PARSER_REJECTED,
+                    diagnosticCode = "ROW_BAD",
+                )
+            }
+        val result =
+            DarkImportIntakeResult.Intaken(
+                outcome = ImportFileIntakeOutcome.Accepted(records = records, newCandidateIds = emptyList()),
+                sessionInputRef = sessionInputRef,
+            )
+
+        val lines = darkImportRejectedRecordLines(result)
+        val rejectedCount = darkImportRejectedRecordCount(result)
+
+        assertEquals(51, lines.size)
+        assertEquals(55, rejectedCount)
+        assertEquals("第 1 条：单行无法解析（诊断码 ROW_BAD）。", lines.first())
+        assertEquals("第 50 条：单行无法解析（诊断码 ROW_BAD）。", lines[49])
+        assertEquals("其余 5 条见上方计数。", lines.last())
+        assertEquals("查看未识别原因（55 条）", darkImportRejectedDisclosureLabel(rejectedCount, expanded = false))
+        assertEquals("收起未识别原因（55 条）", darkImportRejectedDisclosureLabel(rejectedCount, expanded = true))
+        assertTrue(darkImportRejectedRecordLines(DarkImportIntakeResult.ExceedsLimit(1L)).isEmpty())
+        assertTrue(darkImportRejectedRecordLines(DarkImportIntakeResult.Unavailable("x")).isEmpty())
+    }
+
+    @Test
+    fun completionFooterSuppressesEmptyFilterNoticeAndUsesTightLayout() {
+        assertFalse(
+            darkPreviewShowEmptyFilterNotice(
+                previewLoading = false,
+                completionFooter = true,
+                selectableCount = 0,
+                nonSelectableCount = 0,
+            ),
+        )
+        assertTrue(
+            darkPreviewShowEmptyFilterNotice(
+                previewLoading = false,
+                completionFooter = false,
+                selectableCount = 0,
+                nonSelectableCount = 0,
+            ),
+        )
+        assertFalse(
+            darkPreviewShowEmptyFilterNotice(
+                previewLoading = true,
+                completionFooter = false,
+                selectableCount = 0,
+                nonSelectableCount = 0,
+            ),
+        )
+        assertFalse(
+            darkPreviewShowEmptyFilterNotice(
+                previewLoading = false,
+                completionFooter = false,
+                selectableCount = 0,
+                nonSelectableCount = 1,
+            ),
+        )
+
+        assertTrue(
+            darkPreviewUseTightCompletionLayout(
+                completionFooter = true,
+                nonSelectableCount = 0,
+                batchUnknownPending = false,
+            ),
+        )
+        // Non-selectable rows (or an unresolved unknown) keep the scrolling weight(1f) layout.
+        assertFalse(
+            darkPreviewUseTightCompletionLayout(
+                completionFooter = true,
+                nonSelectableCount = 1,
+                batchUnknownPending = false,
+            ),
+        )
+        assertFalse(
+            darkPreviewUseTightCompletionLayout(
+                completionFooter = true,
+                nonSelectableCount = 0,
+                batchUnknownPending = true,
+            ),
+        )
+        assertFalse(
+            darkPreviewUseTightCompletionLayout(
+                completionFooter = false,
+                nonSelectableCount = 0,
+                batchUnknownPending = false,
+            ),
+        )
+    }
+
+    @Test
+    fun recheckConfirmedUnknownClearsStaleUnknownPreviewNotice() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val previewItem = item()
+            val batchItem = ImportBatchItem(candidateId = previewItem.candidateId, requestId = ImportRequestId("req-batch-unknown-confirmed"))
+            gateway.pendingResult = pendingPage(previewItem)
+            gateway.batchResult =
+                DarkImportBatchResult.PausedAtUnknown(
+                    results =
+                        listOf(
+                            DarkImportBatchOutcome(
+                                item = batchItem,
+                                outcome = ImportBatchItemOutcome.Unknown,
+                            ),
+                        ),
+                    unknownItem = batchItem,
+                    remainingItems = emptyList(),
+                    confirmedAt = "2026-12-18T05:00:00Z",
+                    message = "请核对状态",
+                )
+            gateway.recheckResult = DarkImportUnknownCheckResult.Confirmed(receipt("receipt-batch-resolved"))
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+
+            controller.confirmBatch()
+            assertEquals("已入账 0 · 跳过 0 · 拒绝 0 · 未知 1", controller.previewNotice)
+
+            controller.recheckUnknownBatchItem()
+
+            assertNull(controller.batchUnknownItem)
+            assertEquals(1, controller.batchSummary?.confirmed)
+            assertNull(controller.previewNotice)
+        }
+
+    @Test
+    fun recheckConflictRecomputesBatchPreviewNoticeWithoutUnknown() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val previewItem = item()
+            val batchItem = ImportBatchItem(candidateId = previewItem.candidateId, requestId = ImportRequestId("req-batch-unknown-conflict"))
+            gateway.pendingResult = pendingPage(previewItem)
+            gateway.batchResult =
+                DarkImportBatchResult.PausedAtUnknown(
+                    results =
+                        listOf(
+                            DarkImportBatchOutcome(
+                                item = batchItem,
+                                outcome = ImportBatchItemOutcome.Unknown,
+                            ),
+                        ),
+                    unknownItem = batchItem,
+                    remainingItems = emptyList(),
+                    confirmedAt = "2026-12-18T05:00:00Z",
+                    message = "请核对状态",
+                )
+            gateway.recheckResult = DarkImportUnknownCheckResult.Conflict("IMPORT_REQUEST_CONFLICT")
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+
+            controller.confirmBatch()
+            assertEquals("已入账 0 · 跳过 0 · 拒绝 0 · 未知 1", controller.previewNotice)
+
+            controller.recheckUnknownBatchItem()
+
+            assertNull(controller.batchUnknownItem)
+            assertEquals(1, controller.batchSummary?.rejected)
+            assertEquals("已入账 0 · 跳过 0 · 拒绝 1 · 未知 0", controller.previewNotice)
         }
 }
