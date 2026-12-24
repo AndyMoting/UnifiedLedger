@@ -1,0 +1,575 @@
+package com.unifiedledger.ui.shell
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.unifiedledger.application.ExplicitManualSave
+import com.unifiedledger.application.ImportSessionDetail
+import com.unifiedledger.application.ImportSessionListItem
+import com.unifiedledger.application.ImportSessionUndoBlock
+import com.unifiedledger.application.ImportSessionUndoMember
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoReceipt
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUndoResult
+import com.unifiedledger.application.RequestId
+import com.unifiedledger.ui.ImportSessionUndoFailure
+import com.unifiedledger.ui.importSessionUndoBlockText
+import com.unifiedledger.ui.importSessionUndoFailureText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+internal const val DARK_IMPORT_SESSION_NAVIGATION_BLOCKED_MESSAGE = "有撤销结果未确认的导入，请先核对状态后再切换"
+internal const val DARK_IMPORT_SESSION_EMPTY_MESSAGE = "当前账本还没有导入记录"
+internal const val DARK_IMPORT_SESSION_LOADING_MESSAGE = "正在读取导入记录…"
+internal const val DARK_IMPORT_SESSION_DETAIL_LOADING_MESSAGE = "正在读取导入记录详情…"
+internal const val DARK_IMPORT_SESSION_DETAIL_ABSENT_MESSAGE = "未找到该导入记录"
+internal const val DARK_IMPORT_SESSION_UNDO_PREVIEW_LOADING_MESSAGE = "正在读取整批撤销预检…"
+internal const val DARK_IMPORT_SESSION_UNDO_UNKNOWN_PROMPT = "撤销结果未确认，请点「核对状态」确认，不要重复提交"
+internal const val DARK_IMPORT_SESSION_UNDO_REQUEST_ID_UNAVAILABLE_MESSAGE = "暂时无法生成撤销请求编号，请稍后再试"
+internal const val DARK_IMPORT_SESSION_UNDO_LEDGER_UNAVAILABLE_MESSAGE = "账本尚未就绪，请稍后再试"
+internal const val DARK_IMPORT_SESSION_UNDO_APPEND_ONLY_NOTE =
+    "撤销整批导入会为每笔已入账交易追加作废记录，不会物理删除任何账目、导入来源或审计历史。"
+internal const val DARK_IMPORT_SESSION_UNDO_CONFIRM_TITLE = "确认撤销整批导入？"
+internal const val DARK_IMPORT_SESSION_UNDO_IRREVERSIBLE_NOTE = "整批撤销后不可在本页逐条撤回，请确认后再提交。"
+
+internal enum class DarkImportSessionUndoPhase {
+    IDLE,
+    PREVIEWING,
+    READY,
+    BLOCKED,
+    SUBMITTING,
+    UNKNOWN,
+    SUCCEEDED,
+    FAILED,
+}
+
+/**
+ * Feature #6A controller: keyset-paged import-session list, one opened session's authoritative
+ * detail plus undo precheck, and the explicit whole-batch undo round.
+ *
+ * The UnknownCommit invariant: a thrown/uncertain undo freezes the exact request id and the frozen
+ * [ImportSessionUndoRequest] in [frozenUndoRequest]. No new request id is ever minted and nothing is
+ * retried automatically; the only recovery is the user's explicit 「核对状态」 action, which replays
+ * the SAME frozen request (claim-first replay answers NoChange when it already landed).
+ */
+internal class DarkImportSessionController(
+    private val gateway: DarkImportGateway?,
+    private val pageSize: Int = DARK_IMPORT_SESSION_PAGE_SIZE,
+    private val onBusyChange: (Boolean) -> Unit = {},
+    private val onUndoSucceeded: () -> Unit = {},
+) {
+    var sessions by mutableStateOf<List<ImportSessionListItem>>(emptyList())
+        private set
+    var nextAfterInputRef by mutableStateOf<String?>(null)
+        private set
+    var listLoading by mutableStateOf(false)
+        private set
+    var listLoadingMore by mutableStateOf(false)
+        private set
+    var listLoaded by mutableStateOf(false)
+        private set
+    var listMessage by mutableStateOf<String?>(null)
+        private set
+
+    var selectedInputRef by mutableStateOf<String?>(null)
+        private set
+    var detail by mutableStateOf<ImportSessionDetail?>(null)
+        private set
+    var detailLoading by mutableStateOf(false)
+        private set
+    var detailAbsent by mutableStateOf(false)
+        private set
+    var detailMessage by mutableStateOf<String?>(null)
+        private set
+
+    var undoPhase by mutableStateOf(DarkImportSessionUndoPhase.IDLE)
+        private set
+    var undoPreview by mutableStateOf<ImportSessionUndoPreviewResult?>(null)
+        private set
+    var undoPreviewUnavailable by mutableStateOf(false)
+        private set
+    var undoReceipt by mutableStateOf<ImportSessionUndoReceipt?>(null)
+        private set
+    var undoMessage by mutableStateOf<String?>(null)
+        private set
+    var frozenUndoRequest by mutableStateOf<ImportSessionUndoRequest?>(null)
+        private set
+    var undoing by mutableStateOf(false)
+        private set
+    var rechecking by mutableStateOf(false)
+        private set
+
+    private var openEpoch = 0L
+    private var undoRoundEpoch = 0L
+    private var lastBusyNotified = false
+    private var lastNotifiedReceiptRequestId: RequestId? = null
+
+    val isBusy: Boolean
+        get() = listLoading || listLoadingMore || detailLoading || undoPhase == DarkImportSessionUndoPhase.PREVIEWING || undoing || rechecking
+
+    val unknownUndoRequest: ImportSessionUndoRequest?
+        get() = frozenUndoRequest?.takeIf { undoPhase == DarkImportSessionUndoPhase.UNKNOWN }
+
+    val undoOffered: Boolean
+        get() = selectedInputRef != null && detail is ImportSessionDetail.Recorded
+
+    val withheldNotice: String?
+        get() =
+            if (detail is ImportSessionDetail.Aggregated) {
+                "无会话表头，无法确定整批撤销的成员集合；上方已知事实仅作展示，不能整批撤销。"
+            } else {
+                null
+            }
+
+    val undoMembers: List<ImportSessionUndoMember>
+        get() = (undoPreview as? ImportSessionUndoPreviewResult.Available)?.members.orEmpty()
+
+    val undoBlocks: List<ImportSessionUndoBlock>
+        get() = (undoPreview as? ImportSessionUndoPreviewResult.Available)?.blocks.orEmpty()
+
+    val undoMemberCount: Int?
+        get() = (undoPreview as? ImportSessionUndoPreviewResult.Available)?.members?.size
+
+    val canConfirmUndo: Boolean
+        get() {
+            val inputRef = selectedInputRef ?: return false
+            if (detail !is ImportSessionDetail.Recorded) return false
+            if (undoPhase != DarkImportSessionUndoPhase.READY) return false
+            if (undoing || rechecking) return false
+            val preview = undoPreview as? ImportSessionUndoPreviewResult.Available ?: return false
+            if (preview.scopeId != inputRef) return false
+            return preview.members.isNotEmpty() && preview.blocks.isEmpty()
+        }
+
+    val canRecheckUndo: Boolean
+        get() = gateway != null && undoPhase == DarkImportSessionUndoPhase.UNKNOWN && frozenUndoRequest != null && !undoing && !rechecking
+
+    val canRepreviewUndo: Boolean
+        get() = gateway != null && selectedInputRef != null && !undoing && !rechecking && undoPhase != DarkImportSessionUndoPhase.SUBMITTING && undoPhase != DarkImportSessionUndoPhase.UNKNOWN
+
+    fun undoBlockLines(): List<String> = undoBlocks.map(::importSessionUndoBlockText)
+
+    private fun refreshBusy() {
+        val busy = isBusy
+        if (busy != lastBusyNotified) {
+            lastBusyNotified = busy
+            onBusyChange(busy)
+        }
+    }
+
+    fun refresh(scope: CoroutineScope): Boolean {
+        if (listLoading) return false
+        scope.launch { loadFirstPage() }
+        return true
+    }
+
+    suspend fun loadFirstPage() {
+        if (listLoading) return
+        val active = gateway
+        if (active == null) {
+            listLoaded = true
+            listMessage = DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE
+            return
+        }
+        listLoading = true
+        listMessage = null
+        refreshBusy()
+        try {
+            val result =
+                try {
+                    active.loadImportSessions(pageSize, null)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    DarkImportSessionsResult.Unavailable(DARK_IMPORT_SESSION_READ_FAILED_MESSAGE)
+                }
+            when (result) {
+                is DarkImportSessionsResult.Loaded -> {
+                    sessions = result.sessions.distinctBy { it.inputRef }
+                    nextAfterInputRef = result.nextAfterInputRef?.takeIf { it.isNotBlank() }
+                    listMessage = null
+                }
+
+                is DarkImportSessionsResult.Unavailable -> {
+                    listMessage = result.message
+                }
+            }
+            listLoaded = true
+        } finally {
+            listLoading = false
+            refreshBusy()
+        }
+    }
+
+    fun loadMore(scope: CoroutineScope): Boolean {
+        if (listLoading || listLoadingMore || nextAfterInputRef == null) return false
+        scope.launch { loadNextPage() }
+        return true
+    }
+
+    suspend fun loadNextPage() {
+        if (listLoading || listLoadingMore) return
+        val active = gateway ?: return
+        val cursor = nextAfterInputRef ?: return
+        listLoadingMore = true
+        listMessage = null
+        refreshBusy()
+        try {
+            val result =
+                try {
+                    active.loadImportSessions(pageSize, cursor)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    DarkImportSessionsResult.Unavailable(DARK_IMPORT_SESSION_READ_FAILED_MESSAGE)
+                }
+            when (result) {
+                is DarkImportSessionsResult.Loaded -> {
+                    sessions = (sessions + result.sessions).distinctBy { it.inputRef }
+                    val next = result.nextAfterInputRef?.takeIf { it.isNotBlank() }
+                    nextAfterInputRef = if (next == cursor && result.sessions.isEmpty()) null else next
+                    listMessage = null
+                }
+
+                is DarkImportSessionsResult.Unavailable -> {
+                    listMessage = result.message
+                }
+            }
+        } finally {
+            listLoadingMore = false
+            refreshBusy()
+        }
+    }
+
+    private fun navigationLocked(): Boolean = undoing || rechecking || undoPhase == DarkImportSessionUndoPhase.SUBMITTING || undoPhase == DarkImportSessionUndoPhase.UNKNOWN
+
+    fun openSession(
+        inputRef: String,
+        scope: CoroutineScope,
+    ): Boolean {
+        if (navigationLocked()) {
+            if (undoPhase != DarkImportSessionUndoPhase.UNKNOWN) {
+                undoMessage = DARK_IMPORT_SESSION_NAVIGATION_BLOCKED_MESSAGE
+            }
+            return false
+        }
+        scope.launch { openSession(inputRef) }
+        return true
+    }
+
+    suspend fun openSession(inputRef: String) {
+        if (navigationLocked()) {
+            if (undoPhase != DarkImportSessionUndoPhase.UNKNOWN) {
+                undoMessage = DARK_IMPORT_SESSION_NAVIGATION_BLOCKED_MESSAGE
+            }
+            return
+        }
+        val active = gateway
+        if (active == null) {
+            selectedInputRef = inputRef
+            detail = null
+            detailLoading = false
+            detailAbsent = false
+            detailMessage = DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE
+            undoPreview = null
+            undoPreviewUnavailable = false
+            undoReceipt = null
+            undoMessage = null
+            frozenUndoRequest = null
+            undoPhase = DarkImportSessionUndoPhase.BLOCKED
+            return
+        }
+        val epoch = ++openEpoch
+        val round = ++undoRoundEpoch
+        selectedInputRef = inputRef
+        detail = null
+        detailLoading = true
+        detailAbsent = false
+        detailMessage = null
+        undoPhase = DarkImportSessionUndoPhase.PREVIEWING
+        undoPreview = null
+        undoPreviewUnavailable = false
+        undoReceipt = null
+        undoMessage = null
+        frozenUndoRequest = null
+        refreshBusy()
+        try {
+            val detailResult =
+                try {
+                    active.loadImportSessionDetail(inputRef)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    DarkImportSessionDetailResult.Unavailable(DARK_IMPORT_SESSION_DETAIL_READ_FAILED_MESSAGE)
+                }
+            if (epoch != openEpoch || selectedInputRef != inputRef) return
+            when (detailResult) {
+                is DarkImportSessionDetailResult.Found -> {
+                    detail = detailResult.detail
+                    detailAbsent = false
+                    detailMessage = null
+                }
+
+                DarkImportSessionDetailResult.Absent -> {
+                    detail = null
+                    detailAbsent = true
+                    detailMessage = null
+                }
+
+                is DarkImportSessionDetailResult.Unavailable -> {
+                    detail = null
+                    detailAbsent = false
+                    detailMessage = detailResult.message
+                }
+            }
+            detailLoading = false
+            refreshBusy()
+            val previewResult =
+                try {
+                    active.previewImportSessionUndo(inputRef)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE)
+                }
+            if (epoch != openEpoch || selectedInputRef != inputRef || round != undoRoundEpoch) return
+            applyUndoPreview(previewResult)
+        } finally {
+            if (epoch == openEpoch && selectedInputRef == inputRef) {
+                detailLoading = false
+                if (undoPhase == DarkImportSessionUndoPhase.PREVIEWING) {
+                    undoPhase = DarkImportSessionUndoPhase.BLOCKED
+                    if (undoMessage == null) undoMessage = DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE
+                }
+                refreshBusy()
+            }
+        }
+    }
+
+    private fun applyUndoPreview(result: DarkImportSessionUndoPreviewResult) {
+        when (result) {
+            is DarkImportSessionUndoPreviewResult.Loaded -> {
+                undoPreview = result.preview
+                undoPreviewUnavailable = false
+                undoReceipt = null
+                undoMessage = null
+                undoPhase =
+                    when (val preview = result.preview) {
+                        is ImportSessionUndoPreviewResult.Available ->
+                            if (preview.members.isNotEmpty() && preview.blocks.isEmpty()) {
+                                DarkImportSessionUndoPhase.READY
+                            } else {
+                                DarkImportSessionUndoPhase.BLOCKED
+                            }
+
+                        ImportSessionUndoPreviewResult.NothingToUndo,
+                        is ImportSessionUndoPreviewResult.SessionNotFound,
+                        -> DarkImportSessionUndoPhase.BLOCKED
+                    }
+            }
+
+            is DarkImportSessionUndoPreviewResult.Unavailable -> {
+                undoPreview = null
+                undoPreviewUnavailable = true
+                undoReceipt = null
+                undoMessage = result.message
+                undoPhase = DarkImportSessionUndoPhase.BLOCKED
+            }
+        }
+        refreshBusy()
+    }
+
+    fun repreviewUndo(scope: CoroutineScope): Boolean {
+        if (!canRepreviewUndo) return false
+        scope.launch { repreviewUndo() }
+        return true
+    }
+
+    suspend fun repreviewUndo() {
+        if (!canRepreviewUndo) return
+        val inputRef = selectedInputRef ?: return
+        val active = gateway ?: return
+        val round = ++undoRoundEpoch
+        undoPreview = null
+        undoPreviewUnavailable = false
+        undoReceipt = null
+        undoMessage = null
+        frozenUndoRequest = null
+        undoPhase = DarkImportSessionUndoPhase.PREVIEWING
+        refreshBusy()
+        try {
+            val result =
+                try {
+                    active.previewImportSessionUndo(inputRef)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE)
+                }
+            if (round != undoRoundEpoch || selectedInputRef != inputRef) return
+            applyUndoPreview(result)
+        } finally {
+            if (round == undoRoundEpoch && selectedInputRef == inputRef && undoPhase == DarkImportSessionUndoPhase.PREVIEWING) {
+                undoPhase = DarkImportSessionUndoPhase.BLOCKED
+                if (undoMessage == null) undoMessage = DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE
+                refreshBusy()
+            }
+        }
+    }
+
+    fun confirmUndo(scope: CoroutineScope): Boolean {
+        if (!canConfirmUndo) return false
+        scope.launch { confirmUndo() }
+        return true
+    }
+
+    suspend fun confirmUndo() {
+        val active = gateway ?: return
+        if (!canConfirmUndo) return
+        val inputRef = selectedInputRef ?: return
+        val preview = undoPreview as? ImportSessionUndoPreviewResult.Available ?: return
+        if (preview.scopeId != inputRef || preview.members.isEmpty() || preview.blocks.isNotEmpty()) return
+        val requestId = active.nextImportSessionUndoRequestId()?.takeIf { it.isNotBlank() }
+        if (requestId == null) {
+            undoMessage = DARK_IMPORT_SESSION_UNDO_REQUEST_ID_UNAVAILABLE_MESSAGE
+            return
+        }
+        val ledgerId = active.ledgerId
+        if (ledgerId == null) {
+            undoMessage = DARK_IMPORT_SESSION_UNDO_LEDGER_UNAVAILABLE_MESSAGE
+            return
+        }
+        val request =
+            ImportSessionUndoRequest(
+                ledgerId = ledgerId,
+                requestId = RequestId(requestId),
+                inputRef = preview.scopeId,
+                members = preview.members,
+                confirmation = ExplicitManualSave,
+            )
+        frozenUndoRequest = request
+        undoing = true
+        undoPhase = DarkImportSessionUndoPhase.SUBMITTING
+        undoMessage = null
+        undoReceipt = null
+        refreshBusy()
+        try {
+            val outcome = executeUndoRequest(active, request)
+            handleUndoOutcome(outcome, request, isRecheck = false)
+        } catch (cancelled: CancellationException) {
+            if (undoPhase == DarkImportSessionUndoPhase.SUBMITTING) {
+                undoPhase = DarkImportSessionUndoPhase.READY
+                frozenUndoRequest = null
+            }
+            throw cancelled
+        } finally {
+            undoing = false
+            refreshBusy()
+        }
+    }
+
+    fun recheckUndo(scope: CoroutineScope): Boolean {
+        if (!canRecheckUndo) return false
+        scope.launch { recheckUndo() }
+        return true
+    }
+
+    suspend fun recheckUndo() {
+        val active = gateway ?: return
+        val request = frozenUndoRequest ?: return
+        if (undoPhase != DarkImportSessionUndoPhase.UNKNOWN || undoing || rechecking) return
+        rechecking = true
+        undoMessage = null
+        refreshBusy()
+        try {
+            val outcome = executeUndoRequest(active, request)
+            handleUndoOutcome(outcome, request, isRecheck = true)
+        } catch (cancelled: CancellationException) {
+            undoPhase = DarkImportSessionUndoPhase.UNKNOWN
+            frozenUndoRequest = request
+            throw cancelled
+        } finally {
+            rechecking = false
+            refreshBusy()
+        }
+    }
+
+    private suspend fun executeUndoRequest(
+        active: DarkImportGateway,
+        request: ImportSessionUndoRequest,
+    ): DarkImportSessionUndoExecutionResult =
+        try {
+            active.executeImportSessionUndo(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            DarkImportSessionUndoExecutionResult.UnknownCommit(request, DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE)
+        }
+
+    private fun handleUndoOutcome(
+        outcome: DarkImportSessionUndoExecutionResult,
+        request: ImportSessionUndoRequest,
+        isRecheck: Boolean,
+    ) {
+        when (outcome) {
+            is DarkImportSessionUndoExecutionResult.Completed ->
+                when (val result = outcome.result) {
+                    is ImportSessionUndoResult.Created -> markUndoSuccess(request, result.receipt)
+
+                    is ImportSessionUndoResult.NoChange -> markUndoSuccess(request, result.receipt)
+
+                    is ImportSessionUndoResult.Rejected -> {
+                        undoPhase = DarkImportSessionUndoPhase.FAILED
+                        frozenUndoRequest = null
+                        undoReceipt = null
+                        undoMessage = importSessionUndoFailureText(ImportSessionUndoFailure.Rejected(result.code, result.blocks))
+                    }
+
+                    is ImportSessionUndoResult.RequestIdentityConflict -> {
+                        undoPhase = DarkImportSessionUndoPhase.FAILED
+                        frozenUndoRequest = null
+                        undoReceipt = null
+                        undoMessage = importSessionUndoFailureText(ImportSessionUndoFailure.IdentityConflict)
+                    }
+                }
+
+            is DarkImportSessionUndoExecutionResult.UnknownCommit -> {
+                undoPhase = DarkImportSessionUndoPhase.UNKNOWN
+                frozenUndoRequest = request
+                undoReceipt = null
+                undoMessage = outcome.message.ifBlank { DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE }
+            }
+
+            is DarkImportSessionUndoExecutionResult.NotSent -> {
+                if (isRecheck) {
+                    undoPhase = DarkImportSessionUndoPhase.UNKNOWN
+                    frozenUndoRequest = request
+                    undoMessage = outcome.message.ifBlank { DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE }
+                } else {
+                    undoPhase = DarkImportSessionUndoPhase.READY
+                    frozenUndoRequest = null
+                    undoReceipt = null
+                    undoMessage = outcome.message.ifBlank { DARK_IMPORT_SESSION_UNDO_FAILED_MESSAGE }
+                }
+            }
+        }
+        refreshBusy()
+    }
+
+    private fun markUndoSuccess(
+        request: ImportSessionUndoRequest,
+        receipt: ImportSessionUndoReceipt,
+    ) {
+        undoPhase = DarkImportSessionUndoPhase.SUCCEEDED
+        undoReceipt = receipt
+        frozenUndoRequest = request
+        undoMessage = null
+        undoPreviewUnavailable = false
+        if (lastNotifiedReceiptRequestId != receipt.requestId) {
+            lastNotifiedReceiptRequestId = receipt.requestId
+            onUndoSucceeded()
+        }
+    }
+}
