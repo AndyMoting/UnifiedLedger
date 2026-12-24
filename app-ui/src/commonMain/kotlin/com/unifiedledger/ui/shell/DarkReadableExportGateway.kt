@@ -62,6 +62,7 @@ class LedgerLeaseDarkReadableExportGateway(
 /** Presentation state for one readable-export surface: pre-run gates, progress and outcome. */
 internal class DarkReadableExportController(
     private val gateway: DarkReadableExportGateway?,
+    private val onRunningChange: (Boolean) -> Unit = {},
 ) {
     var running by mutableStateOf(false)
         private set
@@ -92,10 +93,19 @@ internal class DarkReadableExportController(
     val outcomeIsError: Boolean
         get() = readableExportOutcomeIsError(outcome)
 
+    private fun updateRunning(value: Boolean) {
+        if (running != value) {
+            running = value
+            onRunningChange(value)
+        } else if (value) {
+            onRunningChange(true)
+        }
+    }
+
     fun start(scope: CoroutineScope) {
         val active = gateway ?: return
         if (!active.available || !readableExportStartEnabled(running)) return
-        running = true
+        updateRunning(true)
         cancelRequested = false
         exportedRows = 0L
         totalRows = 0
@@ -111,13 +121,13 @@ internal class DarkReadableExportController(
                     }
                 },
                 onResult = { result ->
-                    running = false
+                    updateRunning(false)
                     cancelRequested = false
                     outcome = result
                 },
             )
         if (!launched) {
-            running = false
+            updateRunning(false)
             outcome = ReadableLedgerExportResult.Failed(ReadableLedgerExportFailure.RUNTIME_NOT_READY)
         }
     }

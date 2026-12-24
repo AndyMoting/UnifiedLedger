@@ -1,18 +1,40 @@
 package com.unifiedledger.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
+import com.unifiedledger.application.EntryType
 import com.unifiedledger.ui.shell.DARK_MINE_LABEL
 import com.unifiedledger.ui.shell.DARK_MINE_PLACEHOLDER
+import com.unifiedledger.ui.shell.DarkEntryKind
+import com.unifiedledger.ui.shell.DarkShellBusyState
 import com.unifiedledger.ui.shell.DarkShellNavigation
 import com.unifiedledger.ui.shell.DarkShellOverlay
 import com.unifiedledger.ui.shell.DarkShellTab
+import com.unifiedledger.ui.shell.darkDecodeExternalNavigationRequest
+import com.unifiedledger.ui.shell.darkEncodeExternalNavigationRequest
+import com.unifiedledger.ui.shell.darkEntryKindForEntryType
+import com.unifiedledger.ui.shell.darkNextEntrySheetRequestKey
+import com.unifiedledger.ui.shell.darkReleasedShareDeliveryOnDefer
+import com.unifiedledger.ui.shell.darkReleasedShareDeliveryOnReplace
+import com.unifiedledger.ui.shell.darkSettleShareDeliveryId
+import com.unifiedledger.ui.shell.darkShareRejectionMessage
 import com.unifiedledger.ui.shell.darkShellMineAvatarTabs
+import com.unifiedledger.ui.shell.darkShellMineReadinessPending
+import com.unifiedledger.ui.shell.darkShellShouldDeferExternalNavigation
+import com.unifiedledger.ui.shell.darkShellShouldDrainDeferredNavigation
 import com.unifiedledger.ui.shell.darkShellTopOverlay
+import com.unifiedledger.ui.shell.resolveDarkShellExternalNavigation
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerColors
+import com.unifiedledger.ui.theme.darkLedgerAmountTextStyle
 import com.unifiedledger.ui.theme.darkLedgerColorScheme
+import com.unifiedledger.ui.theme.darkLedgerTypography
+import com.unifiedledger.ui.theme.tabularNumbers
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DarkLedgerShellTest {
@@ -154,5 +176,247 @@ class DarkLedgerShellTest {
                 showSearch = false,
             ),
         )
+    }
+
+    @Test
+    fun darkLedgerTypographyConfiguresScaleAndTabularNumbers() {
+        val typography = darkLedgerTypography()
+        assertEquals(DARK_LEDGER_TABULAR_NUM_FEATURE, typography.displaySmall.fontFeatureSettings)
+        assertEquals(DARK_LEDGER_TABULAR_NUM_FEATURE, typography.headlineMedium.fontFeatureSettings)
+        assertEquals(DARK_LEDGER_TABULAR_NUM_FEATURE, typography.headlineSmall.fontFeatureSettings)
+        assertEquals(18.sp, typography.titleLarge.fontSize)
+        assertEquals(14.sp, typography.bodyMedium.fontSize)
+        assertEquals(12.sp, typography.bodySmall.fontSize)
+        assertEquals(14.sp, typography.labelLarge.fontSize)
+
+        val customAmount = TextStyle(fontSize = 16.sp).tabularNumbers()
+        assertEquals(DARK_LEDGER_TABULAR_NUM_FEATURE, customAmount.fontFeatureSettings)
+        assertEquals(DARK_LEDGER_TABULAR_NUM_FEATURE, darkLedgerAmountTextStyle().fontFeatureSettings)
+    }
+
+    @Test
+    fun resolveDarkShellExternalNavigationHandlesShortcutsAndShares() {
+        val openExpense =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.ASSETS,
+                request = ExternalNavigationRequest.OpenNewEntry(EntryType.EXPENSE),
+            )
+        assertEquals(DarkShellTab.ASSETS, openExpense.selectedTab)
+        assertFalse(openExpense.showMine)
+        assertTrue(openExpense.showEntrySheet)
+        assertFalse(openExpense.showSearch)
+        assertTrue(openExpense.clearDetail)
+        assertTrue(openExpense.clearAccount)
+        assertFalse(openExpense.resetLedgerMonth)
+        assertNull(openExpense.pendingShareDeliveryId)
+        assertEquals(EntryType.EXPENSE, openExpense.pendingEntryType)
+        assertEquals(DarkEntryKind.EXPENSE, darkEntryKindForEntryType(openExpense.pendingEntryType))
+
+        val openIncome =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.LEDGER,
+                request = ExternalNavigationRequest.OpenNewEntry(EntryType.INCOME),
+            )
+        assertEquals(EntryType.INCOME, openIncome.pendingEntryType)
+        assertEquals(DarkEntryKind.INCOME, darkEntryKindForEntryType(openIncome.pendingEntryType))
+        assertTrue(openIncome.showEntrySheet)
+
+        val openShare =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.LEDGER,
+                request = ExternalNavigationRequest.OpenImport("delivery-42"),
+            )
+        assertEquals(DarkShellTab.LEDGER, openShare.selectedTab)
+        assertTrue(openShare.showMine)
+        assertFalse(openShare.showEntrySheet)
+        assertEquals("delivery-42", openShare.pendingShareDeliveryId)
+
+        val openImportTab =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.INSIGHTS,
+                request = ExternalNavigationRequest.OpenImportTab,
+            )
+        assertEquals(DarkShellTab.INSIGHTS, openImportTab.selectedTab)
+        assertTrue(openImportTab.showMine)
+        assertFalse(openImportTab.showEntrySheet)
+        assertNull(openImportTab.pendingShareDeliveryId)
+
+        val openCurrentMonth =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.ASSETS,
+                request = ExternalNavigationRequest.OpenCurrentMonth,
+            )
+        assertEquals(DarkShellTab.LEDGER, openCurrentMonth.selectedTab)
+        assertFalse(openCurrentMonth.showMine)
+        assertFalse(openCurrentMonth.showEntrySheet)
+        assertTrue(openCurrentMonth.resetLedgerMonth)
+    }
+
+    @Test
+    fun busyShellDefersExternalNavigationUntilOperationsSettle() {
+        val request = ExternalNavigationRequest.OpenNewEntry(EntryType.INCOME)
+        assertFalse(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState()))
+        assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(quickEntryHasUnsavedInput = true)))
+        assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(quickEntryBusy = true)))
+        assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(importInProgress = true)))
+        assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(importUnsavedDrafts = true)))
+        assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(importUnknownPending = true)))
+        assertTrue(darkShellShouldDeferExternalNavigation(request, DarkShellBusyState(exportRunning = true)))
+    }
+
+    @Test
+    fun darkShareRejectionMessageCoversEveryReasonInConciseChinese() {
+        ShareRejectionReason.entries.forEach { reason ->
+            val message = darkShareRejectionMessage(reason)
+            assertTrue(message.startsWith("无法接收分享："), "unexpected copy for $reason: $message")
+            assertTrue(message.length > "无法接收分享：".length)
+        }
+    }
+
+    @Test
+    fun externalNavigationChannelDeliversToResumedHostAndUnsubscribesCleanly() {
+        val channel = ExternalNavigationChannel()
+        val hostToken = Any()
+        val receivedRequests = mutableListOf<ExternalNavigationRequest>()
+        val receivedRejections = mutableListOf<ShareRejectionReason>()
+
+        channel.deliver(ExternalNavigationRequest.OpenNewEntry(EntryType.INCOME))
+        channel.subscribe(hostToken) { receivedRequests += it }
+        channel.subscribeShareRejections(hostToken) { receivedRejections += it }
+        assertTrue(receivedRequests.isEmpty())
+
+        channel.onHostResumed(hostToken)
+        assertEquals(
+            listOf<ExternalNavigationRequest>(ExternalNavigationRequest.OpenNewEntry(EntryType.INCOME)),
+            receivedRequests,
+        )
+
+        channel.notifyShareRejection(ShareRejectionReason.DECLARED_SIZE_EXCEEDS_LIMIT)
+        assertEquals(listOf(ShareRejectionReason.DECLARED_SIZE_EXCEEDS_LIMIT), receivedRejections)
+
+        channel.subscribe(hostToken, null)
+        channel.subscribeShareRejections(hostToken, null)
+        channel.deliver(ExternalNavigationRequest.OpenImportTab)
+        channel.notifyShareRejection(ShareRejectionReason.MISSING_STREAM)
+        assertEquals(1, receivedRequests.size)
+        assertEquals(1, receivedRejections.size)
+    }
+
+    @Test
+    fun pendingExternalNavigationSurvivesSaveableEncodingAndReleasesReplacedShare() {
+        val requests =
+            listOf(
+                ExternalNavigationRequest.OpenNewEntry(EntryType.EXPENSE),
+                ExternalNavigationRequest.OpenNewEntry(EntryType.INCOME),
+                ExternalNavigationRequest.OpenNewEntry(EntryType.TRANSFER),
+                ExternalNavigationRequest.OpenImport("delivery-1"),
+                ExternalNavigationRequest.OpenImportTab,
+                ExternalNavigationRequest.OpenCurrentMonth,
+            )
+        requests.forEach { request ->
+            val encoded = darkEncodeExternalNavigationRequest(request)
+            assertEquals(request, darkDecodeExternalNavigationRequest(encoded))
+        }
+        assertNull(darkDecodeExternalNavigationRequest(darkEncodeExternalNavigationRequest(null)))
+
+        assertEquals(
+            "delivery-1",
+            darkReleasedShareDeliveryOnReplace(
+                ExternalNavigationRequest.OpenImport("delivery-1"),
+                ExternalNavigationRequest.OpenImport("delivery-2"),
+            ),
+        )
+        assertEquals(
+            "delivery-1",
+            darkReleasedShareDeliveryOnReplace(
+                ExternalNavigationRequest.OpenImport("delivery-1"),
+                ExternalNavigationRequest.OpenNewEntry(EntryType.EXPENSE),
+            ),
+        )
+        assertNull(
+            darkReleasedShareDeliveryOnReplace(
+                ExternalNavigationRequest.OpenImport("delivery-1"),
+                ExternalNavigationRequest.OpenImport("delivery-1"),
+            ),
+        )
+    }
+
+    @Test
+    fun repeatedShortcutIncrementsTheQuickEntryRequestKey() {
+        val income = ExternalNavigationRequest.OpenNewEntry(EntryType.INCOME)
+        val first = darkNextEntrySheetRequestKey(income, 3)
+        val second = darkNextEntrySheetRequestKey(income, first)
+        assertEquals(4, first)
+        assertEquals(5, second)
+        assertEquals(
+            3,
+            darkNextEntrySheetRequestKey(ExternalNavigationRequest.OpenImportTab, 3),
+        )
+    }
+
+    @Test
+    fun deferredExternalNavigationWaitsForQuickEntryReadinessReport() {
+        val request = ExternalNavigationRequest.OpenImportTab
+        val idle = DarkShellBusyState()
+        assertFalse(darkShellShouldDeferExternalNavigation(request, idle, editorReadinessPending = false))
+        assertTrue(darkShellShouldDeferExternalNavigation(request, idle, editorReadinessPending = true))
+        assertTrue(darkShellShouldDrainDeferredNavigation(idle, request, editorReadinessPending = false))
+        assertFalse(darkShellShouldDrainDeferredNavigation(idle, request, editorReadinessPending = true))
+        assertFalse(
+            darkShellShouldDrainDeferredNavigation(
+                DarkShellBusyState(quickEntryHasUnsavedInput = true),
+                request,
+                editorReadinessPending = false,
+            ),
+        )
+        assertFalse(darkShellShouldDrainDeferredNavigation(idle, null, editorReadinessPending = false))
+    }
+
+    @Test
+    fun restoredMineDefersExternalNavigationUntilMineReadinessIsReported() {
+        val request = ExternalNavigationRequest.OpenNewEntry(EntryType.EXPENSE)
+        val idle = DarkShellBusyState()
+        assertTrue(darkShellMineReadinessPending(showMine = true, mineReady = false))
+        assertFalse(darkShellMineReadinessPending(showMine = true, mineReady = true))
+        assertFalse(darkShellMineReadinessPending(showMine = false, mineReady = false))
+
+        assertTrue(darkShellShouldDeferExternalNavigation(request, idle, mineReadinessPending = true))
+        assertFalse(darkShellShouldDrainDeferredNavigation(idle, request, mineReadinessPending = true))
+        assertTrue(darkShellShouldDrainDeferredNavigation(idle, request, mineReadinessPending = false))
+        assertFalse(darkShellShouldDeferExternalNavigation(request, idle, mineReadinessPending = false))
+    }
+
+    @Test
+    fun deferringIncomingShareNeverReleasesTheAlreadyClaimedShare() {
+        val incomingB = ExternalNavigationRequest.OpenImport("delivery-B")
+        // A is already claimed/in-flight by Mine; deferring B must not release A.
+        assertNull(darkReleasedShareDeliveryOnDefer(null, incomingB, claimedShareDeliveryId = "delivery-A"))
+        assertNull(darkReleasedShareDeliveryOnDefer(incomingB, incomingB, claimedShareDeliveryId = "delivery-A"))
+        // A previously deferred un-claimed share being replaced is still released.
+        assertEquals(
+            "delivery-C",
+            darkReleasedShareDeliveryOnDefer(
+                ExternalNavigationRequest.OpenImport("delivery-C"),
+                incomingB,
+                claimedShareDeliveryId = "delivery-A",
+            ),
+        )
+        assertEquals(
+            "delivery-C",
+            darkReleasedShareDeliveryOnDefer(
+                ExternalNavigationRequest.OpenImport("delivery-C"),
+                ExternalNavigationRequest.OpenNewEntry(EntryType.EXPENSE),
+                claimedShareDeliveryId = "delivery-A",
+            ),
+        )
+    }
+
+    @Test
+    fun shareDeliverySettlesOnlyTheMatchingDeliveryId() {
+        assertEquals("delivery-1", darkSettleShareDeliveryId("delivery-1", "delivery-2"))
+        assertEquals("delivery-2", darkSettleShareDeliveryId("delivery-2", "delivery-1"))
+        assertEquals(null, darkSettleShareDeliveryId("delivery-1", "delivery-1"))
+        assertEquals("delivery-1", darkSettleShareDeliveryId("delivery-1", null))
+        assertEquals(null, darkSettleShareDeliveryId(null, "delivery-1"))
     }
 }

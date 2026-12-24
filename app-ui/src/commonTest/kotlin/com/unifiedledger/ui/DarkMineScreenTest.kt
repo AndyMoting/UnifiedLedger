@@ -15,6 +15,7 @@ import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRow
+import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.RequestId
@@ -27,7 +28,11 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.ui.ImportBatchItem
 import com.unifiedledger.ui.ImportBatchItemOutcome
+import com.unifiedledger.ui.ImportBatchRouteSnapshot
+import com.unifiedledger.ui.ImportDecisionDraft
+import com.unifiedledger.ui.shell.DARK_IMPORT_DRAFT_SAVE_FAILED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE
+import com.unifiedledger.ui.shell.DARK_IMPORT_SHARE_UNAVAILABLE_MESSAGE
 import com.unifiedledger.ui.shell.DarkAssetsResult
 import com.unifiedledger.ui.shell.DarkCreateAccountResult
 import com.unifiedledger.ui.shell.DarkImportAccountLink
@@ -50,19 +55,31 @@ import com.unifiedledger.ui.shell.DarkImportLinkWriteResult
 import com.unifiedledger.ui.shell.DarkImportPendingPageResult
 import com.unifiedledger.ui.shell.DarkImportPreviewResult
 import com.unifiedledger.ui.shell.DarkImportPreviewSession
+import com.unifiedledger.ui.shell.DarkImportRefundOptionsResult
+import com.unifiedledger.ui.shell.DarkImportRefundOriginalOption
 import com.unifiedledger.ui.shell.DarkImportUnknownCheckResult
 import com.unifiedledger.ui.shell.DarkInlineCreateErrorTarget
 import com.unifiedledger.ui.shell.DarkLedgerMonthResult
 import com.unifiedledger.ui.shell.DarkLedgerPageResult
 import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkMineController
+import com.unifiedledger.ui.shell.DarkMineSavedState
 import com.unifiedledger.ui.shell.DarkMineStep
+import com.unifiedledger.ui.shell.DarkMineUnknownState
+import com.unifiedledger.ui.shell.DarkPreviewSelectionChange
 import com.unifiedledger.ui.shell.DarkReadableExportController
 import com.unifiedledger.ui.shell.DarkReadableExportGateway
 import com.unifiedledger.ui.shell.DarkTransactionDetailResult
 import com.unifiedledger.ui.shell.DarkVoidResult
+import com.unifiedledger.ui.shell.darkExportInterruptedNotice
+import com.unifiedledger.ui.shell.darkExportNoticeOnRestore
 import com.unifiedledger.ui.shell.darkImportFormatsEmptyHint
+import com.unifiedledger.ui.shell.darkMineSavedStateFromSaveable
+import com.unifiedledger.ui.shell.darkMineSavedStateToSaveable
+import com.unifiedledger.ui.shell.darkMineUnknownStateFromSaveable
+import com.unifiedledger.ui.shell.darkMineUnknownStateToSaveable
 import com.unifiedledger.ui.shell.darkNonSelectableHint
+import com.unifiedledger.ui.shell.darkPendingCandidateReady
 import com.unifiedledger.ui.shell.darkPlatformDefaultAssetAccount
 import com.unifiedledger.ui.shell.darkPreviewFooterAction
 import com.unifiedledger.ui.shell.darkPreviewHiddenHint
@@ -76,13 +93,18 @@ import com.unifiedledger.ui.shell.darkUnlinkedDefaultSelectedLabel
 import com.unifiedledger.ui.shell.darkUnlinkedFooterHint
 import com.unifiedledger.ui.shell.darkUnlinkedFooterHintFor
 import com.unifiedledger.ui.shell.dispatchDarkMineSystemBack
+import com.unifiedledger.ui.shell.launchGuardedMineLeave
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.YearMonth
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -135,12 +157,103 @@ class DarkMineScreenTest {
                 unlinkedRowCount = 0,
             )
         var batchResult: DarkImportBatchResult = DarkImportBatchResult.Unavailable("unused")
+        val confirmBatchCalls = mutableListOf<Set<ImportCandidateId>>()
         var progressToReport: Pair<Int, Int>? = null
         var observedProgressState: Pair<Int, Int>? = null
         var onProgressStateProbe: (() -> Pair<Int, Int>)? = null
         var recheckResult: DarkImportUnknownCheckResult = DarkImportUnknownCheckResult.StillUnknown("unused")
         var linkWriteResult: DarkImportLinkWriteResult = DarkImportLinkWriteResult.Failed("unused")
         var previewSessionProvider: ((String, String, AccountId?) -> DarkImportPreviewResult)? = null
+        var refundOriginalOptionsResult: List<DarkImportRefundOriginalOption> = emptyList()
+        var refundOptionsLoadResult: DarkImportRefundOptionsResult? = null
+        var restoredDraftsResult: Map<ImportCandidateId, DarkImportConfirmDecision>? = null
+        var selectionOverridesResult: Map<ImportCandidateId, Boolean> = emptyMap()
+        var saveDecisionDraftResult: Boolean = true
+        var saveSelectionOverrideResult: Boolean = true
+        var restoredDraftsGate: CompletableDeferred<Unit>? = null
+        var restoredDraftsStarted: CompletableDeferred<Unit>? = null
+        var saveDraftGate: CompletableDeferred<Unit>? = null
+        var saveDraftStarted: CompletableDeferred<Unit>? = null
+        var saveSelectionGate: CompletableDeferred<Unit>? = null
+        var saveSelectionStarted: CompletableDeferred<Unit>? = null
+        var saveSelectionGateCandidate: ImportCandidateId? = null
+        var confirmStarted: CompletableDeferred<Unit>? = null
+        var confirmGate: CompletableDeferred<Unit>? = null
+        val flushLookup = mutableMapOf<ImportCandidateId, DarkImportCandidateItem>()
+        var accountLinksGate: CompletableDeferred<Unit>? = null
+        var accountLinksStarted: CompletableDeferred<Unit>? = null
+        var takeShareGate: CompletableDeferred<Unit>? = null
+        var takeShareStarted: CompletableDeferred<Unit>? = null
+        var recheckBatchResult: DarkImportUnknownCheckResult? = null
+        val recheckBatchCalls = mutableListOf<Pair<ImportBatchItem, String>>()
+        val takenShareDeliveryIds = mutableListOf<String>()
+        val releasedShareDeliveryIds = mutableListOf<String>()
+        val sharedImportFiles = mutableMapOf<String, PickedImportFile>()
+        val savedDraftCalls = mutableListOf<Pair<ImportCandidateId, DarkImportConfirmDecision>>()
+        val savedSelectionCalls = mutableListOf<Pair<ImportCandidateId, Boolean>>()
+        val restoredDraftSessions = mutableListOf<String>()
+        val restoredSelectionSessions = mutableListOf<String>()
+
+        override suspend fun loadRefundOriginalOptions(): List<DarkImportRefundOriginalOption> =
+            refundOptionsLoadResult?.let { result ->
+                (result as? DarkImportRefundOptionsResult.Loaded)?.options ?: emptyList()
+            } ?: refundOriginalOptionsResult
+
+        override suspend fun loadRefundOriginalOptionsResult(): DarkImportRefundOptionsResult =
+            refundOptionsLoadResult
+                ?: DarkImportRefundOptionsResult.Loaded(refundOriginalOptionsResult)
+
+        override suspend fun takeSharedImportFile(deliveryId: String): PickedImportFile? {
+            takenShareDeliveryIds += deliveryId
+            takeShareStarted?.complete(Unit)
+            takeShareGate?.await()
+            return sharedImportFiles.remove(deliveryId)
+        }
+
+        override fun releaseSharedImport(deliveryId: String) {
+            releasedShareDeliveryIds += deliveryId
+            sharedImportFiles.remove(deliveryId)
+        }
+
+        override suspend fun loadSavedDecisionDrafts(
+            sessionInputRef: String,
+            items: List<DarkImportCandidateItem>,
+        ): Map<ImportCandidateId, DarkImportConfirmDecision> {
+            restoredDraftSessions += sessionInputRef
+            restoredDraftsStarted?.complete(Unit)
+            restoredDraftsGate?.await()
+            return restoredDraftsResult ?: emptyMap()
+        }
+
+        override suspend fun saveDecisionDraft(
+            item: DarkImportCandidateItem,
+            decision: DarkImportConfirmDecision,
+        ): Boolean {
+            savedDraftCalls += item.candidateId to decision
+            saveDraftStarted?.complete(Unit)
+            saveDraftGate?.await()
+            return saveDecisionDraftResult
+        }
+
+        override suspend fun loadSessionSelectionOverrides(
+            sessionInputRef: String,
+            items: List<DarkImportCandidateItem>,
+        ): Map<ImportCandidateId, Boolean> {
+            restoredSelectionSessions += sessionInputRef
+            return selectionOverridesResult
+        }
+
+        override suspend fun saveSessionSelectionOverride(
+            item: DarkImportCandidateItem,
+            selected: Boolean,
+        ): Boolean {
+            savedSelectionCalls += item.candidateId to selected
+            if (saveSelectionGateCandidate == null || saveSelectionGateCandidate == item.candidateId) {
+                saveSelectionStarted?.complete(Unit)
+                saveSelectionGate?.await()
+            }
+            return saveSelectionOverrideResult
+        }
 
         override suspend fun loadPreviewSession(
             sessionInputRef: String,
@@ -163,13 +276,20 @@ class DarkMineScreenTest {
             accountId: AccountId,
         ): DarkImportLinkWriteResult = linkWriteResult
 
-        override suspend fun loadAccountLinks(sessionInputRef: String): DarkImportAccountLinksResult = accountLinksResult
+        override suspend fun loadAccountLinks(sessionInputRef: String): DarkImportAccountLinksResult {
+            accountLinksStarted?.complete(Unit)
+            accountLinksGate?.await()
+            return accountLinksResult
+        }
 
         override suspend fun recheckUnknownBatchItem(
             item: ImportBatchItem,
             decisions: Map<ImportCandidateId, DarkImportConfirmDecision>,
             confirmedAt: String,
-        ): DarkImportUnknownCheckResult = recheckResult
+        ): DarkImportUnknownCheckResult {
+            recheckBatchCalls += item to confirmedAt
+            return recheckBatchResult ?: recheckResult
+        }
 
         override suspend fun confirmBatch(
             sessionInputRef: String,
@@ -182,6 +302,7 @@ class DarkMineScreenTest {
             fallbackCategoryIds: Set<CategoryId>,
             onProgress: (done: Int, total: Int) -> Unit,
         ): DarkImportBatchResult {
+            confirmBatchCalls += candidateIds
             progressToReport?.let { (done, total) ->
                 onProgress(done, total)
                 observedProgressState = onProgressStateProbe?.invoke()
@@ -226,8 +347,16 @@ class DarkMineScreenTest {
             existingRequest: ImportCandidateConfirmRequest?,
         ): DarkImportConfirmResult {
             confirmCalls += ConfirmCall(candidateId, decision, existingRequest)
+            confirmStarted?.complete(Unit)
+            confirmGate?.await()
             return if (confirmResults.isNotEmpty()) confirmResults.removeAt(0) else acceptedResult("receipt-default")
         }
+
+        override suspend fun loadCandidateForFlush(
+            sessionInputRef: String?,
+            formatId: String?,
+            candidateId: ImportCandidateId,
+        ): DarkImportCandidateItem? = flushLookup[candidateId]
 
         override suspend fun ignoreCandidate(
             candidateId: ImportCandidateId,
@@ -266,14 +395,16 @@ class DarkMineScreenTest {
         remarkText: String? = null,
         sessionDefaultSelected: Boolean = true,
         sessionFormatId: String? = null,
+        currencyPrecision: Int = 2,
+        amountMinor: Long = 3_580L,
     ): ImportReviewRow =
         ImportReviewRow(
             candidateId = candidateId,
             candidateKind = candidateKind,
             sourceInputRef = sourceInputRef,
-            amountMinor = 3_580L,
+            amountMinor = amountMinor,
             currencyCode = "CNY",
-            currencyPrecision = 2,
+            currencyPrecision = currencyPrecision,
             occurredAt = "2026-03-15T02:00:00Z",
             directionToken = directionToken,
             statusToken = statusToken,
@@ -308,6 +439,7 @@ class DarkMineScreenTest {
                 categoryId = categoryId,
                 fundingAccountId = accountId,
             ),
+        baseDefaultDecision: DarkImportConfirmDecision? = null,
         candidateId: ImportCandidateId = this.candidateId,
         reviewRow: ImportReviewRow = row(candidateId = candidateId, duplicateStatus = duplicateStatus),
         summaryText: String = "楼下便利店 · 矿泉水",
@@ -342,6 +474,7 @@ class DarkMineScreenTest {
             defaultDecision = defaultDecision,
             selectable = selectable,
             needsRoutePreAppend = needsRoutePreAppend,
+            baseDefaultDecision = baseDefaultDecision,
         )
 
     private fun pendingPage(item: DarkImportCandidateItem): DarkImportPendingPageResult.Loaded = pendingPage(listOf(item))
@@ -351,8 +484,9 @@ class DarkMineScreenTest {
             items = items,
             accounts =
                 listOf(
-                    DarkImportAccountOption(accountId, "现金", AccountKind.ASSET),
-                    DarkImportAccountOption(AccountId("account-wechat"), "微信零钱", AccountKind.ASSET),
+                    DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, currencyPrecision = 2),
+                    DarkImportAccountOption(AccountId("account-wechat"), "微信零钱", AccountKind.ASSET, currencyPrecision = 2),
+                    DarkImportAccountOption(AccountId("account-credit"), "信用卡", AccountKind.LIABILITY, currencyPrecision = 2),
                 ),
             expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮"), DarkImportCategoryOption(CategoryId("category-other"), "其他支出")),
             incomeCategories = listOf(DarkImportCategoryOption(CategoryId("category-salary"), "工资"), DarkImportCategoryOption(CategoryId("category-refund"), "报销退款")),
@@ -379,7 +513,10 @@ class DarkMineScreenTest {
             assertEquals(gateway.formats, controller.formats)
             assertEquals(format, controller.selectedFormatId)
             assertEquals(listOf(pendingItem), controller.pendingItems)
-            assertEquals(listOf(accountId, AccountId("account-wechat")), controller.accounts.map { it.accountId })
+            assertEquals(
+                listOf(accountId, AccountId("account-wechat"), AccountId("account-credit")),
+                controller.accounts.map { it.accountId },
+            )
             assertEquals(listOf(categoryId, CategoryId("category-other")), controller.expenseCategories.map { it.categoryId })
             assertEquals(0, confirmSuccessCount)
             assertEquals(1, controller.pendingItems.single().sessionRecordOrdinal)
@@ -1984,5 +2121,2151 @@ class DarkMineScreenTest {
             assertSame(savedRequest, controller.unknownRequests[candidateId])
             assertEquals(routeRequestId, controller.unknownRouteRequests[candidateId])
             assertEquals(DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE, controller.itemMessages[candidateId])
+        }
+
+    @Test
+    fun mixedPaymentLegInputsSyncDraftValidateSplitAndConfirm() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val mixedId = ImportCandidateId("candidate-mixed")
+            val mixedRow = row(candidateId = mixedId, candidateKind = "mixed_payment")
+            val mixedItem =
+                item(
+                    candidateId = mixedId,
+                    reviewRow = mixedRow,
+                    defaultDecision =
+                        DarkImportConfirmDecision(
+                            categoryId = categoryId,
+                            assetAccountId = accountId,
+                            creditLiabilityAccountId = AccountId("account-credit"),
+                        ),
+                    needsCategory = true,
+                    accountSlots = listOf(DarkImportAccountSlot.CREDIT, DarkImportAccountSlot.ASSET),
+                )
+            gateway.pendingResult = pendingPage(mixedItem)
+            gateway.confirmResults += acceptedResult("receipt-mixed")
+            val controller = DarkMineController(gateway)
+            controller.load()
+
+            assertFalse(darkPendingCandidateReady(mixedItem, controller.decisionFor(mixedId), controller.accounts))
+            controller.updatePreviewAssetLegAmount(mixedId, "10.00")
+            controller.updatePreviewCreditLegAmount(mixedId, "25.81")
+            assertEquals(1_000L, controller.decisionFor(mixedId).assetLegMinor)
+            assertEquals(2_581L, controller.decisionFor(mixedId).creditLegMinor)
+            assertFalse(darkPendingCandidateReady(mixedItem, controller.decisionFor(mixedId), controller.accounts))
+
+            controller.updatePreviewCreditLegAmount(mixedId, "25.80")
+            val synced = controller.decisionFor(mixedId)
+            assertEquals(1_000L, synced.assetLegMinor)
+            assertEquals(2_580L, synced.creditLegMinor)
+            assertEquals("10.00", synced.assetLegAmountText)
+            assertEquals("25.80", synced.creditLegAmountText)
+            assertTrue(darkPendingCandidateReady(mixedItem, synced, controller.accounts))
+
+            controller.updatePreviewAssetLegAmount(mixedId, "-1.00")
+            assertNull(controller.decisionFor(mixedId).assetLegMinor)
+            assertEquals("-1.00", controller.decisionFor(mixedId).assetLegAmountText)
+            controller.updatePreviewAssetLegAmount(mixedId, "10.00")
+
+            controller.confirmCandidate(mixedItem)
+
+            val call = gateway.confirmCalls.single()
+            assertEquals(mixedId, call.candidateId)
+            assertEquals(1_000L, call.decision.assetLegMinor)
+            assertEquals(2_580L, call.decision.creditLegMinor)
+            assertEquals("10.00", call.decision.assetLegAmountText)
+            assertEquals("25.80", call.decision.creditLegAmountText)
+        }
+
+    @Test
+    fun creditRefundOriginalTransactionSelectsFromOptionsOrManualInputAndConfirms() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val refundId = ImportCandidateId("candidate-credit-refund")
+            val creditId = AccountId("account-credit")
+            val refundRow =
+                row(
+                    candidateId = refundId,
+                    candidateKind = "credit_expense",
+                    directionToken = "out",
+                    statusToken = "refund_settled",
+                ).copy(paymentProfileVariant = "credit_expense_refund")
+            val refundItem =
+                item(
+                    candidateId = refundId,
+                    reviewRow = refundRow,
+                    defaultDecision =
+                        DarkImportConfirmDecision(
+                            categoryId = categoryId,
+                            creditLiabilityAccountId = creditId,
+                        ),
+                    needsCategory = true,
+                    accountSlots = listOf(DarkImportAccountSlot.CREDIT),
+                )
+            gateway.refundOriginalOptionsResult =
+                listOf(DarkImportRefundOriginalOption(transactionId = "txn-original-1", label = "餐饮 · 35.80"))
+            gateway.pendingResult = pendingPage(listOf(refundItem))
+            gateway.confirmResults += acceptedResult("receipt-refund")
+            val controller = DarkMineController(gateway)
+            controller.load()
+
+            assertEquals(gateway.refundOriginalOptionsResult, controller.refundOriginalOptions)
+            assertFalse(darkPendingCandidateReady(refundItem, controller.decisionFor(refundId)))
+
+            controller.selectPreviewOriginalTransaction(refundId, "  txn-original-1  ")
+            val synced = controller.decisionFor(refundId)
+            assertEquals(TransactionId("txn-original-1"), synced.originalTransactionId)
+            assertTrue(darkPendingCandidateReady(refundItem, synced))
+
+            controller.confirmCandidate(refundItem)
+            val call = gateway.confirmCalls.single()
+            assertEquals(TransactionId("txn-original-1"), call.decision.originalTransactionId)
+            assertEquals(creditId, call.decision.creditLiabilityAccountId)
+
+            controller.selectPreviewOriginalTransaction(refundId, "   ")
+            assertNull(controller.decisionFor(refundId).originalTransactionId)
+        }
+
+    @Test
+    fun savedMineStateRoundTripsThroughSaveableEncodingAndControllerSnapshot() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val defaultAccountId = AccountId("account-default")
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(
+                    links =
+                        listOf(
+                            DarkImportAccountLink(
+                                accountLinkKey = "wechat",
+                                label = "微信零钱",
+                                rowCount = 1,
+                                mappedAccountId = null,
+                                status = DarkImportAccountLinkStatus.MISSING,
+                            ),
+                        ),
+                    accounts =
+                        listOf(
+                            DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, active = true),
+                            DarkImportAccountOption(defaultAccountId, "微信零钱", AccountKind.ASSET, active = true),
+                        ),
+                    unlinkedRowCount = 2,
+                )
+            val controller = DarkMineController(gateway)
+            controller.load()
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.selectUnlinkedDefaultAccount(defaultAccountId)
+            controller.toggleFilterUnbooked()
+            controller.toggleFilterUnlinkedAccounts()
+            controller.toggleFilterUnselected()
+            controller.toggleFilterOnlyExpenseAndIncome()
+
+            val saved = controller.snapshotForSave()
+            assertEquals(DarkMineStep.ACCOUNT_LINK, saved.step)
+            assertEquals(sessionInputRef, saved.activeSessionInputRef)
+            assertEquals(format.value, saved.activeSessionFormatId)
+            assertEquals(defaultAccountId, saved.unlinkedDefaultAccountId)
+            assertTrue(saved.filterUnbooked)
+            assertTrue(saved.filterUnlinkedAccounts)
+            assertTrue(saved.filterUnselected)
+            assertFalse(saved.filterOnlyExpenseAndIncome)
+            assertEquals(format, saved.selectedFormatId)
+
+            val encoded = darkMineSavedStateToSaveable(saved)
+            val decoded = darkMineSavedStateFromSaveable(encoded)
+            assertEquals(saved, decoded)
+            assertEquals(saved, darkMineSavedStateFromSaveable(darkMineSavedStateToSaveable(decoded)))
+
+            val restoredController = DarkMineController(gateway)
+            restoredController.applySavedState(decoded)
+            assertEquals(decoded.step, restoredController.step)
+            assertEquals(decoded.activeSessionInputRef, restoredController.activeSessionInputRef)
+            assertEquals(decoded.activeSessionFormatId, restoredController.activeSessionFormatId)
+            assertEquals(decoded.unlinkedDefaultAccountId, restoredController.unlinkedDefaultAccountId)
+            assertEquals(decoded.filterUnbooked, restoredController.filterUnbooked)
+            assertEquals(decoded.filterUnlinkedAccounts, restoredController.filterUnlinkedAccounts)
+            assertEquals(decoded.filterUnselected, restoredController.filterUnselected)
+            assertEquals(decoded.filterOnlyExpenseAndIncome, restoredController.filterOnlyExpenseAndIncome)
+            assertEquals(decoded.selectedFormatId, restoredController.selectedFormatId)
+
+            // Malformed/empty lists fall back safely instead of throwing.
+            assertEquals(DarkMineSavedState(), darkMineSavedStateFromSaveable(emptyList()))
+        }
+
+    @Test
+    fun restoreAfterRecreationRehydratesSessionDraftsAndSelectionFromGatewayPorts() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val otherCategoryId = CategoryId("category-other")
+            val defaultAccountId = AccountId("account-wechat")
+            val restoredCategory = CategoryId("category-restored")
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(
+                    links = emptyList(),
+                    accounts =
+                        listOf(
+                            DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, active = true),
+                            DarkImportAccountOption(defaultAccountId, "微信零钱", AccountKind.ASSET, active = true),
+                        ),
+                    unlinkedRowCount = 1,
+                )
+            val previewItem =
+                item(
+                    defaultDecision =
+                        DarkImportConfirmDecision(
+                            categoryId = categoryId,
+                            fundingAccountId = defaultAccountId,
+                        ),
+                )
+            gateway.previewSessionProvider = { ref, fmt, preferred ->
+                DarkImportPreviewResult.Loaded(
+                    DarkImportPreviewSession(
+                        sessionInputRef = ref,
+                        formatId = fmt,
+                        items =
+                            listOf(
+                                previewItem.copy(
+                                    defaultDecision =
+                                        DarkImportConfirmDecision(
+                                            categoryId = otherCategoryId,
+                                            fundingAccountId = preferred,
+                                        ),
+                                ),
+                            ),
+                        accounts =
+                            listOf(
+                                DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, active = true),
+                                DarkImportAccountOption(defaultAccountId, "微信零钱", AccountKind.ASSET, active = true),
+                            ),
+                        expenseCategories =
+                            listOf(
+                                DarkImportCategoryOption(categoryId, "餐饮"),
+                                DarkImportCategoryOption(otherCategoryId, "其他支出"),
+                                DarkImportCategoryOption(restoredCategory, "恢复分类"),
+                            ),
+                        incomeCategories = emptyList(),
+                        nextAfterCandidateId = null,
+                    ),
+                )
+            }
+            gateway.restoredDraftsResult =
+                mapOf(
+                    candidateId to
+                        DarkImportConfirmDecision(
+                            categoryId = restoredCategory,
+                            fundingAccountId = accountId,
+                            assetLegAmountText = "10.00",
+                            assetLegMinor = 1_000L,
+                        ),
+                )
+            gateway.selectionOverridesResult = mapOf(candidateId to false)
+            val controller =
+                DarkMineController(gateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            step = DarkMineStep.PREVIEW,
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                            unlinkedDefaultAccountId = defaultAccountId,
+                            filterUnbooked = true,
+                            filterOnlyExpenseAndIncome = true,
+                            selectedFormatId = format,
+                        ),
+                    )
+                }
+
+            controller.startOrRestore()
+
+            assertEquals(DarkMineStep.PREVIEW, controller.step)
+            assertEquals(listOf(sessionInputRef), gateway.restoredDraftSessions)
+            assertEquals(listOf(sessionInputRef), gateway.restoredSelectionSessions)
+            assertEquals(defaultAccountId, controller.unlinkedDefaultAccountId)
+            assertTrue(controller.filterUnbooked)
+            assertTrue(controller.filterOnlyExpenseAndIncome)
+            val decision = controller.decisionFor(candidateId)
+            assertEquals(restoredCategory, decision.categoryId)
+            assertEquals(accountId, decision.fundingAccountId)
+            assertEquals(1_000L, decision.assetLegMinor)
+            assertEquals("10.00", decision.assetLegAmountText)
+            assertFalse(candidateId in controller.selectedCandidateIds)
+            assertTrue(controller.pendingItems.any { it.candidateId == candidateId })
+        }
+
+    @Test
+    fun restoredExportRunningStateDoesNotBlockBackAndReportsInterruption() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            val exportGateway =
+                object : DarkReadableExportGateway {
+                    override val available: Boolean = true
+
+                    override fun launchExport(
+                        scope: CoroutineScope,
+                        cancelRequested: () -> Boolean,
+                        onProgress: (exportedRows: Long, totalRows: Int) -> Unit,
+                        onResult: (com.unifiedledger.application.export.readable.ReadableLedgerExportResult) -> Unit,
+                    ): Boolean = true
+                }
+            val controller = DarkMineController(gateway)
+            controller.applySavedState(DarkMineSavedState(step = DarkMineStep.READABLE_EXPORT))
+            val freshExportController = DarkReadableExportController(exportGateway)
+            assertFalse(freshExportController.running)
+            assertFalse(freshExportController.goBack())
+            assertEquals(
+                "上次导出已中断，请重新开始导出",
+                darkExportInterruptedNotice(savedWasRunning = true, running = freshExportController.running),
+            )
+            assertNull(darkExportInterruptedNotice(savedWasRunning = false, running = freshExportController.running))
+            assertNull(darkExportInterruptedNotice(savedWasRunning = true, running = true))
+
+            var closed = 0
+            dispatchDarkMineSystemBack(controller, freshExportController) { closed += 1 }
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            assertEquals(0, closed)
+        }
+
+    @Test
+    fun restoredSelectionDoesNotBypassStaticFiltersAndDynamicUnselectedViewStillRestores() =
+        runBlocking {
+            val ordinaryId = ImportCandidateId("cand-restore-ordinary")
+            val transferId = ImportCandidateId("cand-restore-transfer")
+            val ordinary =
+                item(
+                    candidateId = ordinaryId,
+                    reviewRow = row(candidateId = ordinaryId, sessionDefaultSelected = false),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            val transfer =
+                item(
+                    candidateId = transferId,
+                    reviewRow = row(candidateId = transferId, candidateKind = "transfer_flow", sessionDefaultSelected = false),
+                    defaultDecision = DarkImportConfirmDecision(),
+                    needsCategory = false,
+                    accountSlots = listOf(DarkImportAccountSlot.FROM, DarkImportAccountSlot.TO),
+                    selectable = true,
+                )
+            val accounts = listOf(DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, currencyPrecision = 2))
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = accounts, unlinkedRowCount = 0)
+            gateway.previewSessionProvider = { ref, fmt, _ ->
+                DarkImportPreviewResult.Loaded(
+                    DarkImportPreviewSession(
+                        sessionInputRef = ref,
+                        formatId = fmt,
+                        items = listOf(ordinary, transfer),
+                        accounts = accounts,
+                        expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮")),
+                        incomeCategories = emptyList(),
+                        nextAfterCandidateId = null,
+                    ),
+                )
+            }
+            gateway.selectionOverridesResult = mapOf(ordinaryId to true, transferId to true)
+            val controller =
+                DarkMineController(gateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            step = DarkMineStep.PREVIEW,
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                            filterOnlyExpenseAndIncome = true,
+                        ),
+                    )
+                }
+            controller.startOrRestore()
+            assertTrue(ordinaryId in controller.selectedCandidateIds)
+            assertFalse(transferId in controller.selectedCandidateIds)
+            controller.confirmBatch()
+            assertEquals(setOf(ordinaryId), gateway.confirmBatchCalls.last())
+
+            // "仅未勾选" is a dynamic view: restoring a selection through it must still keep the item.
+            val dynamicId = ImportCandidateId("cand-restore-dynamic")
+            val dynamicItem =
+                item(
+                    candidateId = dynamicId,
+                    reviewRow = row(candidateId = dynamicId, sessionDefaultSelected = false),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            val dynamicGateway = FakeDarkImportGateway()
+            dynamicGateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = accounts, unlinkedRowCount = 0)
+            dynamicGateway.previewSessionProvider = { ref, fmt, _ ->
+                DarkImportPreviewResult.Loaded(
+                    DarkImportPreviewSession(
+                        sessionInputRef = ref,
+                        formatId = fmt,
+                        items = listOf(dynamicItem),
+                        accounts = accounts,
+                        expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮")),
+                        incomeCategories = emptyList(),
+                        nextAfterCandidateId = null,
+                    ),
+                )
+            }
+            dynamicGateway.selectionOverridesResult = mapOf(dynamicId to true)
+            val dynamicController =
+                DarkMineController(dynamicGateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            step = DarkMineStep.PREVIEW,
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                            filterUnselected = true,
+                            filterOnlyExpenseAndIncome = true,
+                        ),
+                    )
+                }
+            dynamicController.startOrRestore()
+            assertTrue(dynamicId in dynamicController.selectedCandidateIds)
+        }
+
+    @Test
+    fun mixedLegInputsParseAtTheTargetAccountPrecision() =
+        runBlocking {
+            val mixedId = ImportCandidateId("cand-mixed-precision")
+            val creditId = AccountId("account-credit")
+            val mixedRow =
+                row(
+                    candidateId = mixedId,
+                    candidateKind = "mixed_payment",
+                    currencyPrecision = 1,
+                    amountMinor = 100L,
+                )
+            val mixedItem =
+                item(
+                    candidateId = mixedId,
+                    reviewRow = mixedRow,
+                    defaultDecision =
+                        DarkImportConfirmDecision(
+                            categoryId = categoryId,
+                            assetAccountId = accountId,
+                            creditLiabilityAccountId = creditId,
+                        ),
+                    accountSlots = listOf(DarkImportAccountSlot.ASSET, DarkImportAccountSlot.CREDIT),
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(
+                    links = emptyList(),
+                    accounts =
+                        listOf(
+                            DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, currencyPrecision = 2),
+                            DarkImportAccountOption(creditId, "信用卡", AccountKind.LIABILITY, currencyPrecision = 2),
+                        ),
+                    unlinkedRowCount = 0,
+                )
+            gateway.pendingResult = pendingPage(listOf(mixedItem))
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.updatePreviewAssetLegAmount(mixedId, "4")
+            controller.updatePreviewCreditLegAmount(mixedId, "6")
+            assertEquals(400L, controller.decisionFor(mixedId).assetLegMinor)
+            assertEquals(600L, controller.decisionFor(mixedId).creditLegMinor)
+            assertTrue(darkPendingCandidateReady(mixedItem, controller.decisionFor(mixedId), controller.accounts))
+        }
+
+    @Test
+    fun clearedRefundOriginalAndInvalidLegAmountAreNotRevivedByDefaults() =
+        runBlocking {
+            val refundId = ImportCandidateId("cand-refund-merge")
+            val creditId = AccountId("account-credit")
+            val mixedId = ImportCandidateId("cand-mixed-merge")
+            val accounts =
+                listOf(
+                    DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, currencyPrecision = 2),
+                    DarkImportAccountOption(creditId, "信用卡", AccountKind.LIABILITY, currencyPrecision = 2),
+                )
+            val refundRow =
+                row(
+                    candidateId = refundId,
+                    candidateKind = "credit_expense",
+                    directionToken = "out",
+                    statusToken = "refund_settled",
+                ).copy(paymentProfileVariant = "credit_expense_refund")
+            val refundItem =
+                item(
+                    candidateId = refundId,
+                    reviewRow = refundRow,
+                    defaultDecision =
+                        DarkImportConfirmDecision(
+                            categoryId = categoryId,
+                            creditLiabilityAccountId = creditId,
+                            originalTransactionId = TransactionId("txn-old"),
+                        ),
+                    accountSlots = listOf(DarkImportAccountSlot.CREDIT),
+                )
+            val mixedRow = row(candidateId = mixedId, candidateKind = "mixed_payment")
+            val mixedItem =
+                item(
+                    candidateId = mixedId,
+                    reviewRow = mixedRow,
+                    defaultDecision =
+                        DarkImportConfirmDecision(
+                            categoryId = categoryId,
+                            assetAccountId = accountId,
+                            creditLiabilityAccountId = creditId,
+                            assetLegAmountText = "10.00",
+                            assetLegMinor = 1_000L,
+                            creditLegAmountText = "25.80",
+                            creditLegMinor = 2_580L,
+                        ),
+                    accountSlots = listOf(DarkImportAccountSlot.ASSET, DarkImportAccountSlot.CREDIT),
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(
+                    links = emptyList(),
+                    accounts = accounts,
+                    unlinkedRowCount = 1,
+                )
+            gateway.previewSessionProvider = { ref, fmt, _ ->
+                DarkImportPreviewResult.Loaded(
+                    DarkImportPreviewSession(
+                        sessionInputRef = ref,
+                        formatId = fmt,
+                        items = listOf(refundItem, mixedItem),
+                        accounts = accounts,
+                        expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮")),
+                        incomeCategories = emptyList(),
+                        nextAfterCandidateId = null,
+                    ),
+                )
+            }
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.proceedToPreview()
+            controller.selectPreviewOriginalTransaction(refundId, "   ")
+            assertNull(controller.decisionFor(refundId).originalTransactionId)
+            controller.updatePreviewAssetLegAmount(mixedId, "abc")
+            assertNull(controller.decisionFor(mixedId).assetLegMinor)
+
+            assertTrue(controller.goBackStep())
+            controller.proceedToPreview()
+            assertNull(controller.decisionFor(refundId).originalTransactionId)
+            assertEquals("abc", controller.decisionFor(mixedId).assetLegAmountText)
+            assertNull(controller.decisionFor(mixedId).assetLegMinor)
+        }
+
+    @Test
+    fun batchActionsReturnAppliedIdsAndDraftSaveFailureKeepsDirtyStateForRetry() =
+        runBlocking {
+            val firstId = ImportCandidateId("cand-batch-assign-1")
+            val secondId = ImportCandidateId("cand-batch-assign-2")
+            val accounts = listOf(DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, currencyPrecision = 2))
+            val first =
+                item(
+                    candidateId = firstId,
+                    reviewRow = row(candidateId = firstId),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId),
+                )
+            val second =
+                item(
+                    candidateId = secondId,
+                    reviewRow = row(candidateId = secondId),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId),
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = accounts, unlinkedRowCount = 0)
+            gateway.pendingResult =
+                DarkImportPendingPageResult.Loaded(
+                    items = listOf(first, second),
+                    accounts = accounts,
+                    expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮")),
+                    incomeCategories = emptyList(),
+                    nextAfterCandidateId = null,
+                )
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.toggleFilterUnlinkedAccounts()
+            val appliedIds = controller.batchSelectPreviewAccount(accountId)
+            assertEquals(setOf(firstId, secondId), appliedIds)
+            controller.persistDecisionDrafts(appliedIds)
+            assertEquals(setOf(firstId, secondId), gateway.savedDraftCalls.map { it.first }.toSet())
+
+            gateway.saveDecisionDraftResult = false
+            controller.selectPreviewCategory(firstId, CategoryId("category-other"))
+            assertTrue(firstId in controller.draftDirtyCandidateIds)
+            assertFalse(controller.persistDecisionDraft(firstId))
+            assertTrue(firstId in controller.draftDirtyCandidateIds)
+            assertTrue(controller.previewNotice?.contains("失败") == true)
+            gateway.saveDecisionDraftResult = true
+            assertTrue(controller.flushPendingDecisionDrafts())
+            assertTrue(controller.draftDirtyCandidateIds.isEmpty())
+            assertTrue(gateway.savedDraftCalls.last().first == firstId)
+
+            // "仅未勾选" select-all reports the changed candidates and the target value.
+            val selectGateway = FakeDarkImportGateway()
+            val selectItem =
+                item(
+                    candidateId = firstId,
+                    reviewRow = row(candidateId = firstId, sessionDefaultSelected = false),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            selectGateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = accounts, unlinkedRowCount = 0)
+            selectGateway.pendingResult = pendingPage(listOf(selectItem))
+            val selectController = DarkMineController(selectGateway)
+            selectController.beginImportSession(sessionInputRef, format.value)
+            selectController.toggleFilterUnselected()
+            val change = selectController.selectAllPreview(true)
+            assertEquals(DarkPreviewSelectionChange(setOf(firstId), true), change)
+            val clearChange = selectController.selectAllPreview(false)
+            assertEquals(DarkPreviewSelectionChange(setOf(firstId), false), clearChange)
+        }
+
+    @Test
+    fun restoreKeepsPreviewLockedUntilDoneAndDropsStaleRestoreOnBack() =
+        runBlocking {
+            val accounts = listOf(DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, currencyPrecision = 2))
+            val pendingItem =
+                item(
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = accounts, unlinkedRowCount = 0)
+            gateway.previewSessionProvider = { ref, fmt, _ ->
+                DarkImportPreviewResult.Loaded(
+                    DarkImportPreviewSession(
+                        sessionInputRef = ref,
+                        formatId = fmt,
+                        items = listOf(pendingItem),
+                        accounts = accounts,
+                        expenseCategories = listOf(DarkImportCategoryOption(categoryId, "餐饮")),
+                        incomeCategories = emptyList(),
+                        nextAfterCandidateId = null,
+                    ),
+                )
+            }
+            gateway.restoredDraftsResult =
+                mapOf(
+                    candidateId to
+                        DarkImportConfirmDecision(
+                            categoryId = categoryId,
+                            fundingAccountId = AccountId("account-restored"),
+                        ),
+                )
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            gateway.restoredDraftsStarted = started
+            gateway.restoredDraftsGate = gate
+            val controller =
+                DarkMineController(gateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            step = DarkMineStep.PREVIEW,
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                        ),
+                    )
+                }
+            val job = launch { controller.startOrRestore() }
+            started.await()
+            assertTrue(controller.previewLoading)
+            controller.selectPreviewAccount(candidateId, DarkImportAccountSlot.FUNDING, AccountId("account-wechat"))
+            assertEquals(accountId, controller.decisionFor(candidateId).fundingAccountId)
+            assertTrue(controller.goBackStep())
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            gate.complete(Unit)
+            job.join()
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            assertEquals(accountId, controller.decisionFor(candidateId).fundingAccountId)
+        }
+
+    @Test
+    fun restoredDraftMarksManualEditsAgainstUnmergedBaseSoStepOneChangesDoNotOverwriteThem() =
+        runBlocking {
+            val customAccount = AccountId("account-custom")
+            val otherDefault = AccountId("account-other")
+            val accounts =
+                listOf(
+                    DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, currencyPrecision = 2),
+                    DarkImportAccountOption(AccountId("account-wechat"), "微信零钱", AccountKind.ASSET, currencyPrecision = 2),
+                    DarkImportAccountOption(otherDefault, "其他卡", AccountKind.ASSET, currencyPrecision = 2),
+                    DarkImportAccountOption(customAccount, "自定义卡", AccountKind.ASSET, currencyPrecision = 2),
+                )
+            val restoredCategory = CategoryId("category-restored")
+            val baseDefault = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId)
+            val previewItem =
+                item(
+                    baseDefaultDecision = baseDefault,
+                    defaultDecision = DarkImportConfirmDecision(categoryId = CategoryId("category-other"), fundingAccountId = AccountId("account-wechat")),
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = accounts, unlinkedRowCount = 1)
+            gateway.previewSessionProvider = { ref, fmt, preferred ->
+                DarkImportPreviewResult.Loaded(
+                    DarkImportPreviewSession(
+                        sessionInputRef = ref,
+                        formatId = fmt,
+                        items =
+                            listOf(
+                                previewItem.copy(
+                                    defaultDecision =
+                                        DarkImportConfirmDecision(
+                                            categoryId = CategoryId("category-other"),
+                                            fundingAccountId = preferred ?: accountId,
+                                        ),
+                                ),
+                            ),
+                        accounts = accounts,
+                        expenseCategories = listOf(DarkImportCategoryOption(restoredCategory, "恢复分类")),
+                        incomeCategories = emptyList(),
+                        nextAfterCandidateId = null,
+                    ),
+                )
+            }
+            gateway.restoredDraftsResult =
+                mapOf(
+                    candidateId to
+                        DarkImportConfirmDecision(
+                            categoryId = restoredCategory,
+                            fundingAccountId = customAccount,
+                        ),
+                )
+            val controller =
+                DarkMineController(gateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            step = DarkMineStep.PREVIEW,
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                            unlinkedDefaultAccountId = AccountId("account-wechat"),
+                        ),
+                    )
+                }
+            controller.startOrRestore()
+            assertEquals(customAccount, controller.decisionFor(candidateId).fundingAccountId)
+            assertEquals(restoredCategory, controller.decisionFor(candidateId).categoryId)
+            assertTrue(candidateId in controller.userEditedCategoryCandidateIds)
+
+            assertTrue(controller.goBackStep())
+            assertEquals(DarkMineStep.ACCOUNT_LINK, controller.step)
+            controller.selectUnlinkedDefaultAccount(otherDefault)
+            controller.proceedToPreview()
+            assertEquals(customAccount, controller.decisionFor(candidateId).fundingAccountId)
+            assertEquals(restoredCategory, controller.decisionFor(candidateId).categoryId)
+        }
+
+    @Test
+    fun unknownRequestsAndBatchUnknownItemSurviveSaveableRoundTripAndBlockRedispatch() =
+        runBlocking {
+            val savedRequest =
+                ImportCandidateConfirmRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-unknown-restore")),
+                    candidateId = candidateId,
+                    expectedContentHash = "sha256:candidate-1",
+                    explicitConfirmedAt = "2026-12-17T08:00:00Z",
+                    decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(categoryId, accountId),
+                    routeSequence = null,
+                    displayNote = "楼下便利店 | 矿泉水",
+                )
+            val routeRequestId = ImportRequestId("route-restore")
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            gateway.confirmResults +=
+                DarkImportConfirmResult.UnknownCommit(
+                    savedRequest = savedRequest,
+                    message = DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE,
+                    routeRequestId = routeRequestId,
+                    routePreAppendUnknown = true,
+                )
+            val controller = DarkMineController(gateway)
+            controller.load()
+            controller.confirmCandidate(pendingItem)
+            assertEquals(1, gateway.confirmCalls.size)
+
+            val snapshot = controller.snapshotForSave()
+            val decoded = darkMineSavedStateFromSaveable(darkMineSavedStateToSaveable(snapshot))
+            assertEquals(savedRequest, decoded.unknownRequests[candidateId])
+            assertEquals(routeRequestId, decoded.unknownRouteRequests[candidateId])
+
+            val restoredController =
+                DarkMineController(gateway).apply {
+                    applySavedState(decoded)
+                }
+            restoredController.startOrRestore()
+            assertEquals(savedRequest, restoredController.unknownRequests[candidateId])
+            restoredController.confirmCandidate(pendingItem)
+            // Protection preserved: the replay still uses the original request id, no fresh call.
+            assertEquals(1, gateway.confirmCalls.size)
+            assertEquals(savedRequest, restoredController.unknownRequests[candidateId])
+            assertEquals(routeRequestId, restoredController.unknownRouteRequests[candidateId])
+
+            val batchItem =
+                ImportBatchItem(
+                    candidateId = candidateId,
+                    requestId = ImportRequestId("req-batch-restore"),
+                    route =
+                        ImportBatchRouteSnapshot(
+                            sequence = 2,
+                            kind = ImportRouteKind.ORDINARY_EXPENSE,
+                            categoryId = categoryId,
+                            fundingAccountId = accountId,
+                            fromAccountId = null,
+                            toAccountId = null,
+                            reviewFlags = "flag",
+                        ),
+                    draft =
+                        ImportDecisionDraft(
+                            categoryId = categoryId,
+                            fundingAccountId = accountId,
+                            confirmedAtText = "2026-12-17T04:00:00Z",
+                        ),
+                    expectedContentHash = "sha256:candidate-1",
+                    rowPresentAtAuthorization = true,
+                    routeRequestId = ImportRequestId("route-batch"),
+                    mixedTargetPrecision = 2,
+                )
+            val batchState =
+                DarkMineSavedState(
+                    step = DarkMineStep.ENTRY,
+                    batchUnknownItem = batchItem,
+                    batchConfirmedAt = "2026-12-17T04:00:00Z",
+                )
+            val decodedBatch = darkMineSavedStateFromSaveable(darkMineSavedStateToSaveable(batchState))
+            assertEquals(batchItem, decodedBatch.batchUnknownItem)
+            assertEquals("2026-12-17T04:00:00Z", decodedBatch.batchConfirmedAt)
+
+            val batchGateway = FakeDarkImportGateway()
+            batchGateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            batchGateway.recheckBatchResult =
+                DarkImportUnknownCheckResult.Confirmed(receipt("receipt-batch-restored"))
+            val batchController =
+                DarkMineController(batchGateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            step = DarkMineStep.ENTRY,
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                            batchUnknownItem = batchItem,
+                            batchConfirmedAt = "2026-12-17T04:00:00Z",
+                        ),
+                    )
+                }
+            assertFalse(batchController.batchRunning)
+            assertEquals(batchItem, batchController.batchUnknownItem)
+            batchController.confirmBatch()
+            assertTrue(batchGateway.confirmBatchCalls.isEmpty())
+            batchController.recheckUnknownBatchItem()
+            assertEquals(batchItem, batchGateway.recheckBatchCalls.single().first)
+            assertEquals("2026-12-17T04:00:00Z", batchGateway.recheckBatchCalls.single().second)
+            assertNull(batchController.batchUnknownItem)
+        }
+
+    @Test
+    fun shareImportConsumesWithoutSafHandlesMissingDuplicateAndRelease() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(emptyList())
+            val file = pickedFile()
+            gateway.sharedImportFiles["delivery-1"] = file
+            gateway.intakeResult =
+                DarkImportIntakeResult.Intaken(
+                    outcome = ImportFileIntakeOutcome.Accepted(records = emptyList(), newCandidateIds = emptyList()),
+                    sessionInputRef = sessionInputRef,
+                )
+            val controller = DarkMineController(gateway)
+            controller.load()
+
+            controller.acceptShareDelivery("delivery-1")
+            assertTrue(controller.hasPendingShareDelivery)
+            assertTrue(controller.consumeShareImport(format))
+            assertEquals(listOf("delivery-1"), gateway.takenShareDeliveryIds)
+            assertTrue(gateway.launchedFormats.isEmpty())
+            assertEquals(1, gateway.intakeCalls.size)
+            assertEquals(format, gateway.intakeCalls.single().first)
+            assertFalse(controller.hasPendingShareDelivery)
+
+            // Duplicate delivery: the one-shot source is gone, so the user is asked to re-share.
+            controller.acceptShareDelivery("delivery-1")
+            assertFalse(controller.consumeShareImport(format))
+            assertEquals(DARK_IMPORT_SHARE_UNAVAILABLE_MESSAGE, controller.importMessage)
+            assertEquals(1, gateway.intakeCalls.size)
+
+            controller.acceptShareDelivery("delivery-abandoned")
+            controller.releasePendingShareDelivery()
+            assertTrue("delivery-abandoned" in gateway.releasedShareDeliveryIds)
+            assertFalse(controller.hasPendingShareDelivery)
+        }
+
+    @Test
+    fun refundOptionsFailureIsDistinctFromEmptyAndRetryClearsError() =
+        runBlocking {
+            val refundId = ImportCandidateId("cand-refund-options")
+            val creditId = AccountId("account-credit")
+            val refundRow =
+                row(
+                    candidateId = refundId,
+                    candidateKind = "credit_expense",
+                    directionToken = "out",
+                    statusToken = "refund_settled",
+                ).copy(paymentProfileVariant = "credit_expense_refund")
+            val refundItem =
+                item(
+                    candidateId = refundId,
+                    reviewRow = refundRow,
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, creditLiabilityAccountId = creditId),
+                    accountSlots = listOf(DarkImportAccountSlot.CREDIT),
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(listOf(refundItem))
+            gateway.refundOptionsLoadResult = DarkImportRefundOptionsResult.Unavailable("读取失败")
+            val controller = DarkMineController(gateway)
+            controller.load()
+            assertEquals("读取失败", controller.refundOriginalOptionsError)
+            assertTrue(controller.refundOriginalOptions.isEmpty())
+
+            gateway.refundOptionsLoadResult =
+                DarkImportRefundOptionsResult.Loaded(
+                    listOf(DarkImportRefundOriginalOption("txn-1", "餐饮 · 10.00")),
+                )
+            controller.retryRefundOriginalOptions()
+            assertNull(controller.refundOriginalOptionsError)
+            assertEquals(1, controller.refundOriginalOptions.size)
+        }
+
+    @Test
+    fun malformedSavedStateKeepsOnlyExpenseAndIncomeOn() {
+        val decoded =
+            darkMineSavedStateFromSaveable(
+                listOf("ENTRY", "", "", "", "false", "false", "false", "not-a-boolean", ""),
+            )
+        assertTrue(decoded.filterOnlyExpenseAndIncome)
+        val explicitOff =
+            darkMineSavedStateFromSaveable(
+                listOf("ENTRY", "", "", "", "false", "false", "false", "false", ""),
+            )
+        assertFalse(explicitOff.filterOnlyExpenseAndIncome)
+    }
+
+    @Test
+    fun doubleTapSingleConfirmDuringSuspendedDraftFlushDispatchesOnce(): Unit =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(item())
+            gateway.saveDraftStarted = CompletableDeferred()
+            gateway.saveDraftGate = CompletableDeferred()
+            val controller = DarkMineController(gateway)
+            controller.load()
+            controller.selectCategory(candidateId, CategoryId("category-other"))
+
+            val first = async { controller.confirmCandidate(controller.pendingItems.single()) }
+            gateway.saveDraftStarted!!.await()
+            assertTrue(candidateId in controller.confirmBusyIds)
+            controller.confirmCandidate(controller.pendingItems.single())
+            assertTrue(gateway.confirmCalls.isEmpty())
+
+            gateway.saveDraftGate!!.complete(Unit)
+            first.await()
+            assertEquals(1, gateway.confirmCalls.size)
+            assertTrue(controller.confirmBusyIds.isEmpty())
+        }
+
+    @Test
+    fun doubleTapBatchConfirmDuringSuspendedDraftFlushDispatchesOnce(): Unit =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(item())
+            gateway.batchResult =
+                DarkImportBatchResult.Completed(
+                    results = emptyList(),
+                    remainingItems = emptyList(),
+                    confirmedAt = "2026-12-17T04:00:00Z",
+                )
+            gateway.saveDraftStarted = CompletableDeferred()
+            gateway.saveDraftGate = CompletableDeferred()
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            assertEquals(setOf(candidateId), controller.selectedCandidateIds)
+            controller.selectPreviewCategory(candidateId, CategoryId("category-other"))
+
+            val first = async { controller.confirmBatch() }
+            gateway.saveDraftStarted!!.await()
+            assertTrue(controller.batchRunning)
+            controller.confirmBatch()
+            assertTrue(gateway.confirmBatchCalls.isEmpty())
+
+            gateway.saveDraftGate!!.complete(Unit)
+            first.await()
+            assertEquals(1, gateway.confirmBatchCalls.size)
+            assertFalse(controller.batchRunning)
+        }
+
+    @Test
+    fun explicitlyDeselectedCandidateIsNotAutoReselectedAndConfirmAllSkipsIt(): Unit =
+        runBlocking {
+            val refundId = ImportCandidateId("candidate-refund-deselected")
+            val refundRow =
+                row(
+                    candidateId = refundId,
+                    directionToken = "in",
+                    statusToken = "refund_settled",
+                    fundingRuleId = "wechat-refund-income-v1",
+                    counterpartyText = "退款",
+                    sessionSelectedOverride = false,
+                )
+            val refundItem =
+                item(
+                    candidateId = refundId,
+                    reviewRow = refundRow,
+                    defaultDecision =
+                        DarkImportConfirmDecision(
+                            categoryId = CategoryId("category-refund"),
+                            fundingAccountId = accountId,
+                        ),
+                    usesIncomeCategory = true,
+                    needsCategory = true,
+                    needsRoutePreAppend = true,
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(refundItem)
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+
+            assertEquals(DarkMineStep.PREVIEW, controller.step)
+            assertFalse(refundId in controller.selectedCandidateIds)
+            assertTrue(controller.visiblePreviewItems.any { it.candidateId == refundId })
+
+            // Re-entering the preview in the same session still honors the explicit deselection.
+            assertTrue(controller.goBackStep())
+            controller.enterPreview()
+            assertFalse(refundId in controller.selectedCandidateIds)
+
+            // One-click confirm skips the explicitly unchecked row.
+            controller.confirmAllReadyPending()
+            assertTrue(gateway.confirmCalls.isEmpty())
+            assertFalse(refundId in controller.selectedCandidateIds)
+
+            // A manual re-check is honored, then an explicit deselect stays off across re-entry.
+            controller.togglePreviewSelection(refundId)
+            assertTrue(refundId in controller.selectedCandidateIds)
+            controller.togglePreviewSelection(refundId)
+            assertTrue(controller.goBackStep())
+            controller.enterPreview()
+            assertFalse(refundId in controller.selectedCandidateIds)
+        }
+
+    @Test
+    fun batchUnknownItemBlocksSingleActionsAndSurvivesNewIntake(): Unit =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            gateway.intakeResult =
+                DarkImportIntakeResult.Intaken(
+                    outcome = ImportFileIntakeOutcome.Accepted(records = emptyList(), newCandidateIds = emptyList()),
+                    sessionInputRef = "session-handle-2",
+                )
+            val batchUnknown =
+                ImportBatchItem(
+                    candidateId = candidateId,
+                    requestId = ImportRequestId("req-batch-unknown-block"),
+                    draft = ImportDecisionDraft(categoryId = categoryId, fundingAccountId = accountId),
+                    expectedContentHash = pendingItem.row.contentHash,
+                    rowPresentAtAuthorization = true,
+                )
+            val controller = DarkMineController(gateway)
+            controller.applySavedState(
+                DarkMineSavedState(
+                    batchUnknownItem = batchUnknown,
+                    batchConfirmedAt = "2026-12-17T04:00:00Z",
+                ),
+            )
+            controller.load()
+            assertTrue(controller.hasUnknownFor(candidateId))
+
+            controller.confirmCandidate(pendingItem)
+            assertTrue(gateway.confirmCalls.isEmpty())
+            controller.ignoreCandidate(pendingItem)
+            assertTrue(gateway.ignoreCalls.isEmpty())
+            controller.confirmAllReadyPending()
+            assertTrue(gateway.confirmCalls.isEmpty())
+
+            controller.handlePickResult(ImportFilePickResult.Picked(pickedFile()))
+            assertEquals(1, gateway.intakeCalls.size)
+            assertEquals(batchUnknown, controller.batchUnknownItem)
+            assertTrue(controller.hasUnknownFor(candidateId))
+        }
+
+    @Test
+    fun batchRoutePreAppendUnknownPhasePersistsThroughSaveable() {
+        val item =
+            ImportBatchItem(
+                candidateId = candidateId,
+                requestId = ImportRequestId("req-route-phase"),
+                draft = ImportDecisionDraft(categoryId = categoryId, fundingAccountId = accountId),
+                expectedContentHash = "sha256:candidate-1",
+                rowPresentAtAuthorization = true,
+                routeRequestId = ImportRequestId("route-phase"),
+                unknownPhase = ImportBatchUnknownPhase.ROUTE_PRE_APPEND,
+            )
+        val state =
+            DarkMineSavedState(
+                batchUnknownItem = item,
+                batchConfirmedAt = "2026-12-17T04:00:00Z",
+            )
+        val decoded = darkMineSavedStateFromSaveable(darkMineSavedStateToSaveable(state))
+        assertEquals(ImportBatchUnknownPhase.ROUTE_PRE_APPEND, decoded.batchUnknownItem?.unknownPhase)
+        assertEquals(item, decoded.batchUnknownItem)
+
+        val formal =
+            item.copy(
+                candidateId = ImportCandidateId("candidate-formal"),
+                unknownPhase = ImportBatchUnknownPhase.FORMAL_CONFIRM,
+            )
+        val decodedFormal =
+            darkMineSavedStateFromSaveable(
+                darkMineSavedStateToSaveable(DarkMineSavedState(batchUnknownItem = formal)),
+            )
+        assertEquals(ImportBatchUnknownPhase.FORMAL_CONFIRM, decodedFormal.batchUnknownItem?.unknownPhase)
+        assertEquals(formal, decodedFormal.batchUnknownItem)
+    }
+
+    @Test
+    fun staleSelectAllDoesNotOverwriteANewerUncheck(): Unit =
+        runBlocking {
+            val firstId = ImportCandidateId("candidate-select-a")
+            val secondId = ImportCandidateId("candidate-select-b")
+            val firstItem =
+                item(
+                    candidateId = firstId,
+                    reviewRow = row(candidateId = firstId, sessionDefaultSelected = false),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            val secondItem =
+                item(
+                    candidateId = secondId,
+                    reviewRow = row(candidateId = secondId, sessionDefaultSelected = false),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(listOf(firstItem, secondItem))
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            gateway.saveSelectionStarted = CompletableDeferred()
+            gateway.saveSelectionGate = CompletableDeferred()
+            gateway.saveSelectionGateCandidate = firstId
+
+            val change = controller.selectAllPreview(true)
+            assertEquals(setOf(firstId, secondId), change.candidateIds)
+            val bulk = launch { controller.persistSelectionOverrides(change.candidateIds, change.selected) }
+            gateway.saveSelectionStarted!!.await()
+
+            controller.togglePreviewSelection(secondId)
+            assertFalse(secondId in controller.selectedCandidateIds)
+            val single = launch { controller.persistSelectionOverride(secondId) }
+
+            gateway.saveSelectionGate!!.complete(Unit)
+            bulk.join()
+            single.join()
+
+            assertFalse(gateway.savedSelectionCalls.any { it.first == secondId && it.second })
+            assertEquals(false, gateway.savedSelectionCalls.last { it.first == secondId }.second)
+        }
+
+    @Test
+    fun backDuringSuspendedAccountLinkRestoreClearsLoadingAndBusy(): Unit =
+        runBlocking {
+            val accounts = listOf(DarkImportAccountOption(accountId, "现金", AccountKind.ASSET, currencyPrecision = 2))
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = accounts, unlinkedRowCount = 0)
+            gateway.accountLinksStarted = CompletableDeferred()
+            gateway.accountLinksGate = CompletableDeferred()
+            val controller =
+                DarkMineController(gateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            step = DarkMineStep.ACCOUNT_LINK,
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                        ),
+                    )
+                }
+            val job = launch { controller.startOrRestore() }
+            gateway.accountLinksStarted!!.await()
+            assertTrue(controller.accountLinksLoading)
+            assertTrue(controller.isImportWorkBusy)
+
+            assertTrue(controller.goBackStep())
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            assertFalse(controller.accountLinksLoading)
+            assertFalse(controller.isImportWorkBusy)
+
+            gateway.accountLinksGate!!.complete(Unit)
+            job.join()
+            assertFalse(controller.accountLinksLoading)
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            assertFalse(controller.isImportWorkBusy)
+        }
+
+    @Test
+    fun shareReplacementReleasesOldDeliveryAndDoubleTapNeverFallsBackToSaf(): Unit =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(emptyList())
+            gateway.intakeResult =
+                DarkImportIntakeResult.Intaken(
+                    outcome = ImportFileIntakeOutcome.Accepted(records = emptyList(), newCandidateIds = emptyList()),
+                    sessionInputRef = sessionInputRef,
+                )
+            gateway.sharedImportFiles["delivery-1"] = pickedFile()
+            gateway.takeShareStarted = CompletableDeferred()
+            gateway.takeShareGate = CompletableDeferred()
+            val controller = DarkMineController(gateway)
+            controller.load()
+
+            controller.acceptShareDelivery("delivery-old")
+            controller.acceptShareDelivery("delivery-1")
+            assertEquals(listOf("delivery-old"), gateway.releasedShareDeliveryIds)
+            assertTrue(controller.beginShareImportConsumption())
+            assertTrue(controller.importing)
+            val first = async { controller.consumeShareImport(format) }
+            gateway.takeShareStarted!!.await()
+            assertTrue(controller.isImportWorkBusy)
+            assertFalse(controller.consumeShareImport(format))
+            assertTrue(gateway.launchedFormats.isEmpty())
+
+            gateway.takeShareGate!!.complete(Unit)
+            assertTrue(first.await())
+            assertEquals(listOf("delivery-1"), gateway.takenShareDeliveryIds)
+            assertTrue(gateway.launchedFormats.isEmpty())
+            assertFalse(controller.hasPendingShareDelivery)
+
+            // A missing delivery on the share path never implicitly starts SAF.
+            val missing = DarkMineController(gateway)
+            assertFalse(missing.consumeShareImport(format))
+            assertTrue(gateway.launchedFormats.isEmpty())
+        }
+
+    @Test
+    fun draftFlushFailureBlocksLeaveSwitchIntakeAndConfirmWithRetryableMessage(): Unit =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(item())
+            gateway.intakeResult =
+                DarkImportIntakeResult.Intaken(
+                    outcome = ImportFileIntakeOutcome.Accepted(records = emptyList(), newCandidateIds = emptyList()),
+                    sessionInputRef = "session-handle-2",
+                )
+            gateway.saveDecisionDraftResult = false
+            val controller = DarkMineController(gateway)
+            controller.load()
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.selectPreviewCategory(candidateId, CategoryId("category-other"))
+            assertTrue(candidateId in controller.draftDirtyCandidateIds)
+
+            controller.confirmCandidate(controller.pendingItems.single())
+            assertTrue(gateway.confirmCalls.isEmpty())
+            assertTrue(candidateId in controller.draftDirtyCandidateIds)
+            assertTrue(controller.itemMessages[candidateId]?.contains("草稿保存失败") == true)
+
+            controller.confirmBatch()
+            assertTrue(gateway.confirmBatchCalls.isEmpty())
+            assertTrue(controller.batchMessage?.contains("草稿保存失败") == true)
+
+            controller.beginImportSession("session-other", format.value)
+            assertEquals(sessionInputRef, controller.activeSessionInputRef)
+            assertTrue(candidateId in controller.draftDirtyCandidateIds)
+            assertTrue(controller.previewNotice?.contains("草稿保存失败") == true)
+
+            controller.handlePickResult(ImportFilePickResult.Picked(pickedFile()))
+            assertEquals(1, gateway.intakeCalls.size)
+            assertEquals(sessionInputRef, controller.activeSessionInputRef)
+            assertTrue(candidateId in controller.draftDirtyCandidateIds)
+            assertTrue(controller.importMessage?.contains("草稿保存失败") == true)
+        }
+
+    @Test
+    fun interruptedExportNoticeIsConsumedOnceAndDoesNotRepeat() {
+        val first = darkExportNoticeOnRestore(savedWasRunning = true, running = false)
+        assertTrue(first.notice?.contains("导出") == true)
+        assertFalse(first.savedExportRunningAfter)
+        val second = darkExportNoticeOnRestore(savedWasRunning = first.savedExportRunningAfter, running = false)
+        assertNull(second.notice)
+        assertFalse(second.savedExportRunningAfter)
+    }
+
+    @Test
+    fun batchConfirmFlushRejectsConcurrentSelectionAndEditMutation(): Unit =
+        runBlocking {
+            val firstId = ImportCandidateId("cand-freeze-a")
+            val secondId = ImportCandidateId("cand-freeze-b")
+            val firstItem =
+                item(
+                    candidateId = firstId,
+                    reviewRow = row(candidateId = firstId),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            val secondItem =
+                item(
+                    candidateId = secondId,
+                    reviewRow = row(candidateId = secondId),
+                    defaultDecision = DarkImportConfirmDecision(categoryId = categoryId, fundingAccountId = accountId),
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(listOf(firstItem, secondItem))
+            gateway.batchResult =
+                DarkImportBatchResult.Completed(
+                    results = emptyList(),
+                    remainingItems = emptyList(),
+                    confirmedAt = "2026-12-17T04:00:00Z",
+                )
+            gateway.saveDraftStarted = CompletableDeferred()
+            gateway.saveDraftGate = CompletableDeferred()
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            assertEquals(setOf(firstId, secondId), controller.selectedCandidateIds)
+            controller.selectPreviewCategory(firstId, CategoryId("category-other"))
+
+            val job = launch { controller.confirmBatch() }
+            gateway.saveDraftStarted!!.await()
+            assertTrue(controller.batchRunning)
+            // Mutations attempted mid-flush must be rejected and must not expand the snapshot.
+            controller.togglePreviewSelection(secondId)
+            assertTrue(secondId in controller.selectedCandidateIds)
+            controller.selectPreviewCategory(firstId, CategoryId("category-third"))
+            assertEquals(CategoryId("category-other"), controller.decisionFor(firstId).categoryId)
+            assertTrue(controller.selectAllPreview(false).candidateIds.isEmpty())
+            controller.updatePreviewAssetLegAmount(firstId, "9.99")
+            assertEquals("", controller.decisionFor(firstId).assetLegAmountText)
+
+            gateway.saveDraftGate!!.complete(Unit)
+            job.join()
+            assertEquals(listOf(setOf(firstId, secondId)), gateway.confirmBatchCalls)
+            assertFalse(controller.batchRunning)
+        }
+
+    @Test
+    fun unknownCommitIsHoistedOutOfMineAndStillBlocksFreshConfirmAfterReturning() =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            val savedRequest =
+                ImportCandidateConfirmRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-unknown-entry")),
+                    candidateId = candidateId,
+                    expectedContentHash = pendingItem.row.contentHash,
+                    explicitConfirmedAt = "2026-12-17T08:00:00Z",
+                    decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(categoryId, accountId),
+                )
+            val routeRequestId = ImportRequestId("route-unknown-hoisted")
+            gateway.confirmResults +=
+                DarkImportConfirmResult.UnknownCommit(
+                    savedRequest = savedRequest,
+                    message = DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE,
+                    routeRequestId = routeRequestId,
+                    routePreAppendUnknown = true,
+                )
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.confirmCandidate(controller.pendingItems.single())
+            assertTrue(controller.hasUnknownCommitState)
+
+            assertTrue(controller.goBackStep())
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            // M-04: Unknown state is hoisted to the shell instead of trapping the user in Mine,
+            // including ROUTE_PRE_APPEND which always stays StillUnknown.
+            assertTrue(controller.canLeaveMine)
+            assertNull(controller.leaveBlockMessage())
+            val hoisted = darkMineUnknownStateFromSaveable(darkMineUnknownStateToSaveable(controller.currentUnknownState()))
+            assertEquals(savedRequest, hoisted.unknownRequests[candidateId])
+            assertEquals(routeRequestId, hoisted.unknownRouteRequests[candidateId])
+            var backRequested = false
+            dispatchDarkMineSystemBack(
+                controller,
+                DarkReadableExportController(null),
+                onBack = { backRequested = true },
+            )
+            assertTrue(backRequested)
+
+            // Returning to Mine with the hoisted Unknown state restores protection: the candidate
+            // can never be freshly confirmed with a new requestId.
+            val returnedGateway = FakeDarkImportGateway()
+            returnedGateway.pendingResult = pendingPage(pendingItem)
+            val returnedController =
+                DarkMineController(returnedGateway).apply {
+                    applyHoistedUnknownState(hoisted)
+                }
+            returnedController.load()
+            assertTrue(returnedController.hasUnknownFor(candidateId))
+            returnedController.confirmCandidate(returnedController.pendingItems.single())
+            assertEquals(0, returnedGateway.confirmCalls.size)
+            assertEquals(savedRequest, returnedController.unknownRequests[candidateId])
+            assertEquals(routeRequestId, returnedController.unknownRouteRequests[candidateId])
+            assertTrue(returnedController.canLeaveMine)
+            assertNull(returnedController.leaveBlockMessage())
+
+            // ROUTE_PRE_APPEND remains StillUnknown on recheck but never traps the user.
+            returnedController.recheckAllUnknown()
+            assertTrue(returnedController.hasUnknownCommitState)
+            assertTrue(returnedController.canLeaveMine)
+        }
+
+    @Test
+    fun hoistedBatchUnknownSurvivesAndBlocksFreshDispatchOnReturn() =
+        runBlocking {
+            val batchItem =
+                ImportBatchItem(
+                    candidateId = candidateId,
+                    requestId = ImportRequestId("req-batch-hoisted"),
+                    draft = ImportDecisionDraft(categoryId = categoryId, fundingAccountId = accountId),
+                    expectedContentHash = "sha256:candidate-1",
+                    rowPresentAtAuthorization = true,
+                )
+            val encoded =
+                darkMineUnknownStateToSaveable(
+                    DarkMineUnknownState(
+                        batchUnknownItem = batchItem,
+                        batchConfirmedAt = "2026-12-17T04:00:00Z",
+                    ),
+                )
+            val decoded = darkMineUnknownStateFromSaveable(encoded)
+            assertEquals(batchItem, decoded.batchUnknownItem)
+            assertEquals("2026-12-17T04:00:00Z", decoded.batchConfirmedAt)
+
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(pendingItem)
+            val controller =
+                DarkMineController(gateway).apply {
+                    applyHoistedUnknownState(decoded)
+                    applySavedState(
+                        DarkMineSavedState(
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                        ),
+                    )
+                }
+            controller.load()
+            assertTrue(controller.hasUnknownFor(candidateId))
+            controller.confirmCandidate(controller.pendingItems.single())
+            assertTrue(gateway.confirmCalls.isEmpty())
+            controller.confirmBatch()
+            assertTrue(gateway.confirmBatchCalls.isEmpty())
+            assertTrue(controller.canLeaveMine)
+            assertNull(controller.leaveBlockMessage())
+        }
+
+    @Test
+    fun resolvedCandidateUnknownIsNotResurrectedByReappliedHoistedStateDuringPendingRestore() =
+        runBlocking {
+            val pendingItem = item()
+            val unresolvedId = ImportCandidateId("candidate-unresolved")
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            val savedRequest =
+                ImportCandidateConfirmRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-hoisted-resolved")),
+                    candidateId = candidateId,
+                    expectedContentHash = pendingItem.row.contentHash,
+                    explicitConfirmedAt = "2026-12-17T08:00:00Z",
+                    decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(categoryId, accountId),
+                )
+            val unresolvedRequest =
+                ImportCandidateConfirmRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-hoisted-still-unknown")),
+                    candidateId = unresolvedId,
+                    expectedContentHash = "sha256:$unresolvedId",
+                    explicitConfirmedAt = "2026-12-17T08:05:00Z",
+                    decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(categoryId, accountId),
+                )
+            val hoisted =
+                DarkMineUnknownState(
+                    unknownRequests =
+                        linkedMapOf(
+                            candidateId to savedRequest,
+                            unresolvedId to unresolvedRequest,
+                        ),
+                )
+            gateway.confirmResults += acceptedResult("receipt-resolved-during-restore")
+            gateway.confirmResults +=
+                DarkImportConfirmResult.UnknownCommit(
+                    savedRequest = unresolvedRequest,
+                    message = "仍未确认入账状态",
+                )
+            gateway.accountLinksStarted = CompletableDeferred()
+            gateway.accountLinksGate = CompletableDeferred()
+            val controller =
+                DarkMineController(gateway).apply {
+                    applyHoistedUnknownState(hoisted)
+                    applySavedState(
+                        DarkMineSavedState(
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                        ),
+                    )
+                }
+            val restoreJob = launch { controller.startOrRestore() }
+            gateway.accountLinksStarted!!.await()
+            assertTrue(controller.isImportWorkBusy)
+
+            // While the pending restore is suspended, recheck genuinely resolves candidateId and
+            // leaves the other hoisted candidate genuinely Unknown.
+            controller.recheckAllUnknown()
+            assertFalse(controller.hasUnknownFor(candidateId))
+            assertTrue(controller.hasUnknownFor(unresolvedId))
+            assertEquals(2, gateway.confirmCalls.size)
+            assertSame(savedRequest, gateway.confirmCalls.first().existingRequest)
+            assertSame(unresolvedRequest, gateway.confirmCalls.last().existingRequest)
+
+            gateway.accountLinksGate!!.complete(Unit)
+            restoreJob.join()
+
+            // The composable reapplies its captured initial hoisted state in the finally block;
+            // the resolved candidate must stay gone while the genuinely unresolved one survives.
+            controller.applyHoistedUnknownState(
+                DarkMineUnknownState(
+                    unknownRequests = hoisted.unknownRequests,
+                    unknownRouteRequests = mapOf(candidateId to ImportRequestId("route-stale-resolved")),
+                ),
+            )
+            assertFalse(candidateId in controller.unknownRequests)
+            assertFalse(candidateId in controller.unknownRouteRequests)
+            assertFalse(controller.hasUnknownFor(candidateId))
+            assertEquals(unresolvedRequest, controller.unknownRequests[unresolvedId])
+            assertTrue(controller.hasUnknownFor(unresolvedId))
+            assertEquals(2, gateway.confirmCalls.size)
+
+            // A genuinely new UnknownCommit for the resolved candidate is still recorded directly;
+            // the tombstone only filters stale incoming copies.
+            gateway.confirmResults +=
+                DarkImportConfirmResult.UnknownCommit(
+                    savedRequest = savedRequest,
+                    message = "再次未确认入账状态",
+                )
+            controller.confirmCandidate(controller.pendingItems.single())
+            assertEquals(savedRequest, controller.unknownRequests[candidateId])
+            assertTrue(controller.hasUnknownFor(candidateId))
+            assertEquals(3, gateway.confirmCalls.size)
+        }
+
+    @Test
+    fun orphanBatchConfirmedAtDoesNotBlockLaterHoistedBatchUnknownAdoption() =
+        runBlocking {
+            val batchItem =
+                ImportBatchItem(
+                    candidateId = candidateId,
+                    requestId = ImportRequestId("req-batch-after-orphan"),
+                    draft = ImportDecisionDraft(categoryId = categoryId, fundingAccountId = accountId),
+                    expectedContentHash = "sha256:candidate-1",
+                    rowPresentAtAuthorization = true,
+                )
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(pendingItem)
+            val controller =
+                DarkMineController(gateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            activeSessionInputRef = sessionInputRef,
+                            activeSessionFormatId = format.value,
+                            batchConfirmedAt = "2026-12-17T04:00:00Z",
+                        ),
+                    )
+                }
+            // The legacy orphan timestamp is still restored when no batch Unknown item exists.
+            assertNull(controller.batchUnknownItem)
+            assertTrue(controller.batchResults.isEmpty())
+            assertEquals("2026-12-17T04:00:00Z", controller.batchConfirmedAt)
+
+            val hoistedConfirmedAt = "2026-12-18T05:00:00Z"
+            controller.applyHoistedUnknownState(
+                DarkMineUnknownState(
+                    batchUnknownItem = batchItem,
+                    batchConfirmedAt = hoistedConfirmedAt,
+                ),
+            )
+            assertEquals(batchItem, controller.batchUnknownItem)
+            assertEquals(hoistedConfirmedAt, controller.batchConfirmedAt)
+            assertEquals(1, controller.batchResults.size)
+            assertEquals(ImportBatchItemOutcome.Unknown, controller.batchResults.single().outcome)
+            controller.load()
+            assertTrue(controller.hasUnknownFor(candidateId))
+            controller.confirmBatch()
+            assertTrue(gateway.confirmBatchCalls.isEmpty())
+        }
+
+    @Test
+    fun resolvedBatchUnknownStillResistsStaleHoistedReapplication() =
+        runBlocking {
+            val batchItem =
+                ImportBatchItem(
+                    candidateId = candidateId,
+                    requestId = ImportRequestId("req-batch-resolved"),
+                    draft = ImportDecisionDraft(categoryId = categoryId, fundingAccountId = accountId),
+                    expectedContentHash = "sha256:candidate-1",
+                    rowPresentAtAuthorization = true,
+                )
+            val gateway = FakeDarkImportGateway()
+            gateway.recheckBatchResult = DarkImportUnknownCheckResult.Confirmed(receipt("receipt-batch-resolved"))
+            val controller =
+                DarkMineController(gateway).apply {
+                    applySavedState(
+                        DarkMineSavedState(
+                            batchUnknownItem = batchItem,
+                            batchConfirmedAt = "2026-12-17T04:00:00Z",
+                        ),
+                    )
+                }
+            controller.recheckUnknownBatchItem()
+            assertNull(controller.batchUnknownItem)
+            assertEquals(1, controller.batchResults.size)
+            assertTrue(controller.batchResults.single().outcome is ImportBatchItemOutcome.Confirmed)
+
+            controller.applyHoistedUnknownState(
+                DarkMineUnknownState(
+                    batchUnknownItem = batchItem,
+                    batchConfirmedAt = "2026-12-18T05:00:00Z",
+                ),
+            )
+            assertNull(controller.batchUnknownItem)
+            assertEquals("2026-12-17T04:00:00Z", controller.batchConfirmedAt)
+            assertEquals(1, controller.batchResults.size)
+            assertTrue(controller.batchResults.single().outcome is ImportBatchItemOutcome.Confirmed)
+            assertFalse(controller.hasUnknownFor(candidateId))
+        }
+
+    @Test
+    fun completedBatchStateStillResistsStaleHoistedBatchUnknown() =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(pendingItem)
+            val completedItem =
+                ImportBatchItem(candidateId = candidateId, requestId = ImportRequestId("req-batch-completed"))
+            gateway.batchResult =
+                DarkImportBatchResult.Completed(
+                    results =
+                        listOf(
+                            DarkImportBatchOutcome(
+                                item = completedItem,
+                                outcome = ImportBatchItemOutcome.Confirmed(receipt("receipt-batch-completed")),
+                            ),
+                        ),
+                    remainingItems = emptyList(),
+                    confirmedAt = "2026-12-19T04:00:00Z",
+                )
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.confirmBatch()
+            assertNull(controller.batchUnknownItem)
+            assertEquals("2026-12-19T04:00:00Z", controller.batchConfirmedAt)
+            assertEquals(1, controller.batchResults.size)
+
+            controller.applyHoistedUnknownState(
+                DarkMineUnknownState(
+                    batchUnknownItem =
+                        ImportBatchItem(candidateId = candidateId, requestId = ImportRequestId("req-batch-stale-hoist")),
+                    batchConfirmedAt = "2026-12-17T04:00:00Z",
+                ),
+            )
+            assertNull(controller.batchUnknownItem)
+            assertEquals("2026-12-19T04:00:00Z", controller.batchConfirmedAt)
+            assertEquals(1, controller.batchResults.size)
+            assertTrue(controller.batchResults.single().outcome is ImportBatchItemOutcome.Confirmed)
+            assertFalse(controller.hasUnknownFor(candidateId))
+        }
+
+    @Test
+    fun recheckAllUnknownWorksWhenCandidateIsAbsentFromCurrentPage() =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(pendingItem)
+            val savedRequest =
+                ImportCandidateConfirmRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-unknown-absent")),
+                    candidateId = candidateId,
+                    expectedContentHash = pendingItem.row.contentHash,
+                    explicitConfirmedAt = "2026-12-17T08:00:00Z",
+                    decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(categoryId, accountId),
+                )
+            gateway.confirmResults +=
+                DarkImportConfirmResult.UnknownCommit(
+                    savedRequest = savedRequest,
+                    message = "提交结果未确认",
+                )
+            val controller = DarkMineController(gateway)
+            controller.load()
+            controller.confirmCandidate(pendingItem)
+            assertEquals(1, gateway.confirmCalls.size)
+
+            // The candidate drops off the current pending page (pagination / status change).
+            gateway.pendingResult = pendingPage(emptyList())
+            controller.loadPending()
+            assertTrue(controller.pendingItems.isEmpty())
+            assertTrue(controller.hasUnknownFor(candidateId))
+
+            gateway.confirmResults += acceptedResult("receipt-recheck-absent")
+            controller.recheckAllUnknown()
+            assertEquals(2, gateway.confirmCalls.size)
+            assertSame(savedRequest, gateway.confirmCalls.last().existingRequest)
+            assertFalse(controller.hasUnknownCommitState)
+        }
+
+    @Test
+    fun dirtyDraftAndSelectionMissingFromPendingFlushViaFallbackLookup() =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.selectPreviewCategory(candidateId, CategoryId("category-other"))
+            controller.togglePreviewSelection(candidateId)
+            assertTrue(candidateId in controller.draftDirtyCandidateIds)
+            assertTrue(controller.hasUnsavedSelectionChanges)
+
+            // Refresh drops the candidate from the current pending list.
+            gateway.pendingResult = pendingPage(emptyList())
+            controller.loadPending()
+            assertTrue(controller.pendingItems.isEmpty())
+
+            // Without a fallback row the dirty state stays retryable.
+            assertFalse(controller.flushPendingChanges())
+            assertTrue(candidateId in controller.draftDirtyCandidateIds)
+            assertTrue(controller.hasUnsavedSelectionChanges)
+
+            // The independent lookup resolves the candidate so both saves can complete.
+            gateway.flushLookup[candidateId] = pendingItem
+            assertTrue(controller.flushPendingChanges())
+            assertTrue(controller.draftDirtyCandidateIds.isEmpty())
+            assertFalse(controller.hasUnsavedSelectionChanges)
+            assertTrue(gateway.savedDraftCalls.any { it.first == candidateId })
+            assertTrue(gateway.savedSelectionCalls.any { it.first == candidateId && !it.second })
+        }
+
+    @Test
+    fun dirtyDraftSnapshotRestoresOnlyActuallyEditedFields() =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.selectPreviewAccount(candidateId, DarkImportAccountSlot.FUNDING, AccountId("account-wechat"))
+            assertTrue(candidateId in controller.draftDirtyCandidateIds)
+            assertFalse(candidateId in controller.userEditedCategoryCandidateIds)
+
+            val decoded =
+                darkMineSavedStateFromSaveable(
+                    darkMineSavedStateToSaveable(controller.snapshotForSave()),
+                )
+            val snapshot = decoded.dirtyDrafts.getValue(candidateId)
+            assertFalse(snapshot.editedCategory)
+            assertEquals(setOf(DarkImportAccountSlot.FUNDING), snapshot.editedSlots)
+            assertFalse(snapshot.editedRefund)
+            assertFalse(snapshot.editedAssetLeg)
+            assertFalse(snapshot.editedCreditLeg)
+
+            val restored = DarkMineController(gateway).apply { applySavedState(decoded) }
+            restored.startOrRestore()
+            assertFalse(candidateId in restored.userEditedCategoryCandidateIds)
+            assertEquals(AccountId("account-wechat"), restored.decisionFor(candidateId).fundingAccountId)
+        }
+
+    @Test
+    fun concurrentConfirmDuringSuspendedLeaveFlushBlocksLeaveAfterFlushReturns(): Unit =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            gateway.saveDraftStarted = CompletableDeferred()
+            gateway.saveDraftGate = CompletableDeferred()
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.selectPreviewCategory(candidateId, CategoryId("category-other"))
+            assertTrue(controller.beginLeave())
+            val leaveJob = async { controller.flushPreparedLeave() }
+            gateway.saveDraftStarted!!.await()
+            assertTrue(controller.leavePending)
+
+            // A concurrent confirm is rejected while leaving AND invalidates the pending leave.
+            controller.confirmCandidate(pendingItem)
+            assertTrue(gateway.confirmCalls.isEmpty())
+
+            gateway.saveDraftGate!!.complete(Unit)
+            assertFalse(leaveJob.await())
+            assertFalse(controller.leavePending)
+            assertTrue(gateway.confirmCalls.isEmpty())
+        }
+
+    @Test
+    fun unknownReturnedAfterSessionChangeIsNeverDiscarded(): Unit =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(pendingItem)
+            gateway.confirmStarted = CompletableDeferred()
+            gateway.confirmGate = CompletableDeferred()
+            val savedRequest =
+                ImportCandidateConfirmRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("req-session-race")),
+                    candidateId = candidateId,
+                    expectedContentHash = pendingItem.row.contentHash,
+                    explicitConfirmedAt = "2026-12-17T08:00:00Z",
+                    decisionFields = ImportConfirmDecisionFields.OrdinaryFlow(categoryId, accountId),
+                )
+            gateway.confirmResults +=
+                DarkImportConfirmResult.UnknownCommit(
+                    savedRequest = savedRequest,
+                    message = "提交结果未确认",
+                )
+            val controller = DarkMineController(gateway)
+            controller.load()
+            val job = async { controller.confirmCandidate(pendingItem) }
+            gateway.confirmStarted!!.await()
+            // Simulate the active session changing while the formal confirm was suspended.
+            controller.applySavedState(
+                DarkMineSavedState(
+                    activeSessionInputRef = "session-other",
+                    activeSessionFormatId = format.value,
+                ),
+            )
+            gateway.confirmGate!!.complete(Unit)
+            job.await()
+            assertEquals(1, gateway.confirmCalls.size)
+            assertSame(savedRequest, controller.unknownRequests[candidateId])
+            assertNull(controller.leaveBlockMessage())
+        }
+
+    @Test
+    fun dirtyDraftMissingFromRefreshedPendingStaysDirtyAndSurvivesSaver(): Unit =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.selectPreviewCategory(candidateId, CategoryId("category-other"))
+            assertTrue(candidateId in controller.draftDirtyCandidateIds)
+
+            val saved = controller.snapshotForSave()
+            val decoded = darkMineSavedStateFromSaveable(darkMineSavedStateToSaveable(saved))
+            val dirtySnapshot = decoded.dirtyDrafts[candidateId]
+            assertEquals(1L, dirtySnapshot?.editVersion)
+            assertEquals(CategoryId("category-other"), dirtySnapshot?.decision?.categoryId)
+
+            val restored = DarkMineController(gateway).apply { applySavedState(decoded) }
+            restored.startOrRestore()
+            assertTrue(candidateId in restored.draftDirtyCandidateIds)
+            assertEquals(CategoryId("category-other"), restored.decisionFor(candidateId).categoryId)
+
+            // A pagination refresh no longer carries the row: flush must fail and keep dirty state.
+            gateway.pendingResult = pendingPage(emptyList())
+            restored.loadPending()
+            assertFalse(restored.flushPendingDecisionDrafts())
+            assertTrue(candidateId in restored.draftDirtyCandidateIds)
+            assertTrue(restored.previewNotice?.contains("草稿保存失败") == true)
+            assertEquals(CategoryId("category-other"), restored.decisionFor(candidateId).categoryId)
+        }
+
+    @Test
+    fun dirtySelectionSurvivesSaverAndBlocksSwitchUntilFlushed(): Unit =
+        runBlocking {
+            val pendingItem = item()
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(pendingItem)
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            controller.togglePreviewSelection(candidateId)
+            assertFalse(candidateId in controller.selectedCandidateIds)
+            assertTrue(controller.hasUnsavedSelectionChanges)
+            assertTrue(controller.hasUnsavedDraftChanges)
+
+            val decoded = darkMineSavedStateFromSaveable(darkMineSavedStateToSaveable(controller.snapshotForSave()))
+            assertEquals(false, decoded.localSelectionOverrides[candidateId]?.selected)
+            assertEquals(true, decoded.localSelectionOverrides[candidateId]?.dirty)
+
+            val restored = DarkMineController(gateway).apply { applySavedState(decoded) }
+            restored.startOrRestore()
+            assertFalse(candidateId in restored.selectedCandidateIds)
+            assertTrue(restored.hasUnsavedSelectionChanges)
+            assertTrue(restored.hasUnsavedDraftChanges)
+
+            gateway.saveSelectionOverrideResult = false
+            restored.beginImportSession("session-other", format.value)
+            assertEquals(sessionInputRef, restored.activeSessionInputRef)
+            assertTrue(restored.hasUnsavedSelectionChanges)
+            assertTrue(restored.previewNotice?.contains("勾选状态失败") == true)
+
+            gateway.saveSelectionOverrideResult = true
+            restored.beginImportSession("session-other", format.value)
+            assertEquals("session-other", restored.activeSessionInputRef)
+            assertTrue(gateway.savedSelectionCalls.any { it.first == candidateId && !it.second })
+            assertFalse(restored.hasUnsavedSelectionChanges)
+        }
+
+    @Test
+    fun shareDeliveryRetainedUntilTakeCompletesAndUnavailableNeverFallsBack(): Unit =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(emptyList())
+            gateway.intakeResult =
+                DarkImportIntakeResult.Intaken(
+                    outcome = ImportFileIntakeOutcome.Accepted(records = emptyList(), newCandidateIds = emptyList()),
+                    sessionInputRef = sessionInputRef,
+                )
+            gateway.sharedImportFiles["delivery-retained"] = pickedFile()
+            gateway.takeShareStarted = CompletableDeferred()
+            gateway.takeShareGate = CompletableDeferred()
+            val controller = DarkMineController(gateway)
+            controller.load()
+
+            controller.acceptShareDelivery("delivery-retained")
+            val job = async { controller.consumeShareImport(format) }
+            gateway.takeShareStarted!!.await()
+            assertTrue(controller.hasPendingShareDelivery)
+            assertEquals("delivery-retained", controller.pendingShareIdForUi)
+            gateway.takeShareGate!!.complete(Unit)
+            assertTrue(job.await())
+            assertFalse(controller.hasPendingShareDelivery)
+
+            // Restored delivery whose retained source is gone shows re-share copy and never SAF.
+            gateway.takeShareGate = null
+            gateway.takeShareStarted = null
+            controller.acceptShareDelivery("delivery-gone")
+            assertFalse(controller.consumeShareImport(format))
+            assertEquals(DARK_IMPORT_SHARE_UNAVAILABLE_MESSAGE, controller.importMessage)
+            assertFalse(controller.hasPendingShareDelivery)
+            assertTrue(gateway.launchedFormats.isEmpty())
+        }
+
+    @Test
+    fun incomingShareWhileCurrentShareIsClaimedNeverReleasesTheClaimedShare(): Unit =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            gateway.accountLinksResult =
+                DarkImportAccountLinksResult.Loaded(links = emptyList(), accounts = emptyList(), unlinkedRowCount = 0)
+            gateway.pendingResult = pendingPage(emptyList())
+            gateway.intakeResult =
+                DarkImportIntakeResult.Intaken(
+                    outcome = ImportFileIntakeOutcome.Accepted(records = emptyList(), newCandidateIds = emptyList()),
+                    sessionInputRef = sessionInputRef,
+                )
+            gateway.sharedImportFiles["delivery-A"] = pickedFile()
+            gateway.takeShareStarted = CompletableDeferred()
+            gateway.takeShareGate = CompletableDeferred()
+            val controller = DarkMineController(gateway)
+            controller.load()
+            controller.acceptShareDelivery("delivery-A")
+            assertTrue(controller.beginShareImportConsumption())
+            val job = async { controller.consumeShareImport(format) }
+            gateway.takeShareStarted!!.await()
+
+            controller.acceptShareDelivery("delivery-B")
+            assertFalse("delivery-A" in gateway.releasedShareDeliveryIds)
+            assertEquals("delivery-A", controller.pendingShareIdForUi)
+
+            gateway.takeShareGate!!.complete(Unit)
+            assertTrue(job.await())
+            assertFalse(controller.hasPendingShareDelivery)
+            assertFalse("delivery-A" in gateway.releasedShareDeliveryIds)
+        }
+
+    private suspend fun controllerAfterPartialBatchLeavingEditableCandidate(): Triple<FakeDarkImportGateway, DarkMineController, ImportCandidateId> {
+        val gateway = FakeDarkImportGateway()
+        val firstId = ImportCandidateId("candidate-batch-first")
+        val remainingId = ImportCandidateId("candidate-batch-remaining")
+        gateway.pendingResult = pendingPage(listOf(item(candidateId = firstId), item(candidateId = remainingId)))
+        gateway.batchResult =
+            DarkImportBatchResult.PartialFailure(
+                results =
+                    listOf(
+                        DarkImportBatchOutcome(
+                            item = ImportBatchItem(candidateId = firstId, requestId = ImportRequestId("req-batch-first")),
+                            outcome = ImportBatchItemOutcome.Confirmed(receipt("receipt-partial-batch")),
+                        ),
+                    ),
+                remainingItems = listOf(ImportBatchItem(candidateId = remainingId, requestId = ImportRequestId("req-batch-remaining"))),
+                confirmedAt = "2026-12-17T08:00:00Z",
+                message = "已入账 1 笔，剩余 1 笔待处理",
+            )
+        val controller = DarkMineController(gateway)
+        controller.beginImportSession(sessionInputRef, format.value)
+        controller.confirmBatch()
+
+        assertEquals(DarkMineStep.PREVIEW, controller.step)
+        assertEquals(1, controller.batchSummary?.confirmed)
+        assertEquals(listOf(remainingId), controller.pendingItems.map { it.candidateId })
+        assertEquals(YearMonth(2026, 3), controller.batchLatestConfirmedMonth)
+
+        // The batch succeeded for the first item but left this one editable; the user changes its category.
+        controller.selectPreviewCategory(remainingId, CategoryId("category-other"))
+        assertEquals(CategoryId("category-other"), controller.decisionFor(remainingId).categoryId)
+        assertTrue(remainingId in controller.draftDirtyCandidateIds)
+        return Triple(gateway, controller, remainingId)
+    }
+
+    @Test
+    fun ledgerExitAfterPartialBatchSuccessDoesNotNavigateWhenDraftFlushFails() =
+        runBlocking {
+            val (gateway, controller, remainingId) = controllerAfterPartialBatchLeavingEditableCandidate()
+            gateway.saveDecisionDraftResult = false
+            var navigations = 0
+            var unknownHoists = 0
+            val settledShares = mutableListOf<String?>()
+
+            launchGuardedMineLeave(
+                controller = controller,
+                scope = this,
+                onShareDeliverySettled = { settledShares += it },
+                onUnknownStateChange = { unknownHoists += 1 },
+                navigate = { navigations += 1 },
+            )?.join()
+
+            assertEquals(0, navigations)
+            assertEquals(0, unknownHoists)
+            assertTrue(settledShares.isEmpty())
+            assertFalse(controller.leavePending)
+            assertTrue(controller.hasUnsavedDraftChanges)
+            assertTrue(remainingId in controller.draftDirtyCandidateIds)
+            assertEquals(CategoryId("category-other"), controller.decisionFor(remainingId).categoryId)
+            assertEquals(DARK_IMPORT_DRAFT_SAVE_FAILED_MESSAGE, controller.previewNotice)
+            assertEquals(listOf(remainingId), gateway.savedDraftCalls.map { it.first })
+            assertEquals(listOf(remainingId), controller.pendingItems.map { it.candidateId })
+        }
+
+    @Test
+    fun ledgerExitAfterPartialBatchSuccessWaitsForSuspendedFlushThenNavigatesOnce() =
+        runBlocking {
+            val (gateway, controller, remainingId) = controllerAfterPartialBatchLeavingEditableCandidate()
+            gateway.saveDecisionDraftResult = true
+            gateway.saveDraftStarted = CompletableDeferred()
+            gateway.saveDraftGate = CompletableDeferred()
+            var navigations = 0
+            var unknownHoists = 0
+            val settledShares = mutableListOf<String?>()
+
+            val job =
+                launchGuardedMineLeave(
+                    controller = controller,
+                    scope = this,
+                    onShareDeliverySettled = { settledShares += it },
+                    onUnknownStateChange = { unknownHoists += 1 },
+                    navigate = { navigations += 1 },
+                )
+            val launched = assertNotNull(job)
+            gateway.saveDraftStarted!!.await()
+            assertTrue(controller.leavePending)
+            assertEquals(0, navigations)
+            assertEquals(0, unknownHoists)
+            assertTrue(controller.hasUnsavedDraftChanges)
+            assertTrue(remainingId in controller.draftDirtyCandidateIds)
+            assertEquals(listOf(remainingId), controller.pendingItems.map { it.candidateId })
+
+            gateway.saveDraftGate!!.complete(Unit)
+            launched.join()
+
+            assertEquals(1, navigations)
+            assertEquals(1, unknownHoists)
+            assertTrue(settledShares.isEmpty())
+            assertFalse(controller.leavePending)
+            assertFalse(controller.hasUnsavedDraftChanges)
+            assertEquals(CategoryId("category-other"), controller.decisionFor(remainingId).categoryId)
+            assertEquals(listOf(remainingId), gateway.savedDraftCalls.map { it.first })
+            assertEquals(listOf(remainingId), controller.pendingItems.map { it.candidateId })
+        }
+
+    @Test
+    fun ledgerExitAfterPartialBatchSuccessCancelsNavigationWhenDraftChangesDuringSuspendedFlush() =
+        runBlocking {
+            val (gateway, controller, remainingId) = controllerAfterPartialBatchLeavingEditableCandidate()
+            gateway.saveDecisionDraftResult = true
+            gateway.saveDraftStarted = CompletableDeferred()
+            gateway.saveDraftGate = CompletableDeferred()
+            var navigations = 0
+            var unknownHoists = 0
+
+            val job =
+                launchGuardedMineLeave(
+                    controller = controller,
+                    scope = this,
+                    onUnknownStateChange = { unknownHoists += 1 },
+                    navigate = { navigations += 1 },
+                )
+            val launched = assertNotNull(job)
+            gateway.saveDraftStarted!!.await()
+            assertTrue(controller.leavePending)
+
+            // A newer edit lands while the older draft write is suspended: the post-suspension
+            // validation must refuse to leave with the newer local edit still dirty.
+            controller.selectPreviewCategory(remainingId, categoryId)
+            gateway.saveDraftGate!!.complete(Unit)
+            launched.join()
+
+            assertEquals(0, navigations)
+            assertEquals(0, unknownHoists)
+            assertFalse(controller.leavePending)
+            assertTrue(controller.hasUnsavedDraftChanges)
+            assertTrue(remainingId in controller.draftDirtyCandidateIds)
+            assertEquals(categoryId, controller.decisionFor(remainingId).categoryId)
+            assertEquals(DARK_IMPORT_DRAFT_SAVE_FAILED_MESSAGE, controller.previewNotice)
+        }
+
+    @Test
+    fun guardedMineLeaveWithoutUnsavedDraftsNavigatesImmediatelyAndFinishesLeave() =
+        runBlocking {
+            val gateway = FakeDarkImportGateway()
+            gateway.pendingResult = pendingPage(item())
+            val controller = DarkMineController(gateway)
+            controller.beginImportSession(sessionInputRef, format.value)
+            var navigations = 0
+            var unknownHoists = 0
+
+            val job =
+                launchGuardedMineLeave(
+                    controller = controller,
+                    scope = this,
+                    onUnknownStateChange = { unknownHoists += 1 },
+                    navigate = { navigations += 1 },
+                )
+
+            assertNull(job)
+            assertEquals(1, navigations)
+            assertEquals(1, unknownHoists)
+            assertFalse(controller.leavePending)
+            assertFalse(controller.hasUnsavedDraftChanges)
         }
 }

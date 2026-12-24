@@ -76,6 +76,8 @@ import com.unifiedledger.ui.importDecisionFormFace
 import com.unifiedledger.ui.importDetailNoteLine
 import com.unifiedledger.ui.importDetailShowsMatchBasis
 import com.unifiedledger.ui.importDetailShowsNote
+import com.unifiedledger.ui.importDraftCurrencyForValidation
+import com.unifiedledger.ui.importDraftMixedTargetPrecisionForAccounts
 import com.unifiedledger.ui.importDuplicateReviewComparisonToggleDescription
 import com.unifiedledger.ui.importDuplicateReviewComparisonToggleText
 import com.unifiedledger.ui.importDuplicateReviewTarget
@@ -431,14 +433,29 @@ internal fun HigImportCandidateScreen(
     val decisionSummaryShow = row != null && decisionFace != null && importRouteDetailShowsDraftForm(row)
     val decisionSummary =
         if (row != null && decisionFace != null && decisionSummaryShow) {
-            val currency =
-                row.currencyCode?.let { code ->
-                    CurrencyUnit(code, row.currencyPrecision ?: 0)
-                } ?: defaultCurrency
+            val mixedTargetPrecision =
+                if (row.candidateKind == "mixed_payment") {
+                    importDraftMixedTargetPrecisionForAccounts(
+                        catalogAccounts,
+                        state.form.assetAccountId,
+                        state.form.creditLiabilityAccountId,
+                    )
+                } else {
+                    null
+                }
+            val currency = importDraftCurrencyForValidation(row, state.form, catalogAccounts, defaultCurrency)
             val errors = validation.errors(state.form, decisionFace, currency)
+            val mixedLegError =
+                validation.mixedLegPrecisionError(row, state.form, currency, mixedTargetPrecision)
             Pair(
-                if (errors.hasErrors) higImportDecisionSummaryText(errors.missingConfirmedAt) else HIG_IMPORT_DECISION_DONE,
-                errors.hasErrors,
+                if (mixedLegError != null) {
+                    mixedLegError
+                } else if (errors.hasErrors) {
+                    higImportDecisionSummaryText(errors.missingConfirmedAt)
+                } else {
+                    HIG_IMPORT_DECISION_DONE
+                },
+                mixedLegError != null || errors.hasErrors,
             )
         } else {
             null
@@ -474,6 +491,9 @@ internal fun HigImportCandidateScreen(
                         text = higImportMappingNoticeText(notice),
                         color = if (higImportMappingNoticePositive(notice)) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
                     )
+                }
+                state.importDraftSaveError?.let { error ->
+                    HigImportStandaloneLine(text = error, color = MiuixTheme.colorScheme.error)
                 }
                 if (state.importDraftConflict) {
                     HigImportCardBlock {

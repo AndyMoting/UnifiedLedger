@@ -19,6 +19,7 @@ import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.ui.shell.darkEvaluateMixedPaymentSplit
 
 // P7-04.D pure presentation decisions (D-146; spec sections 3.2.3/3.3.2/4.5.3/6.2 table 6.2a).
 // The composables in P503ImportBatch.kt stay thin renderers; every load-bearing decision — the
@@ -228,6 +229,8 @@ internal data class ImportBatchConfirmItem(
     val draft: ImportDecisionDraft,
     /** D-372 batch 2c: the stored route the authorization will use, or null for the draft path. */
     val route: ImportBatchRouteSnapshot? = null,
+    /** Target-account precision for a mixed-payment item (resolved from the current catalog). */
+    val mixedTargetPrecision: Int? = null,
 )
 
 /** One confirmation-page item's admission status; shares the dispatch admission gates. */
@@ -255,13 +258,14 @@ internal fun importBatchConfirmGroups(
     items: List<ImportBatchConfirmItem>,
     parseAmount: ParseManualExpenseAmount,
     defaultCurrency: CurrencyUnit,
+    catalogAccounts: List<ManageableAccountView> = emptyList(),
 ): ImportBatchConfirmGroups {
     val ready = mutableListOf<ImportBatchConfirmItem>()
     val needsDecision = mutableListOf<ImportBatchConfirmItem>()
     val autoSkipped = mutableListOf<ImportBatchConfirmItem>()
     val nonReady = mutableListOf<ImportBatchConfirmItem>()
     for (item in items) {
-        when (importBatchConfirmEntryStatus(item, parseAmount, defaultCurrency)) {
+        when (importBatchConfirmEntryStatus(item, parseAmount, defaultCurrency, catalogAccounts)) {
             ImportBatchConfirmEntryStatus.Ready -> ready += item
             is ImportBatchConfirmEntryStatus.NeedsDecision -> {
                 needsDecision += item
@@ -357,6 +361,7 @@ internal fun importBatchConfirmEntryStatus(
     entry: ImportBatchConfirmItem,
     parseAmount: ParseManualExpenseAmount,
     defaultCurrency: CurrencyUnit,
+    catalogAccounts: List<ManageableAccountView> = emptyList(),
 ): ImportBatchConfirmEntryStatus {
     val row = entry.row ?: return ImportBatchConfirmEntryStatus.AutoSkipped("该明细已不在当前清单")
     val route = entry.route
@@ -389,7 +394,22 @@ internal fun importBatchConfirmEntryStatus(
         return ImportBatchConfirmEntryStatus.AutoSkipped("退款明细需先选择入账方式，不会入账")
     }
     val face = importDecisionFormFace(row) ?: return ImportBatchConfirmEntryStatus.AutoSkipped("来源事实不完整或不可确认，不会入账")
-    val missing = importBatchMissingDecisionFields(entry.draft, face, parseAmount, rowCurrency(row) ?: defaultCurrency)
+    val mixedTargetPrecision =
+        entry.mixedTargetPrecision
+            ?: if (row.candidateKind == "mixed_payment") {
+                importBatchMixedTargetPrecision(catalogAccounts, entry.draft)
+            } else {
+                null
+            }
+    val missing =
+        importBatchMissingDecisionFields(
+            row = row,
+            draft = entry.draft,
+            face = face,
+            parseAmount = parseAmount,
+            currency = rowCurrency(row) ?: defaultCurrency,
+            mixedTargetPrecision = mixedTargetPrecision,
+        )
     return if (missing.isEmpty()) ImportBatchConfirmEntryStatus.Ready else ImportBatchConfirmEntryStatus.NeedsDecision(missing)
 }
 
@@ -400,10 +420,12 @@ private fun importBatchPreAppendMissingFields(draft: ImportDecisionDraft): List<
     }
 
 private fun importBatchMissingDecisionFields(
+    row: ImportReviewRow,
     draft: ImportDecisionDraft,
     face: ImportDecisionFormFace,
     parseAmount: ParseManualExpenseAmount,
     currency: CurrencyUnit,
+    mixedTargetPrecision: Int? = null,
 ): List<ImportMissingField> =
     buildList {
         if (face.requiresCategory && draft.categoryId == null) add(ImportMissingField.Category)
@@ -413,17 +435,60 @@ private fun importBatchMissingDecisionFields(
         if (face.requiresCreditAccount && draft.creditLiabilityAccountId == null) add(ImportMissingField.Credit)
         if (face.requiresOriginalTransaction && draft.originalTransactionId == null) add(ImportMissingField.OriginalTransaction)
         if (face.requiresAssetAccount && draft.assetAccountId == null) add(ImportMissingField.Asset)
-        if (
-            face.legAmountsEditable &&
-            (
+        if (face.legAmountsEditable) {
+            if (row.candidateKind == "mixed_payment") {
+                if (!importBatchMixedLegsValid(row, draft, currency, mixedTargetPrecision)) {
+                    add(ImportMissingField.LegAmounts)
+                }
+            } else if (
                 parseExactMinor(draft.assetLegAmountText, parseAmount, currency) == null ||
-                    parseExactMinor(draft.creditLegAmountText, parseAmount, currency) == null
-            )
-        ) {
-            add(ImportMissingField.LegAmounts)
+                parseExactMinor(draft.creditLegAmountText, parseAmount, currency) == null
+            ) {
+                add(ImportMissingField.LegAmounts)
+            }
         }
         if (face.requiresConfirmedAt && draft.confirmedAtText.isBlank()) add(ImportMissingField.ConfirmedAt)
     }
+
+/**
+ * Strict mixed-payment leg validation shared by the confirm page and the dispatch admission:
+ * both legs must be strictly positive, parse exactly at the target-account precision, normalize
+ * the source total without overflow, and sum exactly to that target total.
+ */
+internal fun importBatchMixedLegsValid(
+    row: ImportReviewRow,
+    draft: ImportDecisionDraft,
+    currency: CurrencyUnit,
+    mixedTargetPrecision: Int?,
+): Boolean {
+    if (draft.categoryId == null || draft.assetAccountId == null || draft.creditLiabilityAccountId == null) return false
+    val sourcePrecision = row.currencyPrecision?.takeIf { it in 0..18 } ?: currency.precision
+    val targetPrecision = mixedTargetPrecision?.takeIf { it in 0..18 } ?: return false
+    return darkEvaluateMixedPaymentSplit(
+        totalMinor = row.amountMinor,
+        assetText = draft.assetLegAmountText,
+        creditText = draft.creditLegAmountText,
+        precision = targetPrecision,
+        sourcePrecision = sourcePrecision,
+    ).isValid
+}
+
+/** Resolves the frozen target-account precision for a mixed-payment draft from the catalog snapshot. */
+internal fun importBatchMixedTargetPrecision(
+    accounts: List<ManageableAccountView>,
+    draft: ImportDecisionDraft,
+): Int? {
+    val assetAccountId = draft.assetAccountId ?: return null
+    val asset = accounts.firstOrNull { it.accountId == assetAccountId } ?: return null
+    val precision = asset.currency.precision.takeIf { it in 0..18 } ?: return null
+    val creditAccountId = draft.creditLiabilityAccountId
+    if (creditAccountId != null) {
+        val credit = accounts.firstOrNull { it.accountId == creditAccountId } ?: return null
+        val creditPrecision = credit.currency.precision.takeIf { it in 0..18 } ?: return null
+        if (creditPrecision != precision) return null
+    }
+    return precision
+}
 
 /**
  * The confirm-page enumeration (pure): the selected candidates in list-row order, with any
@@ -431,18 +496,28 @@ private fun importBatchMissingDecisionFields(
  * deterministic page). `null` view (projection not loaded) or an empty selection yield an empty
  * page.
  */
-internal fun importBatchConfirmItems(view: ImportReviewView?): List<ImportBatchConfirmItem> {
+internal fun importBatchConfirmItems(
+    view: ImportReviewView?,
+    catalogAccounts: List<ManageableAccountView> = emptyList(),
+): List<ImportBatchConfirmItem> {
     if (view == null) return emptyList()
     val selected = view.selectedCandidateIds
     if (selected.isEmpty()) return emptyList()
     val present = view.rows.filter { it.candidateId in selected }
     val absentIds = selected - present.map { it.candidateId }.toSet()
     return present.map {
+        val draft = view.decisionDrafts[it.candidateId] ?: ImportDecisionDraft()
         ImportBatchConfirmItem(
             it.candidateId,
             it,
-            view.decisionDrafts[it.candidateId] ?: ImportDecisionDraft(),
+            draft,
             route = importBatchRouteSnapshot(it),
+            mixedTargetPrecision =
+                if (it.candidateKind == "mixed_payment") {
+                    importBatchMixedTargetPrecision(catalogAccounts, draft)
+                } else {
+                    null
+                },
         )
     } +
         absentIds.sortedBy { it.value }.map { ImportBatchConfirmItem(it, null, view.decisionDrafts[it] ?: ImportDecisionDraft()) }
@@ -932,6 +1007,7 @@ internal fun importBatchDecisionFields(
     draft: ImportDecisionDraft,
     parseAmount: ParseManualExpenseAmount,
     currency: CurrencyUnit,
+    mixedTargetPrecision: Int? = null,
 ): ImportConfirmDecisionFields? =
     when (row.candidateKind) {
         "ordinary_flow" ->
@@ -970,15 +1046,29 @@ internal fun importBatchDecisionFields(
             if (draft.categoryId == null || draft.assetAccountId == null || draft.creditLiabilityAccountId == null) {
                 null
             } else {
-                val assetLeg = parseExactMinor(draft.assetLegAmountText, parseAmount, currency) ?: return null
-                val creditLeg = parseExactMinor(draft.creditLegAmountText, parseAmount, currency) ?: return null
+                val sourcePrecision = row.currencyPrecision?.takeIf { it in 0..18 } ?: currency.precision
+                val targetPrecision = mixedTargetPrecision?.takeIf { it in 0..18 } ?: sourcePrecision
+                val split =
+                    darkEvaluateMixedPaymentSplit(
+                        totalMinor = row.amountMinor,
+                        assetText = draft.assetLegAmountText,
+                        creditText = draft.creditLegAmountText,
+                        precision = targetPrecision,
+                        sourcePrecision = sourcePrecision,
+                    )
                 // E13 completeness marker: a blank confirmation-time text is incomplete decision
                 // data (the submitted value itself is the authorization clock sample, Q09.4 — the
                 // C-batch form's own note: 「D 批提交时取值」).
-                if (draft.confirmedAtText.isBlank()) {
+                if (draft.confirmedAtText.isBlank() || !split.isValid) {
                     null
                 } else {
-                    ImportConfirmDecisionFields.MixedPaymentFlow(draft.categoryId, draft.assetAccountId, draft.creditLiabilityAccountId, assetLeg, creditLeg)
+                    ImportConfirmDecisionFields.MixedPaymentFlow(
+                        draft.categoryId,
+                        draft.assetAccountId,
+                        draft.creditLiabilityAccountId,
+                        requireNotNull(split.assetLegMinor),
+                        requireNotNull(split.creditLegMinor),
+                    )
                 }
             }
         }
@@ -1009,9 +1099,17 @@ internal fun isImportBatchDecisionComplete(
     draft: ImportDecisionDraft,
     parseAmount: ParseManualExpenseAmount,
     currency: CurrencyUnit,
+    mixedTargetPrecision: Int? = null,
 ): Boolean {
     val face = importDecisionFormFace(row) ?: return false
-    return importBatchMissingDecisionFields(draft, face, parseAmount, currency).isEmpty()
+    return importBatchMissingDecisionFields(
+        row = row,
+        draft = draft,
+        face = face,
+        parseAmount = parseAmount,
+        currency = currency,
+        mixedTargetPrecision = mixedTargetPrecision,
+    ).isEmpty()
 }
 
 // ------------------------------------------------------------------ dispatch-time admission (派发前重校验)
@@ -1100,10 +1198,18 @@ internal fun admitImportBatchItem(
         useCase = importConfirmUseCaseFor(useCases, row)
             ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_CONFIRM_UNWIRED)
         if (importDecisionFormFace(row) == null) return ImportBatchItemAdmission.Skip(IMPORT_BATCH_ITEM_NOT_CONFIRMABLE)
+        if (row.candidateKind == "mixed_payment" && item.mixedTargetPrecision == null) {
+            return ImportBatchItemAdmission.Skip(IMPORT_BATCH_DECISION_INCOMPLETE)
+        }
         val currency = rowCurrency(row) ?: defaultCurrency
         decisionFields =
-            importBatchDecisionFields(row, importBatchFrozenDraft(item, drafts), parseAmount, currency)
-                ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_DECISION_INCOMPLETE)
+            importBatchDecisionFields(
+                row,
+                importBatchFrozenDraft(item, drafts),
+                parseAmount,
+                currency,
+                mixedTargetPrecision = item.mixedTargetPrecision,
+            ) ?: return ImportBatchItemAdmission.Skip(IMPORT_BATCH_DECISION_INCOMPLETE)
     }
     val request =
         ImportCandidateConfirmRequest(
@@ -1164,6 +1270,9 @@ internal fun importUnknownCheckContext(
     defaultCurrency: CurrencyUnit,
 ): ImportBatchCheckContext? {
     if (rows !is ImportReviewRowsResult.Rows) return null
+    // Explicit phase proof: only a formal-confirm hand-over may replay the formal confirm request.
+    // A route pre-append Unknown (or a snapshot with no phase proof) stays StillUnknown.
+    if (item.unknownPhase != ImportBatchUnknownPhase.FORMAL_CONFIRM) return null
     // Same rule as the dispatch admission: an item the user was told would be skipped because its
     // row was absent at authorization is never replayed into a submission.
     if (!item.rowPresentAtAuthorization) return null
@@ -1183,10 +1292,16 @@ internal fun importUnknownCheckContext(
         decisionFields = importBatchRouteDecisionFields(route) ?: return null
     } else {
         useCase = importConfirmUseCaseFor(useCases, row) ?: return null
+        if (row.candidateKind == "mixed_payment" && item.mixedTargetPrecision == null) return null
         val currency = rowCurrency(row) ?: defaultCurrency
         decisionFields =
-            importBatchDecisionFields(row, importBatchFrozenDraft(item, drafts), parseAmount, currency)
-                ?: return null
+            importBatchDecisionFields(
+                row,
+                importBatchFrozenDraft(item, drafts),
+                parseAmount,
+                currency,
+                mixedTargetPrecision = item.mixedTargetPrecision,
+            ) ?: return null
     }
     return ImportBatchCheckContext(
         useCase,
@@ -1273,12 +1388,16 @@ internal fun importBatchDispatchPrePhase(
     val rows =
         try {
             loadRows()
+        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             return ImportBatchDispatchPrePhase.Failed(IMPORT_BATCH_REVALIDATION_UNAVAILABLE)
         }
     val useCases =
         try {
             loadUseCases()
+        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             return ImportBatchDispatchPrePhase.Failed(IMPORT_BATCH_DISPATCH_UNAVAILABLE)
         }
@@ -1429,7 +1548,14 @@ internal class ImportBatchDispatchLoop(
                         is ImportBatchRoutePreAppendOutcome.Ready -> effectiveItem = item.copy(route = preAppend.route)
                         is ImportBatchRoutePreAppendOutcome.Rejected -> preAppendOutcome = ImportBatchItemOutcome.Rejected(preAppend.code)
                         is ImportBatchRoutePreAppendOutcome.Skipped -> preAppendOutcome = ImportBatchItemOutcome.Skipped(preAppend.code)
-                        ImportBatchRoutePreAppendOutcome.Unknown -> preAppendOutcome = ImportBatchItemOutcome.Unknown
+                        ImportBatchRoutePreAppendOutcome.Unknown -> {
+                            effectiveItem =
+                                item.copy(
+                                    route = effectiveItem.route,
+                                    unknownPhase = ImportBatchUnknownPhase.ROUTE_PRE_APPEND,
+                                )
+                            preAppendOutcome = ImportBatchItemOutcome.Unknown
+                        }
                     }
                 }
             }
@@ -1444,6 +1570,7 @@ internal class ImportBatchDispatchLoop(
                                 mapImportConfirmOutcome(execute(admission.useCase, admission.request))
                             } catch (failure: Exception) {
                                 // 逐项提交未知：会话内 Unknown（提交交接后结果不可判）—— pause, never auto-retry.
+                                effectiveItem = effectiveItem.copy(unknownPhase = ImportBatchUnknownPhase.FORMAL_CONFIRM)
                                 ImportBatchItemOutcome.Unknown
                             }
                     }

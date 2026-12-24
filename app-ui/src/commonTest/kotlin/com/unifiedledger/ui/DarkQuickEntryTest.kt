@@ -21,6 +21,9 @@ import com.unifiedledger.ui.shell.DarkExpressionDraft
 import com.unifiedledger.ui.shell.DarkExpressionKey
 import com.unifiedledger.ui.shell.capDarkEntryNote
 import com.unifiedledger.ui.shell.darkExpressionErrorMessage
+import com.unifiedledger.ui.shell.darkQuickEntryHasUnsavedInput
+import com.unifiedledger.ui.shell.darkQuickEntryInitialKind
+import com.unifiedledger.ui.shell.darkQuickEntryRevalidateSelection
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -381,9 +384,63 @@ class DarkQuickEntryTest {
         }
 
     @Test
+    fun initialKindSupportsBothParameterNamesWithoutBreakingDefaults() {
+        assertEquals(DarkEntryKind.INCOME, darkQuickEntryInitialKind(initialType = DarkEntryKind.INCOME))
+        assertEquals(DarkEntryKind.TRANSFER, darkQuickEntryInitialKind(initialKind = DarkEntryKind.TRANSFER))
+        assertEquals(DarkEntryKind.EXPENSE, darkQuickEntryInitialKind())
+    }
+
+    @Test
     fun noteInputIsCappedAtFortyCharacters() {
         val capped = capDarkEntryNote("a".repeat(60))
         assertEquals(40, capped.length)
         assertEquals("短备注", capDarkEntryNote("短备注"))
+    }
+
+    @Test
+    fun revalidationResetsCategoryAndAccountsForTheNewKind() {
+        val fromExpense =
+            darkQuickEntryRevalidateSelection(
+                options = options,
+                kind = DarkEntryKind.INCOME,
+                selectedCategoryId = "c1",
+                sourceAccountId = "a2",
+                destinationAccountId = "a1",
+            )
+        assertEquals("c2", fromExpense.categoryId)
+        assertEquals("a2", fromExpense.sourceAccountId)
+        assertEquals("a1", fromExpense.destinationAccountId)
+
+        val sameKind =
+            darkQuickEntryRevalidateSelection(
+                options = options,
+                kind = DarkEntryKind.EXPENSE,
+                selectedCategoryId = "c1",
+                sourceAccountId = "a1",
+                destinationAccountId = "a2",
+            )
+        assertEquals("c1", sameKind.categoryId)
+
+        val transfer =
+            darkQuickEntryRevalidateSelection(
+                options = options,
+                kind = DarkEntryKind.TRANSFER,
+                selectedCategoryId = "c1",
+                sourceAccountId = "missing",
+                destinationAccountId = "a1",
+            )
+        assertEquals(null, transfer.categoryId)
+        assertEquals("a1", transfer.sourceAccountId)
+        assertEquals("a1", transfer.destinationAccountId)
+    }
+
+    @Test
+    fun manualKindCategoryAndAccountEditsCountAsUnsavedInput() {
+        assertTrue(darkQuickEntryHasUnsavedInput(kindEdited = true))
+        assertTrue(darkQuickEntryHasUnsavedInput(categoryEdited = true))
+        assertTrue(darkQuickEntryHasUnsavedInput(accountEdited = true))
+        assertTrue(darkQuickEntryHasUnsavedInput(expression = "1"))
+        assertTrue(darkQuickEntryHasUnsavedInput(note = "午饭"))
+        assertTrue(!darkQuickEntryHasUnsavedInput())
     }
 }

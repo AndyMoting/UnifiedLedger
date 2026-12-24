@@ -37,11 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.TransactionVoidRequestSnapshot
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
@@ -163,6 +160,8 @@ class MainActivity : ComponentActivity() {
                     readGateway = readGateway,
                     importGateway = importGateway,
                     readableExportGateway = readableExportGateway,
+                    externalNavigationChannel = holder?.externalNavigationChannel,
+                    inboundHostToken = this@MainActivity,
                     backHandler = { enabled, back ->
                         BackHandler(enabled = enabled, onBack = back)
                     },
@@ -525,17 +524,11 @@ private fun DarkStartupHeading(
     val colors = DarkLedgerTheme.colors
     BasicText(
         text = title,
-        style = TextStyle(color = colors.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+        style = DarkLedgerTheme.textStyles.titleLarge.copy(color = colors.ink),
     )
     BasicText(
         text = message,
-        style =
-            TextStyle(
-                color = colors.ink2,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                textAlign = TextAlign.Center,
-            ),
+        style = DarkLedgerTheme.textStyles.bodyMedium.copy(color = colors.ink2, textAlign = TextAlign.Center),
     )
 }
 
@@ -556,7 +549,7 @@ private fun DarkStartupCandidateCard(lines: List<String>) {
         lines.forEach { line ->
             BasicText(
                 text = line,
-                style = TextStyle(color = colors.ink2, fontSize = 13.sp),
+                style = DarkLedgerTheme.textStyles.bodySmall.copy(color = colors.ink2),
             )
         }
     }
@@ -584,10 +577,8 @@ private fun DarkStartupActionButton(
         BasicText(
             text = text,
             style =
-                TextStyle(
+                DarkLedgerTheme.textStyles.labelLarge.copy(
                     color = if (primary) colors.accentOn else colors.accentText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
                 ),
         )
     }
@@ -608,7 +599,7 @@ private fun DarkStartupLoading() {
         ) {
             BasicText(
                 text = "正在打开账本…",
-                style = TextStyle(color = colors.muted, fontSize = 14.sp),
+                style = DarkLedgerTheme.textStyles.bodyMedium.copy(color = colors.muted),
             )
         }
     }

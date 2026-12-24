@@ -5489,7 +5489,7 @@ class P503ReducerImpl(
             }
             is P503UiEvent.ImportDraftSaveResult ->
                 if (event.candidateId == state.candidateId) {
-                    state.copy(importDraftConflict = event.conflict)
+                    state.copy(importDraftConflict = event.conflict, importDraftSaveError = event.error)
                 } else {
                     state
                 }
@@ -6045,6 +6045,22 @@ class P503ReducerImpl(
                         // Defensive: an unminted selected id never enters a half-snapshot state.
                         state
                     } else {
+                        val catalogAccounts =
+                            state.overview.catalogSnapshot
+                                ?.manageableAccounts
+                                .orEmpty()
+                        val mixedPrecisions =
+                            candidateIds.associateWith { candidateId ->
+                                val row = view.rows.firstOrNull { it.candidateId == candidateId }
+                                if (row?.candidateKind == "mixed_payment") {
+                                    importBatchMixedTargetPrecision(
+                                        accounts = catalogAccounts,
+                                        draft = view.decisionDrafts[candidateId] ?: ImportDecisionDraft(),
+                                    )
+                                } else {
+                                    null
+                                }
+                            }
                         P503AppState.ImportBatchSubmitting(
                             overview = state.overview,
                             confirmedAt = event.confirmedAt,
@@ -6065,6 +6081,10 @@ class P503ReducerImpl(
                                             // D-376 batch 2: freeze the host-minted pre-append
                                             // request id with the rest of the authorization.
                                             routeRequestId = event.routeRequestIds[candidateId],
+                                            // An unresolved mixed target precision stays null and is
+                                            // skipped per item at dispatch, matching the confirm page,
+                                            // instead of vetoing the whole authorized batch.
+                                            mixedTargetPrecision = mixedPrecisions[candidateId],
                                         ),
                                     )
                                 },

@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -209,8 +210,8 @@ private fun DarkAccountLinkCard(
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(18.dp)
-    var creating by remember(link.accountLinkKey) { mutableStateOf(false) }
-    var createName by remember(link.accountLinkKey) {
+    var creating by rememberSaveable(link.accountLinkKey) { mutableStateOf(false) }
+    var createName by rememberSaveable(link.accountLinkKey) {
         val suggested =
             when {
                 link.accountLinkKey.trim() == "零钱" -> "微信零钱"
@@ -219,7 +220,7 @@ private fun DarkAccountLinkCard(
             }
         mutableStateOf(suggested)
     }
-    var createKind by remember(link.accountLinkKey) { mutableStateOf(AccountKind.ASSET) }
+    var createKind by rememberSaveable(link.accountLinkKey) { mutableStateOf(AccountKind.ASSET) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var lastHandledSuccessVersion by remember(link.accountLinkKey) { mutableStateOf(createSuccessVersion) }
@@ -361,9 +362,9 @@ private fun DarkUnlinkedDefaultAccountCard(
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(18.dp)
-    var creating by remember { mutableStateOf(false) }
-    var createName by remember { mutableStateOf("") }
-    var createKind by remember { mutableStateOf(AccountKind.ASSET) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var createName by rememberSaveable { mutableStateOf("") }
+    var createKind by rememberSaveable { mutableStateOf(AccountKind.ASSET) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var lastHandledSuccessVersion by remember { mutableStateOf(createSuccessVersion) }

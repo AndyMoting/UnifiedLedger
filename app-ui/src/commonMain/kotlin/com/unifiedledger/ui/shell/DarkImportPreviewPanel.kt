@@ -20,17 +20,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,6 +46,7 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.ui.ImportBatchItemOutcome
+import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.importBatchOutcomeReasonText
 import com.unifiedledger.ui.importCandidateReadableTitle
 import com.unifiedledger.ui.importExpenseAndIncomeFilterIncludes
@@ -67,10 +71,14 @@ internal fun DarkImportPreviewPanel(
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
     onToggleFilterUnselected: () -> Unit = {},
     onBatchAssignAccount: (AccountId) -> Unit = {},
+    onSelectOriginalTransaction: (ImportCandidateId, String) -> Unit = { _, _ -> },
+    onUpdateAssetLegAmount: (ImportCandidateId, String) -> Unit = { _, _ -> },
+    onUpdateCreditLegAmount: (ImportCandidateId, String) -> Unit = { _, _ -> },
+    onRetryRefundOriginalOptions: () -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
-    var nonSelectableExpanded by remember { mutableStateOf(false) }
-    var accountAssignExpanded by remember { mutableStateOf(false) }
+    var nonSelectableExpanded by rememberSaveable { mutableStateOf(false) }
+    var accountAssignExpanded by rememberSaveable { mutableStateOf(false) }
     val visible = controller.visiblePreviewItems
     val selectable = visible.filter { it.selectable }
     val nonSelectable = visible.filterNot { it.selectable }
@@ -132,6 +140,7 @@ internal fun DarkImportPreviewPanel(
                 DarkChip(
                     text = "未入账",
                     selected = controller.filterUnbooked,
+                    enabled = !controller.batchRunning,
                     onClick = onToggleFilterUnbooked,
                 )
             }
@@ -139,6 +148,7 @@ internal fun DarkImportPreviewPanel(
                 DarkChip(
                     text = "未选",
                     selected = controller.filterUnselected,
+                    enabled = !controller.batchRunning,
                     onClick = onToggleFilterUnselected,
                 )
             }
@@ -146,6 +156,7 @@ internal fun DarkImportPreviewPanel(
                 DarkChip(
                     text = "未关联账户",
                     selected = controller.filterUnlinkedAccounts,
+                    enabled = !controller.batchRunning,
                     onClick = onToggleFilterUnlinked,
                 )
             }
@@ -153,6 +164,7 @@ internal fun DarkImportPreviewPanel(
                 DarkChip(
                     text = "仅导入支出和收入",
                     selected = controller.filterOnlyExpenseAndIncome,
+                    enabled = !controller.batchRunning,
                     onClick = onToggleFilterOnlyExpenseAndIncome,
                 )
             }
@@ -171,19 +183,19 @@ internal fun DarkImportPreviewPanel(
                     modifier =
                         Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = selectable.isNotEmpty(), role = Role.Button) {
+                            .clickable(enabled = selectable.isNotEmpty() && !controller.batchRunning, role = Role.Button) {
                                 onSelectAll(!allSelected)
                             }.padding(horizontal = 8.dp, vertical = 6.dp),
                 )
                 Text(
                     text = if (accountAssignExpanded) "收起指定账户" else "批量指定账户",
-                    color = if (controller.accounts.any { it.active }) colors.accentText else colors.faint,
+                    color = if (controller.accounts.any { it.active } && !controller.batchRunning) colors.accentText else colors.faint,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     modifier =
                         Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = controller.accounts.any { it.active }, role = Role.Button) {
+                            .clickable(enabled = controller.accounts.any { it.active } && !controller.batchRunning, role = Role.Button) {
                                 accountAssignExpanded = !accountAssignExpanded
                             }.padding(horizontal = 8.dp, vertical = 6.dp),
                 )
@@ -210,6 +222,7 @@ internal fun DarkImportPreviewPanel(
                         DarkChip(
                             text = account.label,
                             selected = false,
+                            enabled = !controller.batchRunning,
                             onClick = {
                                 onBatchAssignAccount(account.accountId)
                                 accountAssignExpanded = false
@@ -263,6 +276,31 @@ internal fun DarkImportPreviewPanel(
                     DarkMineNotice(text = message, error = true)
                 }
             }
+            if (controller.batchSummary == null && controller.batchUnknownItem != null) {
+                item(key = "preview-batch-unknown-recovery") {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.signal, RoundedCornerShape(18.dp))
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "有 1 笔提交结果未确认，请先核对状态后再继续入账。",
+                            color = colors.signal,
+                            fontSize = 12.sp,
+                        )
+                        DarkPrimaryButton(
+                            text = if (controller.recheckingUnknown) "核对中…" else "核对状态",
+                            enabled = !controller.recheckingUnknown,
+                            onClick = onRecheckUnknown,
+                        )
+                    }
+                }
+            }
             if (!controller.previewLoading && selectable.isEmpty() && nonSelectable.isEmpty()) {
                 item(key = "preview-empty") {
                     DarkMineNotice(text = "当前筛选下没有可导入的明细。")
@@ -273,13 +311,21 @@ internal fun DarkImportPreviewPanel(
                     item = item,
                     decision = controller.decisionFor(item.candidateId),
                     selected = item.candidateId in controller.selectedCandidateIds,
+                    editable = !controller.batchRunning,
                     categoryEdited = item.candidateId in controller.userEditedCategoryCandidateIds,
                     accounts = controller.accounts,
                     expenseCategories = controller.expenseCategories,
                     incomeCategories = controller.incomeCategories,
+                    refundOriginalOptions = controller.refundOriginalOptions,
+                    refundOriginalOptionsError = controller.refundOriginalOptionsError,
+                    refundOriginalOptionsLoading = controller.refundOriginalOptionsLoading,
+                    onRetryRefundOriginalOptions = onRetryRefundOriginalOptions,
                     onToggleSelected = { onToggleSelected(item.candidateId) },
                     onSelectCategory = { categoryId -> onSelectCategory(item.candidateId, categoryId) },
                     onSelectAccount = { slot, accountId -> onSelectAccount(item.candidateId, slot, accountId) },
+                    onSelectOriginalTransaction = { text -> onSelectOriginalTransaction(item.candidateId, text) },
+                    onUpdateAssetLegAmount = { text -> onUpdateAssetLegAmount(item.candidateId, text) },
+                    onUpdateCreditLegAmount = { text -> onUpdateCreditLegAmount(item.candidateId, text) },
                 )
             }
             if (nonSelectable.isNotEmpty()) {
@@ -477,18 +523,27 @@ private fun DarkPreviewSelectableCard(
     item: DarkImportCandidateItem,
     decision: DarkImportConfirmDecision,
     selected: Boolean,
+    editable: Boolean = true,
     categoryEdited: Boolean,
     accounts: List<DarkImportAccountOption>,
     expenseCategories: List<DarkImportCategoryOption>,
     incomeCategories: List<DarkImportCategoryOption>,
+    refundOriginalOptions: List<DarkImportRefundOriginalOption>,
+    refundOriginalOptionsError: String?,
+    refundOriginalOptionsLoading: Boolean,
+    onRetryRefundOriginalOptions: () -> Unit,
     onToggleSelected: () -> Unit,
     onSelectCategory: (CategoryId) -> Unit,
     onSelectAccount: (DarkImportAccountSlot, AccountId) -> Unit,
+    onSelectOriginalTransaction: (String) -> Unit,
+    onUpdateAssetLegAmount: (String) -> Unit,
+    onUpdateCreditLegAmount: (String) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(18.dp)
-    val ready = darkPendingCandidateReady(item, decision)
-    var expanded by remember(item.candidateId) { mutableStateOf(!ready) }
+    val ready = darkPendingCandidateReady(item, decision, accounts)
+    val mixedTargetPrecision = darkMixedTargetPrecision(accounts, decision)
+    var expanded by rememberSaveable(item.candidateId.value) { mutableStateOf(!ready) }
     val metaLine =
         darkPreviewItemMetaLine(
             item = item,
@@ -509,7 +564,7 @@ private fun DarkPreviewSelectableCard(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            DarkPreviewSelectionBadge(selected = selected, onClick = onToggleSelected)
+            DarkPreviewSelectionBadge(selected = selected, enabled = editable, onClick = onToggleSelected)
             Spacer(Modifier.width(8.dp))
             Text(
                 text = item.summaryText?.takeIf { it.isNotBlank() } ?: importCandidateReadableTitle(item.row),
@@ -565,6 +620,7 @@ private fun DarkPreviewSelectableCard(
                     title = "分类",
                     options = categories.map { category -> category.categoryId.value to category.label },
                     selectedKey = decision.categoryId?.value,
+                    enabled = editable,
                     onSelect = { key -> onSelectCategory(CategoryId(key)) },
                 )
                 if (categoryEdited) {
@@ -581,9 +637,23 @@ private fun DarkPreviewSelectableCard(
                     title = slot.label,
                     options = slotOptions.map { account -> account.accountId.value to account.label },
                     selectedKey = decision.accountIdFor(slot)?.value,
+                    enabled = editable,
                     onSelect = { key -> onSelectAccount(slot, AccountId(key)) },
                 )
             }
+            DarkImportDecisionExtraInputs(
+                item = item,
+                decision = decision,
+                editable = editable,
+                refundOriginalOptions = refundOriginalOptions,
+                refundOriginalOptionsError = refundOriginalOptionsError,
+                refundOriginalOptionsLoading = refundOriginalOptionsLoading,
+                onRetryRefundOriginalOptions = onRetryRefundOriginalOptions,
+                targetMixedPrecision = mixedTargetPrecision,
+                onSelectOriginalTransaction = onSelectOriginalTransaction,
+                onUpdateAssetLegAmount = onUpdateAssetLegAmount,
+                onUpdateCreditLegAmount = onUpdateCreditLegAmount,
+            )
             if (item.routeSequence != null) {
                 Text(
                     text = "按已存路线 #${item.routeSequence} 入账",
@@ -605,6 +675,7 @@ private fun DarkPreviewSelectableCard(
 @Composable
 private fun DarkPreviewSelectionBadge(
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -615,7 +686,7 @@ private fun DarkPreviewSelectionBadge(
                 .clip(shape)
                 .background(if (selected) colors.accentSoft else colors.surface2)
                 .border(1.dp, if (selected) colors.accent else colors.line2, shape)
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .padding(horizontal = 6.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -665,6 +736,7 @@ private fun DarkPreviewChipRow(
     title: String,
     options: List<Pair<String, String>>,
     selectedKey: String?,
+    enabled: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -690,12 +762,208 @@ private fun DarkPreviewChipRow(
                     DarkChip(
                         text = label,
                         selected = key == selectedKey,
+                        enabled = enabled,
                         onClick = { onSelect(key) },
                     )
                 }
             }
         }
     }
+}
+
+internal fun darkRowIsCreditExpenseRefund(row: ImportReviewRow): Boolean = row.candidateKind == "credit_expense" && row.paymentProfileVariant == "credit_expense_refund"
+
+internal fun darkRowIsMixedPayment(row: ImportReviewRow): Boolean = row.candidateKind == "mixed_payment"
+
+/**
+ * The extra decision inputs the dark preview and pending cards render for the two candidate
+ * shapes whose draft fields have no chip/selector control: a credit refund's original transaction
+ * and a mixed payment's exact two-leg amount split. Every change is forwarded immediately so the
+ * owning controller writes it into its drafts map.
+ */
+@Composable
+internal fun DarkImportDecisionExtraInputs(
+    item: DarkImportCandidateItem,
+    decision: DarkImportConfirmDecision,
+    refundOriginalOptions: List<DarkImportRefundOriginalOption>,
+    onSelectOriginalTransaction: (String) -> Unit,
+    onUpdateAssetLegAmount: (String) -> Unit,
+    onUpdateCreditLegAmount: (String) -> Unit,
+    refundOriginalOptionsError: String? = null,
+    refundOriginalOptionsLoading: Boolean = false,
+    onRetryRefundOriginalOptions: (() -> Unit)? = null,
+    targetMixedPrecision: Int? = null,
+    editable: Boolean = true,
+) {
+    val isRefund = darkRowIsCreditExpenseRefund(item.row)
+    val isMixed = darkRowIsMixedPayment(item.row)
+    if (!isRefund && !isMixed) return
+    val colors = DarkLedgerTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (isRefund) {
+            Text(
+                text = "原交易",
+                color = colors.muted,
+                fontSize = 11.sp,
+            )
+            if (refundOriginalOptionsLoading) {
+                Text(
+                    text = "正在读取可退原交易…",
+                    color = colors.muted,
+                    fontSize = 11.sp,
+                )
+            }
+            if (refundOriginalOptionsError != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = refundOriginalOptionsError,
+                        color = colors.signal,
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onRetryRefundOriginalOptions != null) {
+                        Text(
+                            text = "重试",
+                            color = colors.accentText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button, onClick = onRetryRefundOriginalOptions)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            val options = refundOriginalOptions.take(12)
+            if (options.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    options.forEach { option ->
+                        DarkChip(
+                            text = option.label,
+                            selected = decision.originalTransactionId?.value == option.transactionId,
+                            enabled = editable,
+                            onClick = { onSelectOriginalTransaction(option.transactionId) },
+                        )
+                    }
+                }
+                Text(
+                    text = "最多展示前 12 笔可退原交易，也可手动填写编号",
+                    color = colors.faint,
+                    fontSize = 11.sp,
+                )
+            }
+            DarkImportInputField(
+                value = decision.originalTransactionId?.value.orEmpty(),
+                placeholder = "填写原交易编号",
+                enabled = editable,
+                onValueChange = onSelectOriginalTransaction,
+            )
+            if (decision.originalTransactionId == null) {
+                Text(
+                    text = "信用退款需关联原交易，可点选候选或手动输入编号",
+                    color = colors.signal,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+        if (isMixed) {
+            val sourcePrecision = darkImportAmountPrecision(item.row)
+            val precision = targetMixedPrecision
+            val split = darkDecisionMixedSplit(item, decision, targetMixedPrecision)
+            val totalText =
+                item.row.amountMinor?.let { total ->
+                    if (precision == null) {
+                        null
+                    } else {
+                        val normalized = darkNormalizeMinorPrecisionExact(total, sourcePrecision, precision)
+                        normalized?.let { formatMinorUnits(it, precision) }
+                    }
+                } ?: "未知"
+            Text(
+                text = "混合支付拆分（总金额 $totalText）",
+                color = colors.muted,
+                fontSize = 11.sp,
+            )
+            val displayPrecision = precision ?: sourcePrecision
+            DarkImportInputField(
+                value = darkDecisionAssetLegText(decision, displayPrecision),
+                placeholder = "资产腿金额",
+                isError = split.error != null && split.assetLegMinor == null,
+                enabled = editable,
+                onValueChange = onUpdateAssetLegAmount,
+            )
+            DarkImportInputField(
+                value = darkDecisionCreditLegText(decision, displayPrecision),
+                placeholder = "信用腿金额",
+                isError = split.error != null && split.creditLegMinor == null,
+                enabled = editable,
+                onValueChange = onUpdateCreditLegAmount,
+            )
+            split.error?.let { error ->
+                Text(
+                    text = darkMixedPaymentSplitErrorText(error),
+                    color = colors.signal,
+                    fontSize = 11.sp,
+                )
+            }
+            if (split.isValid) {
+                Text(
+                    text = "两腿金额之和已等于总金额",
+                    color = colors.green,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DarkImportInputField(
+    value: String,
+    placeholder: String,
+    onValueChange: (String) -> Unit,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        enabled = enabled,
+        textStyle = TextStyle(color = if (enabled) colors.ink else colors.faint, fontSize = 14.sp),
+        cursorBrush = SolidColor(colors.accent),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface2)
+                .border(1.dp, if (isError) colors.signal else colors.line2, shape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        decorationBox = { inner ->
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = colors.faint,
+                        fontSize = 14.sp,
+                    )
+                }
+                inner()
+            }
+        },
+    )
 }
 
 @Composable

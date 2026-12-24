@@ -1336,6 +1336,7 @@ sealed interface P503UiEvent {
     data class ImportDraftSaveResult(
         val candidateId: com.unifiedledger.application.ImportCandidateId,
         val conflict: Boolean,
+        val error: String? = null,
     ) : P503UiEvent
 
     /**

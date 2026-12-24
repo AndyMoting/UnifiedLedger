@@ -176,8 +176,8 @@ internal fun HigImportBatchConfirmScreen(
     onCatalogSubmit: (CatalogDialog) -> Unit = {},
 ) {
     val masked = LocalAmountMask.current
-    val entries = importBatchConfirmItems(state.overview.importReview)
-    val groups = importBatchConfirmGroups(entries, parseAmount, defaultCurrency)
+    val entries = importBatchConfirmItems(state.overview.importReview, catalogAccounts)
+    val groups = importBatchConfirmGroups(entries, parseAmount, defaultCurrency, catalogAccounts)
     val missingSlotIds =
         remember(groups, parseAmount, defaultCurrency) {
             ImportAccountSlot.entries

@@ -1024,6 +1024,12 @@ sealed interface P503AppState {
          * candidate, so a blind revision retry can never overwrite the external edit.
          */
         val importDraftConflict: Boolean = false,
+        /**
+         * M-02: the mixed leg amount could not be represented losslessly at the resolved target
+         * account precision. The local form is preserved and the whole draft save is refused; this
+         * visible message explains why the stored draft did not advance.
+         */
+        val importDraftSaveError: String? = null,
     ) : P503AppState
 
     /**

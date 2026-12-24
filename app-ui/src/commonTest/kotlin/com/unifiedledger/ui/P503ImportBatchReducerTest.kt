@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.ImportCandidateDetailResult
 import com.unifiedledger.application.ImportCandidateDetailRow
 import com.unifiedledger.application.ImportCandidateId
@@ -222,6 +223,52 @@ class P503ImportBatchReducerTest {
         assertEquals(ImportRequestId("request-batch-3"), dispatching.items[2].item.requestId)
         assertTrue(dispatching.items.all { it.outcome == null })
         assertSame(source.state, dispatching.overview.state)
+    }
+
+    @Test
+    fun authorizeDoesNotVetoTheWholeBatchWhenOneMixedPrecisionIsUnresolved() {
+        val ordinaryRow = importRow("candidate-ordinary-batch")
+        val mixedRow = importRow("candidate-mixed-unresolved", candidateKind = "mixed_payment").copy(currencyPrecision = 1)
+        val ordinaryId = ordinaryRow.candidateId
+        val mixedId = mixedRow.candidateId
+        val mixedDraft =
+            ImportDecisionDraft(
+                categoryId = CategoryId("category-food"),
+                assetAccountId = AccountId("asset-unresolved"),
+                creditLiabilityAccountId = AccountId("credit-unresolved"),
+                assetLegAmountText = "4.05",
+                creditLegAmountText = "5.95",
+                confirmedAtText = confirmedAt,
+            )
+        val source =
+            P503AppState.OverviewEmpty(
+                state = emptyState,
+                selectedTab = P503Tab.HOME,
+                catalogSnapshot = CatalogSnapshotView(1L, emptyList(), emptyList()),
+                importSurface = true,
+                importReview =
+                    ImportReviewView(
+                        rows = listOf(ordinaryRow, mixedRow),
+                        selectedCandidateIds = setOf(ordinaryId, mixedId),
+                        decisionDrafts = mapOf(mixedId to mixedDraft),
+                    ),
+            )
+        val requestIds =
+            mapOf(
+                ordinaryId to ImportRequestId("req-ordinary"),
+                mixedId to ImportRequestId("req-mixed"),
+            )
+        val submitting =
+            assertIs<P503AppState.ImportBatchSubmitting>(
+                reducer.reduce(
+                    P503AppState.ImportBatchConfirm(source),
+                    P503UiEvent.AuthorizeImportBatch(confirmedAt, requestIds),
+                ),
+            )
+        assertEquals(listOf(ordinaryId, mixedId), submitting.items.map { it.item.candidateId })
+        val mixedItem = submitting.items.single { it.item.candidateId == mixedId }.item
+        assertNull(mixedItem.mixedTargetPrecision)
+        assertEquals(mixedDraft, mixedItem.draft)
     }
 
     @Test

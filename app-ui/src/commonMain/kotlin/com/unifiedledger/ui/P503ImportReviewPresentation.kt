@@ -1099,6 +1099,17 @@ internal class P503ImportDecisionValidation(
         currency: CurrencyUnit,
     ): Boolean = !errors(draft, face, currency).hasErrors
 
+    /**
+     * M-02: the shared resolved-target-precision mixed leg gate. Non-blank legs must parse
+     * losslessly at the target account precision; null means the form is valid.
+     */
+    fun mixedLegPrecisionError(
+        row: ImportReviewRow,
+        draft: ImportDecisionDraft,
+        currency: CurrencyUnit,
+        mixedTargetPrecision: Int?,
+    ): String? = importDecisionDraftMixedLegError(row, draft, parseAmount, currency, mixedTargetPrecision)
+
     private fun String.amountError(currency: CurrencyUnit): ManualExpenseAmountFormatError? =
         if (isBlank()) {
             null
