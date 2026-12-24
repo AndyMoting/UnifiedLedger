@@ -17,17 +17,17 @@
 
 ## 验证
 
-Kotlin 构建需要 JDK 21。默认流程是 PR 门禁：本机只做快速反馈，完整验证由 CI 承担。
+Kotlin 构建需要 JDK 21。默认流程是 PR 门禁：本机推荐使用 `PYTHONPATH=tools/python python -m fast_check`（提交前可加 `--format` 自动格式化变更的 Kotlin 文件）获取快速反馈，完整验证由 CI 承担。
 
 ```powershell
 $env:PYTHONPATH="tools\python"
-python -m project_docs .
-python -m source_rules .
+python -m fast_check
+python -m fast_check --format
 ```
 
+- `fast_check`：依次运行 `source_rules`、`project_docs`、离线契约测试、`trace-scan` 与变更 Kotlin 文件的独立 `ktlint` 检查；也可按需单独运行 `python -m project_docs .`、`python -m source_rules .` 或 `bash tools/ci/trace-scan.sh`。
 - `project_docs`：正式文档卫生与相对链接检查，必须 exit 0。
-- `source_rules`：静态源规则检查，覆盖模块依赖方向、`commonMain` 禁用 JVM API 与浮点、SQL 注释与 schema 版本一致、本机路径、分片清单和测试类重名，必须 exit 0。
-- 推送前可选预检：`bash tools/ci/trace-scan.sh`。
+- `source_rules`：静态源规则检查，覆盖模块依赖方向、`commonMain` 禁用 JVM API 与浮点、SQL 注释与 schema 版本一致、本机路径、分片清单、测试类重名及生产函数行数预算（`function-size-budget`），必须 exit 0。
 
 CI 的四个必需检查：`Kotlin tests`、`Android compile`、`Python tests`、`Trace scan`。发布证据 = 四个检查全部通过 + 合并树与 PR tip 树相同；细节见[开发规范](docs/CONTRIBUTING.md)。
 

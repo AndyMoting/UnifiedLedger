@@ -205,7 +205,7 @@ RL-01..RL-08 维度 × 六种失败模式（F1 解析 fatal / F2 intake 注入 /
 
 矩阵裁决依据（八项 HOW 裁决与替代方案）与新增锚点落点汇总见 [`P4-09 阶段实施规格`](specs/archive/2026-08-22-p409-phase-closure-implementation-design.md)（`D-110`）§2/§6；本节为后续批次引用的正式覆盖登记基线。
 
-## P4-01 normalized source acceptance（D-097 已批准，未实现）
+## P4-01 normalized source acceptance（D-097 已批准，已实现）
 
 P4-01 是 contract-only acceptance，不是新的 Golden 工件、序列化格式或 parser 实现。以下表格定义表示中立但可执行的逻辑 oracle；具体字段名、JSON 形状、Kotlin 类型、provider、文件格式、parser 限制和持久化 schema 均不属于本合同。
 

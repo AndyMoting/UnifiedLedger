@@ -9,13 +9,13 @@
 - 账单导入重做已合入 `main`（`D-376`）：`#524`（`90041716`）SQLite `v43` 与可读展示字段；`#525`（`367a71c8`）批量绑定账户、兜底分类、预填优先级，路由改为先追加、确认后批量提交；`#526`（`eb905ae9`）Android 三步导入界面、只看支出/收入筛选、500 条候选分片读和空月首页提示。
 - Batch 4 文档精简已合入 `main`：`#527`（`425f3700`）记录 `D-376`、归档决定与规格并精简正式文档；`#528`（`984c9607`）修复创建账户兜底、顶部安全区和目录弹窗。
 - 后续交付已合入 `main`：`#529`、`#533`、`#534` 修复目录加载、导入与首页/分析问题；`#535` 完成 21 项 UI/UX 审计修复；`#530`–`#532` 更新源码检查、快速检查、调试预览和开发 APK 流程。
-- 当前 Android 入口由 `#536`（`06de0431`）切换为 `DarkLedgerShell`：暗色底部三 Tab 为账本、资产和洞察，其中洞察仍是占位页；外壳已接入账本明细、资产、通过头像进入的“我的”、快速记账、搜索、可读导出和三步导入。Desktop 继续使用 P8。
+- 当前 Android 入口已由 `#536`（`06de0431`）起经 `#538`–`#544`（最新落地 `5f742b6f`，`D-377`）切换并推进至 `DarkLedgerShell`：暗色底部三 Tab 为账本、资产和洞察（无侧边抽屉，头像进入“我的”）；已接入账本明细、资产与账户流水、洞察页（`DarkInsightsTabScreen`）、快速记账、搜索、可读导出、三步导入与真实账单交互修复、加密备份与恢复、分类管理，以及交易编辑、版本历史和追加式回收站。Desktop 继续使用 P8。
 - schema 当前为 `v43`，迁移文件 `1.sqm`～`42.sqm`（`v1 -> v43`）。全部 12 个 RG case 已在 `golden/rules-v2/` 发布。
 
 ## 验证证据
 
 - `.github/workflows/ci.yml` 的四个 required checks：`Kotlin tests`、`Android compile`、`Python tests`、`Trace scan`。
-- 本机快速门：设置 `PYTHONPATH=tools/python` 后运行 `python -m project_docs .` 与 `python -m source_rules .`，两者都必须 exit 0；可用 `bash tools/ci/trace-scan.sh` 做推送前预检。
+- 本机快速门：设置 `PYTHONPATH=tools/python` 后运行 `python -m fast_check`（依次执行 `source_rules`、`project_docs`、离线契约测试、`trace-scan` 与变更 Kotlin 文件的独立 `ktlint` 检查；提交前可加 `--format` 自动格式化），其中 `project_docs` 与 `source_rules` 均必须 exit 0；推送前也可单独运行 `bash tools/ci/trace-scan.sh`。
 - 普通 Android instrumented 回归按 `tools/ci/android-instrumented-inventory.txt` 与分片清单执行。
 
 ## 未完成门槛
@@ -35,7 +35,7 @@
 
 ## 唯一下一步
 
-对照当前有效的视觉样板核对 `#536` 的现行 Android 外壳，并由用户实机目检作最终视觉裁决。既有 HIG 设备证据仍按规格 §14.3 补齐对比度、`gfxinfo` 帧时间、TalkBack 与 8 步走查；未取得前不记视觉 PASS。
+按 `D-377` 补齐 `DarkLedgerShell` 剩余后端已就绪的能力入口（含深/浅色主题齐平），并完成真机端到端验证；视觉换肤暂缓，待功能入口齐备后再推进。设备视觉证据未取得前仍不记视觉 PASS。
 
 ## 历史
 
