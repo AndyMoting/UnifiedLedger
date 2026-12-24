@@ -42,29 +42,41 @@ import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCommitIds
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportConfirmDecisionFields
+import com.unifiedledger.application.ImportDecisionDraftClearResult
 import com.unifiedledger.application.ImportDecisionDraftInput
+import com.unifiedledger.application.ImportDecisionDraftPort
+import com.unifiedledger.application.ImportDecisionDraftReadResult
 import com.unifiedledger.application.ImportDecisionDraftShape
+import com.unifiedledger.application.ImportDecisionDraftWriteResult
 import com.unifiedledger.application.ImportFallbackCategories
 import com.unifiedledger.application.ImportFallbackCategoryPort
 import com.unifiedledger.application.ImportFormalCommit
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportIdSource
+import com.unifiedledger.application.ImportMappingDimension
+import com.unifiedledger.application.ImportMappingPort
 import com.unifiedledger.application.ImportMappingRecord
+import com.unifiedledger.application.ImportMappingWriteResult
 import com.unifiedledger.application.ImportMerchantMemoryPort
 import com.unifiedledger.application.ImportReadableFields
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRefundRouting
 import com.unifiedledger.application.ImportRefundUnlinkedReason
+import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewReadPort
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportReviewRowsPage
+import com.unifiedledger.application.ImportReviewRowsResult
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteProjection
 import com.unifiedledger.application.ImportRouteRevisionCommitPort
 import com.unifiedledger.application.ImportRouteRevisionRequest
 import com.unifiedledger.application.ImportRouteRevisionResult
 import com.unifiedledger.application.ImportSessionPrefillReadPort
+import com.unifiedledger.application.ImportSessionSelectionPort
+import com.unifiedledger.application.ImportSessionSelectionRecord
+import com.unifiedledger.application.ImportSessionSelectionWriteResult
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.ManualExpenseCommitRecord
@@ -92,6 +104,7 @@ import com.unifiedledger.domain.DomainResult
 import com.unifiedledger.domain.DomainViolation
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.ui.shell.DARK_IMPORT_NOT_READY_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_READ_FAILED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_ROUTE_MISMATCH_MESSAGE
@@ -107,6 +120,7 @@ import com.unifiedledger.ui.shell.DarkImportConfirmResult
 import com.unifiedledger.ui.shell.DarkImportLinkWriteResult
 import com.unifiedledger.ui.shell.DarkImportPendingPageResult
 import com.unifiedledger.ui.shell.DarkImportPreviewResult
+import com.unifiedledger.ui.shell.DarkImportRefundOptionsResult
 import com.unifiedledger.ui.shell.DarkImportUnknownCheckResult
 import com.unifiedledger.ui.shell.DarkMineController
 import com.unifiedledger.ui.shell.DarkMineStep
@@ -125,6 +139,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -215,6 +230,8 @@ class DarkImportFlowTest {
 
     private inner class World(
         private val candidateDetailBoundary: ((LedgerId, ImportCandidateId) -> ImportCandidateDetailResult)? = null,
+        private val shareImportSource: ShareImportSourcePort? = null,
+        private val manualRefundRead: com.unifiedledger.application.ManualRefundCandidatesReadPort? = null,
     ) {
         var snapshot: CatalogSnapshotView =
             CatalogSnapshotView(
@@ -233,6 +250,9 @@ class DarkImportFlowTest {
         val merchantMemory = FakeMerchantMemory()
         val fallbackPort = FakeFallbackPort()
         val prefillRead = FakePrefillRead()
+        val decisionDraftPort = FakeDecisionDraftPort()
+        val selectionPort = FakeSelectionPort()
+        val mappingPort = FakeMappingPort()
         val routeCommit = FakeRouteCommitPort()
         val confirmCommit = FakeImportCommitPort()
         var confirmUseCasesProvider: (() -> ImportConfirmUseCaseSet?)? = null
@@ -365,6 +385,11 @@ class DarkImportFlowTest {
                     importMerchantMemory = merchantMemory,
                     importFallbackCategory = fallbackPort,
                     importSessionPrefillRead = prefillRead,
+                    importDecisionDraft = decisionDraftPort,
+                    importSessionSelection = selectionPort,
+                    importMapping = mappingPort,
+                    shareImportSource = shareImportSource,
+                    readManualRefundCandidates = manualRefundRead,
                 )
             facade = baseFacade
             val graph = Graph(facade)
@@ -427,6 +452,7 @@ class DarkImportFlowTest {
         var rows: List<ImportReviewRow> = emptyList()
         var sessionPageBehavior: ((String, Long, String?) -> ImportReviewRowsPage)? = null
         var candidateIdQueryCount = 0
+        var candidateIdQueryError: Throwable? = null
         val details = mutableMapOf<ImportCandidateId, ImportCandidateDetailRow>()
 
         override fun loadImportReviewRows(ledgerId: LedgerId): List<ImportReviewRow> = rows
@@ -445,6 +471,7 @@ class DarkImportFlowTest {
             candidateIds: Collection<String>,
         ): List<ImportReviewRow> {
             candidateIdQueryCount += 1
+            candidateIdQueryError?.let { throw it }
             return rows.filter { it.candidateId.value in candidateIds }
         }
 
@@ -555,6 +582,102 @@ class DarkImportFlowTest {
         override fun loadAllImportMappings(ledgerId: LedgerId): List<ImportMappingRecord> = mappings
     }
 
+    private class FakeDecisionDraftPort : ImportDecisionDraftPort {
+        val stored = mutableMapOf<ImportCandidateId, com.unifiedledger.application.ImportDecisionDraft>()
+        private var nextRevision = 1L
+        var beforeSave: ((ImportCandidateId, ImportDecisionDraftInput, Long?) -> Unit)? = null
+
+        override fun load(
+            ledgerId: LedgerId,
+            candidateId: ImportCandidateId,
+        ): ImportDecisionDraftReadResult =
+            stored[candidateId]?.let { ImportDecisionDraftReadResult.Found(it) }
+                ?: ImportDecisionDraftReadResult.Absent
+
+        override fun save(
+            ledgerId: LedgerId,
+            candidateId: ImportCandidateId,
+            input: ImportDecisionDraftInput,
+            expectedRevision: Long?,
+            updatedAt: String,
+        ): ImportDecisionDraftWriteResult {
+            beforeSave?.invoke(candidateId, input, expectedRevision)
+            val existing = stored[candidateId]
+            if (expectedRevision == null && existing != null) return ImportDecisionDraftWriteResult.RevisionConflict
+            if (expectedRevision != null && existing?.revision != expectedRevision) {
+                return ImportDecisionDraftWriteResult.RevisionConflict
+            }
+            val revision = nextRevision++
+            stored[candidateId] =
+                com.unifiedledger.application.ImportDecisionDraft(
+                    candidateId = candidateId,
+                    input = input,
+                    revision = revision,
+                    updatedAt = updatedAt,
+                )
+            return ImportDecisionDraftWriteResult.Saved(revision)
+        }
+
+        override fun clear(
+            ledgerId: LedgerId,
+            candidateId: ImportCandidateId,
+            expectedRevision: Long,
+        ): ImportDecisionDraftClearResult {
+            val existing = stored[candidateId] ?: return ImportDecisionDraftClearResult.Absent
+            if (existing.revision != expectedRevision) return ImportDecisionDraftClearResult.RevisionConflict
+            stored.remove(candidateId)
+            return ImportDecisionDraftClearResult.Cleared
+        }
+    }
+
+    private class FakeSelectionPort : ImportSessionSelectionPort {
+        val records = mutableMapOf<Triple<LedgerId, String, Int>, ImportSessionSelectionRecord>()
+
+        override fun readSelection(
+            ledgerId: LedgerId,
+            inputRef: String,
+            recordOrdinal: Int,
+        ): ImportSessionSelectionRecord? = records[Triple(ledgerId, inputRef, recordOrdinal)]
+
+        override fun recordSelection(
+            ledgerId: LedgerId,
+            inputRef: String,
+            recordOrdinal: Int,
+            selected: Boolean,
+        ): ImportSessionSelectionWriteResult {
+            val key = Triple(ledgerId, inputRef, recordOrdinal)
+            val existing = records[key]
+            records[key] = ImportSessionSelectionRecord(defaultSelected = existing?.defaultSelected ?: selected, overrideSelected = selected)
+            return ImportSessionSelectionWriteResult.Recorded(selected)
+        }
+    }
+
+    private class FakeMappingPort : ImportMappingPort {
+        val records = mutableMapOf<Pair<ImportMappingDimension, String>, ImportMappingRecord>()
+
+        override fun readMapping(
+            ledgerId: LedgerId,
+            dimension: ImportMappingDimension,
+            semanticKey: String,
+        ): ImportMappingRecord? = records[dimension to semanticKey]
+
+        override fun recordMapping(
+            ledgerId: LedgerId,
+            record: ImportMappingRecord,
+        ): ImportMappingWriteResult {
+            records[record.dimension to record.semanticKey] = record
+            return ImportMappingWriteResult.Recorded
+        }
+
+        override fun recordMappings(
+            ledgerId: LedgerId,
+            records: List<ImportMappingRecord>,
+        ): ImportMappingWriteResult {
+            records.forEach { record -> this.records[record.dimension to record.semanticKey] = record }
+            return ImportMappingWriteResult.Recorded
+        }
+    }
+
     private class FakeRouteCommitPort : ImportRouteRevisionCommitPort {
         val requests = mutableListOf<ImportRouteRevisionRequest>()
         var behavior: (ImportRouteRevisionRequest) -> ImportRouteRevisionResult = { ImportRouteRevisionResult.Accepted(1) }
@@ -640,6 +763,7 @@ class DarkImportFlowTest {
         sourceInputRef: String = "sess",
         duplicateStatus: com.unifiedledger.application.ImportDuplicateStatus? = null,
         sessionReviewMarker: String? = null,
+        currencyPrecision: Int = 2,
     ): ImportReviewRow =
         ImportReviewRow(
             candidateId = ImportCandidateId(id),
@@ -647,7 +771,7 @@ class DarkImportFlowTest {
             sourceInputRef = sourceInputRef,
             amountMinor = amountMinor,
             currencyCode = "CNY",
-            currencyPrecision = 2,
+            currencyPrecision = currencyPrecision,
             occurredAt = "2026-12-16T02:00:00Z",
             directionToken = direction,
             statusToken = statusToken,
@@ -2338,5 +2462,739 @@ class DarkImportFlowTest {
             }
             assertTrue(world.confirmCommit.calls.isEmpty())
             assertTrue(world.routeCommit.requests.isEmpty())
+        }
+
+    @Test
+    fun resumedBatchRebuildsUndeliveredItemsFromLatestDecisionsAndSkipsConfirmedRows() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-pending", counterparty = "仍待确认", accountLinkKey = "wechat")
+            val confirmedRow = row("cand-confirmed", counterparty = "已入账", accountLinkKey = "wechat").copy(candidateStatus = "confirmed")
+            world.readPort.rows = listOf(pendingRow, confirmedRow)
+            val staleDraft =
+                ImportDecisionDraft(
+                    categoryId = foodLeafId,
+                    fundingAccountId = cashId,
+                )
+            val existingItems =
+                listOf(
+                    ImportBatchItem(
+                        candidateId = pendingRow.candidateId,
+                        requestId = ImportRequestId("req-pending"),
+                        draft = staleDraft,
+                        expectedContentHash = pendingRow.contentHash,
+                        rowPresentAtAuthorization = true,
+                    ),
+                    ImportBatchItem(
+                        candidateId = confirmedRow.candidateId,
+                        requestId = ImportRequestId("req-confirmed"),
+                        draft = staleDraft,
+                        expectedContentHash = confirmedRow.contentHash,
+                        rowPresentAtAuthorization = true,
+                    ),
+                )
+
+            val result =
+                assertIs<DarkImportBatchResult.Completed>(
+                    world.gateway.confirmBatch(
+                        sessionInputRef = "sess",
+                        formatId = "wechat-xlsx",
+                        candidateIds = existingItems.map { it.candidateId }.toSet(),
+                        decisions =
+                            mapOf(
+                                pendingRow.candidateId to
+                                    DarkImportConfirmDecision(
+                                        categoryId = snackLeafId,
+                                        fundingAccountId = bankId,
+                                    ),
+                                confirmedRow.candidateId to
+                                    DarkImportConfirmDecision(
+                                        categoryId = snackLeafId,
+                                        fundingAccountId = bankId,
+                                    ),
+                            ),
+                        existingItems = existingItems,
+                        confirmedAt = "2026-12-17T04:00:00Z",
+                    ),
+                )
+
+            // Only the still-pending item is dispatched, reusing its request id but NOT its stale draft.
+            assertEquals(1, world.confirmCommit.calls.size)
+            val call = world.confirmCommit.calls.single()
+            assertEquals(pendingRow.candidateId, call.second.candidateId)
+            assertEquals("req-pending", call.first.requestId.value)
+            val fields = assertIs<ImportConfirmDecisionFields.OrdinaryFlow>(call.second.confirmDecisionFields)
+            assertEquals(snackLeafId, fields.categoryId)
+            assertEquals(bankId, fields.fundingAccountId)
+
+            val pendingOutcome =
+                result.results.single { it.item.candidateId == pendingRow.candidateId }.outcome
+            assertIs<com.unifiedledger.ui.ImportBatchItemOutcome.Confirmed>(pendingOutcome)
+            assertEquals(1, result.results.size)
+            assertTrue(result.results.none { it.item.candidateId == confirmedRow.candidateId })
+            assertTrue(result.remainingItems.isEmpty())
+        }
+
+    @Test
+    fun resumedBatchUsesSavedSessionDraftWhenNoCurrentDecisionIsProvided(): Unit =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-saved", counterparty = "使用保存草稿", accountLinkKey = "wechat")
+            world.readPort.rows = listOf(pendingRow)
+            world.prefillRead.drafts =
+                mapOf(
+                    pendingRow.candidateId to
+                        ImportDecisionDraftInput(
+                            shape = ImportDecisionDraftShape.ORDINARY_FLOW,
+                            categoryId = snackLeafId,
+                            fundingAccountId = bankId,
+                        ),
+                )
+            val existingItems =
+                listOf(
+                    ImportBatchItem(
+                        candidateId = pendingRow.candidateId,
+                        requestId = ImportRequestId("req-saved"),
+                        draft =
+                            ImportDecisionDraft(
+                                categoryId = foodLeafId,
+                                fundingAccountId = cashId,
+                            ),
+                        expectedContentHash = pendingRow.contentHash,
+                        rowPresentAtAuthorization = true,
+                    ),
+                )
+
+            val result =
+                assertIs<DarkImportBatchResult.Completed>(
+                    world.gateway.confirmBatch(
+                        sessionInputRef = "sess",
+                        formatId = "wechat-xlsx",
+                        candidateIds = setOf(pendingRow.candidateId),
+                        decisions = emptyMap(),
+                        existingItems = existingItems,
+                    ),
+                )
+
+            assertEquals(1, world.confirmCommit.calls.size)
+            val fields =
+                assertIs<ImportConfirmDecisionFields.OrdinaryFlow>(
+                    world.confirmCommit.calls
+                        .single()
+                        .second.confirmDecisionFields,
+                )
+            assertEquals(snackLeafId, fields.categoryId)
+            assertEquals(bankId, fields.fundingAccountId)
+            assertEquals(
+                "req-saved",
+                world.confirmCommit.calls
+                    .single()
+                    .first.requestId.value,
+            )
+            assertIs<com.unifiedledger.ui.ImportBatchItemOutcome.Confirmed>(result.results.single().outcome)
+        }
+
+    @Test
+    fun resumedBatchPropagatesCancellationWhileReadingCurrentRows() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-cancel", counterparty = "取消测试", accountLinkKey = "wechat")
+            world.readPort.rows = listOf(pendingRow)
+            world.readPort.candidateIdQueryError = CancellationException("resume row read cancelled")
+            val existingItems =
+                listOf(
+                    ImportBatchItem(
+                        candidateId = pendingRow.candidateId,
+                        requestId = ImportRequestId("req-cancel"),
+                        draft = ImportDecisionDraft(categoryId = foodLeafId, fundingAccountId = cashId),
+                        expectedContentHash = pendingRow.contentHash,
+                        rowPresentAtAuthorization = true,
+                    ),
+                )
+
+            assertFailsWith<CancellationException> {
+                world.gateway.confirmBatch(
+                    sessionInputRef = "sess",
+                    formatId = "wechat-xlsx",
+                    candidateIds = setOf(pendingRow.candidateId),
+                    decisions =
+                        mapOf(
+                            pendingRow.candidateId to DarkImportConfirmDecision(categoryId = foodLeafId, fundingAccountId = cashId),
+                        ),
+                    existingItems = existingItems,
+                )
+            }
+            assertTrue(world.confirmCommit.calls.isEmpty())
+        }
+
+    @Test
+    fun gatewayRestoresAndPersistsDraftsSelectionAndMappingThroughLedgerPorts() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-persist", counterparty = "持久化商户", accountLinkKey = "/")
+            world.readPort.rows = listOf(pendingRow)
+            val fundingKey =
+                requireNotNull(
+                    importMappingSemanticKey(
+                        pendingRow,
+                        ImportMappingDimension.FUNDING_ACCOUNT,
+                    ),
+                )
+            world.mappingPort.recordMapping(
+                ledgerId,
+                ImportMappingRecord(
+                    dimension = ImportMappingDimension.FUNDING_ACCOUNT,
+                    semanticKey = fundingKey,
+                    accountId = bankId,
+                    updatedAt = "2026-12-17T04:00:00Z",
+                ),
+            )
+            world.decisionDraftPort.stored[pendingRow.candidateId] =
+                com.unifiedledger.application.ImportDecisionDraft(
+                    candidateId = pendingRow.candidateId,
+                    input =
+                        ImportDecisionDraftInput(
+                            shape = ImportDecisionDraftShape.ORDINARY_FLOW,
+                            categoryId = snackLeafId,
+                            fundingAccountId = cashId,
+                        ),
+                    revision = 1L,
+                    updatedAt = "2026-12-17T04:00:00Z",
+                )
+            world.selectionPort.records[Triple(ledgerId, pendingRow.sourceInputRef, 1)] =
+                ImportSessionSelectionRecord(defaultSelected = true, overrideSelected = false)
+
+            val loaded = assertIs<DarkImportPreviewResult.Loaded>(world.gateway.loadPreviewSession("sess", "wechat-xlsx"))
+            val item = loaded.session.items.single { it.candidateId == pendingRow.candidateId }
+            // The import_mapping port supplies the remembered funding account during preview prefill.
+            assertEquals(bankId, item.defaultDecision.fundingAccountId)
+
+            val restoredDrafts = world.gateway.loadSavedDecisionDrafts("sess", listOf(item))
+            val restored = restoredDrafts.getValue(pendingRow.candidateId)
+            assertEquals(snackLeafId, restored.categoryId)
+            assertEquals(cashId, restored.fundingAccountId)
+
+            val overrides = world.gateway.loadSessionSelectionOverrides("sess", listOf(item))
+            assertEquals(false, overrides[pendingRow.candidateId])
+
+            assertTrue(
+                world.gateway.saveDecisionDraft(
+                    item,
+                    DarkImportConfirmDecision(categoryId = foodLeafId, fundingAccountId = bankId),
+                ),
+            )
+            val persisted = world.decisionDraftPort.stored.getValue(pendingRow.candidateId)
+            assertEquals(foodLeafId, persisted.input.categoryId)
+            assertEquals(bankId, persisted.input.fundingAccountId)
+
+            assertTrue(world.gateway.saveSessionSelectionOverride(item, true))
+            assertEquals(
+                true,
+                world.selectionPort.records
+                    .getValue(Triple(ledgerId, pendingRow.sourceInputRef, 1))
+                    .overrideSelected,
+            )
+        }
+
+    @Test
+    fun queryRowsForCandidatesMapsOrdinaryFailureToUnavailableAndPropagatesCancellation() {
+        val readPort = FakeImportReadPort()
+        val query = QueryImportReviewRows(readPort)
+        readPort.candidateIdQueryError = IllegalStateException("read failed")
+        assertEquals(
+            ImportReviewRowsResult.Unavailable,
+            query.queryRowsForCandidates(ledgerId, listOf("cand-1")),
+        )
+        readPort.candidateIdQueryError = CancellationException("cancelled")
+        assertFailsWith<CancellationException> {
+            query.queryRowsForCandidates(ledgerId, listOf("cand-1"))
+        }
+    }
+
+    @Test
+    fun resumedBatchRequiresUnchangedHashRouteSessionAndMatchingCandidateIds() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-resume-guard", counterparty = "续跑校验", accountLinkKey = "wechat")
+            world.readPort.rows = listOf(pendingRow)
+            val draft = ImportDecisionDraft(categoryId = foodLeafId, fundingAccountId = cashId)
+            val decision = DarkImportConfirmDecision(categoryId = foodLeafId, fundingAccountId = cashId)
+
+            suspend fun attempt(
+                existing: List<ImportBatchItem>,
+                ids: Set<ImportCandidateId> = existing.map { it.candidateId }.toSet(),
+                session: String = "sess",
+            ): DarkImportBatchResult =
+                world.gateway.confirmBatch(
+                    sessionInputRef = session,
+                    formatId = "wechat-xlsx",
+                    candidateIds = ids,
+                    decisions = mapOf(pendingRow.candidateId to decision),
+                    existingItems = existing,
+                    confirmedAt = "2026-12-17T04:00:00Z",
+                )
+            val baseItem =
+                ImportBatchItem(
+                    candidateId = pendingRow.candidateId,
+                    requestId = ImportRequestId("req-resume-guard"),
+                    draft = draft,
+                    expectedContentHash = pendingRow.contentHash,
+                    rowPresentAtAuthorization = true,
+                )
+
+            assertIs<DarkImportBatchResult.Unavailable>(attempt(listOf(baseItem.copy(expectedContentHash = null))))
+            assertIs<DarkImportBatchResult.Unavailable>(attempt(listOf(baseItem.copy(expectedContentHash = "sha256:stale"))))
+            assertIs<DarkImportBatchResult.Unavailable>(attempt(listOf(baseItem), session = ""))
+            assertIs<DarkImportBatchResult.Unavailable>(attempt(listOf(baseItem), session = "other-session"))
+            assertIs<DarkImportBatchResult.Unavailable>(
+                attempt(
+                    listOf(baseItem),
+                    ids = setOf(pendingRow.candidateId, ImportCandidateId("extra-candidate")),
+                ),
+            )
+            val emptyScope = assertIs<DarkImportBatchResult.Completed>(attempt(listOf(baseItem), ids = emptySet()))
+            assertTrue(emptyScope.results.isEmpty())
+            assertTrue(world.confirmCommit.calls.isEmpty())
+
+            val routeProjection =
+                ImportRouteProjection(
+                    sequence = 2,
+                    kind = ImportRouteKind.ORDINARY_EXPENSE,
+                    categoryId = foodLeafId.value,
+                    fundingAccountId = cashId.value,
+                    fromAccountId = null,
+                    toAccountId = null,
+                    reviewFlags = null,
+                )
+            val routedRow = pendingRow.copy(route = routeProjection)
+            world.readPort.rows = listOf(routedRow)
+            val staleRoute =
+                ImportBatchRouteSnapshot(
+                    sequence = 1,
+                    kind = ImportRouteKind.ORDINARY_EXPENSE,
+                    categoryId = foodLeafId,
+                    fundingAccountId = cashId,
+                    fromAccountId = null,
+                    toAccountId = null,
+                    reviewFlags = null,
+                )
+            assertIs<DarkImportBatchResult.Unavailable>(
+                attempt(listOf(baseItem.copy(route = staleRoute, expectedContentHash = routedRow.contentHash))),
+            )
+            assertTrue(world.confirmCommit.calls.isEmpty())
+        }
+
+    @Test
+    fun gatewayMixedPaymentConfirmUsesTargetAccountPrecisionAndBlocksUnknownTarget() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val mixedRow =
+                row(
+                    id = "cand-mixed-gateway",
+                    candidateKind = "mixed_payment",
+                    amountMinor = 100L,
+                    counterparty = "混合支付",
+                    accountLinkKey = "wechat",
+                    currencyPrecision = 1,
+                )
+            world.readPort.rows = listOf(mixedRow)
+            val decision =
+                DarkImportConfirmDecision(
+                    categoryId = foodLeafId,
+                    assetAccountId = cashId,
+                    creditLiabilityAccountId = bankId,
+                    assetLegAmountText = "4",
+                    creditLegAmountText = "6",
+                )
+            val accepted = assertIs<DarkImportConfirmResult.Accepted>(world.gateway.confirmCandidate(mixedRow.candidateId, decision))
+            assertEquals("req-1", accepted.receipt.requestId.value)
+            val fields =
+                assertIs<ImportConfirmDecisionFields.MixedPaymentFlow>(
+                    world.confirmCommit.calls
+                        .single()
+                        .second.confirmDecisionFields,
+                )
+            assertEquals(400L, fields.assetLegMinor)
+            assertEquals(600L, fields.creditLegMinor)
+
+            val unknownTargetWorld = World()
+            seedCatalogSnapshot(unknownTargetWorld)
+            val row2 =
+                row(
+                    id = "cand-mixed-no-precision",
+                    candidateKind = "mixed_payment",
+                    amountMinor = 100L,
+                    counterparty = "混合支付",
+                    accountLinkKey = "wechat",
+                    currencyPrecision = 1,
+                )
+            unknownTargetWorld.readPort.rows = listOf(row2)
+            val rejected =
+                assertIs<DarkImportConfirmResult.Rejected>(
+                    unknownTargetWorld.gateway.confirmCandidate(
+                        row2.candidateId,
+                        decision.copy(assetAccountId = AccountId("missing-asset")),
+                    ),
+                )
+            assertTrue(rejected.message.contains("精度"))
+            assertTrue(unknownTargetWorld.confirmCommit.calls.isEmpty())
+        }
+
+    @Test
+    fun decisionDraftRevisionConflictIsReportedWithoutOverwritingTheNewerDraft() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val pendingRow = row("cand-draft-conflict", counterparty = "草稿冲突", accountLinkKey = "wechat")
+            world.readPort.rows = listOf(pendingRow)
+            val initialInput =
+                ImportDecisionDraftInput(
+                    shape = ImportDecisionDraftShape.ORDINARY_FLOW,
+                    categoryId = foodLeafId,
+                    fundingAccountId = cashId,
+                )
+            world.decisionDraftPort.stored[pendingRow.candidateId] =
+                com.unifiedledger.application.ImportDecisionDraft(
+                    candidateId = pendingRow.candidateId,
+                    input = initialInput,
+                    revision = 1L,
+                    updatedAt = "2026-12-17T04:00:00Z",
+                )
+            val externalInput =
+                ImportDecisionDraftInput(
+                    shape = ImportDecisionDraftShape.ORDINARY_FLOW,
+                    categoryId = snackLeafId,
+                    fundingAccountId = bankId,
+                )
+            var injected = false
+            world.decisionDraftPort.beforeSave = { candidateId, _, _ ->
+                if (!injected && candidateId == pendingRow.candidateId) {
+                    injected = true
+                    world.decisionDraftPort.stored[candidateId] =
+                        com.unifiedledger.application.ImportDecisionDraft(
+                            candidateId = candidateId,
+                            input = externalInput,
+                            revision = 2L,
+                            updatedAt = "2026-12-17T05:00:00Z",
+                        )
+                }
+            }
+            val loaded = assertIs<DarkImportPreviewResult.Loaded>(world.gateway.loadPreviewSession("sess", "wechat-xlsx"))
+            val item = loaded.session.items.single { it.candidateId == pendingRow.candidateId }
+            val saved =
+                world.gateway.saveDecisionDraft(
+                    item,
+                    DarkImportConfirmDecision(categoryId = otherLeafId, fundingAccountId = cashId),
+                )
+            assertFalse(saved)
+            val stored = world.decisionDraftPort.stored.getValue(pendingRow.candidateId)
+            assertEquals(2L, stored.revision)
+            assertEquals(snackLeafId, stored.input.categoryId)
+            assertEquals(bankId, stored.input.fundingAccountId)
+        }
+
+    @Test
+    fun gatewayTakesAndReleasesShareSourceAndDistinguishesRefundReadFailureFromEmpty() =
+        runBlocking {
+            val sharePort = FakeShareImportSourcePort()
+            val world = World(shareImportSource = sharePort)
+            val file =
+                PickedImportFile(
+                    displayName = "分享账单.xlsx",
+                    sizeBytes = 3L,
+                    readBoundedBytes = { BoundedFileRead.Bytes(byteArrayOf(1, 2, 3)) },
+                )
+            sharePort.retained["delivery-share"] = file
+            val taken = assertNotNull(world.gateway.takeSharedImportFile("delivery-share"))
+            assertEquals("分享账单.xlsx", taken.displayName)
+            assertNull(world.gateway.takeSharedImportFile("delivery-share"))
+            world.gateway.releaseSharedImport("delivery-abandoned")
+            assertTrue("delivery-abandoned" in sharePort.released)
+
+            val unavailableWorld =
+                World(
+                    manualRefundRead =
+                        object : com.unifiedledger.application.ManualRefundCandidatesReadPort {
+                            override fun readPage(
+                                ledgerId: LedgerId,
+                                pageSize: Int,
+                                pageOffset: Int,
+                            ): com.unifiedledger.application.ManualRefundCandidatesResult = com.unifiedledger.application.ManualRefundCandidatesResult.Unavailable
+                        },
+                )
+            assertIs<DarkImportRefundOptionsResult.Unavailable>(unavailableWorld.gateway.loadRefundOriginalOptionsResult())
+
+            val emptyWorld =
+                World(
+                    manualRefundRead =
+                        object : com.unifiedledger.application.ManualRefundCandidatesReadPort {
+                            override fun readPage(
+                                ledgerId: LedgerId,
+                                pageSize: Int,
+                                pageOffset: Int,
+                            ): com.unifiedledger.application.ManualRefundCandidatesResult =
+                                com.unifiedledger.application.ManualRefundCandidatesResult.Loaded(
+                                    candidates = emptyList(),
+                                    hasMore = false,
+                                )
+                        },
+                )
+            val loaded = assertIs<DarkImportRefundOptionsResult.Loaded>(emptyWorld.gateway.loadRefundOriginalOptionsResult())
+            assertTrue(loaded.options.isEmpty())
+        }
+
+    @Test
+    fun mixedPaymentDraftSaveRestoreUsesTargetPrecisionAndKeepsLegacySourceDrafts(): Unit =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val mixedRow =
+                row(
+                    id = "cand-mixed-draft",
+                    candidateKind = "mixed_payment",
+                    amountMinor = 100L,
+                    counterparty = "混合支付",
+                    accountLinkKey = "wechat",
+                    currencyPrecision = 1,
+                )
+            world.readPort.rows = listOf(mixedRow)
+            val loaded = assertIs<DarkImportPreviewResult.Loaded>(world.gateway.loadPreviewSession("sess", "wechat-xlsx"))
+            val item = loaded.session.items.single { it.candidateId == mixedRow.candidateId }
+            val decision =
+                DarkImportConfirmDecision(
+                    categoryId = foodLeafId,
+                    assetAccountId = cashId,
+                    creditLiabilityAccountId = bankId,
+                    assetLegAmountText = "4.05",
+                    creditLegAmountText = "5.95",
+                )
+            assertTrue(world.gateway.saveDecisionDraft(item, decision))
+            val stored =
+                world.decisionDraftPort.stored
+                    .getValue(mixedRow.candidateId)
+                    .input
+            assertEquals(ImportDecisionDraftShape.MIXED_PAYMENT, stored.shape)
+            assertEquals(405L, stored.assetLegMinor)
+            assertEquals(595L, stored.creditLegMinor)
+
+            val restored = world.gateway.loadSavedDecisionDrafts("sess", listOf(item))
+            val restoredMixed = restored.getValue(mixedRow.candidateId)
+            assertEquals("4.05", restoredMixed.assetLegAmountText)
+            assertEquals("5.95", restoredMixed.creditLegAmountText)
+            assertEquals(405L, restoredMixed.assetLegMinor)
+            assertEquals(595L, restoredMixed.creditLegMinor)
+
+            // A leg that cannot be represented losslessly is refused rather than reported saved.
+            assertFalse(
+                world.gateway.saveDecisionDraft(
+                    item,
+                    decision.copy(assetLegAmountText = "4.055", creditLegAmountText = "5.945"),
+                ),
+            )
+            assertEquals(
+                405L,
+                world.decisionDraftPort.stored
+                    .getValue(mixedRow.candidateId)
+                    .input.assetLegMinor,
+            )
+
+            // Legacy untagged cross-precision drafts are ambiguous and stay unparsed instead of
+            // being guessed from the sum (which could silently rescale 0.40/0.60 to 4.0/6.0).
+            world.decisionDraftPort.stored[mixedRow.candidateId] =
+                com.unifiedledger.application.ImportDecisionDraft(
+                    candidateId = mixedRow.candidateId,
+                    input =
+                        ImportDecisionDraftInput(
+                            shape = ImportDecisionDraftShape.MIXED_PAYMENT,
+                            categoryId = foodLeafId,
+                            assetAccountId = cashId,
+                            creditLiabilityAccountId = bankId,
+                            assetLegMinor = 40L,
+                            creditLegMinor = 60L,
+                            explicitConfirmedAt = "2026-12-17T04:00:00Z",
+                        ),
+                    revision = 2L,
+                    updatedAt = "2026-12-17T04:00:00Z",
+                )
+            val legacyRestored = world.gateway.loadSavedDecisionDrafts("sess", listOf(item)).getValue(mixedRow.candidateId)
+            assertEquals("", legacyRestored.assetLegAmountText)
+            assertEquals("", legacyRestored.creditLegAmountText)
+            assertNull(legacyRestored.assetLegMinor)
+            assertNull(legacyRestored.creditLegMinor)
+
+            // Counterexample: source 10.0 (prec 1), target prec 2, partial 0.40 + 0.60 stores
+            // 40 + 60 (sum == source total 100) and must restore at target precision, not as 4.0/6.0.
+            val partialDecision =
+                decision.copy(
+                    assetLegAmountText = "0.40",
+                    creditLegAmountText = "0.60",
+                )
+            assertTrue(world.gateway.saveDecisionDraft(item, partialDecision))
+            val partialStored =
+                world.decisionDraftPort.stored
+                    .getValue(mixedRow.candidateId)
+                    .input
+            assertEquals(40L, partialStored.assetLegMinor)
+            assertEquals(60L, partialStored.creditLegMinor)
+            assertTrue(partialStored.explicitConfirmedAt?.startsWith("ULMP1:2:") == true)
+            val partialRestored = world.gateway.loadSavedDecisionDrafts("sess", listOf(item)).getValue(mixedRow.candidateId)
+            assertEquals("0.40", partialRestored.assetLegAmountText)
+            assertEquals("0.60", partialRestored.creditLegAmountText)
+            assertEquals(40L, partialRestored.assetLegMinor)
+            assertEquals(60L, partialRestored.creditLegMinor)
+        }
+
+    @Test
+    fun batchRoutePreAppendUnknownPersistsPhaseAndRecheckStaysStillUnknown(): Unit =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val transferRow = row("cand-route-unknown", candidateKind = "transfer_flow_missing_leg", direction = "out", counterparty = "转账")
+            world.readPort.rows = listOf(transferRow)
+            world.routeCommit.behavior = { throw IllegalStateException("lost route verdict") }
+            val decisions = mapOf(transferRow.candidateId to DarkImportConfirmDecision(categoryId = foodLeafId, fundingAccountId = cashId))
+            val paused =
+                assertIs<DarkImportBatchResult.PausedAtUnknown>(
+                    world.gateway.confirmBatch(
+                        sessionInputRef = "sess",
+                        formatId = "wechat-xlsx",
+                        candidateIds = setOf(transferRow.candidateId),
+                        decisions = decisions,
+                    ),
+                )
+            assertEquals(ImportBatchUnknownPhase.ROUTE_PRE_APPEND, paused.unknownItem.unknownPhase)
+            assertTrue(world.confirmCommit.calls.isEmpty())
+            assertTrue(world.routeCommit.requests.isNotEmpty())
+
+            val recheck =
+                world.gateway.recheckUnknownBatchItem(
+                    item = paused.unknownItem,
+                    decisions = decisions,
+                    confirmedAt = paused.confirmedAt,
+                )
+            assertIs<DarkImportUnknownCheckResult.StillUnknown>(recheck)
+            assertTrue(world.confirmCommit.calls.isEmpty())
+
+            // Missing phase proof also fails closed instead of replaying a formal confirm.
+            val missingPhase = paused.unknownItem.copy(unknownPhase = null)
+            assertIs<DarkImportUnknownCheckResult.StillUnknown>(
+                world.gateway.recheckUnknownBatchItem(
+                    item = missingPhase,
+                    decisions = decisions,
+                    confirmedAt = paused.confirmedAt,
+                ),
+            )
+            assertTrue(world.confirmCommit.calls.isEmpty())
+        }
+
+    @Test
+    fun releaseSharedImportPropagatesCancellationException() {
+        val port =
+            object : ShareImportSourcePort {
+                override fun take(deliveryId: String): PickedImportFile? = null
+
+                override fun release(deliveryId: String): Unit = throw CancellationException("release cancelled")
+            }
+        val world = World(shareImportSource = port)
+        assertFailsWith<CancellationException> {
+            world.gateway.releaseSharedImport("delivery-cancel")
+        }
+    }
+
+    private class FakeShareImportSourcePort : ShareImportSourcePort {
+        val retained = mutableMapOf<String, PickedImportFile>()
+        val released = mutableListOf<String>()
+
+        override fun take(deliveryId: String): PickedImportFile? = retained.remove(deliveryId)
+
+        override fun release(deliveryId: String) {
+            released += deliveryId
+            retained.remove(deliveryId)
+        }
+    }
+
+    @Test
+    fun formalUnknownRecheckOnUnavailableLeaseKeepsOriginalRequestAndBlocksFreshDispatch() =
+        runBlocking {
+            val world = World()
+            seedCatalogSnapshot(world)
+            val ordinaryRow = row(id = "cand-a02-formal", counterparty = "示例商户", accountLinkKey = "wechat")
+            world.readPort.rows = listOf(ordinaryRow)
+            world.accountLinkRead.mappings = mapOf("wechat" to bankId)
+            world.fallbackPort.result =
+                ImportFallbackCategories(
+                    otherExpenseCategoryId = otherLeafId,
+                    otherIncomeCategoryId = salaryLeafId,
+                )
+            var commitAttempts = 0
+            world.confirmCommit.behavior = { identity, snapshot ->
+                commitAttempts += 1
+                if (commitAttempts == 1) error("formal commit outcome unknown")
+                ImportCandidateDecisionResult.Accepted(
+                    receipt = ImportReceipt(identity.requestId, null, null, snapshot.candidateId, null, null),
+                    returnedIds = emptyList(),
+                )
+            }
+            val controller = DarkMineController(world.gateway)
+            controller.beginImportSession("sess", "wechat-xlsx")
+            assertEquals(DarkMineStep.PREVIEW, controller.step)
+            val item = controller.pendingItems.single()
+            assertEquals(ordinaryRow.candidateId, item.candidateId)
+
+            controller.confirmCandidate(item)
+
+            val savedRequest = assertNotNull(controller.unknownRequests[ordinaryRow.candidateId])
+            assertTrue(controller.hasUnknownFor(ordinaryRow.candidateId))
+            assertEquals("req-1", savedRequest.identity.requestId.value)
+            assertEquals(1, world.confirmCommit.calls.size)
+            assertTrue(controller.pendingItems.any { it.candidateId == ordinaryRow.candidateId })
+
+            // Actual production lease-unavailable outcome: every acquisition is refused with
+            // LeaseOutcome.NotReady (the real LedgerLeaseDarkImportGateway, not a stub result).
+            assertEquals(QuiesceResult.Quiesced, world.owner.quiesce())
+
+            controller.recheckUnknown(item)
+
+            // Before the fix the formal branch called confirmCandidate(existingRequest = existing),
+            // which maps NotReady to Rejected; the controller then cleared/tombstoned the Unknown.
+            // recheckUnknownCandidate maps NotReady to UnknownCommit and keeps the frozen request.
+            assertSame(savedRequest, controller.unknownRequests[ordinaryRow.candidateId])
+            assertTrue(controller.hasUnknownFor(ordinaryRow.candidateId))
+            assertEquals(DARK_IMPORT_NOT_READY_MESSAGE, controller.itemMessages[ordinaryRow.candidateId])
+            assertEquals(1, world.confirmCommit.calls.size)
+            assertTrue(ordinaryRow.candidateId in controller.pendingItems.map { it.candidateId })
+
+            // The surviving Unknown still blocks a fresh confirmation: the tap only re-enters the
+            // recheck path, which keeps returning Unknown while the lease is unavailable.
+            controller.confirmCandidate(item)
+            assertEquals(1, world.confirmCommit.calls.size)
+            assertSame(savedRequest, controller.unknownRequests[ordinaryRow.candidateId])
+            assertTrue(controller.hasUnknownFor(ordinaryRow.candidateId))
+            assertTrue(ordinaryRow.candidateId in controller.pendingItems.map { it.candidateId })
+
+            // Re-applying hoisted Unknown state neither erases nor resurrects a tombstoned request.
+            controller.applyHoistedUnknownState(controller.currentUnknownState())
+            assertSame(savedRequest, controller.unknownRequests[ordinaryRow.candidateId])
+
+            // Once the runtime recovers, the candidate is still eligible for recheck and the replay
+            // re-executes the ORIGINAL frozen request identity; no fresh request id is minted.
+            assertEquals(ReopenResult.Reopened(2), world.owner.reopen())
+            controller.recheckUnknown(item)
+            assertEquals(2, world.confirmCommit.calls.size)
+            assertEquals(world.confirmCommit.calls[0].first, world.confirmCommit.calls[1].first)
+            assertEquals(
+                "req-1",
+                world.confirmCommit.calls
+                    .last()
+                    .first.requestId.value,
+            )
+            assertFalse(controller.hasUnknownFor(ordinaryRow.candidateId))
+            assertTrue(controller.pendingItems.isEmpty())
         }
 }

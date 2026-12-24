@@ -26,8 +26,10 @@ import com.unifiedledger.domain.DomainResult
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
+import kotlinx.coroutines.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -470,6 +472,67 @@ class P503ImportBatchPresentationTest {
         assertIs<ImportBatchItemOutcome.Unknown>(results[1].outcome)
     }
 
+    @Test
+    fun anUnresolvedMixedItemIsSkippedPerItemWhileOrdinaryItemsStillDispatch() {
+        val mixedRow = row("c-mixed-unresolved", candidateKind = "mixed_payment")
+        val ordinaryRow = row("c-ordinary-ready")
+        val mixedDraft =
+            ImportDecisionDraft(
+                categoryId = CategoryId("category-food"),
+                assetAccountId = AccountId("asset-mixed"),
+                creditLiabilityAccountId = AccountId("credit-mixed"),
+                assetLegAmountText = "20.00",
+                creditLegAmountText = "15.80",
+                confirmedAtText = confirmedAt,
+            )
+        val drafts =
+            mapOf(
+                ImportCandidateId("c-mixed-unresolved") to mixedDraft,
+                ImportCandidateId("c-ordinary-ready") to completeOrdinaryDraft(),
+            )
+        val rows = ImportReviewRowsResult.Rows(listOf(mixedRow, ordinaryRow))
+        val mixedItem = batchItem("c-mixed-unresolved", "req-mixed-unresolved")
+        assertEquals(
+            ImportBatchItemAdmission.Skip(IMPORT_BATCH_DECISION_INCOMPLETE),
+            admitImportBatchItem(mixedItem, rows, drafts, confirmedAt, wiredUseCases, ledgerId, parseAmount, cny),
+        )
+        val ordinaryItem = batchItem("c-ordinary-ready", "req-ordinary-ready")
+        assertIs<ImportBatchItemAdmission.Submit>(
+            admitImportBatchItem(ordinaryItem, rows, drafts, confirmedAt, wiredUseCases, ledgerId, parseAmount, cny),
+        )
+        var executions = 0
+        val results = mutableListOf<ImportBatchDispatchResult>()
+        val loop =
+            ImportBatchDispatchLoop(
+                items = listOf(mixedItem, ordinaryItem),
+                rows = rows,
+                drafts = drafts,
+                confirmedAt = confirmedAt,
+                useCases = wiredUseCases,
+                ledgerId = ledgerId,
+                parseAmount = parseAmount,
+                defaultCurrency = cny,
+            )
+        val run =
+            loop.run(
+                dispatch = { results += it },
+                execute = { _, request ->
+                    executions += 1
+                    ImportCandidateDecisionResult.Accepted(receipt(request.candidateId.value), emptyList())
+                },
+            )
+        assertEquals(ImportBatchDispatchRun.Completed, run)
+        assertEquals(1, executions)
+        val mixedResult = results.single { it.item.candidateId == ImportCandidateId("c-mixed-unresolved") }
+        assertEquals(
+            ImportBatchItemOutcome.Skipped(IMPORT_BATCH_DECISION_INCOMPLETE),
+            mixedResult.outcome,
+        )
+        assertIs<ImportBatchItemOutcome.Confirmed>(
+            results.single { it.item.candidateId == ImportCandidateId("c-ordinary-ready") }.outcome,
+        )
+    }
+
     // ---- the equivalent replay check (Q10.2: 同 requestId + 等价 snapshot) ----
 
     @Test
@@ -488,6 +551,31 @@ class P503ImportBatchPresentationTest {
                 cny,
             )
         val rebuilt = assertIs<ImportBatchCheckContext>(context)
+        // Explicit route pre-append or missing phase proof never rebuilds a formal confirm replay.
+        assertNull(
+            importUnknownCheckContext(
+                batchItem("c-1", "request-batch-1").copy(unknownPhase = ImportBatchUnknownPhase.ROUTE_PRE_APPEND),
+                rows,
+                drafts,
+                confirmedAt,
+                wiredUseCases,
+                ledgerId,
+                parseAmount,
+                cny,
+            ),
+        )
+        assertNull(
+            importUnknownCheckContext(
+                batchItem("c-1", "request-batch-1").copy(unknownPhase = null),
+                rows,
+                drafts,
+                confirmedAt,
+                wiredUseCases,
+                ledgerId,
+                parseAmount,
+                cny,
+            ),
+        )
         assertEquals(ImportRequestId("request-batch-1"), rebuilt.request.identity.requestId)
         assertEquals("sha256:fixed-c-1", rebuilt.request.expectedContentHash)
         assertEquals(confirmedAt, rebuilt.request.explicitConfirmedAt)
@@ -633,6 +721,13 @@ class P503ImportBatchPresentationTest {
         val ready = assertIs<ImportBatchDispatchPrePhase.Ready>(importBatchDispatchPrePhase({ rows }, { wiredUseCases }))
         assertEquals(rows, ready.rows)
         assertEquals(wiredUseCases, ready.useCases)
+        // Cancellation propagates instead of turning into a typed failure.
+        assertFailsWith<CancellationException> {
+            importBatchDispatchPrePhase({ throw CancellationException("rows cancelled") }, { wiredUseCases })
+        }
+        assertFailsWith<CancellationException> {
+            importBatchDispatchPrePhase({ rows }, { throw CancellationException("use cases cancelled") })
+        }
         // A throwing list read maps to the existing revalidation code.
         assertEquals(
             ImportBatchDispatchPrePhase.Failed(IMPORT_BATCH_REVALIDATION_UNAVAILABLE),

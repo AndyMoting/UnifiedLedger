@@ -76,6 +76,7 @@ import com.unifiedledger.ui.theme.UiDesignFamily
  * and the unknown-item check reuse it verbatim — the snapshot is the only id carrier, so
  * abandoning dissolves it and a later re-authorization mints fresh ids, Q09.3).
  */
+
 data class ImportBatchItem(
     val candidateId: ImportCandidateId,
     val requestId: ImportRequestId,
@@ -113,7 +114,28 @@ data class ImportBatchItem(
      * path runs exactly as before.
      */
     val routeRequestId: ImportRequestId? = null,
+    /**
+     * The target-account currency precision resolved for a `mixed_payment` item at authorization
+     * (the frozen decision fields interpret the two leg minor amounts at this precision). Null
+     * keeps every pre-existing construction on the legacy source-precision fallback.
+     */
+    val mixedTargetPrecision: Int? = null,
+    /**
+     * The explicit stage proof for an Unknown outcome. A route pre-append Unknown may only recheck
+     * the original route request (never replay a formal confirm); a missing phase stays StillUnknown.
+     * The default keeps pre-existing authorization snapshots on the formal-confirm replay path.
+     */
+    val unknownPhase: ImportBatchUnknownPhase? = ImportBatchUnknownPhase.FORMAL_CONFIRM,
 )
+
+/** The explicit phase a batch item was in when its dispatch outcome became Unknown. */
+enum class ImportBatchUnknownPhase {
+    /** The optional route pre-append threw before any formal confirm was attempted. */
+    ROUTE_PRE_APPEND,
+
+    /** The formal confirm hand-over lost its verdict (may be replayed with the same requestId). */
+    FORMAL_CONFIRM,
+}
 
 /** The immutable route revision frozen into one authorization-snapshot item (D-372 batch 2c). */
 data class ImportBatchRouteSnapshot(
@@ -371,8 +393,12 @@ internal fun P503ImportBatchConfirmScreen(
         )
         return
     }
-    val entries = importBatchConfirmItems(state.overview.importReview)
-    val groups = importBatchConfirmGroups(entries, parseAmount, defaultCurrency)
+    val catalogAccounts =
+        state.overview.catalogSnapshot
+            ?.manageableAccounts
+            .orEmpty()
+    val entries = importBatchConfirmItems(state.overview.importReview, catalogAccounts)
+    val groups = importBatchConfirmGroups(entries, parseAmount, defaultCurrency, catalogAccounts)
     var readyExpanded by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),

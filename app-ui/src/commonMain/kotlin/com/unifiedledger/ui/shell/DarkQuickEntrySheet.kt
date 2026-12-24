@@ -29,7 +29,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +64,59 @@ private val SHEET_CONTROL_SIZE = 36.dp
 
 internal fun capDarkEntryNote(text: String): String = if (text.length <= DARK_ENTRY_NOTE_MAX_LENGTH) text else text.take(DARK_ENTRY_NOTE_MAX_LENGTH)
 
+data class DarkQuickEntryActivityState(
+    val hasUnsavedInput: Boolean = false,
+    val busy: Boolean = false,
+)
+
+/** Resolves the sheet's initial entry kind; both parameter names stay source-compatible. */
+internal fun darkQuickEntryInitialKind(
+    initialType: DarkEntryKind = DarkEntryKind.EXPENSE,
+    initialKind: DarkEntryKind = initialType,
+): DarkEntryKind = initialKind
+
+/** Whether the form has any unsaved input, including manual type/category/account changes. */
+internal fun darkQuickEntryHasUnsavedInput(
+    expression: String = "",
+    note: String = "",
+    kindEdited: Boolean = false,
+    categoryEdited: Boolean = false,
+    accountEdited: Boolean = false,
+): Boolean = expression.isNotBlank() || note.isNotBlank() || kindEdited || categoryEdited || accountEdited
+
+internal data class DarkQuickEntrySelection(
+    val categoryId: String?,
+    val sourceAccountId: String?,
+    val destinationAccountId: String?,
+)
+
+/** Re-validates the selected category and accounts against the options for the current kind. */
+internal fun darkQuickEntryRevalidateSelection(
+    options: DarkEntryOptions,
+    kind: DarkEntryKind,
+    selectedCategoryId: String?,
+    sourceAccountId: String?,
+    destinationAccountId: String?,
+): DarkQuickEntrySelection {
+    val accounts = options.accounts
+    val source =
+        sourceAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
+            ?: accounts.firstOrNull()?.accountId?.value
+    val destination =
+        destinationAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
+            ?: accounts.getOrNull(1)?.accountId?.value
+            ?: accounts.firstOrNull()?.accountId?.value
+    val categories = darkQuickEntryActiveCategories(options, kind)
+    val category =
+        selectedCategoryId?.takeIf { id -> categories.any { it.categoryId.value == id } }
+            ?: categories.firstOrNull()?.categoryId?.value
+    return DarkQuickEntrySelection(
+        categoryId = category,
+        sourceAccountId = source,
+        destinationAccountId = destination,
+    )
+}
+
 @Composable
 fun DarkQuickEntrySheet(
     gateway: DarkEntryGateway?,
@@ -69,6 +124,10 @@ fun DarkQuickEntrySheet(
     onSaved: () -> Unit = {},
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
+    initialType: DarkEntryKind = DarkEntryKind.EXPENSE,
+    initialKind: DarkEntryKind = initialType,
+    navigationRequestKey: Int = 0,
+    onActivityChange: (DarkQuickEntryActivityState) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val controller = remember(gateway) { gateway?.let { DarkEntryController(it) } }
@@ -104,12 +163,16 @@ fun DarkQuickEntrySheet(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
-                DarkQuickEntryContent(
-                    controller = controller,
-                    options = options,
-                    onSaved = onSaved,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
+                key(navigationRequestKey) {
+                    DarkQuickEntryContent(
+                        controller = controller,
+                        options = options,
+                        onSaved = onSaved,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        initialKind = initialKind,
+                        onActivityChange = onActivityChange,
+                    )
+                }
             }
         }
     }
@@ -193,16 +256,36 @@ private fun DarkQuickEntryContent(
     options: DarkEntryOptions,
     onSaved: () -> Unit,
     modifier: Modifier = Modifier,
+    initialKind: DarkEntryKind = DarkEntryKind.EXPENSE,
+    onActivityChange: (DarkQuickEntryActivityState) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val scope = rememberCoroutineScope()
-    var kind by rememberSaveable { mutableStateOf(DarkEntryKind.EXPENSE) }
+    var kind by rememberSaveable(initialKind) { mutableStateOf(darkQuickEntryInitialKind(initialKind = initialKind)) }
     var expression by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var destinationAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var kindEdited by rememberSaveable { mutableStateOf(false) }
+    var categoryEdited by rememberSaveable { mutableStateOf(false) }
+    var accountEdited by rememberSaveable { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val activity =
+        DarkQuickEntryActivityState(
+            hasUnsavedInput =
+                darkQuickEntryHasUnsavedInput(
+                    expression = expression,
+                    note = note,
+                    kindEdited = kindEdited,
+                    categoryEdited = categoryEdited,
+                    accountEdited = accountEdited,
+                ),
+            busy = controller.submitting || controller.unknownCommitMessage != null,
+        )
+    SideEffect {
+        onActivityChange(activity)
+    }
 
     val draft = remember(expression) { DarkExpressionDraft(expression) }
     val categories = activeCategories(options, kind)
@@ -217,28 +300,18 @@ private fun DarkQuickEntryContent(
     val visibleMessage = controller.unknownCommitMessage ?: message ?: previewError
     val submitEnabled = !controller.submitting && controller.unknownCommitMessage == null
 
-    LaunchedEffect(options) {
-        if (sourceAccountId == null || options.accounts.none { it.accountId.value == sourceAccountId }) {
-            sourceAccountId =
-                options.accounts
-                    .firstOrNull()
-                    ?.accountId
-                    ?.value
-        }
-        if (destinationAccountId == null || options.accounts.none { it.accountId.value == destinationAccountId }) {
-            destinationAccountId =
-                options.accounts
-                    .getOrNull(1)
-                    ?.accountId
-                    ?.value
-                    ?: options.accounts
-                        .firstOrNull()
-                        ?.accountId
-                        ?.value
-        }
-        if (selectedCategoryId == null) {
-            selectedCategoryId = activeCategories(options, kind).firstOrNull()?.categoryId?.value
-        }
+    LaunchedEffect(options, kind) {
+        val selection =
+            darkQuickEntryRevalidateSelection(
+                options = options,
+                kind = kind,
+                selectedCategoryId = selectedCategoryId,
+                sourceAccountId = sourceAccountId,
+                destinationAccountId = destinationAccountId,
+            )
+        if (sourceAccountId != selection.sourceAccountId) sourceAccountId = selection.sourceAccountId
+        if (destinationAccountId != selection.destinationAccountId) destinationAccountId = selection.destinationAccountId
+        if (selectedCategoryId != selection.categoryId) selectedCategoryId = selection.categoryId
     }
 
     val onKey: (DarkExpressionKey) -> Unit = { key ->
@@ -270,8 +343,19 @@ private fun DarkQuickEntryContent(
         DarkEntrySegmented(
             selected = kind,
             onSelect = { next ->
+                val selection =
+                    darkQuickEntryRevalidateSelection(
+                        options = options,
+                        kind = next,
+                        selectedCategoryId = selectedCategoryId,
+                        sourceAccountId = sourceAccountId,
+                        destinationAccountId = destinationAccountId,
+                    )
                 kind = next
-                selectedCategoryId = activeCategories(options, next).firstOrNull()?.categoryId?.value
+                kindEdited = true
+                selectedCategoryId = selection.categoryId
+                sourceAccountId = selection.sourceAccountId
+                destinationAccountId = selection.destinationAccountId
                 message = null
             },
         )
@@ -283,6 +367,7 @@ private fun DarkQuickEntryContent(
                     selectedId = selectedCategoryId,
                     onSelect = {
                         selectedCategoryId = it
+                        categoryEdited = true
                         message = null
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -294,16 +379,19 @@ private fun DarkQuickEntryContent(
                     destinationAccountId = destinationAccountId,
                     onSourceSelect = {
                         sourceAccountId = it
+                        accountEdited = true
                         message = null
                     },
                     onDestinationSelect = {
                         destinationAccountId = it
+                        accountEdited = true
                         message = null
                     },
                     onSwap = {
                         val previous = sourceAccountId
                         sourceAccountId = destinationAccountId
                         destinationAccountId = previous
+                        accountEdited = true
                         message = null
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -317,6 +405,7 @@ private fun DarkQuickEntryContent(
                 selectedId = sourceAccountId,
                 onSelect = {
                     sourceAccountId = it
+                    accountEdited = true
                     message = null
                 },
             )
@@ -358,6 +447,11 @@ private fun DarkQuickEntryContent(
 }
 
 private fun activeCategories(
+    options: DarkEntryOptions,
+    kind: DarkEntryKind,
+): List<DarkEntryCategoryOption> = darkQuickEntryActiveCategories(options, kind)
+
+internal fun darkQuickEntryActiveCategories(
     options: DarkEntryOptions,
     kind: DarkEntryKind,
 ): List<DarkEntryCategoryOption> =

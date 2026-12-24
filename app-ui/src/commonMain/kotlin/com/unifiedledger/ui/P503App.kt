@@ -54,6 +54,7 @@ import com.unifiedledger.application.IMPORT_FALLBACK_FEE_CATEGORY_NAME
 import com.unifiedledger.application.ImportAccountLinkSummary
 import com.unifiedledger.application.ImportCandidateDetailResult
 import com.unifiedledger.application.ImportCandidateId
+import com.unifiedledger.application.ImportDecisionDraftInput
 import com.unifiedledger.application.ImportDuplicateCandidateId
 import com.unifiedledger.application.ImportDuplicateReviewRequest
 import com.unifiedledger.application.ImportDuplicateReviewsForSessionPageResult
@@ -4294,8 +4295,7 @@ private fun P503AppContent(
                                     facade.importDecisionDraft?.let { port ->
                                         when (val read = port.load(ledger.ledgerId, candidateId)) {
                                             is com.unifiedledger.application.ImportDecisionDraftReadResult.Found ->
-                                                importDecisionDraftFormForRow(row, read.draft.input, row.currencyPrecision)
-                                                    ?.let { form -> ImportRestoredDraft(form = form, revision = read.draft.revision) }
+                                                restoreDetailDraftForRow(facade, row, read.draft.input, read.draft.revision)
                                             else -> null
                                         }
                                     }
@@ -4548,9 +4548,10 @@ private fun P503AppContent(
     /**
      * Persists the open candidate's draft from the CURRENT form. The draft is user input only, so
      * this never authorizes anything: the confirm gate still decides. Only the six expressible
-     * shapes are saved; an amount that does not parse exactly simply stays absent (a partial draft
-     * is legal). A stale revision is retried once against the current row before the typed failure
-     * is left as "keep the form".
+     * shapes are saved; a non-blank mixed leg that cannot be parsed losslessly at the resolved
+     * target precision refuses the whole save with a visible error (blank legs remain legal). A
+     * stale revision is retried once against the current row before the typed failure is left as
+     * "keep the form".
      */
     fun persistImportDecisionDraft() {
         val detailState = latestState.value as? P503AppState.ImportCandidateDetail ?: return
@@ -4560,9 +4561,17 @@ private fun P503AppContent(
         if (detailState.importDraftConflict) return
         val row = (detailState.detail as? com.unifiedledger.application.ImportCandidateDetailResult.Found)?.detail?.row ?: return
         // Only the mixed shape needs exact leg parsing; the other five persist their ids without a
-        // currency, so a missing precision never blocks the rest of the draft.
+        // currency, so a missing precision never blocks the rest of the draft. A non-blank mixed
+        // leg that cannot be parsed losslessly at the resolved target precision refuses the whole
+        // save with a visible error and keeps the local form (and the prior stored draft) intact.
         val currency = importDraftCurrencyForRow(row)
-        val input = importDecisionDraftInputForRow(row, detailState.form, ledger.parseAmount, currency) ?: return
+        val formForSave = detailState.form
+        val plan = legacyImportDraftSavePlan(cachedCatalogSnapshot, cachedAuthoritativeCatalog, row, formForSave, ledger.parseAmount, currency)
+        if (plan is ImportLegacyDraftSavePlan.Invalid) {
+            dispatch(P503UiEvent.ImportDraftSaveResult(row.candidateId, conflict = false, error = plan.message))
+            return
+        }
+        val input = (plan as? ImportLegacyDraftSavePlan.Ready)?.input ?: return
         val generation = ledger.activeGenerationForLanding() ?: return
         val detailEpoch = currentImportDetailEpoch.value
         val candidateId = row.candidateId
@@ -4610,6 +4619,11 @@ private fun P503AppContent(
                 // shows the explicit reopen prompt and auto-saving pauses.
                 if (landed is com.unifiedledger.application.ImportDecisionDraftWriteResult.RevisionConflict) {
                     dispatch(P503UiEvent.ImportDraftSaveResult(candidateId, conflict = true))
+                } else if (landed is com.unifiedledger.application.ImportDecisionDraftWriteResult.Saved) {
+                    val currentForm = (latestState.value as? P503AppState.ImportCandidateDetail)?.form
+                    if (currentForm == formForSave) {
+                        dispatch(P503UiEvent.ImportDraftSaveResult(candidateId, conflict = false, error = null))
+                    }
                 }
             }
         }
@@ -6466,25 +6480,21 @@ private fun P503AppContent(
             // Reuse the ONE draft-write serialization so a rapid second inline edit presents the
             // revision the first save landed instead of a stale CAS.
             val outcome =
-                importDraftSaveMutex.withLock {
-                    runCatching {
-                        ledger.leased { facade, _ ->
-                            val input =
-                                importDecisionDraftInputForRow(row, draft, ledger.parseAmount, importDraftCurrencyForRow(row))
-                                    ?: return@leased null
-                            facade.importDecisionDraft?.save(
-                                ledgerId = ledger.ledgerId,
-                                candidateId = candidateId,
-                                input = input,
-                                expectedRevision = expectedRevision,
-                                updatedAt = ledger.ledgerClock.now().toString(),
-                            )
-                        }
-                    }.getOrNull()
-                }
-            if (outcome is LeaseOutcome.Completed) {
-                val saved = outcome.value as? com.unifiedledger.application.ImportDecisionDraftWriteResult.Saved
-                if (saved != null) importDraftRevisions[candidateId] = saved.revision
+                saveHigInlineImportCategoryDraft(
+                    ledger = ledger,
+                    row = row,
+                    candidateId = candidateId,
+                    draft = draft,
+                    expectedRevision = expectedRevision,
+                    importDraftSaveMutex = importDraftSaveMutex,
+                )
+            when (outcome) {
+                is ImportInlineDraftSaveResult.Saved -> importDraftRevisions[candidateId] = outcome.revision
+                is ImportInlineDraftSaveResult.Invalid ->
+                    scope.launch {
+                        dispatch(P503UiEvent.ImportDraftSaveResult(candidateId, conflict = false, error = outcome.message))
+                    }
+                ImportInlineDraftSaveResult.Failed, null -> Unit
             }
             // The explicit user choice may also become a merchant/category memory.
             saveUserMerchantCategoryMemory(formatId, candidateId, categoryId)
@@ -11322,6 +11332,148 @@ private fun readImportSessionRows(
     return rows
 }
 
+internal sealed interface ImportInlineDraftSaveResult {
+    data class Saved(
+        val revision: Long,
+    ) : ImportInlineDraftSaveResult
+
+    data class Invalid(
+        val message: String,
+    ) : ImportInlineDraftSaveResult
+
+    data object Failed : ImportInlineDraftSaveResult
+}
+
+/**
+ * m-01: the HIG inline draft lease wrapper. CancellationException must propagate rather than be
+ * swallowed as a generic save failure.
+ */
+internal suspend fun <T> runImportDraftLeaseSafely(block: suspend () -> T): T? =
+    try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+internal suspend fun saveHigInlineImportCategoryDraft(
+    ledger: LedgerLeaseScope,
+    row: ImportReviewRow,
+    candidateId: ImportCandidateId,
+    draft: ImportDecisionDraft,
+    expectedRevision: Long?,
+    importDraftSaveMutex: Mutex,
+): ImportInlineDraftSaveResult? =
+    importDraftSaveMutex.withLock {
+        // m-01: CancellationException from the precision lookup must propagate; never swallow it
+        // in a catch-all around the lease.
+        runImportDraftLeaseSafely {
+            when (
+                val leased =
+                    ledger.leased { facade, _ ->
+                        val currency = importDraftCurrencyForRow(row)
+                        when (val plan = legacyImportDraftSavePlan(facade, row, draft, ledger.parseAmount, currency)) {
+                            is ImportLegacyDraftSavePlan.Invalid -> ImportInlineDraftSaveResult.Invalid(plan.message)
+                            ImportLegacyDraftSavePlan.Skipped -> ImportInlineDraftSaveResult.Failed
+                            is ImportLegacyDraftSavePlan.Ready -> {
+                                val saved =
+                                    facade.importDecisionDraft?.save(
+                                        ledgerId = ledger.ledgerId,
+                                        candidateId = candidateId,
+                                        input = plan.input,
+                                        expectedRevision = expectedRevision,
+                                        updatedAt = ledger.ledgerClock.now().toString(),
+                                    )
+                                if (saved is com.unifiedledger.application.ImportDecisionDraftWriteResult.Saved) {
+                                    ImportInlineDraftSaveResult.Saved(saved.revision)
+                                } else {
+                                    ImportInlineDraftSaveResult.Failed
+                                }
+                            }
+                        }
+                    }
+            ) {
+                is LeaseOutcome.Completed -> leased.value
+                LeaseOutcome.NotReady -> ImportInlineDraftSaveResult.Failed
+            }
+        }
+    }
+
+internal fun legacyImportDraftSavePlan(
+    snapshot: CatalogSnapshotView?,
+    catalog: LedgerCatalog?,
+    row: ImportReviewRow,
+    form: ImportDecisionDraft,
+    parseAmount: ParseManualExpenseAmount,
+    currency: CurrencyUnit?,
+): ImportLegacyDraftSavePlan {
+    val mixedPrecision =
+        if (row.candidateKind == "mixed_payment") {
+            importDraftMixedTargetPrecision(snapshot, catalog, form.assetAccountId, form.creditLiabilityAccountId)
+        } else {
+            null
+        }
+    return planLegacyImportDecisionDraftSave(row, form, parseAmount, currency, mixedPrecision)
+}
+
+internal fun legacyImportDraftSavePlan(
+    facade: P503LedgerFacade,
+    row: ImportReviewRow,
+    form: ImportDecisionDraft,
+    parseAmount: ParseManualExpenseAmount,
+    currency: CurrencyUnit?,
+): ImportLegacyDraftSavePlan {
+    val mixedPrecision =
+        if (row.candidateKind == "mixed_payment") {
+            importDraftMixedPrecisionFromFacade(facade, form.assetAccountId, form.creditLiabilityAccountId)
+        } else {
+            null
+        }
+    return planLegacyImportDecisionDraftSave(row, form, parseAmount, currency, mixedPrecision)
+}
+
+private fun restoreDetailDraftForRow(
+    facade: P503LedgerFacade,
+    row: ImportReviewRow,
+    input: ImportDecisionDraftInput,
+    revision: Long,
+): ImportRestoredDraft? {
+    val mixedPrecision =
+        if (row.candidateKind == "mixed_payment") {
+            importDraftMixedPrecisionFromFacade(facade, input.assetAccountId, input.creditLiabilityAccountId)
+        } else {
+            null
+        }
+    val form = restoreImportDecisionDraftForm(row, input, mixedPrecision) ?: return null
+    return ImportRestoredDraft(form = form, revision = revision)
+}
+
+internal fun importDraftMixedPrecisionFromFacade(
+    facade: P503LedgerFacade,
+    assetAccountId: AccountId?,
+    creditLiabilityAccountId: AccountId?,
+): Int? {
+    if (assetAccountId == null) return null
+    val snapshot =
+        try {
+            facade.catalogSnapshot()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    val catalog =
+        try {
+            facade.currentAuthoritativeCatalog()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    return importDraftMixedTargetPrecision(snapshot, catalog, assetAccountId, creditLiabilityAccountId)
+}
+
 /** The prefill + the display pair read in the SAME lease after the fallback-driven catalog refresh. */
 private data class ImportPreviewPrefillRead(
     val drafts: Map<ImportCandidateId, ImportDecisionDraft>?,
@@ -11388,7 +11540,17 @@ private fun computeImportSessionPreviewPrefill(
         restoreImportDecisionDrafts(
             rows = rows,
             savedDrafts = prefillRead.loadSessionDecisionDrafts(ledgerId, inputRef),
-        )
+        ) { row, input ->
+            if (row.candidateKind == "mixed_payment") {
+                importDraftMixedPrecisionFromFacade(
+                    facade = facade,
+                    assetAccountId = input.assetAccountId,
+                    creditLiabilityAccountId = input.creditLiabilityAccountId,
+                )
+            } else {
+                null
+            }
+        }
     val accountMappings = LinkedHashMap<String, AccountId>()
     accountMappings.putAll(accountLinkRead.loadAccountMappings(ledgerId, formatId))
     accountLinkRead.loadSessionAccountLinks(ledgerId, inputRef).forEach { link ->

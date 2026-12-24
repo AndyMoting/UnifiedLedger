@@ -1,6 +1,7 @@
 package com.unifiedledger.application
 
 import com.unifiedledger.domain.LedgerId
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * D-372 batch 2c: the latest appended route revision of one candidate, projected onto every review
@@ -717,6 +718,8 @@ class QueryImportReviewRows(
     ): ImportReviewRowsResult =
         try {
             ImportReviewRowsResult.Rows(readPort.loadImportReviewRowsForCandidateIds(ledgerId, candidateIds))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             ImportReviewRowsResult.Unavailable
         }

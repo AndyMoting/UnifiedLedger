@@ -11,6 +11,8 @@ import com.unifiedledger.application.ImportCandidateDetailResult
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportConfirmDecisionFields
 import com.unifiedledger.application.ImportDecisionDraftInput
+import com.unifiedledger.application.ImportDecisionDraftReadResult
+import com.unifiedledger.application.ImportDecisionDraftWriteResult
 import com.unifiedledger.application.ImportDuplicateCandidateKind
 import com.unifiedledger.application.ImportDuplicateReviewRequest
 import com.unifiedledger.application.ImportDuplicateReviewResult
@@ -23,6 +25,8 @@ import com.unifiedledger.application.ImportFormatAvailability
 import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.application.ImportFundingState
+import com.unifiedledger.application.ImportMappingDimension
+import com.unifiedledger.application.ImportMappingRecord
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRefundRouting
 import com.unifiedledger.application.ImportRequestId
@@ -37,6 +41,7 @@ import com.unifiedledger.application.ImportRouteRevisionResult
 import com.unifiedledger.application.ImportSessionSelectionWriteResult
 import com.unifiedledger.application.ManualExpenseOptions
 import com.unifiedledger.application.ManualIncomeOptions
+import com.unifiedledger.application.ManualRefundCandidatesResult
 import com.unifiedledger.application.ManualTransferOptions
 import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.PaymentAccountOption
@@ -65,6 +70,7 @@ import com.unifiedledger.ui.ImportBatchItem
 import com.unifiedledger.ui.ImportBatchItemOutcome
 import com.unifiedledger.ui.ImportBatchRoutePreAppendOutcome
 import com.unifiedledger.ui.ImportBatchRouteSnapshot
+import com.unifiedledger.ui.ImportBatchUnknownPhase
 import com.unifiedledger.ui.ImportCandidateClass
 import com.unifiedledger.ui.ImportConfirmUseCaseSet
 import com.unifiedledger.ui.ImportDecisionDraft
@@ -91,17 +97,21 @@ import com.unifiedledger.ui.importCandidateKindLabel
 import com.unifiedledger.ui.importCandidateUsesIncomeCategory
 import com.unifiedledger.ui.importConfirmUseCaseFor
 import com.unifiedledger.ui.importConfirmUseCaseForRoute
+import com.unifiedledger.ui.importDecisionDraftInputForRow
+import com.unifiedledger.ui.importDecisionDraftMixedLegError
 import com.unifiedledger.ui.importDecisionFormFace
 import com.unifiedledger.ui.importDirectionLabel
 import com.unifiedledger.ui.importDuplicateStatusLabel
 import com.unifiedledger.ui.importIncompleteSourceFactsExplanation
 import com.unifiedledger.ui.importLocalTimeText
+import com.unifiedledger.ui.importMappingSemanticKey
 import com.unifiedledger.ui.importRouteRepairReviewFlags
 import com.unifiedledger.ui.importRowIsRefundFallbackCandidate
 import com.unifiedledger.ui.importUnknownCheckContext
 import com.unifiedledger.ui.occurredAtTimeZone
 import com.unifiedledger.ui.prefillImportReviewDrafts
 import com.unifiedledger.ui.requiredImportFallbackNeeds
+import com.unifiedledger.ui.restoreImportDecisionDraftForm
 import com.unifiedledger.ui.restoreImportDecisionDrafts
 import com.unifiedledger.ui.runImportUnknownItemCheck
 import com.unifiedledger.ui.selectable
@@ -135,8 +145,14 @@ internal const val DARK_IMPORT_PENDING_PAGE_SIZE: Long = 50L
 internal const val DARK_IMPORT_PREVIEW_PAGE_SIZE: Long = 200L
 private const val DARK_IMPORT_CREATE_MAX_RETRIES = 2
 private const val DARK_IMPORT_PREVIEW_MAX_PAGES = 500
+private const val DARK_IMPORT_REFUND_OPTION_PAGE_SIZE = 50
 internal const val DARK_IMPORT_ACCOUNT_LINK_FAILED_MESSAGE = "保存账户关联失败，请稍后再试"
 internal const val DARK_IMPORT_CREATE_ACCOUNT_FAILED_MESSAGE = "新建账户失败，请稍后再试"
+internal const val DARK_IMPORT_SHARE_UNAVAILABLE_MESSAGE = "分享文件已失效，请重新分享"
+internal const val DARK_IMPORT_REFUND_OPTIONS_FAILED_MESSAGE = "退款原交易列表读取失败，请稍后重试"
+internal const val DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE = "明细或入账路线已变化，请返回确认页重新选择后再入账"
+internal const val DARK_IMPORT_BATCH_SELECTION_MISMATCH_MESSAGE = "所选明细与待处理批次不一致，请重新选择后重试"
+internal const val DARK_IMPORT_MIXED_TARGET_PRECISION_MESSAGE = "无法获取目标账户精度，请检查账户设置后重试"
 
 enum class DarkImportAccountLinkStatus {
     LINKED,
@@ -292,6 +308,8 @@ internal fun DarkImportConfirmDecision.toImportDecisionDraft(): ImportDecisionDr
         creditLiabilityAccountId = creditLiabilityAccountId,
         originalTransactionId = originalTransactionId,
         assetAccountId = assetAccountId,
+        assetLegAmountText = assetLegAmountText,
+        creditLegAmountText = creditLegAmountText,
         confirmedAtText = confirmedAtText,
     )
 
@@ -325,12 +343,28 @@ data class DarkImportAccountOption(
     val label: String,
     val kind: AccountKind = AccountKind.ASSET,
     val active: Boolean = true,
+    val currencyPrecision: Int? = null,
 )
 
 data class DarkImportCategoryOption(
     val categoryId: CategoryId,
     val label: String,
 )
+
+data class DarkImportRefundOriginalOption(
+    val transactionId: String,
+    val label: String,
+)
+
+sealed interface DarkImportRefundOptionsResult {
+    data class Loaded(
+        val options: List<DarkImportRefundOriginalOption>,
+    ) : DarkImportRefundOptionsResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkImportRefundOptionsResult
+}
 
 // ---- Round 4.6: wide-entry fallback helpers (pure, shared by Step 1, Step 2 and 待确认) ----
 
@@ -543,6 +577,8 @@ data class DarkImportConfirmDecision(
     val assetLegMinor: Long? = null,
     val creditLegMinor: Long? = null,
     val confirmedAtText: String = "",
+    val assetLegAmountText: String = "",
+    val creditLegAmountText: String = "",
 )
 
 data class DarkImportCandidateItem(
@@ -567,6 +603,12 @@ data class DarkImportCandidateItem(
     val defaultDecision: DarkImportConfirmDecision,
     val selectable: Boolean = status == DarkImportCandidateStatus.CONFIRMABLE,
     val needsRoutePreAppend: Boolean = false,
+    /**
+     * The prefill decision computed WITHOUT the saved draft layer; restoration compares a
+     * persisted draft against this value instead of the merged default so manual account/category
+     * edits are not silently misclassified. Null falls back to [defaultDecision].
+     */
+    val baseDefaultDecision: DarkImportConfirmDecision? = null,
 ) {
     val canConfirm: Boolean get() = status == DarkImportCandidateStatus.CONFIRMABLE
 }
@@ -752,6 +794,59 @@ interface DarkImportGateway {
         decisions: Map<ImportCandidateId, DarkImportConfirmDecision>,
         confirmedAt: String,
     ): DarkImportUnknownCheckResult = DarkImportUnknownCheckResult.StillUnknown("当前版本暂不支持核对状态")
+
+    // ---- Batch 2A state restore / persistence seam; defaults keep older fakes source-compatible ----
+
+    /** Refundable original-transaction choices for a credit refund candidate; empty when unwired. */
+    suspend fun loadRefundOriginalOptions(): List<DarkImportRefundOriginalOption> = emptyList()
+
+    /** Typed refund-candidate read: distinguishes a failed read from a genuinely empty list. */
+    suspend fun loadRefundOriginalOptionsResult(): DarkImportRefundOptionsResult = DarkImportRefundOptionsResult.Loaded(loadRefundOriginalOptions())
+
+    /**
+     * Takes the retained shared source for [deliveryId] (one-shot) as a neutral picked file so
+     * the dark import flow reuses the existing bounded read and intake without launching SAF.
+     * Null means the source expired/was revoked or the harness is unwired.
+     */
+    suspend fun takeSharedImportFile(deliveryId: String): PickedImportFile? = null
+
+    /** Releases a retained-but-unused shared source when the user abandons the import. */
+    fun releaseSharedImport(deliveryId: String) {}
+
+    /** Reads the persisted decision drafts for one restored session; absent ports return empty. */
+    suspend fun loadSavedDecisionDrafts(
+        sessionInputRef: String,
+        items: List<DarkImportCandidateItem>,
+    ): Map<ImportCandidateId, DarkImportConfirmDecision> = emptyMap()
+
+    /** Persists one candidate's latest decision draft; false when unwired or the write did not land. */
+    suspend fun saveDecisionDraft(
+        item: DarkImportCandidateItem,
+        decision: DarkImportConfirmDecision,
+    ): Boolean = false
+
+    /** Reads explicit session-row selection overrides for one restored session. */
+    suspend fun loadSessionSelectionOverrides(
+        sessionInputRef: String,
+        items: List<DarkImportCandidateItem>,
+    ): Map<ImportCandidateId, Boolean> = emptyMap()
+
+    /** Persists one explicit session-row selection override; false when unwired or not recorded. */
+    suspend fun saveSessionSelectionOverride(
+        item: DarkImportCandidateItem,
+        selected: Boolean,
+    ): Boolean = false
+
+    /**
+     * M-04: reads one candidate's row/candidate metadata independently of the paginated pending
+     * list so a dirty draft/selection that fell out of the current page can still be flushed
+     * instead of permanently blocking exit. Null when the candidate is genuinely unavailable.
+     */
+    suspend fun loadCandidateForFlush(
+        sessionInputRef: String?,
+        formatId: String?,
+        candidateId: ImportCandidateId,
+    ): DarkImportCandidateItem? = null
 }
 
 private const val DARK_IMPORT_BATCH_CHUNK_SIZE = 20
@@ -1122,6 +1217,360 @@ class LedgerLeaseDarkImportGateway(
             }
         }
 
+    override suspend fun loadRefundOriginalOptions(): List<DarkImportRefundOriginalOption> =
+        when (val result = loadRefundOriginalOptionsResult()) {
+            is DarkImportRefundOptionsResult.Loaded -> result.options
+            is DarkImportRefundOptionsResult.Unavailable -> emptyList()
+        }
+
+    override suspend fun loadRefundOriginalOptionsResult(): DarkImportRefundOptionsResult =
+        withContext(Dispatchers.IO) {
+            try {
+                when (val outcome = leaseScope.leased { facade, _ -> loadRefundOriginalOptionsInLease(facade) }) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> DarkImportRefundOptionsResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkImportRefundOptionsResult.Unavailable(DARK_IMPORT_REFUND_OPTIONS_FAILED_MESSAGE)
+            }
+        }
+
+    override suspend fun takeSharedImportFile(deliveryId: String): PickedImportFile? =
+        withContext(Dispatchers.IO) {
+            val port = leaseScope.shareImportSource ?: return@withContext null
+            try {
+                port.take(deliveryId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        }
+
+    override fun releaseSharedImport(deliveryId: String) {
+        val port = leaseScope.shareImportSource ?: return
+        try {
+            port.release(deliveryId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Best-effort release of an abandoned retained source.
+        }
+    }
+
+    override suspend fun loadSavedDecisionDrafts(
+        sessionInputRef: String,
+        items: List<DarkImportCandidateItem>,
+    ): Map<ImportCandidateId, DarkImportConfirmDecision> =
+        withContext(Dispatchers.IO) {
+            try {
+                when (
+                    val outcome =
+                        leaseScope.leased { facade, _ ->
+                            loadSavedDecisionDraftsInLease(facade, sessionInputRef, items)
+                        }
+                ) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> emptyMap()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emptyMap()
+            }
+        }
+
+    override suspend fun saveDecisionDraft(
+        item: DarkImportCandidateItem,
+        decision: DarkImportConfirmDecision,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                when (val outcome = leaseScope.leased { facade, _ -> saveDecisionDraftInLease(facade, item, decision) }) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> false
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                false
+            }
+        }
+
+    override suspend fun loadSessionSelectionOverrides(
+        sessionInputRef: String,
+        items: List<DarkImportCandidateItem>,
+    ): Map<ImportCandidateId, Boolean> =
+        withContext(Dispatchers.IO) {
+            try {
+                when (
+                    val outcome =
+                        leaseScope.leased { facade, _ ->
+                            loadSessionSelectionOverridesInLease(facade, sessionInputRef, items)
+                        }
+                ) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> emptyMap()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emptyMap()
+            }
+        }
+
+    override suspend fun saveSessionSelectionOverride(
+        item: DarkImportCandidateItem,
+        selected: Boolean,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                when (val outcome = leaseScope.leased { facade, _ -> saveSessionSelectionInLease(facade, item, selected) }) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> false
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                false
+            }
+        }
+
+    override suspend fun loadCandidateForFlush(
+        sessionInputRef: String?,
+        formatId: String?,
+        candidateId: ImportCandidateId,
+    ): DarkImportCandidateItem? =
+        withContext(Dispatchers.IO) {
+            try {
+                when (
+                    val outcome =
+                        leaseScope.leased { facade, _ ->
+                            loadCandidateForFlushInLease(facade, candidateId)
+                        }
+                ) {
+                    is LeaseOutcome.Completed -> outcome.value
+                    LeaseOutcome.NotReady -> null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        }
+
+    private fun loadRefundOriginalOptionsInLease(facade: P503LedgerFacade): DarkImportRefundOptionsResult {
+        val read = facade.readManualRefundCandidates ?: return DarkImportRefundOptionsResult.Loaded(emptyList())
+        val page =
+            try {
+                read.readPage(facade.ledgerId, DARK_IMPORT_REFUND_OPTION_PAGE_SIZE, 0)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                ManualRefundCandidatesResult.Unavailable
+            }
+        return when (page) {
+            is ManualRefundCandidatesResult.Loaded ->
+                DarkImportRefundOptionsResult.Loaded(
+                    page.candidates.map { candidate ->
+                        val amount = formatMinorUnits(candidate.remaining.minorUnits, candidate.remaining.currency.precision)
+                        DarkImportRefundOriginalOption(
+                            transactionId = candidate.transactionId.value,
+                            label = "${candidate.categoryName} · $amount · ${importLocalTimeText(candidate.occurredAt.toString())}",
+                        )
+                    },
+                )
+
+            ManualRefundCandidatesResult.Unavailable ->
+                DarkImportRefundOptionsResult.Unavailable(DARK_IMPORT_REFUND_OPTIONS_FAILED_MESSAGE)
+        }
+    }
+
+    private fun loadSavedDecisionDraftsInLease(
+        facade: P503LedgerFacade,
+        sessionInputRef: String,
+        items: List<DarkImportCandidateItem>,
+    ): Map<ImportCandidateId, DarkImportConfirmDecision> {
+        if (items.isEmpty()) return emptyMap()
+        val rows = items.map { it.row }
+        val legacy = restoreSavedDrafts(facade, sessionInputRef, rows)
+        val port = facade.importDecisionDraft
+        val result = LinkedHashMap<ImportCandidateId, DarkImportConfirmDecision>()
+        for (item in items) {
+            val row = item.row
+            var form: ImportDecisionDraft? = null
+            if (port != null) {
+                val read =
+                    try {
+                        port.load(facade.ledgerId, item.candidateId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        null
+                    }
+                if (read is ImportDecisionDraftReadResult.Found) {
+                    val input = read.draft.input
+                    val targetPrecision =
+                        if (row.candidateKind == "mixed_payment") {
+                            darkMixedTargetPrecisionForIds(facade, input.assetAccountId, input.creditLiabilityAccountId)
+                        } else {
+                            null
+                        }
+                    val precision =
+                        if (input.shape == com.unifiedledger.application.ImportDecisionDraftShape.MIXED_PAYMENT) {
+                            targetPrecision
+                        } else {
+                            null
+                        }
+                    form = restoreImportDecisionDraftForm(row, input, precision)
+                }
+            }
+            val resolved = form ?: legacy[item.candidateId] ?: continue
+            val mixedPrecision =
+                if (row.candidateKind == "mixed_payment") {
+                    darkMixedTargetPrecisionForIds(facade, resolved.assetAccountId, resolved.creditLiabilityAccountId)
+                } else {
+                    null
+                }
+            result[item.candidateId] =
+                darkDecisionFromDraft(
+                    resolved,
+                    row,
+                    facade.parseAmount,
+                    facade.currency,
+                    mixedTargetPrecision = mixedPrecision,
+                )
+        }
+        return result
+    }
+
+    private fun loadCandidateForFlushInLease(
+        facade: P503LedgerFacade,
+        candidateId: ImportCandidateId,
+    ): DarkImportCandidateItem? {
+        val query = facade.queryImportReviewRows ?: return null
+        val result =
+            try {
+                query.queryRowsForCandidates(facade.ledgerId, listOf(candidateId.value))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        val rows = (result as? ImportReviewRowsResult.Rows)?.rows ?: return null
+        val row = rows.firstOrNull { it.candidateId == candidateId } ?: return null
+        return darkImportPreviewItem(facade, row, draft = null)
+    }
+
+    private fun saveDecisionDraftInLease(
+        facade: P503LedgerFacade,
+        item: DarkImportCandidateItem,
+        decision: DarkImportConfirmDecision,
+    ): Boolean {
+        val port = facade.importDecisionDraft ?: return false
+        val row = item.row
+        val currency = darkRowCurrency(row) ?: facade.currency
+        val mixedTargetPrecision =
+            if (row.candidateKind == "mixed_payment") {
+                darkMixedTargetPrecisionForIds(facade, decision.assetAccountId, decision.creditLiabilityAccountId)
+                    ?: run {
+                        if (decision.assetLegAmountText.isNotBlank() || decision.creditLegAmountText.isNotBlank()) {
+                            return false
+                        }
+                        null
+                    }
+            } else {
+                null
+            }
+        val form = darkDraftFor(row, decision, facade, mixedTargetPrecision)
+        // A non-blank leg must be representable losslessly at the target precision; refusing
+        // the save keeps the local draft dirty instead of silently erasing the user input.
+        if (importDecisionDraftMixedLegError(row, form, facade.parseAmount, currency, mixedTargetPrecision) != null) {
+            return false
+        }
+        val input =
+            importDecisionDraftInputForRow(
+                row,
+                form,
+                facade.parseAmount,
+                currency,
+                mixedTargetPrecision = mixedTargetPrecision,
+            ) ?: return false
+        if (mixedTargetPrecision != null) {
+            if (form.assetLegAmountText.isNotBlank() && input.assetLegMinor == null) return false
+            if (form.creditLegAmountText.isNotBlank() && input.creditLegMinor == null) return false
+        }
+        val now = facade.ledgerClock.now().toString()
+        val read =
+            try {
+                port.load(facade.ledgerId, item.candidateId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                return false
+            }
+        val expectedRevision = (read as? ImportDecisionDraftReadResult.Found)?.draft?.revision
+        val write =
+            try {
+                port.save(facade.ledgerId, item.candidateId, input, expectedRevision, now)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                return false
+            }
+        // A revision conflict means another editor advanced the stored revision; blindly retrying
+        // with this stale input would overwrite that newer edit. Keep the local draft dirty and
+        // let the user retry from the latest state instead.
+        return write is ImportDecisionDraftWriteResult.Saved
+    }
+
+    private fun loadSessionSelectionOverridesInLease(
+        facade: P503LedgerFacade,
+        sessionInputRef: String,
+        items: List<DarkImportCandidateItem>,
+    ): Map<ImportCandidateId, Boolean> {
+        val port = facade.importSessionSelection ?: return emptyMap()
+        val result = LinkedHashMap<ImportCandidateId, Boolean>()
+        for (item in items) {
+            val ordinal = item.sessionRecordOrdinal ?: continue
+            val ref = item.sourceInputRef.ifBlank { sessionInputRef }
+            if (ref.isBlank()) continue
+            val record =
+                try {
+                    port.readSelection(facade.ledgerId, ref, ordinal)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    null
+                } ?: continue
+            val overrideSelected = record.overrideSelected ?: continue
+            result[item.candidateId] = overrideSelected
+        }
+        return result
+    }
+
+    private fun saveSessionSelectionInLease(
+        facade: P503LedgerFacade,
+        item: DarkImportCandidateItem,
+        selected: Boolean,
+    ): Boolean {
+        val port = facade.importSessionSelection ?: return false
+        val ordinal = item.sessionRecordOrdinal ?: return false
+        val ref = item.sourceInputRef
+        if (ref.isBlank()) return false
+        val result =
+            try {
+                port.recordSelection(facade.ledgerId, ref, ordinal, selected)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        return result is ImportSessionSelectionWriteResult.Recorded
+    }
+
     override suspend fun confirmBatch(
         sessionInputRef: String,
         formatId: String,
@@ -1140,6 +1589,7 @@ class LedgerLeaseDarkImportGateway(
             ) { facade ->
                 prepareBatchInLease(
                     facade = facade,
+                    sessionInputRef = sessionInputRef,
                     formatId = formatId,
                     candidateIds = candidateIds,
                     decisions = decisions,
@@ -1268,6 +1718,7 @@ class LedgerLeaseDarkImportGateway(
 
     private fun prepareBatchInLease(
         facade: P503LedgerFacade,
+        sessionInputRef: String,
         formatId: String,
         candidateIds: Set<ImportCandidateId>,
         decisions: Map<ImportCandidateId, DarkImportConfirmDecision>,
@@ -1283,6 +1734,18 @@ class LedgerLeaseDarkImportGateway(
         val confirmedAtValue = confirmedAt ?: now
         if (existingItems != null && existingItems.isEmpty()) {
             return PreparedBatchOutcome.Immediate(DarkImportBatchResult.Completed(emptyList(), emptyList(), confirmedAtValue))
+        }
+        if (existingItems != null) {
+            // B04: every cancelled remaining item means zero authorization scope; never dispatch.
+            if (candidateIds.isEmpty()) {
+                return PreparedBatchOutcome.Immediate(DarkImportBatchResult.Completed(emptyList(), emptyList(), confirmedAtValue))
+            }
+            val existingIds = existingItems.mapTo(HashSet()) { it.candidateId }
+            if (existingIds != candidateIds) {
+                return PreparedBatchOutcome.Immediate(
+                    DarkImportBatchResult.Unavailable(DARK_IMPORT_BATCH_SELECTION_MISMATCH_MESSAGE),
+                )
+            }
         }
         if (existingItems == null && candidateIds.isEmpty()) {
             return PreparedBatchOutcome.Immediate(DarkImportBatchResult.Completed(emptyList(), emptyList(), confirmedAtValue))
@@ -1314,29 +1777,60 @@ class LedgerLeaseDarkImportGateway(
         val rowsById = rowsResult.rows.associateBy { it.candidateId }
         val items =
             if (existingItems != null) {
-                existingItems
+                val savedDrafts = restoreSavedDrafts(facade, sessionInputRef, rowsResult.rows)
+                when (
+                    val rebuilt =
+                        rebuildResumeBatchItems(
+                            facade = facade,
+                            existingItems = existingItems,
+                            rowsById = rowsById,
+                            decisions = decisions,
+                            savedDrafts = savedDrafts,
+                            sessionInputRef = sessionInputRef,
+                            now = now,
+                        )
+                ) {
+                    is ResumeBatchRebuildOutcome.Reject ->
+                        return PreparedBatchOutcome.Immediate(DarkImportBatchResult.Unavailable(rebuilt.message))
+
+                    is ResumeBatchRebuildOutcome.Ready -> rebuilt.items
+                }
             } else {
                 val source =
                     requestIdSource
                         ?: return PreparedBatchOutcome.Immediate(DarkImportBatchResult.Unavailable("当前版本暂不支持确认入账"))
-                candidateIds.sortedBy { it.value }.map { candidateId ->
+                val freshItems = mutableListOf<ImportBatchItem>()
+                for (candidateId in candidateIds.sortedBy { it.value }) {
                     val row = rowsById[candidateId]
+                    val decision = decisions[candidateId]
+                    val mixedTargetPrecision =
+                        if (row?.candidateKind == "mixed_payment") {
+                            darkMixedTargetPrecisionForIds(facade, decision?.assetAccountId, decision?.creditLiabilityAccountId)
+                                ?: return PreparedBatchOutcome.Immediate(
+                                    DarkImportBatchResult.Unavailable(DARK_IMPORT_MIXED_TARGET_PRECISION_MESSAGE),
+                                )
+                        } else {
+                            null
+                        }
                     val routeRequestId =
                         if (row != null && importBatchNeedsRoutePreAppend(row)) {
                             facade.importRouteRequestIdSource?.invoke()?.let(::ImportRequestId)
                         } else {
                             null
                         }
-                    ImportBatchItem(
-                        candidateId = candidateId,
-                        requestId = ImportRequestId(source()),
-                        route = row?.let { importBatchRouteSnapshot(it) },
-                        draft = darkDraftFor(row, decisions[candidateId], facade),
-                        expectedContentHash = row?.contentHash,
-                        rowPresentAtAuthorization = row != null,
-                        routeRequestId = routeRequestId,
-                    )
+                    freshItems +=
+                        ImportBatchItem(
+                            candidateId = candidateId,
+                            requestId = ImportRequestId(source()),
+                            route = row?.let { importBatchRouteSnapshot(it) },
+                            draft = darkBatchDraftFor(row, decision, facade, now, mixedTargetPrecision),
+                            expectedContentHash = row?.contentHash,
+                            rowPresentAtAuthorization = row != null,
+                            routeRequestId = routeRequestId,
+                            mixedTargetPrecision = mixedTargetPrecision,
+                        )
                 }
+                freshItems
             }
         val drafts =
             items.associate { item ->
@@ -1360,6 +1854,194 @@ class LedgerLeaseDarkImportGateway(
                 routeCreatedAt = now,
             ),
         )
+    }
+
+    private fun darkBatchDraftFor(
+        row: ImportReviewRow?,
+        decision: DarkImportConfirmDecision?,
+        facade: P503LedgerFacade,
+        now: String,
+        mixedTargetPrecision: Int? = null,
+    ): ImportDecisionDraft {
+        val draft = darkDraftFor(row, decision, facade, mixedTargetPrecision)
+        // The mixed-payment E13 completeness marker has no separate dark-UI field; the batch
+        // authorization clock sample is the honest marker for an explicit batch submit.
+        return if (row?.candidateKind == "mixed_payment" && draft.confirmedAtText.isBlank()) {
+            draft.copy(confirmedAtText = now)
+        } else {
+            draft
+        }
+    }
+
+    /**
+     * Rebuilds the undelivered items of a resumed batch from the LATEST rows and the caller's
+     * current decisions. The route revision and content hash frozen at authorization are
+     * authoritative: a changed route/hash or a missing authorization hash/session identity stops
+     * the whole resume and asks the user to re-authorize instead of dispatching under new facts.
+     * A candidate that is gone, already confirmed/rejected, or deselected is excluded. The
+     * original requestId is preserved via `old.copy` so the 不换 ID contract holds.
+     */
+    private fun rebuildResumeBatchItems(
+        facade: P503LedgerFacade,
+        existingItems: List<ImportBatchItem>,
+        rowsById: Map<ImportCandidateId, ImportReviewRow>,
+        decisions: Map<ImportCandidateId, DarkImportConfirmDecision>,
+        savedDrafts: Map<ImportCandidateId, ImportDecisionDraft>,
+        sessionInputRef: String,
+        now: String,
+    ): ResumeBatchRebuildOutcome {
+        val rebuilt = mutableListOf<ImportBatchItem>()
+        for (old in existingItems) {
+            if (!old.rowPresentAtAuthorization) continue
+            val row = rowsById[old.candidateId] ?: continue
+            if (row.candidateStatus != "pending_confirmation" && row.candidateStatus != "incomplete") {
+                continue
+            }
+            if (row.sessionSelectedOverride == false) continue
+            if (sessionInputRef.isBlank() || row.sourceInputRef.isBlank() || row.sourceInputRef != sessionInputRef) {
+                return ResumeBatchRebuildOutcome.Reject(DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE)
+            }
+            val expectedHash =
+                old.expectedContentHash
+                    ?: return ResumeBatchRebuildOutcome.Reject(DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE)
+            if (row.contentHash != expectedHash) {
+                return ResumeBatchRebuildOutcome.Reject(DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE)
+            }
+            val unknownResultRequest =
+                hasFormalConfirmAttempt(facade.ledgerId, old.requestId) ||
+                    routeUnknownRequests.value.values.any { it.confirmRequestId == old.requestId }
+            if (unknownResultRequest) {
+                return ResumeBatchRebuildOutcome.Reject("该明细提交结果未确认，请先核对状态后再继续")
+            }
+            val frozenRoute = old.route
+            val currentRoute = row.route
+            if (frozenRoute == null && currentRoute != null) {
+                return ResumeBatchRebuildOutcome.Reject(DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE)
+            }
+            if (frozenRoute != null && (currentRoute == null || !darkRouteSnapshotMatchesProjection(frozenRoute, currentRoute))) {
+                return ResumeBatchRebuildOutcome.Reject(DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE)
+            }
+            val currentDecision = decisions[old.candidateId]
+            val savedDraft = savedDrafts[old.candidateId]
+            val freshDraft =
+                when {
+                    currentDecision != null -> {
+                        val mixedTargetPrecision =
+                            if (row.candidateKind == "mixed_payment") {
+                                darkMixedTargetPrecisionForIds(
+                                    facade,
+                                    currentDecision.assetAccountId,
+                                    currentDecision.creditLiabilityAccountId,
+                                ) ?: return ResumeBatchRebuildOutcome.Reject(DARK_IMPORT_MIXED_TARGET_PRECISION_MESSAGE)
+                            } else {
+                                null
+                            }
+                        darkBatchDraftFor(row, currentDecision, facade, now, mixedTargetPrecision)
+                    }
+                    savedDraft != null -> {
+                        val savedMixedTargetPrecision =
+                            if (row.candidateKind == "mixed_payment") {
+                                darkMixedTargetPrecisionForIds(
+                                    facade,
+                                    savedDraft.assetAccountId,
+                                    savedDraft.creditLiabilityAccountId,
+                                ) ?: return ResumeBatchRebuildOutcome.Reject(DARK_IMPORT_MIXED_TARGET_PRECISION_MESSAGE)
+                            } else {
+                                null
+                            }
+                        val savedDecision =
+                            darkDecisionFromDraft(
+                                savedDraft,
+                                row,
+                                facade.parseAmount,
+                                facade.currency,
+                                mixedTargetPrecision = savedMixedTargetPrecision,
+                            )
+                        darkBatchDraftFor(
+                            row = row,
+                            decision = savedDecision,
+                            facade = facade,
+                            now = now,
+                            mixedTargetPrecision = savedMixedTargetPrecision,
+                        )
+                    }
+                    else -> ImportDecisionDraft()
+                }
+            val mixedTargetPrecision =
+                if (row.candidateKind == "mixed_payment") {
+                    darkMixedTargetPrecisionForIds(facade, freshDraft.assetAccountId, freshDraft.creditLiabilityAccountId)
+                        ?: return ResumeBatchRebuildOutcome.Reject(DARK_IMPORT_MIXED_TARGET_PRECISION_MESSAGE)
+                } else {
+                    null
+                }
+            val routeRequestId =
+                if (frozenRoute == null && importBatchNeedsRoutePreAppend(row)) {
+                    old.routeRequestId ?: facade.importRouteRequestIdSource?.invoke()?.let(::ImportRequestId)
+                } else {
+                    null
+                }
+            rebuilt +=
+                old.copy(
+                    // Keep the authorization-frozen route snapshot; never adopt a fresher row route.
+                    route = frozenRoute,
+                    draft = freshDraft,
+                    expectedContentHash = expectedHash,
+                    rowPresentAtAuthorization = true,
+                    routeRequestId = routeRequestId,
+                    mixedTargetPrecision = mixedTargetPrecision,
+                )
+        }
+        return ResumeBatchRebuildOutcome.Ready(rebuilt)
+    }
+
+    private fun darkMixedTargetPrecisionForIds(
+        facade: P503LedgerFacade,
+        assetAccountId: AccountId?,
+        creditLiabilityAccountId: AccountId?,
+    ): Int? {
+        val assetId = assetAccountId ?: return null
+        val snapshot =
+            try {
+                facade.catalogSnapshot()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+        val snapshotAccounts = snapshot?.manageableAccounts.orEmpty()
+        val snapshotAsset = snapshotAccounts.firstOrNull { it.accountId == assetId }
+        val snapshotPrecision = snapshotAsset?.currency?.precision?.takeIf { it in 0..18 }
+        if (snapshotPrecision != null) {
+            if (creditLiabilityAccountId != null) {
+                val credit = snapshotAccounts.firstOrNull { it.accountId == creditLiabilityAccountId }
+                if (credit != null) {
+                    val creditPrecision = credit.currency.precision.takeIf { it in 0..18 } ?: return null
+                    if (creditPrecision != snapshotPrecision) return null
+                }
+            }
+            return snapshotPrecision
+        }
+        val catalog =
+            try {
+                facade.currentAuthoritativeCatalog()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            } ?: return null
+        val asset =
+            catalog.accounts.firstOrNull { it.id == assetId && it.ledgerId == facade.ledgerId }
+                ?: return null
+        val precision = asset.currency.precision.takeIf { it in 0..18 } ?: return null
+        if (creditLiabilityAccountId != null) {
+            val credit =
+                catalog.accounts.firstOrNull {
+                    it.id == creditLiabilityAccountId && it.ledgerId == facade.ledgerId
+                }
+            val creditPrecision = credit?.currency?.precision
+            if (creditPrecision != null && creditPrecision != precision) return null
+        }
+        return precision
     }
 
     private fun dispatchChunkInLease(
@@ -1502,6 +2184,7 @@ class LedgerLeaseDarkImportGateway(
                     label = account.name.ifEmpty { account.accountId.value },
                     kind = account.kind,
                     active = account.active,
+                    currencyPrecision = account.currency.precision,
                 )
         }
         val expenseOptions =
@@ -1532,7 +2215,12 @@ class LedgerLeaseDarkImportGateway(
         fun add(option: PaymentAccountOption) {
             if (option.accountId !in accounts) {
                 accounts[option.accountId] =
-                    DarkImportAccountOption(accountId = option.accountId, label = option.label, kind = AccountKind.ASSET)
+                    DarkImportAccountOption(
+                        accountId = option.accountId,
+                        label = option.label,
+                        kind = AccountKind.ASSET,
+                        currencyPrecision = option.currency.precision,
+                    )
             }
         }
         expenseOptions?.paymentAccounts.orEmpty().forEach(::add)
@@ -1657,6 +2345,7 @@ class LedgerLeaseDarkImportGateway(
 
     private data class DarkImportPrefillOutcome(
         val drafts: Map<ImportCandidateId, ImportDecisionDraft>,
+        val baseDrafts: Map<ImportCandidateId, ImportDecisionDraft>,
         val accounts: List<DarkImportAccountOption>,
         val expenseCategories: List<DarkImportCategoryOption>,
         val incomeCategories: List<DarkImportCategoryOption>,
@@ -1830,7 +2519,7 @@ class LedgerLeaseDarkImportGateway(
         preferredFundingAccountId: AccountId? = null,
     ): DarkImportPrefillOutcome {
         val merchantCategories = if (formatId != null) loadPreviewMerchantCategories(facade, formatId) else emptyMap()
-        val legacyMappings = loadPreviewLegacyMappings(facade)
+        val legacyMappings = loadPreviewLegacyMappings(facade, rows)
         val linkedRefundCandidateIds = linkedRefundCandidateIds(facade, rows)
         val needs =
             requiredImportFallbackNeeds(
@@ -1879,8 +2568,40 @@ class LedgerLeaseDarkImportGateway(
                 preferredFundingAccountId = preferredFundingAccountId,
                 accountMappings = accountMappings,
             )
+        // Compute the unmerged prefill baseline (without the saved-draft layer) purely from the
+        // already-read inputs so restored drafts can be compared against the true intake default.
+        val basePrefillDrafts =
+            prefillImportReviewDrafts(
+                rows = rows,
+                existingDrafts = emptyMap(),
+                userEditedDraftCandidateIds = emptySet(),
+                savedDrafts = emptyMap(),
+                accountMappingsByKey = accountMappings,
+                merchantCategoriesByKey = merchantCategories,
+                legacyMappings = legacyMappings,
+                fallbackCategories = fallbackCategories,
+                allowedAssetAccounts = allowedScope.assetAccountIds,
+                allowedExpenseCategories = allowedExpenseCategories,
+                allowedIncomeCategories = allowedIncomeCategories,
+                linkedRefundCandidateIds = linkedRefundCandidateIds,
+            )
+        val baseDrafts =
+            darkApplyPlatformImportFallbacks(
+                rows = rows,
+                drafts = basePrefillDrafts,
+                accounts = accounts,
+                expenseCategories = expenseCategories,
+                incomeCategories = incomeCategories,
+                fallbackCategories = fallbackCategories,
+                formatId = formatId,
+                savedDrafts = emptyMap(),
+                sessionBoundAssetAccountIds = sessionBoundAssetAccountIds,
+                preferredFundingAccountId = preferredFundingAccountId,
+                accountMappings = accountMappings,
+            )
         return DarkImportPrefillOutcome(
             drafts = drafts,
+            baseDrafts = baseDrafts,
             accounts = accounts,
             expenseCategories = expenseCategories,
             incomeCategories = incomeCategories,
@@ -1949,7 +2670,9 @@ class LedgerLeaseDarkImportGateway(
         if (page !is ImportReviewRowsPageResult.Page) {
             return DarkImportPreviewResult.Unavailable(DARK_IMPORT_READ_FAILED_MESSAGE)
         }
-        val rows = page.rows.filter { it.sessionSelectedOverride != false }
+        // Keep explicitly deselected rows visible in preview so the user can re-select them; the
+        // selection seeding below still honors sessionSelectedOverride = false as a deselection.
+        val rows = page.rows
         val savedDrafts = restoreSavedDrafts(facade, sessionInputRef, rows)
         val sessionLinks =
             try {
@@ -1988,7 +2711,12 @@ class LedgerLeaseDarkImportGateway(
         val items =
             rows.mapNotNull { row ->
                 val draft = outcome.drafts[row.candidateId] ?: savedDrafts[row.candidateId]
-                darkImportPreviewItem(facade, row, draft)
+                darkImportPreviewItem(
+                    facade = facade,
+                    row = row,
+                    draft = draft,
+                    baseDraft = outcome.baseDrafts[row.candidateId],
+                )
             }
         return DarkImportPreviewResult.Loaded(
             DarkImportPreviewSession(
@@ -2017,7 +2745,13 @@ class LedgerLeaseDarkImportGateway(
             } catch (failure: Exception) {
                 null
             }.orEmpty()
-        return restoreImportDecisionDrafts(rows, inputs)
+        return restoreImportDecisionDrafts(rows, inputs) { row, input ->
+            if (row.candidateKind == "mixed_payment") {
+                darkMixedTargetPrecisionForIds(facade, input.assetAccountId, input.creditLiabilityAccountId)
+            } else {
+                null
+            }
+        }
     }
 
     private fun loadPreviewMerchantCategories(
@@ -2032,14 +2766,41 @@ class LedgerLeaseDarkImportGateway(
             null
         }.orEmpty()
 
-    private fun loadPreviewLegacyMappings(facade: P503LedgerFacade) =
-        try {
-            facade.importSessionPrefillRead?.loadAllImportMappings(facade.ledgerId)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            null
-        }.orEmpty()
+    private fun loadPreviewLegacyMappings(
+        facade: P503LedgerFacade,
+        rows: List<ImportReviewRow>,
+    ): List<ImportMappingRecord> {
+        val legacy =
+            try {
+                facade.importSessionPrefillRead?.loadAllImportMappings(facade.ledgerId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }.orEmpty()
+        val port = facade.importMapping ?: return legacy
+        val seen = LinkedHashSet<Pair<ImportMappingDimension, String>>()
+        val records =
+            legacy +
+                buildList {
+                    for (row in rows) {
+                        for (dimension in ImportMappingDimension.entries) {
+                            val key = importMappingSemanticKey(row, dimension) ?: continue
+                            if (!seen.add(dimension to key)) continue
+                            val record =
+                                try {
+                                    port.readMapping(facade.ledgerId, dimension, key)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    null
+                                } ?: continue
+                            add(record)
+                        }
+                    }
+                }
+        return records
+    }
 
     private fun linkedRefundCandidateIds(
         facade: P503LedgerFacade,
@@ -2122,6 +2883,7 @@ class LedgerLeaseDarkImportGateway(
         facade: P503LedgerFacade,
         row: ImportReviewRow,
         draft: ImportDecisionDraft?,
+        baseDraft: ImportDecisionDraft? = null,
     ): DarkImportCandidateItem? {
         val classToken = runCatching { classifyImportCandidate(row) }.getOrNull() ?: return null
         val face = importDecisionFormFace(row)
@@ -2147,10 +2909,40 @@ class LedgerLeaseDarkImportGateway(
                 canPreAppendSelect && !classToken.selectable -> "将按所选分类与账户修正后入账"
                 else -> darkImportStatusHint(classToken, row)
             }
+        val draftMixedPrecision =
+            if (row.candidateKind == "mixed_payment") {
+                darkMixedTargetPrecisionForIds(facade, draft?.assetAccountId, draft?.creditLiabilityAccountId)
+            } else {
+                null
+            }
+        val baseMixedPrecision =
+            if (row.candidateKind == "mixed_payment") {
+                darkMixedTargetPrecisionForIds(facade, baseDraft?.assetAccountId, baseDraft?.creditLiabilityAccountId)
+            } else {
+                null
+            }
         val draftDecision =
-            draft?.let { darkDecisionFromDraft(it, row, facade.parseAmount, facade.currency) }
+            draft?.let {
+                darkDecisionFromDraft(
+                    it,
+                    row,
+                    facade.parseAmount,
+                    facade.currency,
+                    mixedTargetPrecision = draftMixedPrecision,
+                )
+            }
                 ?: DarkImportConfirmDecision()
         val defaultDecision = draftDecision.withRouteDefaults(row.route)
+        val baseDefaultDecision =
+            baseDraft?.let { base ->
+                darkDecisionFromDraft(
+                    base,
+                    row,
+                    facade.parseAmount,
+                    facade.currency,
+                    mixedTargetPrecision = baseMixedPrecision,
+                ).withRouteDefaults(row.route)
+            }
         return DarkImportCandidateItem(
             candidateId = row.candidateId,
             row = row,
@@ -2173,6 +2965,7 @@ class LedgerLeaseDarkImportGateway(
             defaultDecision = defaultDecision,
             selectable = selectable,
             needsRoutePreAppend = needsPreAppend,
+            baseDefaultDecision = baseDefaultDecision,
         )
     }
 
@@ -2379,6 +3172,9 @@ class LedgerLeaseDarkImportGateway(
         decisions: Map<ImportCandidateId, DarkImportConfirmDecision>,
         confirmedAt: String,
     ): DarkImportUnknownCheckResult {
+        if (item.unknownPhase != ImportBatchUnknownPhase.FORMAL_CONFIRM) {
+            return DarkImportUnknownCheckResult.StillUnknown(DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE)
+        }
         val query =
             facade.queryImportReviewRows
                 ?: return DarkImportUnknownCheckResult.StillUnknown(DARK_IMPORT_UNAVAILABLE_MESSAGE)
@@ -2430,8 +3226,15 @@ class LedgerLeaseDarkImportGateway(
         row: ImportReviewRow,
         parseAmount: ParseManualExpenseAmount,
         defaultCurrency: CurrencyUnit,
+        mixedTargetPrecision: Int? = null,
     ): DarkImportConfirmDecision {
-        val currency = darkRowCurrency(row) ?: defaultCurrency
+        val rowCurrency = darkRowCurrency(row) ?: defaultCurrency
+        val currency =
+            if (row.candidateKind == "mixed_payment" && mixedTargetPrecision != null && mixedTargetPrecision in 0..18) {
+                rowCurrency.copy(precision = mixedTargetPrecision)
+            } else {
+                rowCurrency
+            }
 
         fun legMinor(text: String): Long? =
             if (text.isBlank()) {
@@ -2453,6 +3256,8 @@ class LedgerLeaseDarkImportGateway(
             assetLegMinor = legMinor(draft.assetLegAmountText),
             creditLegMinor = legMinor(draft.creditLegAmountText),
             confirmedAtText = draft.confirmedAtText,
+            assetLegAmountText = draft.assetLegAmountText,
+            creditLegAmountText = draft.creditLegAmountText,
         )
     }
 
@@ -2460,11 +3265,25 @@ class LedgerLeaseDarkImportGateway(
         row: ImportReviewRow?,
         decision: DarkImportConfirmDecision?,
         facade: P503LedgerFacade,
+        mixedTargetPrecision: Int? = null,
     ): ImportDecisionDraft {
         if (decision == null) return ImportDecisionDraft()
         val currency = row?.let(::darkRowCurrency) ?: facade.currency
+        val legPrecision =
+            if (row?.candidateKind == "mixed_payment") {
+                (
+                    mixedTargetPrecision
+                        ?: darkMixedTargetPrecisionForIds(facade, decision.assetAccountId, decision.creditLiabilityAccountId)
+                )?.takeIf { it in 0..18 }
+                    ?: currency.precision
+            } else {
+                currency.precision
+            }
 
-        fun legText(minor: Long?): String = if (minor == null) "" else formatMinorUnits(minor, currency.precision)
+        fun legText(
+            text: String,
+            minor: Long?,
+        ): String = darkLegAmountText(text, minor, legPrecision)
         return ImportDecisionDraft(
             categoryId = decision.categoryId,
             fundingAccountId = decision.fundingAccountId,
@@ -2473,8 +3292,8 @@ class LedgerLeaseDarkImportGateway(
             creditLiabilityAccountId = decision.creditLiabilityAccountId,
             originalTransactionId = decision.originalTransactionId,
             assetAccountId = decision.assetAccountId,
-            assetLegAmountText = legText(decision.assetLegMinor),
-            creditLegAmountText = legText(decision.creditLegMinor),
+            assetLegAmountText = legText(decision.assetLegAmountText, decision.assetLegMinor),
+            creditLegAmountText = legText(decision.creditLegAmountText, decision.creditLegMinor),
             confirmedAtText = decision.confirmedAtText,
         )
     }
@@ -2557,8 +3376,16 @@ class LedgerLeaseDarkImportGateway(
         sessionRefs.forEach { ref ->
             savedDraftInputs.putAll(loadSessionDrafts(facade, ref))
         }
-        val savedDrafts = restoreImportDecisionDrafts(pendingRows, savedDraftInputs)
+        val savedDrafts =
+            restoreImportDecisionDrafts(pendingRows, savedDraftInputs) { row, input ->
+                if (row.candidateKind == "mixed_payment") {
+                    darkMixedTargetPrecisionForIds(facade, input.assetAccountId, input.creditLiabilityAccountId)
+                } else {
+                    null
+                }
+            }
         val drafts = LinkedHashMap<ImportCandidateId, ImportDecisionDraft>()
+        val baseDrafts = LinkedHashMap<ImportCandidateId, ImportDecisionDraft>()
         val groups = pendingRows.groupBy { row -> row.sessionFormatId?.trim()?.takeIf { it.isNotEmpty() } }
         for ((formatId, groupRows) in groups) {
             val (accountMappings, boundAssetIds) =
@@ -2576,13 +3403,19 @@ class LedgerLeaseDarkImportGateway(
                     sessionBoundAssetAccountIds = boundAssetIds,
                 )
             drafts.putAll(outcome.drafts)
+            baseDrafts.putAll(outcome.baseDrafts)
         }
         val finalOptions = loadFinalImportOptions(facade)
         val (finalExpenseCategories, finalIncomeCategories) = darkImportCategoryOptionLists(finalOptions)
         val items =
             pendingRows.mapNotNull { row ->
                 val draft = drafts[row.candidateId] ?: savedDrafts[row.candidateId]
-                darkImportPreviewItem(facade, row, draft)
+                darkImportPreviewItem(
+                    facade = facade,
+                    row = row,
+                    draft = draft,
+                    baseDraft = baseDrafts[row.candidateId],
+                )
             }
         return DarkImportPendingPageResult.Loaded(
             items = items,
@@ -2918,9 +3751,15 @@ class LedgerLeaseDarkImportGateway(
     ): ImportCandidateConfirmRequest {
         val existingRouteFields =
             row.route?.let { importBatchRouteSnapshot(row)?.let(::importBatchRouteDecisionFields) }
+        val mixedPrecision =
+            if (row.candidateKind == "mixed_payment") {
+                darkMixedTargetPrecisionForIds(facade, decision.assetAccountId, decision.creditLiabilityAccountId)
+            } else {
+                null
+            }
         val decisionFields =
             existingRouteFields
-                ?: darkDecisionFieldsFor(row, decision)
+                ?: darkDecisionFieldsFor(row, decision, mixedPrecision)
                 ?: ImportConfirmDecisionFields.OrdinaryFlow(
                     categoryId = draft.categoryId ?: decision.categoryId ?: CategoryId(""),
                     fundingAccountId = draft.fundingAccountId ?: decision.fundingAccountId ?: AccountId(""),
@@ -2978,8 +3817,15 @@ class LedgerLeaseDarkImportGateway(
                     ?: return DarkConfirmRequestBuild.Failed("入账路线信息不完整，请刷新后重试")
             routeSequence = snapshot.sequence
         } else {
+            val mixedPrecision =
+                if (row.candidateKind == "mixed_payment") {
+                    darkMixedTargetPrecisionForIds(facade, decision.assetAccountId, decision.creditLiabilityAccountId)
+                        ?: return DarkConfirmRequestBuild.Failed(DARK_IMPORT_MIXED_TARGET_PRECISION_MESSAGE)
+                } else {
+                    null
+                }
             decisionFields =
-                darkDecisionFieldsFor(row, decision)
+                darkDecisionFieldsFor(row, decision, mixedPrecision)
                     ?: return DarkConfirmRequestBuild.Failed(darkDecisionMissingMessage(row))
             routeSequence = null
         }
@@ -3162,6 +4008,30 @@ private sealed interface DarkConfirmRequestBuild {
     ) : DarkConfirmRequestBuild
 }
 
+private sealed interface ResumeBatchRebuildOutcome {
+    data class Ready(
+        val items: List<ImportBatchItem>,
+    ) : ResumeBatchRebuildOutcome
+
+    data class Reject(
+        val message: String,
+    ) : ResumeBatchRebuildOutcome
+}
+
+private fun darkRouteSnapshotMatchesProjection(
+    snapshot: ImportBatchRouteSnapshot,
+    route: ImportRouteProjection,
+): Boolean =
+    snapshot.sequence == route.sequence &&
+        snapshot.kind == route.kind &&
+        snapshot.categoryId?.value == route.categoryId &&
+        snapshot.fundingAccountId?.value == route.fundingAccountId &&
+        snapshot.fromAccountId?.value == route.fromAccountId &&
+        snapshot.toAccountId?.value == route.toAccountId &&
+        snapshot.reviewFlags == route.reviewFlags &&
+        snapshot.originalTransactionId == route.originalTransactionId &&
+        snapshot.inheritedCategoryId == route.inheritedCategoryId
+
 private data class PreparedDarkBatch(
     val items: List<ImportBatchItem>,
     val rowsResult: ImportReviewRowsResult,
@@ -3236,13 +4106,19 @@ private fun darkImportAccounts(
                     label = account.name.ifEmpty { account.accountId.value },
                     kind = account.kind,
                     active = account.active,
+                    currencyPrecision = account.currency.precision,
                 )
         }
 
     fun add(option: PaymentAccountOption) {
         if (option.accountId !in accounts) {
             accounts[option.accountId] =
-                DarkImportAccountOption(accountId = option.accountId, label = option.label, kind = AccountKind.ASSET)
+                DarkImportAccountOption(
+                    accountId = option.accountId,
+                    label = option.label,
+                    kind = AccountKind.ASSET,
+                    currencyPrecision = option.currency.precision,
+                )
         }
     }
     expenseOptions?.paymentAccounts.orEmpty().forEach(::add)
@@ -3316,6 +4192,7 @@ private fun darkImportAccountSlot(slot: ImportAccountSlot): DarkImportAccountSlo
 internal fun darkDecisionFieldsFor(
     row: ImportReviewRow,
     decision: DarkImportConfirmDecision,
+    mixedTargetPrecision: Int? = null,
 ): ImportConfirmDecisionFields? =
     when (row.candidateKind) {
         "ordinary_flow" -> {
@@ -3368,14 +4245,30 @@ internal fun darkDecisionFieldsFor(
             val categoryId = decision.categoryId
             val assetAccountId = decision.assetAccountId
             val creditAccountId = decision.creditLiabilityAccountId
-            val assetLegMinor = decision.assetLegMinor
-            val creditLegMinor = decision.creditLegMinor
+            val sourcePrecision = darkImportAmountPrecision(row)
+            val targetPrecision = mixedTargetPrecision?.takeIf { it in 0..18 } ?: return null
+            val assetLegMinor =
+                darkResolveDecisionLegMinor(
+                    text = decision.assetLegAmountText,
+                    minorUnits = decision.assetLegMinor,
+                    precision = targetPrecision,
+                )
+            val creditLegMinor =
+                darkResolveDecisionLegMinor(
+                    text = decision.creditLegAmountText,
+                    minorUnits = decision.creditLegMinor,
+                    precision = targetPrecision,
+                )
+            val totalMinor =
+                row.amountMinor?.let { darkNormalizeMinorPrecisionExact(it, sourcePrecision, targetPrecision) }
             if (
                 categoryId != null &&
                 assetAccountId != null &&
                 creditAccountId != null &&
                 assetLegMinor != null &&
-                creditLegMinor != null
+                creditLegMinor != null &&
+                totalMinor != null &&
+                darkMixedLegsMatchTotal(assetLegMinor, creditLegMinor, totalMinor)
             ) {
                 ImportConfirmDecisionFields.MixedPaymentFlow(categoryId, assetAccountId, creditAccountId, assetLegMinor, creditLegMinor)
             } else {

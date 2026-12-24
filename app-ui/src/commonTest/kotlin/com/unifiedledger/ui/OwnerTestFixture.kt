@@ -55,6 +55,8 @@ internal fun minimalP503LedgerFacade(
     // D-372 batch 4: the transfer-options provider wiring probe; null proves the UNWIRED route (the
     // facade's empty fallback is not wiring), a real provider proves the wired route.
     baseTransferOptionsProvider: com.unifiedledger.application.ManualTransferOptionsProvider? = null,
+    // Test seam for precision-lookup cancellation: the cached catalog snapshot lambda.
+    catalogSnapshot: () -> com.unifiedledger.application.CatalogSnapshotView? = { null },
 ): P503LedgerFacade {
     val ledgerId = LedgerId("ledger-local-test")
     val currency = CurrencyUnit("CNY", 2)
@@ -126,5 +128,6 @@ internal fun minimalP503LedgerFacade(
         catalogSession = catalogSession,
         importRouteReplacementPreview = importRouteReplacementPreview,
         baseTransferOptionsProvider = baseTransferOptionsProvider,
+        catalogSnapshot = catalogSnapshot,
     )
 }

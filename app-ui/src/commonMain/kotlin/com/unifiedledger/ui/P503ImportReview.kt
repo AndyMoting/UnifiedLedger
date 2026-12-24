@@ -1329,6 +1329,14 @@ internal fun P503ImportCandidateDetailScreen(
             )
             Spacer(Modifier.height(8.dp))
         }
+        state.importDraftSaveError?.let { error ->
+            Text(
+                error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         if (state.importDraftConflict) {
             Text(
                 "草稿已被其他编辑更新，本次输入未保存；当前输入仍保留。请重新打开候选后再保存，避免覆盖外部编辑。",
@@ -1453,12 +1461,27 @@ internal fun P503ImportCandidateDetailScreen(
                     )
                     // P503DraftValidation pattern: the errors are evaluated once per render and the
                     // missing-field summary is read from them (mixed 确认时间缺失 = 不可提交, E13).
-                    val currency =
-                        row.currencyCode?.let { code ->
-                            com.unifiedledger.domain.CurrencyUnit(code, row.currencyPrecision ?: 0)
-                        } ?: defaultCurrency
+                    val mixedTargetPrecision =
+                        if (row.candidateKind == "mixed_payment") {
+                            importDraftMixedTargetPrecisionForAccounts(
+                                catalogAccounts,
+                                state.form.assetAccountId,
+                                state.form.creditLiabilityAccountId,
+                            )
+                        } else {
+                            null
+                        }
+                    val currency = importDraftCurrencyForValidation(row, state.form, catalogAccounts, defaultCurrency)
                     val errors = validation.errors(state.form, face, currency)
-                    if (errors.hasErrors) {
+                    val mixedLegError =
+                        validation.mixedLegPrecisionError(row, state.form, currency, mixedTargetPrecision)
+                    if (mixedLegError != null) {
+                        Text(
+                            mixedLegError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else if (errors.hasErrors) {
                         Text(
                             "决策未补全，尚不可提交确认${if (errors.missingConfirmedAt) "（须填写确认时间）" else ""}。",
                             style = MaterialTheme.typography.bodySmall,

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,11 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,7 +45,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.application.EntryType
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.ExternalNavigationChannel
+import com.unifiedledger.ui.ExternalNavigationRequest
+import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -95,6 +102,187 @@ data class DarkShellNavigation(
     fun closeMine(): DarkShellNavigation = copy(showMine = false)
 }
 
+internal data class DarkShellExternalNavOutcome(
+    val selectedTab: DarkShellTab,
+    val showMine: Boolean,
+    val showEntrySheet: Boolean,
+    val showSearch: Boolean,
+    val clearDetail: Boolean,
+    val clearAccount: Boolean,
+    val resetLedgerMonth: Boolean,
+    val pendingShareDeliveryId: String? = null,
+    val pendingEntryType: EntryType? = null,
+)
+
+internal fun darkEntryKindForEntryType(type: EntryType?): DarkEntryKind =
+    when (type) {
+        EntryType.INCOME -> DarkEntryKind.INCOME
+        EntryType.TRANSFER -> DarkEntryKind.TRANSFER
+        else -> DarkEntryKind.EXPENSE
+    }
+
+internal fun darkEncodeExternalNavigationRequest(request: ExternalNavigationRequest?): String? =
+    when (request) {
+        null -> null
+        is ExternalNavigationRequest.OpenNewEntry -> "entry:${request.type.name}"
+        is ExternalNavigationRequest.OpenImport -> "import:${request.deliveryId}"
+        ExternalNavigationRequest.OpenCurrentMonth -> "month"
+        ExternalNavigationRequest.OpenImportTab -> "import_tab"
+    }
+
+internal fun darkDecodeExternalNavigationRequest(encoded: String?): ExternalNavigationRequest? {
+    if (encoded.isNullOrEmpty()) return null
+    return when {
+        encoded == "month" -> ExternalNavigationRequest.OpenCurrentMonth
+        encoded == "import_tab" -> ExternalNavigationRequest.OpenImportTab
+        encoded.startsWith("entry:") ->
+            EntryType.entries
+                .firstOrNull { it.name == encoded.removePrefix("entry:") }
+                ?.let { type -> ExternalNavigationRequest.OpenNewEntry(type) }
+        encoded.startsWith("import:") ->
+            encoded.removePrefix("import:").takeIf { it.isNotEmpty() }?.let { deliveryId ->
+                ExternalNavigationRequest.OpenImport(deliveryId)
+            }
+        else -> null
+    }
+}
+
+/** The retained share delivery id a replaced deferred inbound request must release. */
+internal fun darkReleasedShareDeliveryOnReplace(
+    previous: ExternalNavigationRequest?,
+    next: ExternalNavigationRequest?,
+): String? {
+    val previousId = (previous as? ExternalNavigationRequest.OpenImport)?.deliveryId ?: return null
+    val nextId = (next as? ExternalNavigationRequest.OpenImport)?.deliveryId
+    return previousId.takeIf { it != nextId }
+}
+
+/**
+ * M-05: when deferring an incoming request, release ONLY a previously deferred, un-claimed share
+ * request being replaced. The share delivery Mine already claimed/consumes is never released here;
+ * it settles strictly by consumption completion or explicit user discard.
+ */
+internal fun darkReleasedShareDeliveryOnDefer(
+    deferredRequest: ExternalNavigationRequest?,
+    incomingRequest: ExternalNavigationRequest,
+    claimedShareDeliveryId: String?,
+): String? {
+    val replaced = darkReleasedShareDeliveryOnReplace(deferredRequest, incomingRequest) ?: return null
+    if (replaced == claimedShareDeliveryId) return null
+    return replaced
+}
+
+internal fun darkShellMineReadinessPending(
+    showMine: Boolean,
+    mineReady: Boolean,
+): Boolean = showMine && !mineReady
+
+/** The next quick-entry request sequence: every accepted shortcut re-initializes a clean form. */
+internal fun darkNextEntrySheetRequestKey(
+    request: ExternalNavigationRequest,
+    currentKey: Int,
+): Int = if (resolveDarkShellExternalNavigation(DarkShellTab.LEDGER, request).showEntrySheet) currentKey + 1 else currentKey
+
+internal data class DarkShellBusyState(
+    val quickEntryHasUnsavedInput: Boolean = false,
+    val quickEntryBusy: Boolean = false,
+    val importInProgress: Boolean = false,
+    val importUnsavedDrafts: Boolean = false,
+    val importUnknownPending: Boolean = false,
+    val exportRunning: Boolean = false,
+) {
+    val isBusy: Boolean
+        get() =
+            quickEntryHasUnsavedInput ||
+                quickEntryBusy ||
+                importInProgress ||
+                importUnsavedDrafts ||
+                importUnknownPending ||
+                exportRunning
+}
+
+internal fun darkShellShouldDeferExternalNavigation(
+    request: ExternalNavigationRequest,
+    busy: DarkShellBusyState,
+    editorReadinessPending: Boolean = false,
+    mineReadinessPending: Boolean = false,
+): Boolean = busy.isBusy || editorReadinessPending || mineReadinessPending
+
+internal fun darkShellShouldDrainDeferredNavigation(
+    busy: DarkShellBusyState,
+    pendingRequest: ExternalNavigationRequest?,
+    editorReadinessPending: Boolean = false,
+    mineReadinessPending: Boolean = false,
+): Boolean = pendingRequest != null && !busy.isBusy && !editorReadinessPending && !mineReadinessPending
+
+/** Settles a delivered share only when the completion still matches the retained delivery id. */
+internal fun darkSettleShareDeliveryId(
+    currentDeliveryId: String?,
+    settledDeliveryId: String?,
+): String? = if (currentDeliveryId != null && currentDeliveryId == settledDeliveryId) null else currentDeliveryId
+
+internal fun resolveDarkShellExternalNavigation(
+    currentTab: DarkShellTab,
+    request: ExternalNavigationRequest,
+): DarkShellExternalNavOutcome =
+    when (request) {
+        is ExternalNavigationRequest.OpenNewEntry ->
+            DarkShellExternalNavOutcome(
+                selectedTab = currentTab,
+                showMine = false,
+                showEntrySheet = true,
+                showSearch = false,
+                clearDetail = true,
+                clearAccount = true,
+                resetLedgerMonth = false,
+                pendingEntryType = request.type,
+            )
+        is ExternalNavigationRequest.OpenImport ->
+            DarkShellExternalNavOutcome(
+                selectedTab = currentTab,
+                showMine = true,
+                showEntrySheet = false,
+                showSearch = false,
+                clearDetail = true,
+                clearAccount = true,
+                resetLedgerMonth = false,
+                pendingShareDeliveryId = request.deliveryId,
+            )
+        ExternalNavigationRequest.OpenImportTab ->
+            DarkShellExternalNavOutcome(
+                selectedTab = currentTab,
+                showMine = true,
+                showEntrySheet = false,
+                showSearch = false,
+                clearDetail = true,
+                clearAccount = true,
+                resetLedgerMonth = false,
+            )
+        ExternalNavigationRequest.OpenCurrentMonth ->
+            DarkShellExternalNavOutcome(
+                selectedTab = DarkShellTab.LEDGER,
+                showMine = false,
+                showEntrySheet = false,
+                showSearch = false,
+                clearDetail = true,
+                clearAccount = true,
+                resetLedgerMonth = true,
+            )
+    }
+
+internal fun darkShareRejectionMessage(reason: ShareRejectionReason): String =
+    when (reason) {
+        ShareRejectionReason.UNSUPPORTED_ACTION -> "无法接收分享：暂仅支持单文件分享导入"
+        ShareRejectionReason.MISSING_STREAM -> "无法接收分享：未找到可导入的账单文件"
+        ShareRejectionReason.MULTIPLE_STREAMS -> "无法接收分享：一次仅支持导入单个账单文件"
+        ShareRejectionReason.CONFLICTING_STREAM -> "无法接收分享：分享内容包含冲突的文件信息"
+        ShareRejectionReason.NON_CONTENT_URI -> "无法接收分享：不支持的文件来源协议"
+        ShareRejectionReason.STREAM_NOT_READABLE -> "无法接收分享：没有该文件的读取权限，请重新分享"
+        ShareRejectionReason.MALFORMED_EXTRAS -> "无法接收分享：分享参数异常，请重新分享"
+        ShareRejectionReason.DECLARED_SIZE_EXCEEDS_LIMIT -> "无法接收分享：文件超过 16 MiB 上限"
+        ShareRejectionReason.NOT_A_SHARE -> "无法接收分享：未识别到有效的分享文件"
+    }
+
 private val DOCK_MIN_BOTTOM_MARGIN = 13.dp
 private val DOCK_HORIZONTAL_PADDING = 16.dp
 private val DOCK_CONTROL_SPACING = 10.dp
@@ -123,6 +311,9 @@ fun DarkLedgerShell(
     importGateway: DarkImportGateway? = null,
     readableExportGateway: DarkReadableExportGateway? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    externalNavigationChannel: ExternalNavigationChannel? = null,
+    inboundHostToken: Any? = null,
+    onExternalNavigation: (ExternalNavigationRequest) -> Unit = {},
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     var showMine by rememberSaveable { mutableStateOf(false) }
@@ -133,8 +324,118 @@ fun DarkLedgerShell(
     var selectedAccount by remember { mutableStateOf<DarkAssetAccountItem?>(null) }
     var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
+    var shareRejection by remember { mutableStateOf<ShareRejectionReason?>(null) }
+    var pendingShareDeliveryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var entrySheetInitialKindName by rememberSaveable { mutableStateOf(DarkEntryKind.EXPENSE.name) }
+    val entrySheetInitialKind =
+        DarkEntryKind.entries.firstOrNull { it.name == entrySheetInitialKindName } ?: DarkEntryKind.EXPENSE
+    var entrySheetRequestKey by rememberSaveable { mutableStateOf(0) }
+    var quickEntryReady by remember { mutableStateOf(false) }
+    var mineReady by remember { mutableStateOf(false) }
+    var hoistedUnknownRequestsEncoded by rememberSaveable { mutableStateOf("") }
+    var hoistedUnknownRouteRequestsEncoded by rememberSaveable { mutableStateOf("") }
+    var hoistedBatchUnknownItemEncoded by rememberSaveable { mutableStateOf("") }
+    var hoistedBatchConfirmedAt by rememberSaveable { mutableStateOf("") }
+    var shellBusyState by remember { mutableStateOf(DarkShellBusyState()) }
+    var pendingExternalNavigationEncoded by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingExternalNavigation = darkDecodeExternalNavigationRequest(pendingExternalNavigationEncoded)
+    val hoistedUnknownState =
+        DarkMineUnknownState(
+            unknownRequests = darkDecodeUnknownRequests(hoistedUnknownRequestsEncoded),
+            unknownRouteRequests = darkDecodeUnknownRouteRequests(hoistedUnknownRouteRequestsEncoded),
+            batchUnknownItem = darkDecodeBatchItem(hoistedBatchUnknownItemEncoded),
+            batchConfirmedAt = hoistedBatchConfirmedAt.takeIf { it.isNotBlank() },
+        )
+    val hoistedUnknownCount =
+        if (hoistedUnknownState.batchUnknownItem != null) {
+            1
+        } else {
+            (hoistedUnknownState.unknownRequests.keys + hoistedUnknownState.unknownRouteRequests.keys).toSet().size
+        }
+    val editorReadinessPending = showEntrySheet && !quickEntryReady
+    val mineReadinessPending = darkShellMineReadinessPending(showMine, mineReady)
+    val latestOnExternalNavigation by rememberUpdatedState(onExternalNavigation)
     val selectedDetailTransactionId = selectedDetailId?.let(::TransactionId)
     val navigation = DarkShellNavigation(selectedTab = selectedTab, showMine = showMine)
+
+    val applyExternalNavigation: (ExternalNavigationRequest) -> Unit = { request ->
+        shareRejection = null
+        val outcome = resolveDarkShellExternalNavigation(selectedTab, request)
+        selectedTab = outcome.selectedTab
+        if (showMine != outcome.showMine) {
+            showMine = outcome.showMine
+            mineReady = false
+        }
+        showEntrySheet = outcome.showEntrySheet
+        showSearch = outcome.showSearch
+        quickEntryReady = false
+        if (outcome.clearDetail) selectedDetailId = null
+        if (outcome.clearAccount) selectedAccount = null
+        if (outcome.resetLedgerMonth) ledgerRequestedMonth = null
+        outcome.pendingEntryType?.let { entryType ->
+            entrySheetInitialKindName = darkEntryKindForEntryType(entryType).name
+        }
+        if (outcome.showEntrySheet) {
+            entrySheetRequestKey = darkNextEntrySheetRequestKey(request, entrySheetRequestKey)
+        }
+        val previousDeliveryId = pendingShareDeliveryId
+        val nextDeliveryId = outcome.pendingShareDeliveryId
+        if (previousDeliveryId != null && previousDeliveryId != nextDeliveryId) {
+            importGateway?.releaseSharedImport(previousDeliveryId)
+        }
+        pendingShareDeliveryId = nextDeliveryId
+        if (outcome.showEntrySheet) {
+            shellBusyState =
+                shellBusyState.copy(
+                    quickEntryHasUnsavedInput = false,
+                    quickEntryBusy = false,
+                )
+        }
+        latestOnExternalNavigation(request)
+    }
+    val latestApplyExternalNavigation = rememberUpdatedState(applyExternalNavigation)
+    val latestBusyState = rememberUpdatedState(shellBusyState)
+    val latestEditorReadinessPending = rememberUpdatedState(editorReadinessPending)
+    val latestMineReadinessPending = rememberUpdatedState(mineReadinessPending)
+    val incomingNavigationHandler =
+        rememberUpdatedState<(ExternalNavigationRequest) -> Unit> { request ->
+            if (
+                darkShellShouldDeferExternalNavigation(
+                    request,
+                    latestBusyState.value,
+                    latestEditorReadinessPending.value,
+                    latestMineReadinessPending.value,
+                )
+            ) {
+                // M-05: only release a previously deferred, un-claimed share request that is being
+                // replaced; never release the share delivery Mine has already claimed/in-flight.
+                darkReleasedShareDeliveryOnDefer(pendingExternalNavigation, request, pendingShareDeliveryId)
+                    ?.let { dropped -> importGateway?.releaseSharedImport(dropped) }
+                pendingExternalNavigationEncoded = darkEncodeExternalNavigationRequest(request)
+            } else {
+                latestApplyExternalNavigation.value(request)
+            }
+        }
+
+    DisposableEffect(externalNavigationChannel, inboundHostToken) {
+        externalNavigationChannel?.subscribe(inboundHostToken) { request ->
+            incomingNavigationHandler.value(request)
+        }
+        externalNavigationChannel?.subscribeShareRejections(inboundHostToken) { reason ->
+            shareRejection = reason
+        }
+        onDispose {
+            externalNavigationChannel?.subscribe(inboundHostToken, null)
+            externalNavigationChannel?.subscribeShareRejections(inboundHostToken, null)
+        }
+    }
+    LaunchedEffect(pendingExternalNavigation, shellBusyState.isBusy, editorReadinessPending, mineReadinessPending) {
+        val pending = pendingExternalNavigation
+        if (darkShellShouldDrainDeferredNavigation(shellBusyState, pending, editorReadinessPending, mineReadinessPending)) {
+            pendingExternalNavigationEncoded = null
+            latestApplyExternalNavigation.value(pending!!)
+        }
+    }
 
     DarkLedgerTheme {
         val colors = DarkLedgerTheme.colors
@@ -152,7 +453,15 @@ fun DarkLedgerShell(
             )
         backHandler(topOverlay != null) {
             when (topOverlay) {
-                DarkShellOverlay.ENTRY_SHEET -> showEntrySheet = false
+                DarkShellOverlay.ENTRY_SHEET -> {
+                    showEntrySheet = false
+                    quickEntryReady = false
+                    shellBusyState =
+                        shellBusyState.copy(
+                            quickEntryHasUnsavedInput = false,
+                            quickEntryBusy = false,
+                        )
+                }
                 DarkShellOverlay.DETAIL -> selectedDetailId = null
                 DarkShellOverlay.ACCOUNT -> selectedAccount = null
                 DarkShellOverlay.SEARCH -> showSearch = false
@@ -188,8 +497,19 @@ fun DarkLedgerShell(
                 DarkMineScreen(
                     gateway = importGateway,
                     onBack = {
+                        pendingShareDeliveryId?.let { deliveryId ->
+                            importGateway?.releaseSharedImport(deliveryId)
+                        }
+                        pendingShareDeliveryId = null
+                        shellBusyState =
+                            shellBusyState.copy(
+                                importInProgress = false,
+                                importUnsavedDrafts = false,
+                                importUnknownPending = false,
+                            )
                         val next = navigation.closeMine()
                         selectedTab = next.selectedTab
+                        mineReady = false
                         showMine = next.showMine
                     },
                     onConfirmSuccess = { month ->
@@ -200,14 +520,54 @@ fun DarkLedgerShell(
                     readGateway = readGateway,
                     onCatalogChanged = { dataVersion += 1 },
                     onOpenLedgerMonth = { month ->
+                        pendingShareDeliveryId?.let { deliveryId ->
+                            importGateway?.releaseSharedImport(deliveryId)
+                        }
+                        pendingShareDeliveryId = null
+                        shellBusyState =
+                            shellBusyState.copy(
+                                importInProgress = false,
+                                importUnsavedDrafts = false,
+                                importUnknownPending = false,
+                            )
                         ledgerRequestedMonth = month
                         val next = navigation.selectTab(DarkShellTab.LEDGER)
                         selectedTab = next.selectedTab
+                        mineReady = false
                         showMine = next.showMine
                     },
                     readableExportGateway = readableExportGateway,
+                    onReadableExportRunningChange = { running ->
+                        val next = shellBusyState.copy(exportRunning = running)
+                        if (next != shellBusyState) shellBusyState = next
+                    },
                     backHandler = backHandler,
                     backHandlerEnabled = topOverlay == null,
+                    shareDeliveryId = pendingShareDeliveryId,
+                    onShareDeliverySettled = { settledId ->
+                        pendingShareDeliveryId = darkSettleShareDeliveryId(pendingShareDeliveryId, settledId)
+                    },
+                    onImportActivityChange = { activity ->
+                        val next =
+                            shellBusyState.copy(
+                                importInProgress = activity.inProgress,
+                                importUnsavedDrafts = activity.hasUnsavedDrafts,
+                                importUnknownPending = activity.hasUnknownRequests,
+                            )
+                        if (next != shellBusyState) shellBusyState = next
+                    },
+                    hoistedUnknownState = hoistedUnknownState,
+                    onUnknownStateChange = { state ->
+                        val requestsEncoded = darkEncodeUnknownRequests(state.unknownRequests)
+                        val routesEncoded = darkEncodeUnknownRouteRequests(state.unknownRouteRequests)
+                        val batchEncoded = state.batchUnknownItem?.let(::darkEncodeBatchItem).orEmpty()
+                        val confirmedAt = state.batchConfirmedAt.orEmpty()
+                        if (requestsEncoded != hoistedUnknownRequestsEncoded) hoistedUnknownRequestsEncoded = requestsEncoded
+                        if (routesEncoded != hoistedUnknownRouteRequestsEncoded) hoistedUnknownRouteRequestsEncoded = routesEncoded
+                        if (batchEncoded != hoistedBatchUnknownItemEncoded) hoistedBatchUnknownItemEncoded = batchEncoded
+                        if (confirmedAt != hoistedBatchConfirmedAt) hoistedBatchConfirmedAt = confirmedAt
+                    },
+                    onReady = { if (showMine) mineReady = true },
                 )
             } else {
                 Box(
@@ -253,6 +613,7 @@ fun DarkLedgerShell(
                             onClick = {
                                 val next = navigation.openMine()
                                 selectedTab = next.selectedTab
+                                if (!showMine) mineReady = false
                                 showMine = next.showMine
                             },
                             modifier = Modifier.align(Alignment.TopEnd).padding(AVATAR_MARGIN),
@@ -267,9 +628,13 @@ fun DarkLedgerShell(
                     onSelectTab = { tab ->
                         val next = navigation.selectTab(tab)
                         selectedTab = next.selectedTab
+                        if (showMine && !next.showMine) mineReady = false
                         showMine = next.showMine
                     },
                     onAddClick = {
+                        entrySheetInitialKindName = DarkEntryKind.EXPENSE.name
+                        entrySheetRequestKey += 1
+                        quickEntryReady = false
                         onAddClick()
                         showEntrySheet = true
                     },
@@ -281,14 +646,39 @@ fun DarkLedgerShell(
             if (showEntrySheet) {
                 DarkQuickEntrySheet(
                     gateway = entryGateway,
-                    onDismiss = { showEntrySheet = false },
+                    onDismiss = {
+                        showEntrySheet = false
+                        quickEntryReady = false
+                        shellBusyState =
+                            shellBusyState.copy(
+                                quickEntryHasUnsavedInput = false,
+                                quickEntryBusy = false,
+                            )
+                    },
                     onSaved = {
                         showEntrySheet = false
+                        quickEntryReady = false
+                        shellBusyState =
+                            shellBusyState.copy(
+                                quickEntryHasUnsavedInput = false,
+                                quickEntryBusy = false,
+                            )
                         dataVersion += 1
                         toastMessage = "已记下"
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().imePadding(),
                     reloadKey = dataVersion,
+                    initialKind = entrySheetInitialKind,
+                    navigationRequestKey = entrySheetRequestKey,
+                    onActivityChange = { activity ->
+                        quickEntryReady = true
+                        val next =
+                            shellBusyState.copy(
+                                quickEntryHasUnsavedInput = activity.hasUnsavedInput,
+                                quickEntryBusy = activity.busy,
+                            )
+                        if (next != shellBusyState) shellBusyState = next
+                    },
                 )
             }
 
@@ -311,7 +701,7 @@ fun DarkLedgerShell(
                     gateway = readGateway,
                     onClose = { showSearch = false },
                     onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().imePadding(),
                 )
             }
 
@@ -331,6 +721,35 @@ fun DarkLedgerShell(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+            }
+
+            shareRejection?.let { reason ->
+                DarkShareRejectionBanner(
+                    message = darkShareRejectionMessage(reason),
+                    onDismiss = { shareRejection = null },
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
+
+            if (!showMine && hoistedUnknownCount > 0) {
+                DarkShellUnknownIndicator(
+                    count = hoistedUnknownCount,
+                    onOpen = {
+                        val next = navigation.openMine()
+                        selectedTab = next.selectedTab
+                        mineReady = false
+                        showMine = next.showMine
+                    },
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
 
             toastMessage?.let { message ->
@@ -413,6 +832,84 @@ internal fun DarkBackButton(
 }
 
 @Composable
+private fun DarkShellUnknownIndicator(
+    count: Int,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val typography = DarkLedgerTheme.typography
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface2)
+                .border(BORDER_STROKE, colors.signal, shape)
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "有 $count 笔提交结果未确认",
+            color = colors.ink,
+            style = typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "去核对",
+            color = colors.signal,
+            style = typography.labelMedium,
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun DarkShareRejectionBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val typography = DarkLedgerTheme.typography
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface2)
+                .border(BORDER_STROKE, colors.signal, shape)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = message,
+            color = colors.ink,
+            style = typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "知道了",
+            color = colors.signal,
+            style = typography.labelMedium,
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = onDismiss)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
 private fun DarkToast(
     message: String,
     modifier: Modifier = Modifier,
@@ -430,8 +927,7 @@ private fun DarkToast(
         Text(
             text = message,
             color = colors.ink,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
+            style = DarkLedgerTheme.typography.labelMedium,
         )
     }
 }
