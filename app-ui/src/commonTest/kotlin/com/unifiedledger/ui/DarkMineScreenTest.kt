@@ -73,12 +73,14 @@ import com.unifiedledger.ui.shell.DarkReadableExportController
 import com.unifiedledger.ui.shell.DarkReadableExportGateway
 import com.unifiedledger.ui.shell.DarkTransactionDetailResult
 import com.unifiedledger.ui.shell.DarkVoidResult
+import com.unifiedledger.ui.shell.darkExistingAccountLinkActionText
 import com.unifiedledger.ui.shell.darkExportInterruptedNotice
 import com.unifiedledger.ui.shell.darkExportNoticeOnRestore
 import com.unifiedledger.ui.shell.darkImportFormatsEmptyHint
 import com.unifiedledger.ui.shell.darkImportRejectedDisclosureLabel
 import com.unifiedledger.ui.shell.darkImportRejectedRecordCount
 import com.unifiedledger.ui.shell.darkImportRejectedRecordLines
+import com.unifiedledger.ui.shell.darkMatchingExistingAccount
 import com.unifiedledger.ui.shell.darkMineSavedStateFromSaveable
 import com.unifiedledger.ui.shell.darkMineSavedStateToSaveable
 import com.unifiedledger.ui.shell.darkMineUnknownStateFromSaveable
@@ -1687,6 +1689,23 @@ class DarkMineScreenTest {
         assertEquals("已选默认：微信零钱", darkUnlinkedDefaultSelectedLabel(wechatId, accounts))
         assertNull(darkUnlinkedDefaultSelectedLabel(null, accounts))
         assertNull(darkUnlinkedDefaultSelectedLabel(inactiveId, accounts))
+    }
+
+    @Test
+    fun existingAccountNameConflictOffersOneTapLinkAction() {
+        val walletId = AccountId("account-wallet")
+        val cashId = AccountId("account-cash")
+        val accounts =
+            listOf(
+                DarkImportAccountOption(accountId = walletId, label = "Wallet A", kind = AccountKind.ASSET, active = true),
+                DarkImportAccountOption(cashId, "现金", AccountKind.ASSET, active = true),
+            )
+
+        assertEquals(walletId, darkMatchingExistingAccount(accounts, "  wallet a  ")?.accountId)
+        assertEquals(cashId, darkMatchingExistingAccount(accounts, "现金")?.accountId)
+        assertNull(darkMatchingExistingAccount(accounts, "不存在的账户"))
+        assertNull(darkMatchingExistingAccount(accounts, "   "))
+        assertEquals("直接关联已有账户「Wallet A」", darkExistingAccountLinkActionText("Wallet A"))
     }
 
     @Test

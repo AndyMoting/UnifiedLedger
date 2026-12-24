@@ -146,6 +146,7 @@ internal const val DARK_IMPORT_PENDING_PAGE_SIZE: Long = 50L
 internal const val DARK_IMPORT_PREVIEW_PAGE_SIZE: Long = 200L
 private const val DARK_IMPORT_CREATE_MAX_RETRIES = 2
 private const val DARK_IMPORT_PREVIEW_MAX_PAGES = 500
+private const val DARK_IMPORT_PENDING_MAX_PAGES = 2_000
 private const val DARK_IMPORT_REFUND_OPTION_PAGE_SIZE = 50
 internal const val DARK_IMPORT_ACCOUNT_LINK_FAILED_MESSAGE = "保存账户关联失败，请稍后再试"
 internal const val DARK_IMPORT_CREATE_ACCOUNT_FAILED_MESSAGE = "新建账户失败，请稍后再试"
@@ -419,8 +420,9 @@ internal fun darkFallbackCategoryIdForDirection(
 /**
  * Step 2 / 待确认 wide-entry fill: for confirmable or route-preappend-able non-transfer rows that
  * still lack a funding account or category, seed the platform default active asset account and the
- * direction's fallback category (else the first active category). A transfer_flow row is never
- * touched (its legs must be chosen explicitly, never the same account), and the result is only a
+ * direction's fallback category (else the first active category). Transfer rows only get
+ * direction-safe leg prefills from the platform's own accounts (WeChat balance / linked bank /
+ * 零钱通, never the same account on both legs) and never a fallback category; the result is only a
  * default draft — the caller never marks these candidates as user-edited.
  */
 internal fun darkApplyPlatformImportFallbacks(
@@ -458,7 +460,7 @@ internal fun darkApplyPlatformImportFallbacks(
         val savedDraft = savedDrafts[row.candidateId]
         var draft = result[row.candidateId] ?: savedDraft ?: ImportDecisionDraft()
         if (row.candidateKind == "transfer_flow") {
-            if (!darkImportFormatIsWechat(effectiveFormat) || wechatBalanceId == null) continue
+            if (!darkImportFormatIsWechat(effectiveFormat)) continue
             val itemText =
                 row.readableFields
                     ?.itemText
@@ -469,19 +471,43 @@ internal fun darkApplyPlatformImportFallbacks(
                     ?.paymentMethodText
                     ?.trim()
                     .orEmpty()
-            if (itemText.contains("零钱通") || paymentText.contains("零钱通")) continue
             val linkKey =
                 row.readableFields
                     ?.accountLinkKey
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() && it != "/" }
-                    ?: continue
-            val mappedBankId = accountMappings[linkKey]?.takeIf { it in activeAssetIds } ?: continue
-            if (mappedBankId == wechatBalanceId) continue
+            if (itemText.contains("零钱通") || paymentText.contains("零钱通")) {
+                val qianbaoAccountId =
+                    accountMappings["零钱通"]?.takeIf { it in activeAssetIds }
+                        ?: activeAssets.firstOrNull { it.label.trim() == "零钱通" }?.accountId
+                val linkedAccountId = linkKey?.let { accountMappings[it] }?.takeIf { it in activeAssetIds }
+                val (defaultFrom, defaultTo) =
+                    when (row.directionToken) {
+                        "out" -> linkedAccountId?.takeIf { it != qianbaoAccountId } to qianbaoAccountId
+                        "in" -> qianbaoAccountId to linkedAccountId?.takeIf { it != qianbaoAccountId }
+                        else -> continue
+                    }
+                val nextFrom = draft.fromAccountId ?: defaultFrom
+                val nextTo = draft.toAccountId ?: defaultTo
+                // Partial prefill is intentional: only the resolved 零钱通 account and an explicitly
+                // linked leg are used. An unlinked row (e.g. a bank-funded 零钱通 transfer whose
+                // payment method is "/") leaves its other leg null instead of guessing 微信零钱.
+                if (
+                    (nextFrom != null || nextTo != null) &&
+                    (nextFrom == null || nextTo == null || nextFrom != nextTo)
+                ) {
+                    result[row.candidateId] = draft.copy(fromAccountId = nextFrom, toAccountId = nextTo)
+                }
+                continue
+            }
+            val balanceId = wechatBalanceId ?: continue
+            val resolvedLinkKey = linkKey ?: continue
+            val mappedBankId = accountMappings[resolvedLinkKey]?.takeIf { it in activeAssetIds } ?: continue
+            if (mappedBankId == balanceId) continue
             val (defaultFrom, defaultTo) =
                 when (row.directionToken) {
-                    "out" -> wechatBalanceId to mappedBankId
-                    "in" -> mappedBankId to wechatBalanceId
+                    "out" -> balanceId to mappedBankId
+                    "in" -> mappedBankId to balanceId
                     else -> continue
                 }
             val nextFrom = draft.fromAccountId ?: defaultFrom
@@ -612,6 +638,53 @@ data class DarkImportCandidateItem(
     val baseDefaultDecision: DarkImportConfirmDecision? = null,
 ) {
     val canConfirm: Boolean get() = status == DarkImportCandidateStatus.CONFIRMABLE
+}
+
+internal const val DARK_IMPORT_SAME_MINUTE_TRANSFER_HINT: String = "同分钟同金额转账，请核对是否重复"
+
+private data class DarkImportTransferDuplicateKey(
+    val year: Int,
+    val month: Int,
+    val day: Int,
+    val hour: Int,
+    val minute: Int,
+    val amountMinor: Long,
+    val currencyCode: String,
+)
+
+/**
+ * Non-blocking same-minute/same-amount transfer hint: groups transfer_flow rows by the minute of
+ * occurredAt (in the display timezone) plus amountMinor and currencyCode, returning every candidate
+ * in a group of two or more. This is display guidance only and never changes dedup or selection.
+ */
+internal fun darkSameMinuteSameAmountTransferCandidateIds(
+    rows: List<ImportReviewRow>,
+): Set<ImportCandidateId> {
+    val groups = LinkedHashMap<DarkImportTransferDuplicateKey, MutableList<ImportCandidateId>>()
+    for (row in rows) {
+        if (row.candidateKind != "transfer_flow") continue
+        val occurredAt = row.occurredAt?.takeIf { it.isNotBlank() } ?: continue
+        val instant = runCatching { Instant.parse(occurredAt) }.getOrNull() ?: continue
+        val amountMinor = row.amountMinor ?: continue
+        val currencyCode = row.currencyCode?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        val local = instant.toLocalDateTime(occurredAtTimeZone)
+        val key =
+            DarkImportTransferDuplicateKey(
+                year = local.year,
+                month = local.monthNumber,
+                day = local.dayOfMonth,
+                hour = local.hour,
+                minute = local.minute,
+                amountMinor = amountMinor,
+                currencyCode = currencyCode,
+            )
+        groups.getOrPut(key) { mutableListOf() }.add(row.candidateId)
+    }
+    val duplicateIds = LinkedHashSet<ImportCandidateId>()
+    for (ids in groups.values) {
+        if (ids.size >= 2) duplicateIds.addAll(ids)
+    }
+    return duplicateIds
 }
 
 sealed interface DarkImportIntakeResult {
@@ -2653,7 +2726,13 @@ class LedgerLeaseDarkImportGateway(
             pageCount += 1
             val page =
                 try {
-                    query.querySessionPage(ledgerId, sessionInputRef, DARK_IMPORT_PREVIEW_PAGE_SIZE, afterCandidateId)
+                    query.querySessionPage(
+                        ledgerId,
+                        sessionInputRef,
+                        DARK_IMPORT_PREVIEW_PAGE_SIZE,
+                        afterCandidateId,
+                        includeTotalCount = false,
+                    )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -3378,25 +3457,63 @@ class LedgerLeaseDarkImportGateway(
         afterCandidateId: String?,
     ): DarkImportPendingPageResult {
         val query = facade.queryImportReviewRows ?: return DarkImportPendingPageResult.Unavailable(DARK_IMPORT_UNAVAILABLE_MESSAGE)
-        val page =
-            try {
-                if (sessionInputRef != null) {
-                    query.querySessionPage(facade.ledgerId, sessionInputRef, DARK_IMPORT_PENDING_PAGE_SIZE, afterCandidateId)
-                } else {
-                    query.queryPage(facade.ledgerId, DARK_IMPORT_PENDING_PAGE_SIZE, afterCandidateId)
+        val pendingRows = ArrayList<ImportReviewRow>()
+        val seenCandidateIds = HashSet<ImportCandidateId>()
+        val seenCursors = HashSet<String>()
+        var cursor = afterCandidateId?.takeIf { it.isNotBlank() }
+        cursor?.let(seenCursors::add)
+        var nextAfterCandidateId: String? = null
+        var reachedKeysetEnd = false
+        var pagesRead = 0
+        while (true) {
+            if (pagesRead >= DARK_IMPORT_PENDING_MAX_PAGES) break
+            pagesRead += 1
+            val page =
+                try {
+                    if (sessionInputRef != null) {
+                        query.querySessionPage(
+                            facade.ledgerId,
+                            sessionInputRef,
+                            DARK_IMPORT_PENDING_PAGE_SIZE,
+                            cursor,
+                            includeTotalCount = false,
+                        )
+                    } else {
+                        query.queryPage(
+                            facade.ledgerId,
+                            DARK_IMPORT_PENDING_PAGE_SIZE,
+                            cursor,
+                            includeTotalCount = false,
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    ImportReviewRowsPageResult.Unavailable
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                ImportReviewRowsPageResult.Unavailable
+            if (page !is ImportReviewRowsPageResult.Page) {
+                return DarkImportPendingPageResult.Unavailable(DARK_IMPORT_READ_FAILED_MESSAGE)
             }
-        if (page !is ImportReviewRowsPageResult.Page) {
-            return DarkImportPendingPageResult.Unavailable(DARK_IMPORT_READ_FAILED_MESSAGE)
+            pendingRows.addAll(
+                page.rows.filter { row ->
+                    row.candidateStatus == "pending_confirmation" &&
+                        row.sessionSelectedOverride != false &&
+                        seenCandidateIds.add(row.candidateId)
+                },
+            )
+            val pageCursor = page.nextAfterCandidateId?.takeIf { it.isNotBlank() }
+            if (pageCursor == null || !seenCursors.add(pageCursor)) {
+                // The keyset ended, or a cursor that fails to advance would otherwise loop forever
+                // and leave a stale 「加载更多」 affordance: stop with no next cursor.
+                nextAfterCandidateId = null
+                reachedKeysetEnd = true
+                break
+            }
+            nextAfterCandidateId = pageCursor
+            if (pendingRows.size.toLong() >= DARK_IMPORT_PENDING_PAGE_SIZE) break
+            cursor = pageCursor
         }
-        val pendingRows =
-            page.rows.filter { row ->
-                row.candidateStatus == "pending_confirmation" && row.sessionSelectedOverride != false
-            }
+        val resolvedNextAfterCandidateId = if (reachedKeysetEnd) null else nextAfterCandidateId
         val sessionRefs =
             (listOfNotNull(sessionInputRef) + pendingRows.map { it.sourceInputRef })
                 .filter { it.isNotBlank() }
@@ -3451,7 +3568,7 @@ class LedgerLeaseDarkImportGateway(
             accounts = darkImportAccounts(finalOptions.expenseOptions, finalOptions.incomeOptions, finalOptions.transferOptions, facade),
             expenseCategories = finalExpenseCategories,
             incomeCategories = finalIncomeCategories,
-            nextAfterCandidateId = page.nextAfterCandidateId,
+            nextAfterCandidateId = resolvedNextAfterCandidateId,
         )
     }
 
