@@ -104,7 +104,8 @@ python -m source_rules .
 - Gradle 模块依赖方向与生产源码 import 边界；
 - tracked 代码、构建和脚本不得出现 `.external/` 与本机绝对路径；
 - `ledger-data-shards.txt` 与 `python-shards.txt` 的静态覆盖一致；
-- 全仓测试类顶层类名唯一。
+- 全仓测试类顶层类名唯一；
+- 生产源码块函数行数预算（`function-size-budget`，默认上限 500 行，历史超限函数按显式上限冻结、不得继续膨胀）。
 
 能用静态规则表达的检查不再写入手工清单；新增此类约束时先加规则再改文档。
 
@@ -175,6 +176,8 @@ $env:ANDROID_ADB_SERVER_PORT = "5038"   # 隔离 adb：MuMu 占用 5554/5555，�
 adb install -r apk-download\android-app-debug.apk
 adb shell am start -n com.unifiedledger.android/.MainActivity
 ```
+
+推送到 `main` 且改动涉及 Android 或共享模块（或手动触发 `workflow_dispatch`）时，`.github/workflows/android-dev-release.yml` 会使用仓库签名密钥构建开发预发布包，在 GitHub Releases 发布 `Dev 0.1.<run>-<sha>`（附带已签名 APK 与 `.sha256` 校验文件），并自动保留最近 5 个预发布版本；未配置签名密钥时，`push` 触发会跳过发布，手动触发则失败提示。
 
 ## Schema 迁移语义
 

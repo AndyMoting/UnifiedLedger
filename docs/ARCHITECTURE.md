@@ -26,8 +26,8 @@
 | `ledger-domain` | 精确金额、账户、交易、分录、版本、证据值对象和纯业务不变量 | 持久化、平台 API、界面状态 |
 | `ledger-application` | 用例、事务边界、确认流程、应用服务和端口 | 具体数据库、文件选择器、窗口或权限 |
 | `ledger-data` | 共享持久化、查询、原子写入、schema 迁移和审计历史 | 决定账务规则或绕过应用用例 |
-| `app-ui` | 共享界面、纯 UI 状态机、无障碍呈现、导入三步流程和 HIG/P8 呈现适配 | 数据库、SQLDelight、driver、平台窗口/Activity API、账务规则 |
-| `android-app` | Android 组合根、HIG 呈现和平台依赖装配 | 复制共享核心逻辑 |
+| `app-ui` | 共享界面、纯 UI 状态机、无障碍呈现、导入三步流程，以及 `DarkLedgerShell` / `DarkLedgerTheme` 与 P8 呈现适配 | 数据库、SQLDelight、driver、平台窗口/Activity API、账务规则 |
+| `android-app` | Android 组合根、`DarkLedgerShell` 宿主装配与平台依赖适配 | 复制共享核心逻辑 |
 | `desktop-app` | Desktop 组合根、P8 呈现和平台依赖装配 | 复制共享核心逻辑 |
 | `import-core`（目标） | `SourceRecord` 标准化、解析、来源哈希、去重和导入候选 | 自动确认正式交易 |
 | `reconcile-core`（目标） | 分录匹配、证据引用、差异和对账候选 | 修改余额或伪造补平交易 |
@@ -54,7 +54,7 @@
 - `ledger-domain` 位于最内层，不依赖其他目标模块。
 - `ledger-application` 依赖领域类型，并定义外部能力端口。
 - `ledger-data`、导入、对账和报表模块依赖领域或应用契约，不反向成为核心依赖。
-- `app-ui` 只消费 application 层类型（facade、use case、read projection），不依赖 `ledger-data`、SQLDelight 或 database handle；两端组合根把装配好的 `P503LedgerFacade` 交给它。
+- `app-ui` 只消费 application 层类型（facade、use case、read projection），不依赖 `ledger-data`、SQLDelight 或 database handle；Desktop 组合根直接传入装配好的 `P503LedgerFacade`，Android 现行入口则通过 `LedgerLeaseScope` 与 `Dark*Gateway` 适配器包装 `P503LedgerFacade` 供给 `DarkLedgerShell`，保持同样的持久化隔离边界。
 - 平台模块实现系统能力端口，应用组合根负责装配。
 - ID、时钟等运行时能力由应用用例通过端口消费；持久化适配器不拥有生成策略。
 - 客户端 UI 只能调用应用用例，不直接写数据库或构造绕过不变量的正式分录。
@@ -76,10 +76,10 @@ ID 与 Clock 都是应用能力。当前源码在持久化 `commitOnce` 的原�
 - 目录管理（P7-01，`D-143`）：`catalog_*` 表加性迁移、零回填；应用层持有管理用例、目录投影和每账本单调递增的目录版本；未知或停用引用在写入事务内拒绝。契约见[设计](specs/archive/2026-09-11-p7-01-catalog-management-design.md)。
 - 统一录入（P7-02，`D-144`）：类型化草稿经「校验 → 确认快照 → 应用用例 → claim-first 原子提交 → 权威回读」；新意图新 requestId，等价 replay 幂等、同 id 不同内容冲突、Unknown 不自动重试。契约见[设计](specs/archive/2026-09-12-p7-02-entry-foundation-design.md)。
 - 看账（P7-03，`D-145`）：有效 kind 读 `COALESCE(canonical_kind, kind)`，统计时间取当前版本 `transaction_version.statistics_at`；月度桶和收支投影是应用层纯函数与只读查询，零 DDL、零写入路径改动。契约见[设计](specs/archive/2026-09-13-p7-03-ledger-view-design.md)。
-- 导入与草稿确认（P7-04，`D-146`、`D-376`）：文件访问、解析和确认分离；单文件最多 10,000 条候选，超限类型化失败；展示字段只用于阅读和预填；Android 使用三步 HIG 流程，Desktop 保持 P8。契约见[设计](specs/archive/2026-09-14-p7-04-import-draft-confirmation-design.md)。
+- 导入与草稿确认（P7-04，`D-146`、`D-376`）：文件访问、解析和确认分离；单文件最多 10,000 条候选，超限类型化失败；展示字段只用于阅读和预填；Android 在 `DarkLedgerShell` 中使用三步导入流程，Desktop 保持 P8。契约见[设计](specs/archive/2026-09-14-p7-04-import-draft-confirmation-design.md)。
 - 稳定存储、备份与恢复（P7-06，`D-176`、`D-177`、`D-179`、`D-183`）：组合根经 `LedgerRuntimeOwner` 取得活动账本图，全部业务工作在 lease 内执行；备份在 lease 内取一致快照并认证加密；恢复按冻结顺序预检和切换，任一失败零切换。契约见[运行时归属](specs/archive/2026-09-24-p7-06-stable-storage-runtime-owner-design.md)、[备份导出](specs/archive/2026-09-24-p7-06-backup-export-design.md)、[恢复预检](specs/archive/2026-09-25-p7-06-restore-preflight-design.md)、[恢复切换](specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md)。
 - 报表与下钻（P8-06，`D-343`）：复用 `LedgerCurrentStateReadPort` 上的复合 typed 快照；收支判定、日均和日桶换算留在应用层，数据层只加 SELECT-only 命名查询。契约见[设计](specs/archive/2026-11-16-p8-06-report-drilldown-design.md)。
-- 呈现（`D-369`、`D-374`、`D-375`）：应用层输出纯显示投影；`app-ui` 以 `LocalUiPresentationProfile` 下传，Android 使用 HIG 设计族，Desktop 保持 P8。契约见[呈现清理](specs/archive/2026-11-27-android-presentation-cleanup-design.md)、[界面修订](specs/archive/2026-12-11-android-visual-shell-revision-design.md)。
+- 呈现（`D-369`、`D-375`、`D-377`）：应用层输出纯显示投影；Android 现行入口使用 `DarkLedgerShell` 与 `DarkLedgerTheme` 承载业务界面，Desktop 继续经 `LocalUiPresentationProfile` 保持 P8 呈现。历史契约见[呈现清理](specs/archive/2026-11-27-android-presentation-cleanup-design.md)、[界面修订](specs/archive/2026-12-11-android-visual-shell-revision-design.md)。
 
 ## 正式数据流
 
@@ -152,7 +152,7 @@ Python 只用于旧账迁移、规则原型、来源解析实验和黄金结果�
 | Python | 已确定 | 仅用于迁移、规则原型和黄金结果基线 |
 | 运行方式 | 已确定 | 本地优先；同步与 AI 默认关闭且不影响核心验收 |
 | 数据库与迁移 | 已确定 | SQLDelight `2.3.2`；Android 只用 system SQLite；Desktop 用 `sqlite-driver:2.3.2`（JDBC，xerial `sqlite-jdbc` 3.51.3.0）；当前 schema `v43`，`1.sqm`～`42.sqm` |
-| UI 与导航库 | 部分已确定 | Compose Multiplatform `1.12.0`；Android 使用 HIG 设计族，Desktop 使用 P8；导航库仍暂缓 |
+| UI 与导航库 | 部分已确定 | Compose Multiplatform `1.12.0`；Android 使用 `DarkLedgerShell` / `DarkLedgerTheme`，Desktop 使用 P8；导航库仍暂缓 |
 | 依赖注入方案 | 暂缓决定 | 模块构造关系和测试替身需求稳定后选择 |
 | RG-01 Golden JSON decoding | 已确定 | `ledger-application` commonMain 使用 `kotlinx-serialization-json 1.11.0` runtime-only；不启用 compiler plugin，不引入 Ktor |
 | 产品运行时 ID | 已确定 | UUIDv7（RFC 9562），在持久化首请求 callback 内惰性物化；Golden 命名空间不是产品默认 |

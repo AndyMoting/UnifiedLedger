@@ -25,6 +25,8 @@
 | 主题 | 文档 | 机器工件与验证 |
 | --- | --- | --- |
 | 产品和账务行为 | [产品需求](PRODUCT_REQUIREMENTS.md)、[账务规则](ACCOUNTING_RULES.md)、[决定](DECISIONS.md) | 相关模块测试和 Golden 场景 |
+| 状态与路线图 | [当前状态](CURRENT_STATE.md)、[路线图](ROADMAP.md) | 阶段进度、未完成门槛与当前检查点 |
+| 模块导航 | [领域模块](modules/ledger-domain.md)、[应用模块](modules/ledger-application.md)、[数据模块](modules/ledger-data.md) | 共享核心源码与测试入口 |
 | Golden v2 | [Golden Schema](GOLDEN_SCHEMA.md)、[Golden 测试](GOLDEN_TESTS.md)、[v2 清单](GOLDEN_V2_INVENTORY.md) | [`schemas/`](../schemas)、[`golden/`](../golden)、[`tests/python`](../tests/python) |
 | v1 到 v2 迁移 | [`docs/migrations/golden-v2`](migrations/golden-v2) | mapping、path-map、expected draft |
 | 共享导入骨架（P4-02） | [设计规格](specs/archive/2026-08-13-p4-02-shared-import-spine-design.md) | `import_*` 表族、migration verifier、`ImportSpine*` 测试 |
@@ -34,8 +36,10 @@
 | 备份与恢复（P7-06） | [容器格式](specs/archive/2026-09-24-p7-06-backup-container-format-design.md) | 导出、预检、确认切换和跨端恢复测试 |
 | 自填资料导入（P8-04） | [设计规格](specs/archive/2026-11-14-p8-04-self-entry-import-design.md) | 模板生成、解析矩阵和真库测试 |
 | 报表与下钻（P8-06） | [设计规格](specs/archive/2026-11-16-p8-06-report-drilldown-design.md) | 复合读快照、报表语义与设备读数 |
-| Android 外壳（D-375） | [设计规格](specs/archive/2026-12-11-android-visual-shell-revision-design.md) | `*PresentationTest`、设备走查 |
-| 开发和发布验证 | [开发规范](CONTRIBUTING.md) | Gradle Wrapper、Python validator、CI |
+| Android 外壳（D-375 归档） | [设计规格](specs/archive/2026-12-11-android-visual-shell-revision-design.md) | `*PresentationTest`、历史设备走查 |
+| 全渠道导入重做（D-376） | [产品需求](PRODUCT_REQUIREMENTS.md)、[决定](DECISIONS.md) | `42.sqm`（v43）、`ImportPreview*`、三步导入界面与解析器测试 |
+| Android 现行外壳（D-377） | [当前状态](CURRENT_STATE.md)、[决定](DECISIONS.md) | [`app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/`](../app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/)、`Dark*Test` |
+| 开发和发布验证 | [开发规范](CONTRIBUTING.md) | `python -m fast_check`、Gradle Wrapper、Python validator、CI、[Android Dev Release](../.github/workflows/android-dev-release.yml) |
 
 `golden/rules/` 保存冻结输入或答案，`golden/rules-v2/` 只保存已进入正式 v2 发布边界的机器工件。`docs/migrations/golden-v2/` 保存迁移和审查材料；expected 只有在明确批准后才能成为发布工件。
 
@@ -43,9 +47,9 @@
 
 | 任务 | 最小读取集合 |
 | --- | --- |
-| 修改领域不变量 | 账务规则、相关决定、领域模块文档、相关领域测试 |
-| 修改应用操作或确认 | 产品需求、相关决定、应用模块文档、相关 contract/operation tests |
-| 修改数据库或迁移 | 系统架构、数据模块文档、目标 schema/migration、迁移测试 |
+| 修改领域不变量 | [账务规则](ACCOUNTING_RULES.md)、[决定](DECISIONS.md)、[领域模块](modules/ledger-domain.md)、相关领域测试 |
+| 修改应用操作或确认 | [产品需求](PRODUCT_REQUIREMENTS.md)、[决定](DECISIONS.md)、[应用模块](modules/ledger-application.md)、相关 contract/operation tests |
+| 修改数据库或迁移 | [系统架构](ARCHITECTURE.md)、[数据模块](modules/ledger-data.md)、目标 schema/migration、迁移测试 |
 | 修改 Golden contract | Golden Schema、Golden 测试、目标 mapping/path-map、Python validator 和目标测试 |
 | 修改导入或对账 | 产品需求、账务规则、相关决定、导入/对账测试 |
 | 修改正式文档 | 本文件、目标 owner 文档、文档验证规则 |
