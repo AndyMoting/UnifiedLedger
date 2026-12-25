@@ -1,33 +1,42 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ImportFormatId
-import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -122,69 +131,6 @@ internal fun DarkImportCard(
     }
 }
 
-/**
- * Calm borderless 20.dp tonal card reporting the live staged parse progress of a large bill: the
- * `1/4`..`4/4` step readout, the Chinese stage label and a smoothly animated progress bar.
- */
-@Composable
-internal fun DarkImportProgressCard(progress: DarkImportProgress) {
-    val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
-    val animatedFraction by
-        animateFloatAsState(
-            targetValue = progress.fraction.coerceIn(0f, 1f),
-            animationSpec = tween(durationMillis = 220),
-            label = "dark-import-progress",
-        )
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface2)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = progress.stage.label,
-                color = colors.ink,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = progress.stepText,
-                color = colors.accentText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
-            )
-        }
-        LinearProgressIndicator(
-            progress = { animatedFraction },
-            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-            color = colors.accent,
-            trackColor = colors.surface3,
-        )
-        val detail = formatDarkImportProgressDetail(progress)
-        if (detail != null) {
-            Text(
-                text = detail,
-                color = colors.muted,
-                fontSize = 11.sp,
-            )
-        }
-    }
-}
-
-private fun formatDarkImportProgressDetail(progress: DarkImportProgress): String? {
-    val processed = progress.processedCount?.takeIf { it >= 0 } ?: return null
-    val total = progress.totalCount?.takeIf { it > 0 } ?: return "已处理 $processed 条"
-    return "已处理 $processed/$total 条"
-}
-
 @Composable
 internal fun DarkUnknownRecoveryCard(
     controller: DarkMineController,
@@ -220,5 +166,270 @@ internal fun DarkUnknownRecoveryCard(
             enabled = !busy,
             onClick = onRecheckAllUnknown,
         )
+    }
+}
+
+/** Inline `name + kind` create form shared by the account-link card and the unlinked-default card. */
+@Composable
+internal fun DarkInlineAccountCreateForm(
+    name: String,
+    kind: AccountKind,
+    busy: Boolean,
+    submitText: String,
+    errorMessage: String? = null,
+    onChangeName: (String) -> Unit,
+    onSelectKind: (AccountKind) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicTextField(
+            value = name,
+            onValueChange = onChangeName,
+            singleLine = true,
+            textStyle = TextStyle(color = colors.ink, fontSize = 14.sp),
+            cursorBrush = SolidColor(colors.accent),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface2)
+                    .border(1.dp, colors.line2, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            decorationBox = { inner ->
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (name.isEmpty()) {
+                        Text(
+                            text = "账户名称，例如：微信零钱",
+                            color = colors.faint,
+                            fontSize = 14.sp,
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+        errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+            Text(
+                text = message,
+                color = colors.signal,
+                fontSize = 12.sp,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DarkChip(
+                text = "资产",
+                selected = kind == AccountKind.ASSET,
+                enabled = !busy,
+                onClick = { onSelectKind(AccountKind.ASSET) },
+            )
+            DarkChip(
+                text = "负债",
+                selected = kind == AccountKind.LIABILITY,
+                enabled = !busy,
+                onClick = { onSelectKind(AccountKind.LIABILITY) },
+            )
+        }
+        DarkPrimaryButton(
+            text = if (busy) "正在创建…" else submitText,
+            enabled = !busy && name.isNotBlank(),
+            onClick = onSubmit,
+        )
+    }
+}
+
+/**
+ * One-line collapsed card shared by the linked-channel rows and the unlinked-default row: channel
+ * name + count on the left, green `→ 账户` pill and a subtle `更换` hint on the right. Tapping the
+ * row expands the account chips.
+ */
+@Composable
+internal fun DarkLinkedAccountCompactRow(
+    title: String,
+    accountLabel: String,
+    onClick: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            color = colors.ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        DarkBadge(text = "→ $accountLabel", color = colors.green)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "更换",
+            color = colors.accentText,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+internal fun DarkUnlinkedDefaultAccountCard(
+    rowCount: Int,
+    createErrorMessage: String?,
+    onClearCreateError: () -> Unit,
+    createSuccessVersion: Int,
+    accounts: List<DarkImportAccountOption>,
+    selectedAccountId: AccountId?,
+    busy: Boolean,
+    onSelectAccount: (AccountId) -> Unit,
+    onCreateAccount: (String, AccountKind) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    val selected = accounts.firstOrNull { it.accountId == selectedAccountId }
+    // Default-collapsed single row once a default account is chosen; expanded while unlinked.
+    var expanded by remember(selected == null) { mutableStateOf(selected == null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var createName by rememberSaveable { mutableStateOf("") }
+    var createKind by rememberSaveable { mutableStateOf(AccountKind.ASSET) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var lastHandledSuccessVersion by remember { mutableStateOf(createSuccessVersion) }
+    LaunchedEffect(createSuccessVersion) {
+        if (createSuccessVersion > lastHandledSuccessVersion) {
+            lastHandledSuccessVersion = createSuccessVersion
+            creating = false
+            createName = ""
+            focusManager.clearFocus()
+            keyboardController?.hide()
+        }
+    }
+    if (selected != null && !expanded) {
+        DarkLinkedAccountCompactRow(
+            title = "未标明支付方式 · $rowCount 笔",
+            accountLabel = selected.label,
+            onClick = { expanded = true },
+        )
+        return
+    }
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier =
+                if (selected != null) {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !busy, role = Role.Button) { expanded = !expanded }
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "未标明支付方式（$rowCount 笔）默认账户",
+                color = colors.ink,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected != null) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "收起",
+                    color = colors.accentText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        Text(
+            text =
+                listOfNotNull(
+                    "这些记录没有标出支付方式，会默认记到下面这个资产账户，也可以换一个。",
+                    darkUnlinkedDefaultSelectedLabel(selectedAccountId, accounts),
+                ).joinToString("\n"),
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        if (accounts.isEmpty()) {
+            Text(
+                text = "还没有可用的资产账户，请先关联或新建一个资产账户。",
+                color = colors.signal,
+                fontSize = 12.sp,
+            )
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                accounts.forEach { account ->
+                    DarkChip(
+                        text = account.label,
+                        selected = account.accountId == selectedAccountId,
+                        enabled = !busy,
+                        onClick = {
+                            onSelectAccount(account.accountId)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
+        Text(
+            text = if (creating) "收起新建表单" else "＋新建账户",
+            color = colors.accentText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = !busy, role = Role.Button) {
+                        if (creating) onClearCreateError()
+                        creating = !creating
+                    }.padding(vertical = 4.dp),
+        )
+        if (creating) {
+            DarkInlineAccountCreateForm(
+                name = createName,
+                kind = createKind,
+                busy = busy,
+                submitText = "创建账户",
+                errorMessage = createErrorMessage,
+                onChangeName = {
+                    createName = it
+                    onClearCreateError()
+                },
+                onSelectKind = {
+                    createKind = it
+                    onClearCreateError()
+                },
+                onSubmit = {
+                    if (createName.isNotBlank()) {
+                        onCreateAccount(createName, createKind)
+                    }
+                },
+            )
+        }
     }
 }

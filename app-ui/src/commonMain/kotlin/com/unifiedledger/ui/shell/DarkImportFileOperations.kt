@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.ImportFileIntakeInput
+import com.unifiedledger.application.ImportFileIntakeOutcome
 import com.unifiedledger.application.ImportFormatAvailability
 import com.unifiedledger.application.ImportFormatCapabilities
 import com.unifiedledger.application.ImportFormatId
@@ -98,7 +99,7 @@ internal suspend fun darkImportIntakePickedFile(
     val outcome =
         withContext(Dispatchers.IO) {
             try {
-                leaseScope.leased { facade, _ -> darkImportIntakeInLease(facade, format, file, onProgress) }
+                leaseScope.leasedCurrentGraphSuspend { facade, _ -> darkImportIntakeInLease(facade, format, file, onProgress) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -144,7 +145,7 @@ internal fun darkImportReleaseSharedImport(
     }
 }
 
-private fun darkImportIntakeInLease(
+private suspend fun darkImportIntakeInLease(
     facade: P503LedgerFacade,
     format: ImportFormatId,
     file: PickedImportFile,
@@ -156,7 +157,15 @@ private fun darkImportIntakeInLease(
         is BoundedFileRead.ReadFailed -> DarkImportIntakeResult.ReadFailed(read.reason)
     }
 
-private fun darkImportIntakeBytesInLease(
+/** Number of parsed rows reported by one intake outcome, or null when the batch was rejected. */
+internal fun darkImportOutcomeRecordCount(outcome: ImportFileIntakeOutcome): Int? =
+    when (outcome) {
+        is ImportFileIntakeOutcome.Accepted -> outcome.records.size
+        is ImportFileIntakeOutcome.NoChangeAll -> outcome.records.size
+        is ImportFileIntakeOutcome.Rejected -> null
+    }
+
+private suspend fun darkImportIntakeBytesInLease(
     facade: P503LedgerFacade,
     format: ImportFormatId,
     bytes: ByteArray,
@@ -165,7 +174,11 @@ private fun darkImportIntakeBytesInLease(
     val intake = facade.importFileIntake ?: return DarkImportIntakeResult.Unavailable(DARK_IMPORT_UNAVAILABLE_MESSAGE)
     val platform = facade.importPlatformKind ?: return DarkImportIntakeResult.Unavailable(DARK_IMPORT_UNAVAILABLE_MESSAGE)
     val session = facade.importIntakeSessionFactory() ?: return DarkImportIntakeResult.Unavailable(DARK_IMPORT_UNAVAILABLE_MESSAGE)
+    // Reading is done; announce the parse stage (indeterminate — intake has no per-row callback)
+    // and yield so the intake card can repaint before the synchronous parse begins.
+    yield()
     onProgress(DarkImportProgress(DarkImportParseStage.PARSING_ROWS))
+    yield()
     val outcome =
         try {
             intake.intake(
@@ -183,7 +196,10 @@ private fun darkImportIntakeBytesInLease(
             return DarkImportIntakeResult.Unavailable("导入失败，请稍后再试")
         }
     // Parsing produced the rows; the accepted intake has already recorded duplicate/status facts.
-    onProgress(DarkImportProgress(DarkImportParseStage.MATCHING_DUPLICATES))
+    // The outcome now exposes the truthful row count for the remaining stages.
+    val recordCount = darkImportOutcomeRecordCount(outcome)
+    yield()
+    onProgress(DarkImportProgress(DarkImportParseStage.MATCHING_DUPLICATES, totalCount = recordCount))
     try {
         facade.importIntakeStatisticsRefresh()
     } catch (cancelled: CancellationException) {
@@ -191,6 +207,7 @@ private fun darkImportIntakeBytesInLease(
     } catch (_: Exception) {
         // Best-effort statistics refresh after an accepted intake.
     }
-    onProgress(DarkImportProgress(DarkImportParseStage.PREPARING_PREVIEW))
+    yield()
+    onProgress(DarkImportProgress(DarkImportParseStage.PREPARING_PREVIEW, totalCount = recordCount))
     return DarkImportIntakeResult.Intaken(outcome = outcome, sessionInputRef = session.inputRef)
 }
