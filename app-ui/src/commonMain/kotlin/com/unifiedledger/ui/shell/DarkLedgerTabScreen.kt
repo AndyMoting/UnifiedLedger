@@ -243,7 +243,7 @@ private fun DarkLedgerLoadedContent(
                     },
                 ),
         state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 62.dp, bottom = LocalDockClearance.current),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "month-bar") {
@@ -348,7 +348,7 @@ private fun DarkLedgerMonthBar(
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().height(48.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 46.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         DarkMonthArrow(
@@ -361,7 +361,7 @@ private fun DarkLedgerMonthBar(
             modifier =
                 Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .height(38.dp)
                     .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                     .clickable(
                         enabled = canPickMonth,
@@ -392,6 +392,8 @@ private fun DarkLedgerMonthBar(
                         color = if (canPickMonth) colors.ink else colors.muted,
                         style = DarkLedgerTheme.textStyles.headlineMedium,
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 if (darkMonthPickerShowsDropdownAffordance(canPickMonth)) {
@@ -424,7 +426,7 @@ private fun DarkMonthArrow(
     Box(
         modifier =
             Modifier
-                .size(40.dp)
+                .size(36.dp)
                 .clickable(
                     enabled = enabled,
                     role = Role.Button,

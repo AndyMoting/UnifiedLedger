@@ -69,10 +69,11 @@ internal fun DarkMineAvatarButton(
 internal fun DarkQuickEntryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    contentDescription: String = QUIET_DOCK_QUICK_ENTRY_LABEL,
 ) {
     QuietGlassIconButton(
         onClick = onClick,
-        contentDescription = QUIET_DOCK_QUICK_ENTRY_LABEL,
+        contentDescription = contentDescription,
         modifier = modifier,
         prominent = true,
         size = AVATAR_SIZE,

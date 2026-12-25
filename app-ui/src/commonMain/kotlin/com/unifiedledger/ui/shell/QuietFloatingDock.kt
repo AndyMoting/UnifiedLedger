@@ -8,6 +8,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -17,6 +19,8 @@ import ui.feice.mochi.basic.MochiTabBarAction
 import ui.feice.mochi.basic.MochiTabBarDefaults
 import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGlassStyle
 
 internal const val QUIET_DOCK_SEARCH_LABEL: String = "搜索"
 
@@ -37,6 +41,12 @@ internal fun QuietFloatingDock(
     onOpenSearch: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val darkTheme = colors.bg.luminance() < 0.5f
+    val dockMaterial =
+        MochiGlass(
+            style = MochiGlassStyle.Regular,
+            tint = Color.White.copy(alpha = if (darkTheme) 0.07f else 0.14f),
+        )
     val ledgerIcon = DarkShellIcons.Ledger
     val assetsIcon = DarkShellIcons.Assets
     val insightsIcon = DarkShellIcons.Insights
@@ -53,7 +63,7 @@ internal fun QuietFloatingDock(
     val tabColors =
         MochiTabBarDefaults.colors(
             selectedContent = colors.accentText,
-            content = colors.muted,
+            content = colors.ink2,
         )
     val searchAction =
         onOpenSearch?.let { openSearch ->
@@ -84,6 +94,7 @@ internal fun QuietFloatingDock(
                     bottom = bottomPadding,
                 ),
         colors = tabColors,
+        material = dockMaterial,
         windowInsets = WindowInsets(0, 0, 0, 0),
         backdrop = LocalMochiBackdrop.current,
         trailingAction = searchAction,

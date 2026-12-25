@@ -70,6 +70,7 @@ internal class DarkInsightsController(
         private set
 
     private var reportRequestId = 0L
+    private var reportResultPeriod: P806Period? = null
     private var trendRequestId = 0L
     private var budgetRequestId = 0L
 
@@ -156,6 +157,7 @@ internal class DarkInsightsController(
         trendRequestId += 1
         budgetRequestId += 1
         reportResult = null
+        reportResultPeriod = null
         reportLoading = false
         trendResult = null
         trendLoading = false
@@ -169,6 +171,7 @@ internal class DarkInsightsController(
         trendRequestId += 1
         budgetRequestId += 1
         reportResult = null
+        reportResultPeriod = null
         reportLoading = true
         trendResult = null
         trendLoading = false
@@ -186,19 +189,27 @@ internal class DarkInsightsController(
 
     suspend fun loadReport() {
         val requestId = ++reportRequestId
-        reportLoading = true
-        reportResult = null
+        val requestPeriod = period
+        val keepExisting = reportResult != null && reportResultPeriod == requestPeriod
+        if (keepExisting) {
+            reportLoading = false
+        } else {
+            reportResult = null
+            reportResultPeriod = null
+            reportLoading = true
+        }
         val currentGateway = gateway
         if (currentGateway == null || !currentGateway.available) {
             if (requestId == reportRequestId) {
                 reportLoading = false
                 reportResult = DarkInsightsReportResult.Unavailable
+                reportResultPeriod = requestPeriod
             }
             return
         }
         val result =
             try {
-                currentGateway.loadReport(period)
+                currentGateway.loadReport(requestPeriod)
             } catch (cancelled: CancellationException) {
                 if (requestId == reportRequestId) reportLoading = false
                 throw cancelled
@@ -207,6 +218,7 @@ internal class DarkInsightsController(
             }
         if (requestId != reportRequestId) return
         reportResult = result
+        reportResultPeriod = requestPeriod
         reportLoading = false
     }
 

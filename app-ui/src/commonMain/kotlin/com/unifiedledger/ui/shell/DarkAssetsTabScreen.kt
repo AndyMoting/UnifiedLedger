@@ -5,13 +5,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -33,13 +31,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.LocalUiStylePreset
-import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListRow
 
@@ -54,6 +49,9 @@ fun DarkAssetsTabScreen(
     onCatalogChanged: () -> Unit = {},
     lendingAvailable: Boolean = false,
     onOpenLendingPositions: (() -> Unit)? = null,
+    createExpandedOverride: Boolean? = null,
+    onCreateExpandedOverrideChange: ((Boolean) -> Unit)? = null,
+    onCreateAvailableChange: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -61,11 +59,35 @@ fun DarkAssetsTabScreen(
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableStateOf(0) }
-    var createExpanded by remember { mutableStateOf(false) }
+    var localCreateExpanded by remember { mutableStateOf(false) }
+    val createExpanded = createExpandedOverride ?: localCreateExpanded
+    val setCreateExpanded: (Boolean) -> Unit = { next ->
+        if (onCreateExpandedOverrideChange != null) {
+            onCreateExpandedOverrideChange(next)
+        } else {
+            localCreateExpanded = next
+        }
+    }
     var createName by remember { mutableStateOf("") }
     var createKind by remember { mutableStateOf(AccountKind.ASSET) }
     var creating by remember { mutableStateOf(false) }
     var createMessage by remember { mutableStateOf<String?>(null) }
+    val canCreate = loadError == null && assets != null
+    val latestOnCreateAvailableChange = rememberUpdatedState(onCreateAvailableChange)
+    val latestSetCreateExpanded = rememberUpdatedState(setCreateExpanded)
+    LaunchedEffect(canCreate) {
+        latestOnCreateAvailableChange.value?.invoke(canCreate)
+    }
+    LaunchedEffect(canCreate, createExpanded) {
+        if (!canCreate && createExpanded) {
+            latestSetCreateExpanded.value(false)
+        }
+    }
+    LaunchedEffect(createExpanded) {
+        if (createExpanded) {
+            createMessage = null
+        }
+    }
     val scope = rememberCoroutineScope()
     val latestOnCatalogChanged = rememberUpdatedState(onCatalogChanged)
     val manageController =
@@ -130,7 +152,7 @@ fun DarkAssetsTabScreen(
                 when (result) {
                     is DarkCreateAccountResult.Created -> {
                         createName = ""
-                        createExpanded = false
+                        setCreateExpanded(false)
                         createMessage = "已新建账户：${result.label}"
                         onDataChanged()
                         reloadNonce += 1
@@ -176,7 +198,7 @@ fun DarkAssetsTabScreen(
                     creating = creating,
                     createMessage = createMessage,
                     onToggleCreate = {
-                        createExpanded = !createExpanded
+                        setCreateExpanded(!createExpanded)
                         createMessage = null
                     },
                     onChangeName = { createName = it },
@@ -237,7 +259,7 @@ private fun DarkAssetsLoaded(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "wallet-header") {
-                WalletHeader(onAdd = onToggleCreate)
+                WalletHeader()
             }
             if (!createExpanded && createMessage != null) {
                 item(key = "create-message") {
@@ -339,36 +361,23 @@ private fun DarkAssetsLoaded(
     }
 }
 
-/** Wallet header: bold title on the left, circular `+` action leaving room for the shell avatar. */
+/** Wallet header: bold title aligned beside the shell settings orb and clear of the shell `+` orb. */
 @Composable
-private fun WalletHeader(onAdd: () -> Unit) {
+private fun WalletHeader() {
     val colors = DarkLedgerTheme.colors
-    val nothing = LocalUiStylePreset.current == UiStylePreset.NOTHING
     Row(
-        modifier = Modifier.fillMaxWidth().height(38.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 38.dp)
+                .padding(start = 48.dp, end = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = "钱包",
             color = colors.ink,
             style = DarkLedgerTheme.textStyles.headlineMedium,
-            modifier = Modifier.weight(1f),
         )
-        MochiIconButton(
-            onClick = onAdd,
-            style = if (nothing) MochiButtonStyle.Outlined else MochiButtonStyle.Tonal,
-            size = 38.dp,
-            cornerRadius = if (nothing) 10.dp else 19.dp,
-        ) {
-            Icon(
-                imageVector = DarkShellIcons.Add,
-                contentDescription = "新建账户",
-                tint = colors.ink,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        // Shell renders the Mine/settings avatar top-end (38.dp + 8.dp gap); reserve room beside it.
-        Spacer(Modifier.width(46.dp))
     }
 }
 

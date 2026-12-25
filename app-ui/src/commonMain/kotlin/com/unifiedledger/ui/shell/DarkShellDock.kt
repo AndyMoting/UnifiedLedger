@@ -7,7 +7,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 internal val DOCK_MIN_BOTTOM_MARGIN = 13.dp
-internal val DOCK_HEIGHT = 62.dp
+internal val DOCK_HEIGHT = 64.dp
 
 /** Bottom inset reserved for content beneath the floating dock (above the navigation bar inset). */
 internal val DOCK_CONTENT_CLEARANCE = 92.dp

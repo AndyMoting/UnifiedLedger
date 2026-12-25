@@ -10,10 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
@@ -57,29 +54,6 @@ internal fun QuietGlassIconButton(
         val darkTheme = colors.bg.luminance() < 0.5f
         val interactionSource = remember { MutableInteractionSource() }
         val motion = rememberQuietGlassButtonMotion(interactionSource, prominent = prominent)
-        val rimGlint =
-            Modifier.drawWithContent {
-                drawContent()
-                val pressure = motion.pressure
-                val strokeWidth = 1.dp.toPx().coerceAtMost(2.5f)
-                val radius = (this.size.minDimension - strokeWidth) / 2f
-                val topGlint = Color.White.copy(alpha = 0.34f + 0.08f * pressure)
-                val bottomGlint = Color.White.copy(alpha = 0.08f + 0.04f * pressure)
-                val rimBrush =
-                    Brush.verticalGradient(
-                        0.0f to topGlint,
-                        0.32f to Color.Transparent,
-                        0.68f to Color.Transparent,
-                        1.0f to bottomGlint,
-                        startY = 0f,
-                        endY = this.size.height,
-                    )
-                drawCircle(
-                    brush = rimBrush,
-                    radius = radius,
-                    style = Stroke(width = strokeWidth),
-                )
-            }
         Box(
             modifier =
                 modifier
@@ -99,7 +73,7 @@ internal fun QuietGlassIconButton(
                     if (prominent) {
                         MochiGlass(
                             style = MochiGlassStyle.Regular,
-                            tint = colors.accent.copy(alpha = if (darkTheme) 0.12f else 0.14f),
+                            tint = colors.accent.copy(alpha = if (darkTheme) 0.08f else 0.10f),
                         )
                     } else {
                         MochiTheme.materials.controlGlass
@@ -119,7 +93,6 @@ internal fun QuietGlassIconButton(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .then(rimGlint)
                             .semantics { this.contentDescription = contentDescription }
                             .clickable(
                                 interactionSource = interactionSource,

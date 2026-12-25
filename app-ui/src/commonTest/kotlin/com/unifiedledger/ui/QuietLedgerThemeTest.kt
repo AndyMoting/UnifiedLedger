@@ -150,10 +150,10 @@ class QuietLedgerThemeTest {
         assertEquals(0.65f, QuietGlassDefaults.ambientTopAnchorX)
         assertEquals(0f, QuietGlassDefaults.ambientTopAnchorY)
         assertEquals(1.1f, QuietGlassDefaults.ambientTopRadiusFactor)
-        assertEquals(0.045f, QuietGlassDefaults.ambientAccentAlphaLight)
-        assertEquals(0.18f, QuietGlassDefaults.ambientAccentAlphaDark)
-        assertEquals(0.025f, QuietGlassDefaults.ambientSecondaryAlphaLight)
-        assertEquals(0.035f, QuietGlassDefaults.ambientSecondaryAlphaDark)
+        assertEquals(0.035f, QuietGlassDefaults.ambientAccentAlphaLight)
+        assertEquals(0.10f, QuietGlassDefaults.ambientAccentAlphaDark)
+        assertEquals(0.020f, QuietGlassDefaults.ambientSecondaryAlphaLight)
+        assertEquals(0.025f, QuietGlassDefaults.ambientSecondaryAlphaDark)
     }
 
     @Test

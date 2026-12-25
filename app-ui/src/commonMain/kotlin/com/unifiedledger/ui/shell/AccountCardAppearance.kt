@@ -436,6 +436,7 @@ private fun DrawScope.drawSheenBand(
     val centerX = size.width * 0.5f
     val centerY = size.height * 0.5f
     val span = (size.width + size.height) * 0.9f
+
     fun point(
         perp: Float,
         along: Float,

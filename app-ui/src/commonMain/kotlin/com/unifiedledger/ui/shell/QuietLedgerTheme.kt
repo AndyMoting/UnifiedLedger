@@ -79,17 +79,17 @@ val LocalQuietStyleTokens = staticCompositionLocalOf { quietStyleTokens(UiStyleP
  */
 @Immutable
 data class QuietGlassTokens(
-    val ambientAccentAlphaLight: Float = 0.045f,
-    val ambientSecondaryAlphaLight: Float = 0.025f,
-    val ambientAccentAlphaDark: Float = 0.18f,
-    val ambientSecondaryAlphaDark: Float = 0.035f,
+    val ambientAccentAlphaLight: Float = 0.035f,
+    val ambientSecondaryAlphaLight: Float = 0.020f,
+    val ambientAccentAlphaDark: Float = 0.10f,
+    val ambientSecondaryAlphaDark: Float = 0.025f,
     val ambientTopAnchorX: Float = 0.65f,
     val ambientTopAnchorY: Float = 0f,
     val ambientTopRadiusFactor: Float = 1.1f,
     val ambientBottomAnchorX: Float = 0.5f,
     val ambientBottomAnchorY: Float = 0.96f,
     val ambientBottomRadiusFactor: Float = 0.72f,
-    val controlShadowElevation: Dp = 4.dp,
+    val controlShadowElevation: Dp = 2.dp,
     val iconButtonSize: Dp = 38.dp,
     val scrollEdgeTop: Dp = 56.dp,
     val scrollEdgeRampPx: Float = 64f,
@@ -216,6 +216,7 @@ fun QuietSurfaceButton(
     ) {
         Text(
             text = text,
+            color = if (enabled) DarkLedgerTheme.colors.ink else DarkLedgerTheme.colors.muted,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
