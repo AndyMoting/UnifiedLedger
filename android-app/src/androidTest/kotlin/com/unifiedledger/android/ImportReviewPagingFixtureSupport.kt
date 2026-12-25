@@ -36,7 +36,7 @@ import java.io.File
 internal const val IMPORT_REVIEW_PAGING_CANDIDATES = 150
 
 /**
- * The product's review-list page size (`P503App.kt:5966`). Duplicated here as the test's own
+ * The product's review-list page size. Duplicated here as the test's own
  * expectation rather than read back from the product: a silent change to the page size must make
  * this test's three-page shape fail loudly, not follow the product to a different shape.
  */
