@@ -66,6 +66,7 @@ fun DarkLedgerTabScreen(
     onRequestedMonthChange: (YearMonth) -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
     onOpenRecycleBin: (() -> Unit)? = null,
+    onSwipeVoid: (TransactionId) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -187,6 +188,7 @@ fun DarkLedgerTabScreen(
                         onLoadMore = onLoadMore,
                         onOpenTransaction = onOpenTransaction,
                         onOpenRecycleBin = onOpenRecycleBin,
+                        onSwipeVoid = onSwipeVoid,
                     )
                 }
             }
@@ -205,10 +207,17 @@ private fun DarkLedgerLoadedContent(
     onLoadMore: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
+    onSwipeVoid: (TransactionId) -> Unit,
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
+    var swipeState by remember { mutableStateOf(DarkLedgerSwipeState()) }
     val listState = rememberLazyListState()
     val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            swipeState = swipeState.collapse()
+        }
+    }
     LazyColumn(
         modifier =
             Modifier
@@ -267,8 +276,25 @@ private fun DarkLedgerLoadedContent(
                 )
             }
             items(group.items, key = { it.transactionId.value }) { item ->
-                DarkLedgerEntryRow(
+                DarkLedgerSwipeRow(
                     item = item,
+                    openRowId = swipeState.openRowId,
+                    onOpenRowChange = { target ->
+                        swipeState =
+                            if (target == null) {
+                                swipeState.collapse()
+                            } else {
+                                swipeState.open(target)
+                            }
+                    },
+                    onRecategorize = { transactionId ->
+                        swipeState = swipeState.collapse()
+                        onOpenTransaction(transactionId)
+                    },
+                    onVoid = { transactionId ->
+                        swipeState = swipeState.collapse()
+                        onSwipeVoid(transactionId)
+                    },
                     onClick = { onOpenTransaction(item.transactionId) },
                 )
             }
@@ -543,7 +569,7 @@ private fun DarkLedgerPrivacyEyeIcon() {
 }
 
 @Composable
-private fun DarkLedgerEntryRow(
+internal fun DarkLedgerEntryRow(
     item: DarkLedgerEntryItem,
     onClick: () -> Unit,
 ) {
