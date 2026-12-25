@@ -153,8 +153,7 @@ internal fun darkPreviewAccountSummary(
     decision: DarkImportConfirmDecision,
     accounts: List<DarkImportAccountOption>,
 ): String? {
-    fun accountLabel(accountId: AccountId?): String? =
-        accountId?.let { id -> accounts.firstOrNull { it.accountId == id }?.label }
+    fun accountLabel(accountId: AccountId?): String? = accountId?.let { id -> accounts.firstOrNull { it.accountId == id }?.label }
 
     val showsTransferLegs =
         DarkImportAccountSlot.FROM in item.accountSlots || DarkImportAccountSlot.TO in item.accountSlots
@@ -175,8 +174,7 @@ internal fun darkPreviewAccountSummary(
 }
 
 /** The payment channel / method captured from the source row, when present. */
-internal fun darkPreviewChannelLabel(item: DarkImportCandidateItem): String? =
-    normalizeDarkPreviewSubtitlePart(item.row.readableFields?.paymentMethodText)
+internal fun darkPreviewChannelLabel(item: DarkImportCandidateItem): String? = normalizeDarkPreviewSubtitlePart(item.row.readableFields?.paymentMethodText)
 
 /** Builds the de-noised second-line subtitle for one preview candidate. */
 internal fun formatDarkImportPreviewSubtitle(

@@ -11,7 +11,6 @@ import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
 import java.nio.file.Files
 import java.util.prefs.AbstractPreferences
-import java.util.prefs.Preferences
 import kotlin.io.path.absolutePathString
 import kotlin.test.Test
 import kotlin.test.assertEquals

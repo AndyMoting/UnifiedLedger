@@ -126,7 +126,9 @@ internal fun DarkImportProgressCard(progress: DarkImportProgress) {
                 color = colors.accentText,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+                style =
+                    androidx.compose.ui.text
+                        .TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
             )
         }
         MochiWavyProgressBar(

@@ -39,8 +39,7 @@ internal fun darkShellShowMineAvatar(
         !showRecycleBin
 
 @Composable
-private fun chromeCornerRadius(): Dp =
-    if (LocalUiStylePreset.current == UiStylePreset.NOTHING) 10.dp else 19.dp
+private fun chromeCornerRadius(): Dp = if (LocalUiStylePreset.current == UiStylePreset.NOTHING) 10.dp else 19.dp
 
 @Composable
 private fun chromeButtonStyle(): MochiButtonStyle =

@@ -254,8 +254,7 @@ private fun quietPow10(exponent: Int): ULong {
     return result
 }
 
-private fun quietLongMagnitude(value: Long): ULong =
-    if (value < 0L) (-(value + 1L)).toULong() + 1UL else value.toULong()
+private fun quietLongMagnitude(value: Long): ULong = if (value < 0L) (-(value + 1L)).toULong() + 1UL else value.toULong()
 
 private fun quietGroupThousands(digits: String): String {
     if (digits.length <= 3) return digits

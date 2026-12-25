@@ -308,8 +308,7 @@ fun decodeAccountCardFace(raw: String?): AccountCardFace? {
     )
 }
 
-private fun formatArgbHex(argb: Long): String =
-    (argb and 0xFFFFFFFFL).toString(16).padStart(8, '0')
+private fun formatArgbHex(argb: Long): String = (argb and 0xFFFFFFFFL).toString(16).padStart(8, '0')
 
 private fun parseArgbHex(token: String): Long? {
     if (token.length != 8) return null
@@ -343,7 +342,11 @@ internal fun DrawScope.drawAccountCardBase(face: AccountCardFace) {
     val span = (size.width + size.height) * 0.8f
     val outerPerp = -size.width * 0.34f
     val innerPerp = -size.width * 0.04f
-    fun point(perp: Float, along: Float): Offset =
+
+    fun point(
+        perp: Float,
+        along: Float,
+    ): Offset =
         Offset(
             centerX + perpX * perp + dirX * along,
             centerY + perpY * perp + dirY * along,

@@ -83,10 +83,11 @@ internal fun DarkPreviewNonSelectableCard(item: DarkImportCandidateItem) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = formatDarkImportPreviewSubtitle(
-                        timeText = item.timeText,
-                        channelText = item.directionLabel,
-                    ),
+                    text =
+                        formatDarkImportPreviewSubtitle(
+                            timeText = item.timeText,
+                            channelText = item.directionLabel,
+                        ),
                     color = colors.muted,
                     fontSize = 11.sp,
                     maxLines = 1,

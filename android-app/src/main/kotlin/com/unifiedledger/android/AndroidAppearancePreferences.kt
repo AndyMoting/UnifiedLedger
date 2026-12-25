@@ -35,12 +35,12 @@ class AndroidAppearancePreferences(
     )
     private val cardFaces =
         mutableStateMapOf<String, String>().apply {
-        store.all.forEach { (key, value) ->
-            if (key.startsWith(CARD_FACE_KEY_PREFIX) && value is String) {
-                put(key.removePrefix(CARD_FACE_KEY_PREFIX), value)
+            store.all.forEach { (key, value) ->
+                if (key.startsWith(CARD_FACE_KEY_PREFIX) && value is String) {
+                    put(key.removePrefix(CARD_FACE_KEY_PREFIX), value)
+                }
             }
         }
-    }
 
     override fun appearance(): AppearanceMode = appearanceMode
 

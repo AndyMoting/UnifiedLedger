@@ -72,7 +72,10 @@ class DesktopAppearancePreferences(
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
-    override fun setAccountCardFace(accountId: String, encoded: String?) {
+    override fun setAccountCardFace(
+        accountId: String,
+        encoded: String?,
+    ) {
         val key = CARD_FACE_KEY_PREFIX + accountId
         if (encoded == null) {
             cardFaces.remove(accountId)

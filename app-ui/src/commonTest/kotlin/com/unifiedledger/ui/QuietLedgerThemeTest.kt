@@ -8,14 +8,14 @@ import com.unifiedledger.ui.theme.darkLedgerColors
 import com.unifiedledger.ui.theme.lightLedgerColors
 import ui.feice.mochi.ios.iosColorScheme
 import ui.feice.mochi.nothing.nothingColorScheme
-import ui.feice.mochi.theme.darkColorScheme as mochiDarkColorScheme
-import ui.feice.mochi.theme.lightColorScheme as mochiLightColorScheme
 import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import ui.feice.mochi.theme.darkColorScheme as mochiDarkColorScheme
+import ui.feice.mochi.theme.lightColorScheme as mochiLightColorScheme
 
 /**
  * Wave 2 Lane 2A: the Quiet Ledger 2.0 style-preset contract and color tokens.

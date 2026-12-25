@@ -110,8 +110,7 @@ private fun DarkInsightsCategoryRow(
             ).semantics {
                 contentDescription =
                     darkDisplayAmount(darkInsightsCategoryAccessibilityText(node, level), masked)
-            }
-            .padding(start = if (level == 2) 16.dp else 0.dp, top = 6.dp, bottom = 6.dp)
+            }.padding(start = if (level == 2) 16.dp else 0.dp, top = 6.dp, bottom = 6.dp)
     Column(
         modifier = baseModifier,
         verticalArrangement = Arrangement.spacedBy(4.dp),

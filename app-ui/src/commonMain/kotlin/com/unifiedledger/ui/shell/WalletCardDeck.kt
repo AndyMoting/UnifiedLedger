@@ -144,8 +144,11 @@ private fun walletCardTypeLabel(item: WalletCardAccount): String {
     return when {
         isCreditAccount(name, item.kind) -> "信用卡"
         item.kind == AccountKind.LIABILITY -> "负债"
-        name.contains("微信") || name.contains("支付宝") || name.contains("零钱") ||
-            name.contains("余额宝") || name.contains("钱包") -> "钱包"
+        name.contains("微信") ||
+            name.contains("支付宝") ||
+            name.contains("零钱") ||
+            name.contains("余额宝") ||
+            name.contains("钱包") -> "钱包"
         name.contains("储蓄卡") || name.contains("借记卡") || name.contains("银行") -> "储蓄卡"
         else -> "资产"
     }
@@ -226,15 +229,13 @@ private fun WalletDeckCard(
                     shadowElevation = elevation.toPx()
                     shape = cardShape
                     clip = true
-                }
-                .clip(cardShape)
+                }.clip(cardShape)
                 .background(Color(face.primaryArgb))
                 .clickable(
                     role = Role.Button,
                     onClickLabel = if (active) "查看账户流水" else "切换到最前",
                     onClick = onTap,
-                )
-                .semantics { contentDescription = description },
+                ).semantics { contentDescription = description },
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
             drawAccountCardBase(face)

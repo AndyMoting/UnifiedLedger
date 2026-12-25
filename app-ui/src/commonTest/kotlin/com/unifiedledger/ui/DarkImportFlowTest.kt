@@ -100,8 +100,7 @@ class DarkImportFlowTest : DarkMineTestFixtures() {
             val release = CompletableDeferred<Unit>()
             val gateway =
                 object : FakeDarkImportGateway() {
-                    override fun availableFormats(): List<DarkImportFormatOption> =
-                        listOf(DarkImportFormatOption(format, "微信账单（XLSX）", available = true))
+                    override fun availableFormats(): List<DarkImportFormatOption> = listOf(DarkImportFormatOption(format, "微信账单（XLSX）", available = true))
 
                     override fun launchFilePick(format: ImportFormatId): Boolean = true
                 }
@@ -134,8 +133,7 @@ class DarkImportFlowTest : DarkMineTestFixtures() {
         runBlocking {
             val gateway =
                 object : FakeDarkImportGateway() {
-                    override fun availableFormats(): List<DarkImportFormatOption> =
-                        listOf(DarkImportFormatOption(format, "微信账单（XLSX）", available = true))
+                    override fun availableFormats(): List<DarkImportFormatOption> = listOf(DarkImportFormatOption(format, "微信账单（XLSX）", available = true))
 
                     override fun launchFilePick(format: ImportFormatId): Boolean = true
 

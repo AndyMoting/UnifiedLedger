@@ -26,7 +26,8 @@ enum class AppearanceMode {
 enum class UiStylePreset {
     IOS,
     DEFAULT,
-    NOTHING;
+    NOTHING,
+    ;
 
     companion object {
         /** Maps a stored token to a preset, falling back fail-closed to [IOS]. */
@@ -66,7 +67,10 @@ interface AppearancePreferences {
      */
     fun accountCardFace(accountId: String): String? = null
 
-    fun setAccountCardFace(accountId: String, encoded: String?) {}
+    fun setAccountCardFace(
+        accountId: String,
+        encoded: String?,
+    ) {}
 }
 
 /**
@@ -105,7 +109,10 @@ class InMemoryAppearancePreferences(
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
-    override fun setAccountCardFace(accountId: String, encoded: String?) {
+    override fun setAccountCardFace(
+        accountId: String,
+        encoded: String?,
+    ) {
         if (encoded == null) {
             cardFaces.remove(accountId)
         } else {

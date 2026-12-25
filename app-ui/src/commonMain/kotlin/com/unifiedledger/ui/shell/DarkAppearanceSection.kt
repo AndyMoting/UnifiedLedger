@@ -57,8 +57,7 @@ internal fun darkStylePresetLabel(preset: UiStylePreset): String =
         UiStylePreset.NOTHING -> DARK_STYLE_NOTHING
     }
 
-internal fun darkStylePresetIndex(preset: UiStylePreset): Int =
-    DARK_STYLE_PRESETS.indexOf(preset).coerceAtLeast(0)
+internal fun darkStylePresetIndex(preset: UiStylePreset): Int = DARK_STYLE_PRESETS.indexOf(preset).coerceAtLeast(0)
 
 /** The one write the segmented card performs against the appearance port. */
 internal fun applyDarkAppearanceSelection(

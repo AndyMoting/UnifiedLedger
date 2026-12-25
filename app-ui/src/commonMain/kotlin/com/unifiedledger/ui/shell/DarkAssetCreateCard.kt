@@ -346,8 +346,7 @@ internal fun AccountCardFaceDialog(
                                     width = 2.dp,
                                     color = if (selected) colors.accent else Color.Transparent,
                                     shape = CircleShape,
-                                )
-                                .clickable(role = Role.Button, onClickLabel = preset.displayName) {
+                                ).clickable(role = Role.Button, onClickLabel = preset.displayName) {
                                     val face =
                                         accountCardFaceFromPreset(
                                             presetId = preset.id,
@@ -356,8 +355,7 @@ internal fun AccountCardFaceDialog(
                                             texture = current.texture,
                                         ) ?: return@clickable
                                     preferences.setAccountCardFace(accountId, encodeAccountCardFace(face))
-                                }
-                                .semantics { contentDescription = preset.displayName },
+                                }.semantics { contentDescription = preset.displayName },
                     )
                 }
             }

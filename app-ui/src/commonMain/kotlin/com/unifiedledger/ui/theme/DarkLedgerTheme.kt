@@ -89,15 +89,13 @@ val LocalDarkLedgerColors = staticCompositionLocalOf { DarkLedgerColors() }
  * Light appearance palette derived directly from the active Mochi theme module (`mochi-ios`,
  * `mochi-compose`, `mochi-nothing`) while guaranteeing WCAG AA (>= 4.5:1) text contrast.
  */
-fun lightLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors =
-    mochiLedgerColors(preset = preset, darkTheme = false)
+fun lightLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors = mochiLedgerColors(preset = preset, darkTheme = false)
 
 /**
  * Dark appearance palette derived directly from the active Mochi theme module; the zero-arg
  * [DarkLedgerColors] constructor defaults remain frozen for legacy prototype contract tests.
  */
-fun darkLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors =
-    mochiLedgerColors(preset = preset, darkTheme = true)
+fun darkLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors = mochiLedgerColors(preset = preset, darkTheme = true)
 
 private fun mochiColorSchemeFor(
     preset: UiStylePreset,
@@ -466,7 +464,12 @@ private fun rememberBridgedTextStyles(textStyles: DarkLedgerTextStyles): DarkLed
     val mochiText = MochiTheme.textStyles
     return remember(textStyles, mochiText) {
         val useMochiMetrics = textStyles == DarkLedgerTextStyles()
-        fun adopt(base: TextStyle, mochiStyle: TextStyle, tabular: Boolean = false): TextStyle {
+
+        fun adopt(
+            base: TextStyle,
+            mochiStyle: TextStyle,
+            tabular: Boolean = false,
+        ): TextStyle {
             val fontFamily = mochiStyle.fontFamily ?: base.fontFamily
             val merged = if (useMochiMetrics) mochiStyle.copy(fontFamily = fontFamily) else base.copy(fontFamily = fontFamily)
             return if (tabular) merged.tabularNumbers() else merged
