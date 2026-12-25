@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,8 +35,7 @@ internal fun DarkImportBatchResultCard(
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
+                .background(colors.surface2)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

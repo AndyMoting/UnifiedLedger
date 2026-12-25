@@ -190,6 +190,9 @@ private fun DarkAssetsLoaded(
     onOpenLendingPositions: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val walletAccounts =
+        data.assetAccounts.map { WalletCardAccount(it, AccountKind.ASSET) } +
+            data.liabilityAccounts.map { WalletCardAccount(it, AccountKind.LIABILITY) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 24.dp),
@@ -211,6 +214,19 @@ private fun DarkAssetsLoaded(
         if (lendingAvailable && onOpenLendingPositions != null) {
             item(key = "asset-lending") {
                 DarkLendingEntryCard(onClick = onOpenLendingPositions)
+            }
+        }
+        if (walletAccounts.isNotEmpty()) {
+            item(key = "wallet-deck") {
+                WalletCardDeck(
+                    accounts = walletAccounts,
+                    onOpenAccountFlow = { accountId ->
+                        val target =
+                            data.assetAccounts.firstOrNull { it.accountId == accountId }
+                                ?: data.liabilityAccounts.firstOrNull { it.accountId == accountId }
+                        if (target != null) darkOpenAssetAccountFlow(target, onSelectAccount)
+                    },
+                )
             }
         }
         if (data.isEmpty) {

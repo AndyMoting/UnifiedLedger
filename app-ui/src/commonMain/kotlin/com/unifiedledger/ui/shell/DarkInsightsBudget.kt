@@ -18,6 +18,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
@@ -79,7 +80,26 @@ private fun DarkInsightsBudgetCard(
     onManageBudget: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val overspent = budget.isOverspent
+    val barColor =
+        when {
+            masked -> colors.muted.copy(alpha = 0.55f)
+            overspent -> colors.signal
+            else -> colors.accent
+        }
+    val trackColor =
+        when {
+            masked -> colors.surface3
+            overspent -> colors.signal.copy(alpha = 0.14f)
+            else -> colors.accent.copy(alpha = 0.14f)
+        }
+    val barWeight =
+        if (masked) {
+            0.5f
+        } else {
+            darkInsightsBudgetUsedWeight(budget.netExpenseMinorUnits, budget.limitMinorUnits)
+        }
     DarkInsightsStripedCard(barColor = if (overspent) colors.signal else colors.accent) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -96,19 +116,19 @@ private fun DarkInsightsBudgetCard(
             )
         }
         Text(
-            text = darkInsightsBudgetUsedText(budget),
+            text = darkDisplayAmount(darkInsightsBudgetUsedText(budget), masked),
             style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
             color = if (overspent) colors.signal else colors.ink2,
             fontSize = 13.sp,
         )
         DarkInsightsRatioBar(
-            weight = darkInsightsBudgetUsedWeight(budget.netExpenseMinorUnits, budget.limitMinorUnits),
-            color = if (overspent) colors.signal else colors.accent,
-            trackColor = (if (overspent) colors.signal else colors.accent).copy(alpha = 0.14f),
+            weight = barWeight,
+            color = barColor,
+            trackColor = trackColor,
         )
         darkInsightsBudgetStatusText(budget)?.let { status ->
             Text(
-                text = status,
+                text = darkDisplayAmount(status, masked),
                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = if (overspent) colors.signal else colors.muted,
                 fontSize = 12.sp,

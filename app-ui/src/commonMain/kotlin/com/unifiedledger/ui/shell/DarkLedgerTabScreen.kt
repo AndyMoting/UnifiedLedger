@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearanceMode
 import com.unifiedledger.ui.MonthStepEdges
 import com.unifiedledger.ui.isDarkAppearance
@@ -355,6 +356,8 @@ private fun DarkLedgerMonthBar(
             enabled = next != null,
             onClick = { next?.let(onNextMonth) },
         )
+        Spacer(Modifier.size(8.dp))
+        PrivacyMaskToggleButton()
     }
 }
 
@@ -483,6 +486,7 @@ private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
 @Composable
 private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val heroMuted = colors.heroInk.copy(alpha = 0.72f)
     val heroSecondary = colors.heroInk.copy(alpha = 0.84f)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
@@ -493,7 +497,7 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
             fontSize = 12.sp,
         )
         Text(
-            text = summary.balanceText,
+            text = darkDisplayAmount(summary.balanceText, masked),
             color = colors.heroInk,
             fontSize = 28.sp,
             style = tabularStyle,
@@ -501,13 +505,13 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Text(
-                text = "收入 ${summary.incomeText}",
+                text = "收入 ${darkDisplayAmount(summary.incomeText, masked)}",
                 color = heroSecondary,
                 style = tabularStyle,
                 fontSize = 12.sp,
             )
             Text(
-                text = "支出 ${summary.expenseText}",
+                text = "支出 ${darkDisplayAmount(summary.expenseText, masked)}",
                 color = heroSecondary,
                 style = tabularStyle,
                 fontSize = 12.sp,
@@ -519,6 +523,7 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
 @Composable
 private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val heroMuted = colors.heroInk.copy(alpha = 0.72f)
     val heroSecondary = colors.heroInk.copy(alpha = 0.88f)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
@@ -529,7 +534,9 @@ private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
             fontSize = 12.sp,
         )
         Text(
-            text = "已用 ${budget.usedText} / 额度 ${budget.limitText}",
+            text =
+                "已用 ${darkDisplayAmount(budget.usedText, masked)} / " +
+                    "额度 ${darkDisplayAmount(budget.limitText, masked)}",
             color = if (budget.isOverspent) colors.heroInk else heroSecondary,
             style = tabularStyle,
             fontSize = 13.sp,
@@ -537,7 +544,7 @@ private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
         val overspentText = budget.overspentText
         if (overspentText != null) {
             Text(
-                text = "已超支 $overspentText",
+                text = "已超支 ${darkDisplayAmount(overspentText, masked)}",
                 color = colors.heroInk,
                 style = tabularStyle,
                 fontSize = 12.sp,
@@ -546,7 +553,7 @@ private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
             val remainingText = budget.remainingText
             if (remainingText != null) {
                 Text(
-                    text = "剩余 $remainingText",
+                    text = "剩余 ${darkDisplayAmount(remainingText, masked)}",
                     color = heroMuted,
                     style = tabularStyle,
                     fontSize = 12.sp,
@@ -562,6 +569,7 @@ private fun DarkLedgerEntryRow(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val shape = RoundedCornerShape(18.dp)
     val subtitle = darkEntrySubtitleLine(item)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
@@ -612,7 +620,7 @@ private fun DarkLedgerEntryRow(
                 } else {
                     item.amountLines.forEach { line ->
                         Text(
-                            text = line.text,
+                            text = darkDisplayAmount(line.text, masked),
                             style = tabularStyle,
                             textAlign = TextAlign.End,
                             color = if (line.minorUnits < 0L) colors.red else colors.ink,

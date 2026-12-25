@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.budgetScopeKey
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -104,7 +105,7 @@ internal fun DarkBudgetSheet(
 ) {
     val colors = DarkLedgerTheme.colors
     val preferences = LocalAppearancePreferences.current
-    val amountMasked = preferences.amountMasked()
+    val amountMasked = LocalAmountMask.current || preferences.amountMasked()
     val latestOnBudgetChanged = rememberUpdatedState(onBudgetChanged)
     val latestOnBudgetBusyChanged = rememberUpdatedState(onBudgetBusyChanged)
     val controller =

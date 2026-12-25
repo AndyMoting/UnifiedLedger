@@ -12,6 +12,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
@@ -56,6 +57,7 @@ internal fun DarkInsightsTrendSection(
 @Composable
 private fun DarkInsightsTrendCard(data: DarkInsightsTrendData) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     DarkInsightsStripedCard(barColor = colors.accent) {
         Text(
             text = "近月趋势",
@@ -69,6 +71,8 @@ private fun DarkInsightsTrendCard(data: DarkInsightsTrendData) {
                 color = colors.ink2,
                 fontSize = 13.sp,
             )
+        } else if (!darkShouldRenderChartData(masked)) {
+            DarkPrivacyChartPlaceholder(title = "近月净支出趋势")
         } else {
             data.series.forEach { series ->
                 if (!series.isEmpty) {
@@ -82,6 +86,7 @@ private fun DarkInsightsTrendCard(data: DarkInsightsTrendData) {
 @Composable
 private fun DarkInsightsTrendSeriesBlock(series: DarkInsightsTrendSeries) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val maxMagnitude = series.maxNetExpenseMagnitude
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
@@ -103,7 +108,7 @@ private fun DarkInsightsTrendSeriesBlock(series: DarkInsightsTrendSeries) {
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = point.netExpenseText,
+                        text = darkDisplayAmount(point.netExpenseText, masked),
                         style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                         color = colors.ink2,
                         fontSize = 11.sp,

@@ -1,12 +1,17 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -15,12 +20,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ImportFormatId
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -72,10 +79,8 @@ internal fun DarkImportCard(
             onClick = { selected?.let(onLaunchPick) },
         )
         if (controller.importing) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = colors.accent,
-                trackColor = colors.surface3,
+            DarkImportProgressCard(
+                progress = controller.importProgress ?: DarkImportProgress(DarkImportParseStage.READING_FILE),
             )
         }
         if (controller.templateDownloadAvailable) {
@@ -115,6 +120,69 @@ internal fun DarkImportCard(
             )
         }
     }
+}
+
+/**
+ * Calm borderless 20.dp tonal card reporting the live staged parse progress of a large bill: the
+ * `1/4`..`4/4` step readout, the Chinese stage label and a smoothly animated progress bar.
+ */
+@Composable
+internal fun DarkImportProgressCard(progress: DarkImportProgress) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(20.dp)
+    val animatedFraction by
+        animateFloatAsState(
+            targetValue = progress.fraction.coerceIn(0f, 1f),
+            animationSpec = tween(durationMillis = 220),
+            label = "dark-import-progress",
+        )
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface2)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = progress.stage.label,
+                color = colors.ink,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = progress.stepText,
+                color = colors.accentText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+            )
+        }
+        LinearProgressIndicator(
+            progress = { animatedFraction },
+            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+            color = colors.accent,
+            trackColor = colors.surface3,
+        )
+        val detail = formatDarkImportProgressDetail(progress)
+        if (detail != null) {
+            Text(
+                text = detail,
+                color = colors.muted,
+                fontSize = 11.sp,
+            )
+        }
+    }
+}
+
+private fun formatDarkImportProgressDetail(progress: DarkImportProgress): String? {
+    val processed = progress.processedCount?.takeIf { it >= 0 } ?: return null
+    val total = progress.totalCount?.takeIf { it > 0 } ?: return "已处理 $processed 条"
+    return "已处理 $processed/$total 条"
 }
 
 @Composable

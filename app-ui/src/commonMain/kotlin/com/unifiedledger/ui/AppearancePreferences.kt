@@ -3,6 +3,7 @@ package com.unifiedledger.ui
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -57,6 +58,15 @@ interface AppearancePreferences {
     fun stylePreset(): UiStylePreset = UiStylePreset.IOS
 
     fun setStylePreset(preset: UiStylePreset) {}
+
+    /**
+     * Wave 3 Lane 3A: the per-account wallet card face, stored as an opaque encoded string keyed by
+     * the account id. `null` means no explicit choice, so the deck falls back to keyword/kind
+     * auto-matching. Default methods keep existing platform wiring and fakes source-compatible.
+     */
+    fun accountCardFace(accountId: String): String? = null
+
+    fun setAccountCardFace(accountId: String, encoded: String?) {}
 }
 
 /**
@@ -73,6 +83,7 @@ class InMemoryAppearancePreferences(
     private var appearanceMode: AppearanceMode by mutableStateOf(appearance)
     private var masked: Boolean by mutableStateOf(amountMasked)
     private var stylePresetValue: UiStylePreset by mutableStateOf(stylePreset)
+    private val cardFaces = mutableStateMapOf<String, String>()
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -90,6 +101,16 @@ class InMemoryAppearancePreferences(
 
     override fun setStylePreset(preset: UiStylePreset) {
         stylePresetValue = preset
+    }
+
+    override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
+
+    override fun setAccountCardFace(accountId: String, encoded: String?) {
+        if (encoded == null) {
+            cardFaces.remove(accountId)
+        } else {
+            cardFaces[accountId] = encoded
+        }
     }
 }
 

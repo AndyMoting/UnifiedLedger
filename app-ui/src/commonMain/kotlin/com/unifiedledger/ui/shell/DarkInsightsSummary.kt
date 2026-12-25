@@ -12,6 +12,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.p806ReportFutureMarkerText
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -115,6 +116,7 @@ private fun DarkInsightsNoPeriodSummaryBlock() {
 @Composable
 private fun DarkInsightsCurrencySummaryBlock(row: DarkInsightsCurrencySummary) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = "${row.currency.code} 结余",
@@ -122,7 +124,7 @@ private fun DarkInsightsCurrencySummaryBlock(row: DarkInsightsCurrencySummary) {
             fontSize = 12.sp,
         )
         Text(
-            text = row.balanceValueText,
+            text = darkDisplayAmount(row.balanceValueText, masked),
             style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
             color = if (row.isNegativeBalance) colors.signal else colors.ink,
             fontSize = 26.sp,
@@ -133,14 +135,14 @@ private fun DarkInsightsCurrencySummaryBlock(row: DarkInsightsCurrencySummary) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = row.incomeLineText,
+                text = darkDisplayAmount(row.incomeLineText, masked),
                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = row.netExpenseLineText,
+                text = darkDisplayAmount(row.netExpenseLineText, masked),
                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
@@ -152,7 +154,7 @@ private fun DarkInsightsCurrencySummaryBlock(row: DarkInsightsCurrencySummary) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = row.dailyAverageLineText,
+                text = darkDisplayAmount(row.dailyAverageLineText, masked),
                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,

@@ -1,0 +1,376 @@
+package com.unifiedledger.ui.shell
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.dp
+import com.unifiedledger.domain.AccountKind
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+
+/**
+ * Wave 3 Lane 3A: the visual surface of a payment/asset card in the Wallet deck.
+ *
+ * Everything in this file is presentation-only colour math: amounts stay in exact `Long` minor
+ * units everywhere else. The trickle of `Float`/`Double` below is limited to visual RGB, alpha
+ * and backdrop geometry — never to a money value.
+ */
+enum class AccountCardTexture {
+    NONE,
+    LINES,
+    DOTS,
+    RINGS,
+    WAVES,
+    GRID,
+    RAYS,
+}
+
+/**
+ * One resolved card face: two opaque ARGB tones, a procedural texture and the preset that seeded
+ * it (or `null` for the automatic by-kind fallback). [isCreditDarkened] records that the credit
+ * darkening pass was applied so a round-trip through [encodeAccountCardFace] is lossless.
+ */
+data class AccountCardFace(
+    val primaryArgb: Long,
+    val secondaryArgb: Long,
+    val texture: AccountCardTexture,
+    val presetId: String? = null,
+    val isCreditDarkened: Boolean = false,
+)
+
+/** One built-in Chinese bank / payment preset, matched against the account name by keyword. */
+data class AccountCardPreset(
+    val id: String,
+    val displayName: String,
+    val keywords: List<String>,
+    val primaryArgb: Long,
+    val secondaryArgb: Long,
+    val defaultTexture: AccountCardTexture,
+)
+
+/** Fraction of brightness removed from credit / liability card faces (~26%). */
+const val CREDIT_DARKEN_FRACTION: Float = 0.26f
+
+private const val ENCODING_VERSION: String = "v1"
+private const val ENCODING_SEPARATOR: String = "|"
+private const val ENCODING_NULL_PRESET: String = "-"
+private const val DEEP_INK_ARGB: Long = 0xFF101828L
+private const val WHITE_ARGB: Long = 0xFFFFFFFFL
+
+private val CREDIT_KEYWORDS: List<String> = listOf("信用卡", "花呗", "白条")
+private val INVESTMENT_KEYWORDS: List<String> = listOf("投资", "基金", "股票", "证券", "理财")
+
+/** The 17 built-in Chinese bank and payment presets, in display order. */
+val ACCOUNT_CARD_PRESETS: List<AccountCardPreset> =
+    listOf(
+        AccountCardPreset("cmb", "招商银行", listOf("招商银行", "招行", "CMB"), 0xFFC8161DL, 0xFF8E0E14L, AccountCardTexture.RINGS),
+        AccountCardPreset("icbc", "工商银行", listOf("工商银行", "工行", "ICBC"), 0xFFC61D23L, 0xFF8F1318L, AccountCardTexture.LINES),
+        AccountCardPreset("ccb", "建设银行", listOf("建设银行", "建行", "CCB"), 0xFF003B8FL, 0xFF00255CL, AccountCardTexture.GRID),
+        AccountCardPreset("abc", "农业银行", listOf("农业银行", "农行", "ABC"), 0xFF007A53L, 0xFF005238L, AccountCardTexture.WAVES),
+        AccountCardPreset("boc", "中国银行", listOf("中国银行", "中行", "BOC"), 0xFFA81B2CL, 0xFF74111EL, AccountCardTexture.RAYS),
+        AccountCardPreset("bocom", "交通银行", listOf("交通银行", "交行", "BOCOM"), 0xFF1C3F8CL, 0xFF112A63L, AccountCardTexture.LINES),
+        AccountCardPreset("psbc", "邮储银行", listOf("邮储银行", "邮政", "PSBC"), 0xFF007B4AL, 0xFF005332L, AccountCardTexture.DOTS),
+        AccountCardPreset("cmbc", "民生银行", listOf("民生银行", "民生", "CMBC"), 0xFF136F8AL, 0xFF0C4B60L, AccountCardTexture.WAVES),
+        AccountCardPreset("citic", "中信银行", listOf("中信银行", "中信", "CITIC"), 0xFFB81B22L, 0xFF801217L, AccountCardTexture.DOTS),
+        AccountCardPreset("spdb", "浦发银行", listOf("浦发银行", "浦发", "SPDB"), 0xFF173E88L, 0xFF0F2A60L, AccountCardTexture.GRID),
+        AccountCardPreset("cib", "兴业银行", listOf("兴业银行", "兴业", "CIB"), 0xFF0A5BA8L, 0xFF063E75L, AccountCardTexture.RAYS),
+        AccountCardPreset("pab", "平安银行", listOf("平安银行", "平安", "PAB"), 0xFFEA5504L, 0xFFA83A00L, AccountCardTexture.LINES),
+        AccountCardPreset("ceb", "光大银行", listOf("光大银行", "光大", "CEB"), 0xFF6B2D8BL, 0xFF491C5FL, AccountCardTexture.DOTS),
+        AccountCardPreset("hxb", "华夏银行", listOf("华夏银行", "华夏", "HXB"), 0xFFC9282DL, 0xFF8C1A1FL, AccountCardTexture.GRID),
+        AccountCardPreset("cgb", "广发银行", listOf("广发银行", "广发", "CGB"), 0xFFC4161CL, 0xFF870F14L, AccountCardTexture.LINES),
+        AccountCardPreset("wechat", "微信支付", listOf("微信支付", "微信", "零钱"), 0xFF07C160L, 0xFF058A44L, AccountCardTexture.WAVES),
+        AccountCardPreset("alipay", "支付宝", listOf("支付宝", "余额宝", "花呗"), 0xFF1677FFL, 0xFF0E54B8L, AccountCardTexture.RINGS),
+    )
+
+/** Human-readable texture label used by the card-face customisation sheet. */
+fun accountCardTextureLabel(texture: AccountCardTexture): String =
+    when (texture) {
+        AccountCardTexture.NONE -> "无纹理"
+        AccountCardTexture.LINES -> "斜线"
+        AccountCardTexture.DOTS -> "圆点"
+        AccountCardTexture.RINGS -> "同心圆"
+        AccountCardTexture.WAVES -> "波浪"
+        AccountCardTexture.GRID -> "网格"
+        AccountCardTexture.RAYS -> "射线"
+    }
+
+/** True when the account is a credit/liability surface that receives the 26% darkening pass. */
+fun isCreditAccount(
+    accountName: String,
+    accountKind: AccountKind,
+): Boolean =
+    accountKind == AccountKind.LIABILITY ||
+        CREDIT_KEYWORDS.any { keyword -> accountName.contains(keyword, ignoreCase = true) }
+
+/** Pure visual RGB darkening (alpha preserved). Used only for card surfaces, never for money. */
+fun darkenArgb(
+    argb: Long,
+    fraction: Float,
+): Long {
+    val factor = 1f - fraction.coerceIn(0f, 1f)
+    val alpha = (argb ushr 24) and 0xFFL
+    val red = (((argb ushr 16) and 0xFFL) * factor).toLong().coerceIn(0L, 255L)
+    val green = (((argb ushr 8) and 0xFFL) * factor).toLong().coerceIn(0L, 255L)
+    val blue = ((argb and 0xFFL) * factor).toLong().coerceIn(0L, 255L)
+    return (alpha shl 24) or (red shl 16) or (green shl 8) or blue
+}
+
+/** WCAG relative luminance of an opaque ARGB colour. Visual only. */
+fun relativeLuminance(argb: Long): Double {
+    fun channel(shift: Int): Double {
+        val srgb = ((argb ushr shift) and 0xFFL) / 255.0
+        return if (srgb <= 0.03928) srgb / 12.92 else ((srgb + 0.055) / 1.055).pow(2.4)
+    }
+    return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+/**
+ * Automatic high-contrast ink for a card surface: whichever of white or deep ink `#101828`
+ * yields the higher WCAG contrast ratio against [primaryArgb].
+ */
+fun chooseCardInk(primaryArgb: Long): Color {
+    val luminance = relativeLuminance(primaryArgb)
+    val whiteContrast = (relativeLuminance(WHITE_ARGB) + 0.05) / (luminance + 0.05)
+    val inkContrast = (luminance + 0.05) / (relativeLuminance(DEEP_INK_ARGB) + 0.05)
+    return if (whiteContrast >= inkContrast) Color(WHITE_ARGB) else Color(DEEP_INK_ARGB)
+}
+
+/** Resolves the card face for one account, preferring an explicit stored face over auto-match. */
+fun resolveAccountCardFace(
+    accountName: String,
+    accountKind: AccountKind = AccountKind.ASSET,
+    storedEncoded: String? = null,
+): AccountCardFace {
+    storedEncoded?.let { raw -> decodeAccountCardFace(raw) }?.let { stored -> return stored }
+    val credit = isCreditAccount(accountName, accountKind)
+    val preset = matchAccountCardPreset(accountName)
+    if (preset != null) {
+        return faceFromPreset(preset, texture = preset.defaultTexture, credit = credit)
+    }
+    return fallbackFace(accountName, accountKind, credit, texture = null)
+}
+
+/**
+ * Matches the preset whose keyword is the longest hit in the account name, so a more specific
+ * code (`BOCOM`, `CMBC`) wins over a shorter prefix (`BOC`, `CMB`). Ties keep display order.
+ */
+private fun matchAccountCardPreset(accountName: String): AccountCardPreset? {
+    var bestPreset: AccountCardPreset? = null
+    var bestLength = 0
+    for (preset in ACCOUNT_CARD_PRESETS) {
+        for (keyword in preset.keywords) {
+            if (keyword.length > bestLength && accountName.contains(keyword, ignoreCase = true)) {
+                bestPreset = preset
+                bestLength = keyword.length
+            }
+        }
+    }
+    return bestPreset
+}
+
+/** Builds a face from one preset id, applying the credit darkening pass when appropriate. */
+fun accountCardFaceFromPreset(
+    presetId: String,
+    accountName: String,
+    accountKind: AccountKind,
+    texture: AccountCardTexture? = null,
+): AccountCardFace? {
+    val preset = ACCOUNT_CARD_PRESETS.firstOrNull { it.id == presetId } ?: return null
+    val credit = isCreditAccount(accountName, accountKind)
+    return faceFromPreset(preset, texture = texture ?: preset.defaultTexture, credit = credit)
+}
+
+/** Replaces only the texture of an existing face, preserving colour, preset and credit flag. */
+fun accountCardFaceWithTexture(
+    face: AccountCardFace,
+    texture: AccountCardTexture,
+): AccountCardFace = face.copy(texture = texture)
+
+private fun faceFromPreset(
+    preset: AccountCardPreset,
+    texture: AccountCardTexture,
+    credit: Boolean,
+): AccountCardFace =
+    AccountCardFace(
+        primaryArgb =
+            if (credit) darkenArgb(preset.primaryArgb, CREDIT_DARKEN_FRACTION) else preset.primaryArgb,
+        secondaryArgb =
+            if (credit) darkenArgb(preset.secondaryArgb, CREDIT_DARKEN_FRACTION) else preset.secondaryArgb,
+        texture = texture,
+        presetId = preset.id,
+        isCreditDarkened = credit,
+    )
+
+private fun fallbackFace(
+    accountName: String,
+    accountKind: AccountKind,
+    credit: Boolean,
+    texture: AccountCardTexture?,
+): AccountCardFace {
+    val investment = INVESTMENT_KEYWORDS.any { keyword -> accountName.contains(keyword, ignoreCase = true) }
+    val base =
+        when {
+            investment -> Triple(0xFF8A6A1FL, 0xFF5F4814L, AccountCardTexture.RAYS)
+            accountKind == AccountKind.LIABILITY -> Triple(0xFF4F5A70L, 0xFF333C4EL, AccountCardTexture.LINES)
+            accountKind == AccountKind.ASSET -> Triple(0xFF2E6F63L, 0xFF1D4A42L, AccountCardTexture.WAVES)
+            else -> Triple(0xFF445A86L, 0xFF2C3C5CL, AccountCardTexture.GRID)
+        }
+    val resolvedTexture = texture ?: base.third
+    return AccountCardFace(
+        primaryArgb = if (credit) darkenArgb(base.first, CREDIT_DARKEN_FRACTION) else base.first,
+        secondaryArgb = if (credit) darkenArgb(base.second, CREDIT_DARKEN_FRACTION) else base.second,
+        texture = resolvedTexture,
+        presetId = null,
+        isCreditDarkened = credit,
+    )
+}
+
+/** Lossless, versioned encoding of a card face for the (no-SQLite-change) preferences port. */
+fun encodeAccountCardFace(face: AccountCardFace): String =
+    listOf(
+        ENCODING_VERSION,
+        formatArgbHex(face.primaryArgb),
+        formatArgbHex(face.secondaryArgb),
+        face.texture.name,
+        face.presetId ?: ENCODING_NULL_PRESET,
+        if (face.isCreditDarkened) "1" else "0",
+    ).joinToString(ENCODING_SEPARATOR)
+
+/** Fail-closed decoder: any unknown, truncated or corrupt string returns `null`. */
+fun decodeAccountCardFace(raw: String?): AccountCardFace? {
+    if (raw.isNullOrEmpty()) return null
+    val parts = raw.split(ENCODING_SEPARATOR)
+    if (parts.size != 6) return null
+    if (parts[0] != ENCODING_VERSION) return null
+    val primary = parseArgbHex(parts[1]) ?: return null
+    val secondary = parseArgbHex(parts[2]) ?: return null
+    val texture = AccountCardTexture.entries.firstOrNull { it.name == parts[3] } ?: return null
+    val presetPart = parts[4]
+    val presetId =
+        if (presetPart == ENCODING_NULL_PRESET) {
+            null
+        } else {
+            if (ACCOUNT_CARD_PRESETS.none { it.id == presetPart }) return null
+            presetPart
+        }
+    val credit =
+        when (parts[5]) {
+            "0" -> false
+            "1" -> true
+            else -> return null
+        }
+    return AccountCardFace(
+        primaryArgb = primary,
+        secondaryArgb = secondary,
+        texture = texture,
+        presetId = presetId,
+        isCreditDarkened = credit,
+    )
+}
+
+private fun formatArgbHex(argb: Long): String =
+    (argb and 0xFFFFFFFFL).toString(16).padStart(8, '0')
+
+private fun parseArgbHex(token: String): Long? {
+    if (token.length != 8) return null
+    if (!token.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+    val value = token.toLongOrNull(16) ?: return null
+    val alpha = (value ushr 24) and 0xFFL
+    if (alpha == 0L) return null
+    return value
+}
+
+/** Low-alpha procedural textures drawn over the card gradient. */
+internal fun DrawScope.drawAccountCardTexture(
+    texture: AccountCardTexture,
+    ink: Color,
+) {
+    val lineColor = ink.copy(alpha = 0.10f)
+    when (texture) {
+        AccountCardTexture.NONE -> Unit
+        AccountCardTexture.LINES -> {
+            val step = 22.dp.toPx()
+            val stroke = 1.5.dp.toPx()
+            var x = -size.height
+            while (x < size.width) {
+                drawLine(lineColor, Offset(x, size.height), Offset(x + size.height, 0f), stroke)
+                x += step
+            }
+        }
+        AccountCardTexture.DOTS -> {
+            val step = 20.dp.toPx()
+            val radius = 1.6.dp.toPx()
+            var y = step / 2f
+            while (y < size.height) {
+                var x = step / 2f
+                while (x < size.width) {
+                    drawCircle(lineColor, radius, Offset(x, y))
+                    x += step
+                }
+                y += step
+            }
+        }
+        AccountCardTexture.RINGS -> {
+            val center = Offset(size.width * 0.88f, size.height * 0.16f)
+            val step = 18.dp.toPx()
+            val stroke = Stroke(width = 1.3.dp.toPx())
+            var radius = step
+            while (radius < size.width) {
+                drawCircle(lineColor, radius, center, style = stroke)
+                radius += step
+            }
+        }
+        AccountCardTexture.WAVES -> {
+            val stroke = Stroke(width = 1.4.dp.toPx())
+            val step = size.height / 5f
+            var index = 0
+            while (index < 5) {
+                drawArc(
+                    color = lineColor,
+                    startAngle = 200f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(-size.width * 0.15f, index * step - step * 0.5f),
+                    size = Size(size.width * 1.3f, step * 1.6f),
+                    style = stroke,
+                )
+                index++
+            }
+        }
+        AccountCardTexture.GRID -> {
+            val step = 24.dp.toPx()
+            val stroke = 1.dp.toPx()
+            var x = step
+            while (x < size.width) {
+                drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), stroke)
+                x += step
+            }
+            var y = step
+            while (y < size.height) {
+                drawLine(lineColor, Offset(0f, y), Offset(size.width, y), stroke)
+                y += step
+            }
+        }
+        AccountCardTexture.RAYS -> {
+            val origin = Offset(size.width, 0f)
+            val length = size.width * 2.4f
+            val steps = 12
+            val stroke = 1.2.dp.toPx()
+            var index = 0
+            while (index <= steps) {
+                val angle = PI / 2.0 + (PI / 2.0) * (index.toDouble() / steps.toDouble())
+                val end =
+                    Offset(
+                        origin.x + (cos(angle) * length).toFloat(),
+                        origin.y + (sin(angle) * length).toFloat(),
+                    )
+                drawLine(lineColor, origin, end, stroke)
+                index++
+            }
+        }
+    }
+}
