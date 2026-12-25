@@ -21,7 +21,7 @@ class LedgerLeaseDarkEntryGateway(
 ) : DarkEntryGateway {
     private data class CachedEntryOptions(
         val generation: Int,
-        val ledgerId: LedgerId,
+        val ledgerId: LedgerId?,
         val options: DarkEntryOptions,
     )
 

@@ -6,8 +6,13 @@ import com.unifiedledger.application.export.readable.LedgerRuntimeLeasePortResul
 import com.unifiedledger.application.export.readable.ReadableExportCancellation
 import com.unifiedledger.application.export.readable.ReadableExportSheetWriter
 import com.unifiedledger.application.export.readable.ReadableLedgerExport
+import com.unifiedledger.application.export.readable.ReadableLedgerExportFailure
 import com.unifiedledger.application.export.readable.ReadableLedgerExportProgressListener
+import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
 import com.unifiedledger.domain.LedgerId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /*
  * P8-05 批 b (D-331 spec sections 4 批 b / D-E11/D-E12; V-7): the shared readable-export host
@@ -99,3 +104,44 @@ typealias ReadableExportGraphFactory =
         cancellation: ReadableExportCancellation,
         progressListener: ReadableLedgerExportProgressListener?,
     ) -> ReadableLedgerExport
+
+/**
+ * P8-05 批 b (D-331): the readable-export run/land pipeline. The export runs on
+ * [Dispatchers.Default] (off the UI thread); the D-E9 progress landings and the typed result hop
+ * back onto the composition's main dispatcher (`scope`'s context) before they dispatch. A result
+ * captured under a superseded generation is DISCARDED ([isCurrentGeneration]); a throwing export
+ * still lands a typed [ReadableLedgerExportResult.Failed] instead of stranding the surface running.
+ */
+internal fun runReadableExport(
+    scope: CoroutineScope,
+    generation: Generation,
+    request: ReadableExportRequest,
+    newExport: (cancellation: ReadableExportCancellation, progressListener: ReadableLedgerExportProgressListener?) -> ReadableLedgerExport,
+    cancelRequested: () -> Boolean,
+    isCurrentGeneration: (Generation) -> Boolean,
+    onProgress: (exportedRows: Long, totalRows: Int) -> Unit,
+    land: (ReadableLedgerExportResult) -> Unit,
+) {
+    scope.launch(Dispatchers.Default) {
+        val result =
+            try {
+                // The cancellation/progress faces are CONSTRUCTOR parameters of the use case; the
+                // platform factory wires its own sink bridge plus whatever this run passes in (one
+                // concrete use case per run — no cross-run state). The listener body hops onto
+                // [scope]'s dispatcher: the use case calls it on the export worker, and the progress
+                // dispatch (a multi-field state write) must run on the composition main dispatcher.
+                newExport(
+                    ReadableExportCancellation { cancelRequested() },
+                    ReadableLedgerExportProgressListener { exportedRows, totalRows ->
+                        scope.launch { onProgress(exportedRows, totalRows) }
+                    },
+                ).export(request.ledgerId)
+            } catch (failure: Throwable) {
+                ReadableLedgerExportResult.Failed(ReadableLedgerExportFailure.WRITE_FAILED)
+            }
+        scope.launch {
+            if (!isCurrentGeneration(generation)) return@launch
+            land(result)
+        }
+    }
+}
