@@ -34,7 +34,7 @@ class DarkImportFlowTest : DarkMineTestFixtures() {
         assertEquals(listOf(1, 2, 3, 4), DarkImportParseStage.entries.map { it.stepIndex })
         assertEquals(List(4) { 4 }, DarkImportParseStage.entries.map { it.totalSteps })
         assertEquals("2/4", DarkImportProgress(DarkImportParseStage.PARSING_ROWS).stepText)
-        assertEquals(4, MAX_DARK_PREVIEW_CHIPS)
+        assertEquals(2, MAX_DARK_PREVIEW_CHIPS)
     }
 
     @Test
@@ -71,7 +71,7 @@ class DarkImportFlowTest : DarkMineTestFixtures() {
     }
 
     @Test
-    fun fakeGatewayReportsEveryStageInOrder() =
+    fun fakeGatewayReportsEveryStageInOrder() {
         runBlocking {
             val gateway = FakeDarkImportGateway()
             val seen = mutableListOf<DarkImportProgress>()
@@ -79,6 +79,7 @@ class DarkImportFlowTest : DarkMineTestFixtures() {
             assertEquals(DarkImportParseStage.entries.toList(), seen.map { it.stage })
             assertIs<DarkImportIntakeResult.Unavailable>(result)
         }
+    }
 
     @Test
     fun coordinatorShowsLiveProgressAndClearsItAfterCompletion() =

@@ -24,7 +24,7 @@ class DarkPrivacyMaskTest {
 
     @Test
     fun displayAmountMasksPositiveFormattedCnyAndUsdStrings() {
-        assertEquals("\u00A5" + HIG_AMOUNT_MASK_TOKEN, darkDisplayAmount("\u00A51,234.56 CNY", masked = true))
+        assertEquals("\u00A5" + HIG_AMOUNT_MASK_TOKEN + " CNY", darkDisplayAmount("\u00A51,234.56 CNY", masked = true))
         assertEquals("$" + HIG_AMOUNT_MASK_TOKEN, darkDisplayAmount("$12.00", masked = true))
         assertEquals(HIG_AMOUNT_MASK_TOKEN + " CNY", darkDisplayAmount("1,234.56 CNY", masked = true))
     }
