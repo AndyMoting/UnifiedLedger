@@ -307,6 +307,7 @@ internal fun LazyListScope.darkSearchTagMerchantResults(
     controller: DarkTagMerchantSearchController,
     scope: CoroutineScope,
     onOpenTransaction: (TransactionId) -> Unit,
+    totalCount: Long? = null,
 ) {
     if (controller.loading) {
         item(key = "tag-search-loading") {
@@ -325,8 +326,14 @@ internal fun LazyListScope.darkSearchTagMerchantResults(
     if (!controller.submitted) return
     item(key = "tag-search-header") {
         val colors = DarkLedgerTheme.colors
+        val headerText =
+            if (totalCount != null) {
+                "筛选结果 · 共 $totalCount 笔"
+            } else {
+                "筛选结果 · 已加载 ${controller.entries.size} 笔"
+            }
         Text(
-            text = "筛选结果 · 已加载 ${controller.entries.size} 笔",
+            text = headerText,
             color = colors.ink,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
