@@ -92,6 +92,7 @@ internal fun capDarkEntryNote(text: String): String = if (text.length <= DARK_EN
 data class DarkQuickEntryActivityState(
     val hasUnsavedInput: Boolean = false,
     val busy: Boolean = false,
+    val hasUnknownCommit: Boolean = false,
 )
 
 /** Resolves the sheet's initial entry kind; both parameter names stay source-compatible. */
@@ -403,6 +404,7 @@ private fun DarkQuickEntryContent(
                     controller.hasUnknownCommit ||
                     controller.rechecking ||
                     creatingCounterparty,
+            hasUnknownCommit = controller.hasUnknownCommit,
         )
     SideEffect {
         onActivityChange(activity)

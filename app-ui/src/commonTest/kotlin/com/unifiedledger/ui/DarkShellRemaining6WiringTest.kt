@@ -1,12 +1,37 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.ExplicitManualSave
+import com.unifiedledger.application.ImportCandidateId
+import com.unifiedledger.application.ImportRequestId
+import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportRouteReplacementPreview
+import com.unifiedledger.application.ImportRouteReplacementPreviewDirection
+import com.unifiedledger.application.ImportRouteReplacementPreviewLeg
+import com.unifiedledger.application.ImportRouteReplacementPreviewLegRole
+import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
+import com.unifiedledger.application.ImportRouteReplacementRequest
+import com.unifiedledger.application.ImportRouteReplacementTarget
+import com.unifiedledger.application.ImportSessionDetail
+import com.unifiedledger.application.ImportSessionItemDisposition
+import com.unifiedledger.application.ImportSessionItemProvenance
+import com.unifiedledger.application.ImportSessionItemRecord
+import com.unifiedledger.application.ImportSessionRecovery
+import com.unifiedledger.application.ImportSessionUndoBlock
+import com.unifiedledger.application.ImportSessionUndoBlockKind
+import com.unifiedledger.application.ImportSessionUndoMember
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUnprovenRow
 import com.unifiedledger.application.LedgerEntryRow
+import com.unifiedledger.application.PaymentAccountOption
+import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.TagMerchantFilterCondition
 import com.unifiedledger.application.TagMerchantFilterCursor
 import com.unifiedledger.application.TagMerchantFilterFailureCode
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.Posting
@@ -24,15 +49,33 @@ import com.unifiedledger.ui.shell.DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_SEARCH_MERCHANT_MONTH_EMPTY_TEXT
 import com.unifiedledger.ui.shell.DARK_SEARCH_TAG_GROUP_NON_ADDITIVE_DISCLOSURE
 import com.unifiedledger.ui.shell.DarkDetailLeg
+import com.unifiedledger.ui.shell.DarkEntryAccountOption
+import com.unifiedledger.ui.shell.DarkEntryController
+import com.unifiedledger.ui.shell.DarkEntryFrozenSnapshot
+import com.unifiedledger.ui.shell.DarkEntryGateway
+import com.unifiedledger.ui.shell.DarkEntryOptions
+import com.unifiedledger.ui.shell.DarkEntryOptionsResult
+import com.unifiedledger.ui.shell.DarkEntrySubmitRequest
+import com.unifiedledger.ui.shell.DarkEntrySubmitResult
 import com.unifiedledger.ui.shell.DarkImportActivityState
+import com.unifiedledger.ui.shell.DarkImportSessionController
+import com.unifiedledger.ui.shell.DarkImportSessionUndoOperationSnapshot
+import com.unifiedledger.ui.shell.DarkImportSessionUndoOperationStore
+import com.unifiedledger.ui.shell.DarkImportSessionUndoPhase
 import com.unifiedledger.ui.shell.DarkMerchantMonthlyAccumulation
 import com.unifiedledger.ui.shell.DarkMerchantMonthlyAccumulationResult
 import com.unifiedledger.ui.shell.DarkMineController
 import com.unifiedledger.ui.shell.DarkMineStep
 import com.unifiedledger.ui.shell.DarkReadableExportController
+import com.unifiedledger.ui.shell.DarkRouteReplacementController
+import com.unifiedledger.ui.shell.DarkRouteReplacementFrozenOperationSnapshot
+import com.unifiedledger.ui.shell.DarkRouteReplacementFrozenOperationStore
+import com.unifiedledger.ui.shell.DarkSaveableEntryFrozenSnapshotStore
+import com.unifiedledger.ui.shell.DarkShellAndroidBackAction
 import com.unifiedledger.ui.shell.DarkShellBusyState
 import com.unifiedledger.ui.shell.DarkShellOverlay
 import com.unifiedledger.ui.shell.DarkShellRemaining6State
+import com.unifiedledger.ui.shell.DarkShellTab
 import com.unifiedledger.ui.shell.DarkTagMerchantCatalog
 import com.unifiedledger.ui.shell.DarkTagMerchantFilterEntry
 import com.unifiedledger.ui.shell.DarkTagMerchantFilterPage
@@ -45,9 +88,18 @@ import com.unifiedledger.ui.shell.darkDetailActionsEnabled
 import com.unifiedledger.ui.shell.darkDetailAnnotationActionVisible
 import com.unifiedledger.ui.shell.darkDetailRefundActionVisible
 import com.unifiedledger.ui.shell.darkDetailRouteReplacementActionVisible
+import com.unifiedledger.ui.shell.darkEntryFrozenSnapshotStoreDecode
+import com.unifiedledger.ui.shell.darkEntryFrozenSnapshotStoreEncode
+import com.unifiedledger.ui.shell.darkImportSessionUndoOperationStoreDecode
+import com.unifiedledger.ui.shell.darkImportSessionUndoOperationStoreEncode
+import com.unifiedledger.ui.shell.darkQuickEntryDismissBlocked
+import com.unifiedledger.ui.shell.darkRouteReplacementFrozenOperationStoreDecode
+import com.unifiedledger.ui.shell.darkRouteReplacementFrozenOperationStoreEncode
+import com.unifiedledger.ui.shell.darkRouteReplacementUnresolved
 import com.unifiedledger.ui.shell.darkSearchMerchantAccumulationAmountLines
 import com.unifiedledger.ui.shell.darkSearchMerchantAccumulationDisclosure
 import com.unifiedledger.ui.shell.darkSearchTagGroupTotalDisplays
+import com.unifiedledger.ui.shell.darkShellAndroidBackAction
 import com.unifiedledger.ui.shell.darkShellBusyStateFromActivity
 import com.unifiedledger.ui.shell.darkShellOverlayDismissBlocked
 import com.unifiedledger.ui.shell.darkShellOverlayRenderOrder
@@ -56,6 +108,7 @@ import com.unifiedledger.ui.shell.darkShellRestoreCommitTransition
 import com.unifiedledger.ui.shell.darkShellShouldDeferExternalNavigation
 import com.unifiedledger.ui.shell.darkShellShouldDrainDeferredNavigation
 import com.unifiedledger.ui.shell.darkShellTopOverlay
+import com.unifiedledger.ui.shell.darkSyncRouteReplacementBusy
 import com.unifiedledger.ui.shell.dispatchDarkMineSystemBack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,8 +117,10 @@ import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -134,6 +189,158 @@ class DarkShellRemaining6WiringTest {
             canVoid = true,
             isVoided = isVoided,
         )
+
+    private class FakeShellEntryGateway(
+        private val options: DarkEntryOptions,
+    ) : DarkEntryGateway {
+        override suspend fun loadOptions(): DarkEntryOptionsResult = DarkEntryOptionsResult.Loaded(options)
+
+        override suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult = DarkEntrySubmitResult.Success
+    }
+
+    private fun routeSnapshot(
+        message: String = "结果未知|含分隔符\n%",
+    ): DarkRouteReplacementFrozenOperationSnapshot {
+        val ledgerId = LedgerId("ledger-route")
+        val txId = TransactionId("tx-route")
+        val offerAccount = AccountId("acct-route-2")
+        val transferAccounts =
+            listOf(
+                PaymentAccountOption(AccountId("acct-route-2"), CurrencyUnit("USD", 2), "美元|账户"),
+            )
+        val preview =
+            ImportRouteReplacementPreview(
+                candidateId = ImportCandidateId("candidate-route"),
+                transactionId = txId,
+                candidateKind = "ordinary_flow",
+                providerFormat = "wechat-xlsx",
+                sourceId = "source-route",
+                sourceRouteKind = null,
+                currentVersionId = TransactionVersionId("version-route-1"),
+                expectedContentHash = "sha256:route-hash",
+                authorizedRouteSequence = 0,
+                latestRouteSequence = 0,
+                direction = ImportRouteReplacementPreviewDirection.OUT,
+                legs =
+                    listOf(
+                        ImportRouteReplacementPreviewLeg(
+                            accountId = AccountId("acct-route-1"),
+                            amountMinor = 12_345L,
+                            currencyCode = "CNY",
+                            currencyPrecision = 2,
+                            role = ImportRouteReplacementPreviewLegRole.OWNED_REAL_ASSET,
+                        ),
+                        ImportRouteReplacementPreviewLeg(
+                            accountId = AccountId("expense-route"),
+                            amountMinor = -12_345L,
+                            currencyCode = "CNY",
+                            currencyPrecision = 2,
+                            role = ImportRouteReplacementPreviewLegRole.COUNTERPART,
+                        ),
+                    ),
+                offer =
+                    ImportRouteReplacementPreviewOffer.CompleteOwnTransfer(
+                        fixedFromAccountId = AccountId("acct-route-1"),
+                        fixedToAccountId = null,
+                    ),
+            )
+        val request =
+            ImportRouteReplacementRequest(
+                identity = ImportRequestIdentity(ledgerId, ImportRequestId("route-request-1")),
+                candidateId = ImportCandidateId("candidate-route"),
+                expectedContentHash = "sha256:route-hash",
+                expectedLatestRouteSequence = 0,
+                expectedCurrentVersionId = TransactionVersionId("version-route-1"),
+                target =
+                    ImportRouteReplacementTarget.CompleteOwnTransfer(
+                        fromAccountId = AccountId("acct-route-1"),
+                        toAccountId = offerAccount,
+                    ),
+                createdAt = "2026-03-01T10:00:00Z",
+            )
+        return DarkRouteReplacementFrozenOperationSnapshot(
+            request = request,
+            transactionId = txId,
+            preview = preview,
+            transferAccounts = transferAccounts,
+            transferAccountsUnavailable = false,
+            previewGeneration = 7,
+            message = message,
+        )
+    }
+
+    private fun undoSnapshot(
+        message: String = "撤销结果未确认|分隔\n%",
+    ): DarkImportSessionUndoOperationSnapshot {
+        val member =
+            ImportSessionUndoMember(
+                candidateId = "candidate-1",
+                transactionId = "tx-1",
+                initialVersionId = "version-1",
+                authorizedRouteSequence = 2L,
+                voidSequence = 0L,
+            )
+        val block =
+            ImportSessionUndoBlock(
+                kind = ImportSessionUndoBlockKind.RECONCILIATION_DEPENDENCY,
+                candidateId = "candidate-1",
+                transactionId = "tx-1",
+            )
+        val request =
+            ImportSessionUndoRequest(
+                ledgerId = LedgerId("ledger-undo"),
+                requestId = RequestId("undo-request-1"),
+                inputRef = "session-a",
+                members = listOf(member),
+                confirmation = ExplicitManualSave,
+            )
+        val detail =
+            ImportSessionDetail.Recorded(
+                recovery =
+                    ImportSessionRecovery(
+                        inputRef = "session-a",
+                        formatId = "alipay-csv",
+                        expectedRecordCount = 2L,
+                        createdAt = "2026-03-01T10:00:00Z",
+                        items =
+                            listOf(
+                                ImportSessionItemRecord(
+                                    recordOrdinal = 0,
+                                    disposition = ImportSessionItemDisposition.INTAKEN,
+                                    selected = true,
+                                    intakeRequestId = "intake-1",
+                                    sourceId = "source-1",
+                                    reviewMarker = "review:refund-marker",
+                                    diagnosticCode = "DIAG_CODE",
+                                    diagnosticSeverity = "warning",
+                                    diagnosticScope = "candidate",
+                                    diagnosticFieldRole = "amount",
+                                    provenance = ImportSessionItemProvenance.PERSISTED,
+                                    confirmedTransactionId = "tx-1",
+                                    confirmedAt = "2026-03-01T10:01:00Z",
+                                    confirmedEffective = true,
+                                ),
+                            ),
+                        unprovenRows = listOf(ImportSessionUnprovenRow(recordOrdinal = 1, sourceId = "source-2")),
+                        unlocatedRecordCount = 0L,
+                    ),
+            )
+        val preview =
+            ImportSessionUndoPreviewResult.Available(
+                scopeId = "session-a",
+                fingerprint = "sha256:undo-fingerprint",
+                members = listOf(member),
+                blocks = listOf(block),
+            )
+        return DarkImportSessionUndoOperationSnapshot(
+            request = request,
+            previewGeneration = 4,
+            message = message,
+            selectedInputRef = "session-a",
+            detail = detail,
+            undoPreview = preview,
+        )
+    }
 
     // ---------------------------------------------------------------- shell wiring
 
@@ -212,14 +419,19 @@ class DarkShellRemaining6WiringTest {
         val request = com.unifiedledger.ui.ExternalNavigationRequest.OpenCurrentMonth
         val busyStates =
             listOf(
+                DarkShellBusyState(quickEntryUnknownCommit = true),
                 DarkShellBusyState(annotationEditingBusy = true),
                 DarkShellBusyState(routeReplacementBusy = true),
                 DarkShellBusyState(routeReplacementUnresolved = true),
                 DarkShellBusyState(importSessionBusy = true),
                 DarkShellBusyState(importSessionUnknownPending = true),
+                DarkShellBusyState(tagMerchantBusy = true),
             )
         busyStates.forEach { busy ->
             assertTrue(busy.isBusy)
+            assertTrue(busy.anyBusy)
+            assertTrue(busy.blocksExternalNavigation)
+            assertTrue(busy.blocksRestore)
             assertTrue(darkShellShouldDeferExternalNavigation(request, busy))
             assertFalse(darkShellShouldDrainDeferredNavigation(busy, request))
             val reset = darkShellResetRemaining6Busy(busy)
@@ -228,10 +440,16 @@ class DarkShellRemaining6WiringTest {
         val fromActivity =
             darkShellBusyStateFromActivity(
                 current = DarkShellBusyState(),
-                activity = DarkImportActivityState(importSessionBusy = true, importSessionUnknownPending = true),
+                activity =
+                    DarkImportActivityState(
+                        importSessionBusy = true,
+                        importSessionUnknownPending = true,
+                        tagMerchantBusy = true,
+                    ),
             )
         assertTrue(fromActivity.importSessionBusy)
         assertTrue(fromActivity.importSessionUnknownPending)
+        assertTrue(fromActivity.tagMerchantBusy)
         assertTrue(fromActivity.isBusy)
 
         val restored =
@@ -240,20 +458,323 @@ class DarkShellRemaining6WiringTest {
                 ledgerGenerationKey = 5,
                 shellBusyState =
                     DarkShellBusyState(
+                        quickEntryUnknownCommit = true,
                         annotationEditingBusy = true,
                         routeReplacementBusy = true,
                         routeReplacementUnresolved = true,
                         importSessionBusy = true,
                         importSessionUnknownPending = true,
+                        tagMerchantBusy = true,
                     ),
             )
         assertEquals(3, restored.dataVersion)
         assertEquals(6, restored.ledgerGenerationKey)
+        assertFalse(restored.shellBusyState.quickEntryUnknownCommit)
         assertFalse(restored.shellBusyState.annotationEditingBusy)
         assertFalse(restored.shellBusyState.routeReplacementBusy)
         assertFalse(restored.shellBusyState.routeReplacementUnresolved)
         assertFalse(restored.shellBusyState.importSessionBusy)
         assertFalse(restored.shellBusyState.importSessionUnknownPending)
+        assertFalse(restored.shellBusyState.tagMerchantBusy)
+    }
+
+    @Test
+    fun quickEntryFrozenStoreRoundTripSurvivesControllerRecreationAndResetsOnlyOnLedgerGeneration() =
+        runBlocking<Unit> {
+            val ledgerId = LedgerId("ledger-quick-entry")
+            val options =
+                DarkEntryOptions(
+                    currency = cny,
+                    accounts = listOf(DarkEntryAccountOption(AccountId("account-1"), "现金")),
+                    expenseCategories = emptyList(),
+                    incomeCategories = emptyList(),
+                    todayText = "2026-03-01",
+                    ledgerId = ledgerId,
+                    refundAvailable = true,
+                )
+            val snapshot =
+                DarkEntryFrozenSnapshot.Refund(
+                    ledgerId = ledgerId.value,
+                    requestId = "entry-request-1",
+                    attemptedFingerprint = "sha256:entry-fingerprint",
+                )
+            val store = DarkSaveableEntryFrozenSnapshotStore()
+            store.write(ledgerId, snapshot)
+            val encoded = darkEntryFrozenSnapshotStoreEncode(store)
+            val restoredStore = darkEntryFrozenSnapshotStoreDecode(encoded)
+            assertEquals(snapshot, restoredStore.read(ledgerId))
+            assertNull(restoredStore.read(LedgerId("ledger-other")))
+
+            // Activity recreation: a brand-new controller with the restored store rehydrates the lock.
+            val controller = DarkEntryController(FakeShellEntryGateway(options), frozenSnapshotStore = restoredStore)
+            controller.load()
+            assertTrue(controller.hasUnknownCommit)
+            assertFalse(controller.canDismiss)
+            assertEquals(snapshot, controller.frozenSnapshot)
+            controller.reset()
+            assertEquals(snapshot, restoredStore.snapshot)
+            assertEquals(snapshot, controller.frozenSnapshot)
+
+            // A ledger-generation reset recreates the hoisted store from an empty saveable value only.
+            val resetStore = darkEntryFrozenSnapshotStoreDecode("")
+            assertNull(resetStore.snapshot)
+            val resetBusy = darkShellResetRemaining6Busy(DarkShellBusyState(quickEntryUnknownCommit = true))
+            assertFalse(resetBusy.quickEntryUnknownCommit)
+            assertTrue(
+                darkQuickEntryDismissBlocked(
+                    busy = DarkShellBusyState(quickEntryUnknownCommit = true),
+                    frozenSnapshotPresent = false,
+                ),
+            )
+            assertTrue(darkQuickEntryDismissBlocked(DarkShellBusyState(), frozenSnapshotPresent = true))
+            assertFalse(darkQuickEntryDismissBlocked(DarkShellBusyState()))
+        }
+
+    @Test
+    fun routeReplacementFrozenStoreRoundTripsSurvivesRecreationAndShellSyncNeverOrphansUnresolved() {
+        val snapshot = routeSnapshot()
+        val store = DarkRouteReplacementFrozenOperationStore(snapshot)
+        val encoded = darkRouteReplacementFrozenOperationStoreEncode(store)
+        val decoded = darkRouteReplacementFrozenOperationStoreDecode(encoded)
+        assertEquals(snapshot, decoded.snapshot)
+        val minimal = snapshot.copy(message = null, previewGeneration = null, transferAccounts = emptyList())
+        assertEquals(
+            minimal,
+            darkRouteReplacementFrozenOperationStoreDecode(
+                darkRouteReplacementFrozenOperationStoreEncode(DarkRouteReplacementFrozenOperationStore(minimal)),
+            ).snapshot,
+        )
+        assertNull(darkRouteReplacementFrozenOperationStoreDecode("").snapshot)
+
+        // Recreation: a new controller reading the restored store restores the frozen unknown state.
+        val restored =
+            DarkRouteReplacementController(
+                gateway = null,
+                operationStore = decoded,
+            )
+        assertTrue(restored.submitUnknown)
+        assertTrue(restored.hasUnresolvedOperation)
+        assertFalse(restored.canDismiss)
+        assertEquals(snapshot.request, restored.retainedRequest)
+        assertEquals(snapshot.transactionId, restored.transactionId)
+        assertEquals(snapshot.preview, restored.preview)
+        assertTrue(restored.entryVisible)
+
+        // Submitting writes the store before dispatch, so unresolved stays true until resolution.
+        val submitting =
+            darkSyncRouteReplacementBusy(
+                current = DarkShellBusyState(),
+                controllerBusy = true,
+                controllerUnresolved = false,
+                storeHasFrozenOperation = true,
+            )
+        assertTrue(submitting.routeReplacementBusy)
+        assertTrue(submitting.routeReplacementUnresolved)
+        val unknown =
+            darkSyncRouteReplacementBusy(
+                current = submitting,
+                controllerBusy = false,
+                controllerUnresolved = true,
+                storeHasFrozenOperation = true,
+            )
+        assertFalse(unknown.routeReplacementBusy)
+        assertTrue(unknown.routeReplacementUnresolved)
+        // Clearing the overlay must resync from controller + store instead of leaving a stale flag.
+        val cleared =
+            darkSyncRouteReplacementBusy(
+                current = unknown,
+                controllerBusy = false,
+                controllerUnresolved = false,
+                storeHasFrozenOperation = false,
+            )
+        assertFalse(cleared.routeReplacementUnresolved)
+        assertFalse(cleared.isBusy)
+        assertTrue(darkRouteReplacementUnresolved(controllerUnresolved = false, storeHasFrozenOperation = true))
+        assertFalse(darkRouteReplacementUnresolved(controllerUnresolved = false, storeHasFrozenOperation = false))
+        assertEquals(snapshot, decoded.snapshot)
+    }
+
+    @Test
+    fun importSessionUndoFrozenStoreRoundTripsAndSurvivesRecreation() {
+        val snapshot = undoSnapshot()
+        val store = DarkImportSessionUndoOperationStore(snapshot)
+        val encoded = darkImportSessionUndoOperationStoreEncode(store)
+        val decoded = darkImportSessionUndoOperationStoreDecode(encoded)
+        assertEquals(snapshot, decoded.snapshot)
+        assertNull(darkImportSessionUndoOperationStoreDecode("").snapshot)
+        val nothingToUndo = snapshot.copy(message = null, previewGeneration = null, undoPreview = ImportSessionUndoPreviewResult.NothingToUndo)
+        assertEquals(
+            nothingToUndo,
+            darkImportSessionUndoOperationStoreDecode(
+                darkImportSessionUndoOperationStoreEncode(DarkImportSessionUndoOperationStore(nothingToUndo)),
+            ).snapshot,
+        )
+        assertEquals(
+            snapshot.request,
+            darkImportSessionUndoOperationStoreDecode(
+                darkImportSessionUndoOperationStoreEncode(
+                    DarkImportSessionUndoOperationStore(
+                        snapshot.copy(detail = ImportSessionDetail.Aggregated("session-a", emptyList(), emptyList())),
+                    ),
+                ),
+            ).snapshot?.request,
+        )
+
+        // Recreation: a new controller restores the frozen undo request as UNKNOWN and locks navigation.
+        val restored = DarkImportSessionController(gateway = null, operationStore = decoded)
+        assertEquals(DarkImportSessionUndoPhase.UNKNOWN, restored.undoPhase)
+        assertEquals(snapshot.request, restored.frozenUndoRequest)
+        assertEquals(snapshot.selectedInputRef, restored.selectedInputRef)
+        assertEquals(snapshot.detail, restored.detail)
+        assertEquals(snapshot.undoPreview, restored.undoPreview)
+        assertFalse(restored.canDismiss)
+        assertFalse(restored.canConfirmUndo)
+        assertTrue(restored.isNavigationLocked)
+        assertEquals(snapshot, decoded.snapshot)
+    }
+
+    @Test
+    fun annotationAndTagMerchantBusyBlockDismissalExternalNavigationAndRestore() {
+        val request = com.unifiedledger.ui.ExternalNavigationRequest.OpenCurrentMonth
+        val annotationBusy = DarkShellBusyState(annotationEditingBusy = true)
+        assertTrue(annotationBusy.blocksExternalNavigation)
+        assertTrue(annotationBusy.blocksRestore)
+        assertTrue(darkShellShouldDeferExternalNavigation(request, annotationBusy))
+        assertTrue(
+            darkShellOverlayDismissBlocked(
+                DarkShellOverlay.ANNOTATION_EDIT,
+                detailSubmitting = false,
+                recycleSubmitting = false,
+                annotationSubmitting = annotationBusy.annotationEditingBusy,
+            ),
+        )
+        assertTrue(
+            darkShellOverlayDismissBlocked(
+                DarkShellOverlay.ENTRY_SHEET,
+                detailSubmitting = false,
+                recycleSubmitting = false,
+                quickEntryBusy = true,
+            ),
+        )
+        assertTrue(
+            darkShellOverlayDismissBlocked(
+                DarkShellOverlay.ENTRY_SHEET,
+                detailSubmitting = false,
+                recycleSubmitting = false,
+                quickEntryUnknownCommit = true,
+            ),
+        )
+        val tagMerchantBusy = DarkShellBusyState(tagMerchantBusy = true)
+        assertTrue(tagMerchantBusy.isBusy)
+        assertTrue(tagMerchantBusy.blocksExternalNavigation)
+        assertTrue(tagMerchantBusy.blocksRestore)
+        assertTrue(darkShellShouldDeferExternalNavigation(request, tagMerchantBusy))
+        assertFalse(darkShellShouldDrainDeferredNavigation(tagMerchantBusy, request))
+        val reset = darkShellResetRemaining6Busy(DarkShellBusyState(annotationEditingBusy = true, tagMerchantBusy = true))
+        assertFalse(reset.annotationEditingBusy)
+        assertFalse(reset.tagMerchantBusy)
+        assertFalse(reset.isBusy)
+
+        val controller = DarkMineController(gateway = null)
+        controller.openTagMerchantManager()
+        dispatchDarkMineSystemBack(
+            controller = controller,
+            exportController = DarkReadableExportController(null),
+            backupRestoreController = null,
+            onBack = {},
+            tagMerchantBusy = true,
+        )
+        assertEquals(DarkMineStep.TAG_MERCHANT_MANAGER, controller.step)
+        controller.updateTagMerchantBusy(true)
+        assertEquals(DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE, controller.restoreEntryBlockMessage())
+        assertFalse(controller.canLeaveMine)
+        controller.updateTagMerchantBusy(false)
+        dispatchDarkMineSystemBack(
+            controller = controller,
+            exportController = DarkReadableExportController(null),
+            backupRestoreController = null,
+            onBack = {},
+            tagMerchantBusy = false,
+        )
+        assertEquals(DarkMineStep.ENTRY, controller.step)
+    }
+
+    @Test
+    fun nestedAndroidBackHandlersTakePriorityOverAccountFlowAndInsightsTabBack() {
+        val reconciliationBackHandler = { true }
+        val budgetBackHandler = { true }
+
+        val accountNested =
+            assertIs<DarkShellAndroidBackAction.InvokeAccountNested>(
+                darkShellAndroidBackAction(
+                    topOverlay = DarkShellOverlay.ACCOUNT,
+                    showMine = false,
+                    selectedTab = DarkShellTab.ASSETS,
+                    accountNestedBackHandler = reconciliationBackHandler,
+                    insightsNestedBackHandler = null,
+                ),
+            )
+        assertSame(reconciliationBackHandler, accountNested.handler)
+
+        val accountWithoutNested =
+            assertIs<DarkShellAndroidBackAction.DismissOverlay>(
+                darkShellAndroidBackAction(
+                    topOverlay = DarkShellOverlay.ACCOUNT,
+                    showMine = false,
+                    selectedTab = DarkShellTab.ASSETS,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = null,
+                ),
+            )
+        assertEquals(DarkShellOverlay.ACCOUNT, accountWithoutNested.overlay)
+
+        // A higher-priority modal overlay still beats either nested handler.
+        assertEquals(
+            DarkShellOverlay.DETAIL,
+            assertIs<DarkShellAndroidBackAction.DismissOverlay>(
+                darkShellAndroidBackAction(
+                    topOverlay = DarkShellOverlay.DETAIL,
+                    showMine = false,
+                    selectedTab = DarkShellTab.INSIGHTS,
+                    accountNestedBackHandler = reconciliationBackHandler,
+                    insightsNestedBackHandler = budgetBackHandler,
+                ),
+            ).overlay,
+        )
+
+        // Mine handles its own Back; the shell does not steal it for the Insights budget handler.
+        assertEquals(
+            DarkShellAndroidBackAction.Unhandled,
+            darkShellAndroidBackAction(
+                topOverlay = null,
+                showMine = true,
+                selectedTab = DarkShellTab.INSIGHTS,
+                accountNestedBackHandler = null,
+                insightsNestedBackHandler = budgetBackHandler,
+            ),
+        )
+
+        val insightsNested =
+            assertIs<DarkShellAndroidBackAction.InvokeInsightsNested>(
+                darkShellAndroidBackAction(
+                    topOverlay = null,
+                    showMine = false,
+                    selectedTab = DarkShellTab.INSIGHTS,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = budgetBackHandler,
+                ),
+            )
+        assertSame(budgetBackHandler, insightsNested.handler)
+        assertEquals(
+            DarkShellAndroidBackAction.Unhandled,
+            darkShellAndroidBackAction(
+                topOverlay = null,
+                showMine = false,
+                selectedTab = DarkShellTab.LEDGER,
+                accountNestedBackHandler = null,
+                insightsNestedBackHandler = budgetBackHandler,
+            ),
+        )
     }
 
     @Test

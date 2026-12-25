@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.ImportCandidateConfirmRequest
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCompleteness
@@ -18,6 +19,7 @@ import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.application.ImportRouteKind
+import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.RequestId
@@ -38,6 +40,8 @@ import com.unifiedledger.ui.shell.DARK_IMPORT_SHARE_UNAVAILABLE_MESSAGE
 import com.unifiedledger.ui.shell.DARK_MINE_APPEARANCE_CARD_KEY
 import com.unifiedledger.ui.shell.DARK_MINE_READABLE_EXPORT_CARD_KEY
 import com.unifiedledger.ui.shell.DARK_MINE_SETTINGS_CARD_ORDER
+import com.unifiedledger.ui.shell.DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
 import com.unifiedledger.ui.shell.DarkAssetsResult
 import com.unifiedledger.ui.shell.DarkCreateAccountResult
 import com.unifiedledger.ui.shell.DarkImportAccountLink
@@ -62,6 +66,9 @@ import com.unifiedledger.ui.shell.DarkImportPreviewResult
 import com.unifiedledger.ui.shell.DarkImportPreviewSession
 import com.unifiedledger.ui.shell.DarkImportRefundOptionsResult
 import com.unifiedledger.ui.shell.DarkImportRefundOriginalOption
+import com.unifiedledger.ui.shell.DarkImportSessionController
+import com.unifiedledger.ui.shell.DarkImportSessionUndoOperationSnapshot
+import com.unifiedledger.ui.shell.DarkImportSessionUndoOperationStore
 import com.unifiedledger.ui.shell.DarkImportUnknownCheckResult
 import com.unifiedledger.ui.shell.DarkInlineCreateErrorTarget
 import com.unifiedledger.ui.shell.DarkLedgerMonthResult
@@ -4697,4 +4704,111 @@ class DarkMineScreenTest {
             DARK_MINE_SETTINGS_CARD_ORDER,
         )
     }
+
+    @Test
+    fun tagMerchantWriteBusyBlocksMineBackRestoreAndGuardedLeave() =
+        runBlocking {
+            val controller = DarkMineController(gateway = null)
+            controller.openTagMerchantManager()
+            var backs = 0
+            dispatchDarkMineSystemBack(
+                controller = controller,
+                exportController = DarkReadableExportController(null),
+                backupRestoreController = null,
+                onBack = { backs += 1 },
+                tagMerchantBusy = true,
+            )
+            assertEquals(DarkMineStep.TAG_MERCHANT_MANAGER, controller.step)
+            assertEquals(0, backs)
+
+            controller.updateTagMerchantBusy(true)
+            assertEquals(DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE, controller.restoreEntryBlockMessage())
+            assertFalse(controller.openBackupRestore())
+            assertEquals(DarkMineStep.TAG_MERCHANT_MANAGER, controller.step)
+            assertFalse(controller.canLeaveMine)
+            var navigations = 0
+            assertNull(
+                launchGuardedMineLeave(
+                    controller = controller,
+                    scope = this,
+                    tagMerchantBusy = true,
+                    navigate = { navigations += 1 },
+                ),
+            )
+            assertEquals(0, navigations)
+
+            controller.updateTagMerchantBusy(false)
+            dispatchDarkMineSystemBack(
+                controller = controller,
+                exportController = DarkReadableExportController(null),
+                backupRestoreController = null,
+                onBack = { backs += 1 },
+                tagMerchantBusy = false,
+            )
+            assertEquals(DarkMineStep.ENTRY, controller.step)
+            assertEquals(0, backs)
+            dispatchDarkMineSystemBack(
+                controller = controller,
+                exportController = DarkReadableExportController(null),
+                backupRestoreController = null,
+                onBack = { backs += 1 },
+                tagMerchantBusy = false,
+            )
+            assertEquals(1, backs)
+        }
+
+    @Test
+    fun lockedImportSessionUndoBlocksMineBackAndBackupRestoreEntry() =
+        runBlocking {
+            val request =
+                ImportSessionUndoRequest(
+                    ledgerId = ledgerId,
+                    requestId = RequestId("undo-request-locked"),
+                    inputRef = sessionInputRef,
+                    members = emptyList(),
+                    confirmation = ExplicitManualSave,
+                )
+            val store =
+                DarkImportSessionUndoOperationStore(
+                    DarkImportSessionUndoOperationSnapshot(
+                        request = request,
+                        selectedInputRef = sessionInputRef,
+                    ),
+                )
+            val sessionController = DarkImportSessionController(gateway = null, operationStore = store)
+            assertTrue(sessionController.isNavigationLocked)
+            assertFalse(sessionController.canDismiss)
+
+            val controller = DarkMineController(gateway = null)
+            controller.openImportSessionManagement()
+            assertEquals(DarkMineStep.IMPORT_SESSION_MANAGEMENT, controller.step)
+            var backs = 0
+            dispatchDarkMineSystemBack(
+                controller = controller,
+                exportController = DarkReadableExportController(null),
+                backupRestoreController = null,
+                onBack = { backs += 1 },
+                importSessionController = sessionController,
+            )
+            assertEquals(DarkMineStep.IMPORT_SESSION_MANAGEMENT, controller.step)
+            assertEquals(0, backs)
+
+            controller.updateSessionUndoGuard(
+                busy = sessionController.isBusy,
+                unknown = sessionController.unknownUndoRequest != null,
+            )
+            assertEquals(DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE, controller.restoreEntryBlockMessage())
+            assertFalse(controller.openBackupRestore())
+            assertEquals(DarkMineStep.IMPORT_SESSION_MANAGEMENT, controller.step)
+            assertNull(
+                launchGuardedMineLeave(
+                    controller = controller,
+                    scope = this,
+                    importSessionBusy = sessionController.isBusy,
+                    importSessionUnknown = sessionController.unknownUndoRequest != null,
+                    navigate = { backs += 1 },
+                ),
+            )
+            assertEquals(0, backs)
+        }
 }

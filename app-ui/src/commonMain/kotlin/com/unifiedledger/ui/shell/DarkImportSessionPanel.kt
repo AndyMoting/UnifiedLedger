@@ -75,7 +75,7 @@ internal fun DarkImportSessionPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            DarkBackButton(onClick = onBack)
+            DarkBackButton(onClick = { if (controller.canDismiss) onBack() })
             Text(
                 text = "导入记录",
                 color = colors.ink,
@@ -340,7 +340,7 @@ private fun DarkImportSessionUndoArea(
                 }
                 if (preview.blocks.isNotEmpty()) {
                     Text(
-                        text = "存在以下关联记录，暂无法整批撤销（不会影响已有账目）：",
+                        text = "有几笔关联记录拦着，暂时不能整批撤销：",
                         color = colors.signal,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -372,7 +372,7 @@ private fun DarkImportSessionUndoArea(
             }
 
             is ImportSessionUndoPreviewResult.SessionNotFound -> {
-                Text(text = "该导入记录在当前账本中不存在，无法撤销。", color = colors.muted, fontSize = 12.sp)
+                Text(text = "当前账本里找不到这批导入记录，没法撤销。", color = colors.muted, fontSize = 12.sp)
             }
 
             null -> {

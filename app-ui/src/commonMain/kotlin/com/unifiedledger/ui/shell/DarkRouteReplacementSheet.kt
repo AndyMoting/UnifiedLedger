@@ -142,7 +142,7 @@ internal fun DarkRouteReplacementSheet(
                 )
             }
             Text(
-                text = "预览仅供参考，提交时会重新校验账户、分类与剩余可退额度。",
+                text = "保存前会重新核对账户、分类和剩余可退金额。",
                 color = colors.muted,
                 fontSize = 12.sp,
             )

@@ -979,7 +979,7 @@ private fun DarkInsightsBudgetUnconfiguredCard(onManageBudget: () -> Unit) {
             )
         }
         Text(
-            text = "尚未设置本月预算。",
+            text = "本月还没设预算",
             color = colors.ink2,
             fontSize = 13.sp,
         )

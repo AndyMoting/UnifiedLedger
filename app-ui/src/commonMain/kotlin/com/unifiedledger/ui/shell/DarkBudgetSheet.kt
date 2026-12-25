@@ -57,7 +57,7 @@ internal const val DARK_BUDGET_SHEET_TITLE = "预算设置"
 internal const val DARK_BUDGET_TOTAL_SECTION_TITLE = "总预算"
 internal const val DARK_BUDGET_CATEGORY_SECTION_TITLE = "分类预算"
 internal const val DARK_BUDGET_ADD_CATEGORY_LABEL = "新增分类预算"
-internal const val DARK_BUDGET_EMPTY_CATEGORY_MESSAGE = "尚未设置分类预算。"
+internal const val DARK_BUDGET_EMPTY_CATEGORY_MESSAGE = "还没设分类预算"
 internal const val DARK_BUDGET_INACTIVE_CATEGORY_SUFFIX = "（已停用）"
 internal const val DARK_BUDGET_INACTIVE_EDIT_NOTICE = "该分类已停用，仅可修改或关闭既有预算。"
 

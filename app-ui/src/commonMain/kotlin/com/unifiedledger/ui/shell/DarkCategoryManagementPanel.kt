@@ -1053,7 +1053,7 @@ private fun DarkCategoryActionCard(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "确定要删除「${dialog.categoryName}」吗？若已有交易引用，系统将拒绝删除，可改用停用。",
+                    text = "确定删掉「${dialog.categoryName}」吗？如果已经记过账就删不了，可以改用停用。",
                     color = colors.ink2,
                     fontSize = 13.sp,
                 )

@@ -374,7 +374,7 @@ internal fun darkAnnotationUpdateOutcome(result: TransactionAnnotationResult): D
 internal fun darkTagMerchantFilterFailureMessage(code: TagMerchantFilterFailureCode): String =
     when (code) {
         TagMerchantFilterFailureCode.FILTER_UNAVAILABLE -> "暂时无法读取数据，请稍后再试"
-        TagMerchantFilterFailureCode.FILTER_MISSING_PROJECTION -> "消费统计尚未就绪，暂时无法读取"
+        TagMerchantFilterFailureCode.FILTER_MISSING_PROJECTION -> "消费统计还没准备好，稍后再试"
         TagMerchantFilterFailureCode.FILTER_CATALOG_GENERATION_MISMATCH -> "目录已变化，请刷新后重试"
         TagMerchantFilterFailureCode.FILTER_BAD_CATALOG -> "目录数据不一致，暂时无法读取"
     }

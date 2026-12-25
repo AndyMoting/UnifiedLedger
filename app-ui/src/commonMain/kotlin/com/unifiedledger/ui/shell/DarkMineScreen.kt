@@ -105,12 +105,14 @@ internal fun dispatchDarkMineSystemBack(
     onBack: () -> Unit,
     categoryManagementController: DarkCategoryManagementController? = null,
     importSessionController: DarkImportSessionController? = null,
+    tagMerchantBusy: Boolean = false,
 ) {
     if (backupRestoreController?.isTerminal == true) return
     if (exportController.running) return
     if (backupRestoreController?.isBusy == true) return
     if (categoryManagementController?.isBusy == true) return
     if (importSessionController?.isNavigationLocked == true) return
+    if (tagMerchantBusy) return
     if (controller.templateDownloadRunning) return
     when {
         controller.step == DarkMineStep.READABLE_EXPORT -> {
@@ -158,8 +160,9 @@ internal fun launchGuardedMineLeave(
     navigate: () -> Unit,
     importSessionBusy: Boolean = false,
     importSessionUnknown: Boolean = false,
+    tagMerchantBusy: Boolean = false,
 ): Job? {
-    if (backupRestoreBusy || categoryManagementBusy || templateDownloadRunning || restoreTerminalActive || importSessionBusy || importSessionUnknown) return null
+    if (backupRestoreBusy || categoryManagementBusy || templateDownloadRunning || restoreTerminalActive || importSessionBusy || importSessionUnknown || tagMerchantBusy) return null
 
     fun completeLeave() {
         val deliveryId = controller.pendingShareIdForUi
@@ -227,6 +230,7 @@ internal data class DarkImportActivityState(
     val templateDownloadRunning: Boolean = false,
     val importSessionBusy: Boolean = false,
     val importSessionUnknownPending: Boolean = false,
+    val tagMerchantBusy: Boolean = false,
 )
 
 @Composable
@@ -348,19 +352,31 @@ internal fun DarkMineScreen(
                 onCatalogChanged = { latestCatalogChanged.value() },
             )
         }
+    val importSessionUndoStore =
+        rememberSaveable(ledgerGenerationKey, saver = darkImportSessionUndoOperationStoreSaver()) {
+            DarkImportSessionUndoOperationStore()
+        }
+    var tagMerchantBusy by remember(ledgerGenerationKey) { mutableStateOf(false) }
     val importSessionController =
         remember(gateway, ledgerGenerationKey) {
             DarkImportSessionController(
                 gateway = gateway,
                 onUndoSucceeded = { latestDataChanged.value() },
+                operationStore = importSessionUndoStore,
             )
         }
-    val importSessionBusy = importSessionController.isBusy
+    val importSessionBusy =
+        importSessionController.isBusy ||
+            importSessionController.undoing ||
+            importSessionController.rechecking ||
+            importSessionController.undoPhase == DarkImportSessionUndoPhase.SUBMITTING
     val importSessionUnknown =
         importSessionController.unknownUndoRequest != null ||
-            importSessionController.undoPhase == DarkImportSessionUndoPhase.UNKNOWN
+            importSessionController.undoPhase == DarkImportSessionUndoPhase.UNKNOWN ||
+            (importSessionUndoStore.snapshot != null && !importSessionBusy)
     SideEffect {
         controller.updateSessionUndoGuard(busy = importSessionBusy, unknown = importSessionUnknown)
+        controller.updateTagMerchantBusy(tagMerchantBusy)
     }
     val draftPersistJobs = remember { mutableMapOf<ImportCandidateId, Job>() }
 
@@ -402,6 +418,7 @@ internal fun DarkMineScreen(
             templateDownloadRunning = controller.templateDownloadRunning,
             importSessionBusy = importSessionBusy,
             importSessionUnknownPending = importSessionUnknown,
+            tagMerchantBusy = tagMerchantBusy,
         )
     val unknownState =
         DarkMineUnknownState(
@@ -446,6 +463,7 @@ internal fun DarkMineScreen(
             restoreTerminalActive = backupRestoreController.isTerminal,
             importSessionBusy = importSessionBusy,
             importSessionUnknown = importSessionUnknown,
+            tagMerchantBusy = tagMerchantBusy,
             navigate = onBack,
         )
     }
@@ -456,6 +474,7 @@ internal fun DarkMineScreen(
             backupRestoreController = backupRestoreController,
             categoryManagementController = categoryManagementController,
             importSessionController = importSessionController,
+            tagMerchantBusy = tagMerchantBusy,
             onBack = leaveMine,
         )
     }
@@ -466,6 +485,7 @@ internal fun DarkMineScreen(
             backupRestoreController = backupRestoreController,
             categoryManagementController = categoryManagementController,
             importSessionController = importSessionController,
+            tagMerchantBusy = tagMerchantBusy,
             onBack = leaveMine,
         )
     }
@@ -633,6 +653,7 @@ internal fun DarkMineScreen(
                                 restoreTerminalActive = backupRestoreController.isTerminal,
                                 importSessionBusy = importSessionBusy,
                                 importSessionUnknown = importSessionUnknown,
+                                tagMerchantBusy = tagMerchantBusy,
                                 navigate = { onOpenLedgerMonth(month) },
                             )
                         },
@@ -656,6 +677,7 @@ internal fun DarkMineScreen(
                         gateway = tagMerchantGateway,
                         onDismiss = handleBack,
                         onCatalogChanged = { latestCatalogChanged.value() },
+                        onBusyChanged = { busy -> tagMerchantBusy = busy },
                     )
 
                 DarkMineStep.IMPORT_SESSION_MANAGEMENT ->
@@ -2563,6 +2585,7 @@ internal class DarkMineController(
         private set
     private var sessionUndoBusy by mutableStateOf(false)
     private var sessionUndoUnknown by mutableStateOf(false)
+    private var tagMerchantBusy by mutableStateOf(false)
 
     fun updateSessionUndoGuard(
         busy: Boolean,
@@ -2570,6 +2593,10 @@ internal class DarkMineController(
     ) {
         if (sessionUndoBusy != busy) sessionUndoBusy = busy
         if (sessionUndoUnknown != unknown) sessionUndoUnknown = unknown
+    }
+
+    fun updateTagMerchantBusy(busy: Boolean) {
+        if (tagMerchantBusy != busy) tagMerchantBusy = busy
     }
 
     val hasPendingShareDelivery: Boolean get() = pendingShareDeliveryId != null
@@ -2586,7 +2613,7 @@ internal class DarkMineController(
                 recheckBusyIds.isNotEmpty() ||
                 recheckingUnknown ||
                 importing
-    val canLeaveMine: Boolean get() = !isFormalCommitHandoffActive && !sessionSwitchPending && !leavePending
+    val canLeaveMine: Boolean get() = !isFormalCommitHandoffActive && !sessionSwitchPending && !leavePending && !tagMerchantBusy
     val isImportWorkBusy: Boolean
         get() =
             importing ||
@@ -2603,7 +2630,7 @@ internal class DarkMineController(
 
     fun leaveBlockMessage(): String? =
         when {
-            isFormalCommitHandoffActive || sessionSwitchPending -> DARK_IMPORT_LEAVE_BUSY_BLOCKED_MESSAGE
+            isFormalCommitHandoffActive || sessionSwitchPending || tagMerchantBusy -> DARK_IMPORT_LEAVE_BUSY_BLOCKED_MESSAGE
             else -> null
         }
 
@@ -3281,7 +3308,7 @@ internal class DarkMineController(
 
     fun restoreEntryBlockMessage(): String? =
         when {
-            isFormalCommitHandoffActive || sessionSwitchPending -> DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
+            isFormalCommitHandoffActive || sessionSwitchPending || tagMerchantBusy -> DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
             sessionUndoUnknown -> DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
             sessionUndoBusy -> DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
             hasUnknownCommitState -> DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE

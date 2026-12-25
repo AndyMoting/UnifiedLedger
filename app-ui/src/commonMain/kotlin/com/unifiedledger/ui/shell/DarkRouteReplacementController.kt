@@ -43,7 +43,7 @@ internal const val DARK_ROUTE_REPLACEMENT_INVALID_REFUND_MESSAGE = "所选原支
 internal const val DARK_ROUTE_REPLACEMENT_INVALID_DESTINATION_MESSAGE = "到账账户无效，无法关联退款"
 internal const val DARK_ROUTE_REPLACEMENT_REQUEST_ID_UNAVAILABLE_MESSAGE = "暂时无法生成请求编号，请稍后再试"
 internal const val DARK_ROUTE_REPLACEMENT_TIME_UNAVAILABLE_MESSAGE = "暂时无法获取当前时间，请稍后再试"
-internal const val DARK_ROUTE_REPLACEMENT_LEDGER_UNAVAILABLE_MESSAGE = "账本尚未就绪，请稍后再试"
+internal const val DARK_ROUTE_REPLACEMENT_LEDGER_UNAVAILABLE_MESSAGE = "账本还没准备好，稍后再试"
 internal const val DARK_ROUTE_REPLACEMENT_CONFIRM_FAILED_MESSAGE = "暂时无法提交入账方式修改，请稍后再试"
 internal const val DARK_ROUTE_REPLACEMENT_RECHECKING_MESSAGE = "正在核对状态…"
 

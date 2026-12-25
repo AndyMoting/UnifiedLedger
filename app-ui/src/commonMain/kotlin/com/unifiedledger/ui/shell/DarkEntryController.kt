@@ -718,7 +718,7 @@ internal const val DARK_RECHECK_CONFIRMED_MESSAGE = "已核对：记录已确认
 
 internal const val DARK_RECHECK_CONFLICT_MESSAGE = "请求记录与提交内容不一致，请到账本核对"
 
-internal const val DARK_RECHECK_ABSENT_MESSAGE = "尚未查到提交记录，请稍后再核对或到账本确认"
+internal const val DARK_RECHECK_ABSENT_MESSAGE = "还没查到这笔记录，稍后再核对或回账本看看"
 
 internal const val DARK_RECHECK_UNAVAILABLE_MESSAGE = "暂时无法核对状态，请稍后再试"
 
