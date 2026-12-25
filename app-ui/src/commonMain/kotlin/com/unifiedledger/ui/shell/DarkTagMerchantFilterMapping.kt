@@ -30,6 +30,7 @@ internal fun darkTagMerchantFilterResultFromRead(
     result: TagMerchantFilterReadResult,
     selectedTagIds: Set<TagId>,
     ledgerId: LedgerId,
+    totalCount: Long? = null,
     projectEntry: (TagMerchantFilterEntry) -> DarkSearchResultItem? = { null },
 ): DarkTagMerchantFilterResult =
     when (result) {
@@ -57,6 +58,7 @@ internal fun darkTagMerchantFilterResultFromRead(
                         hasMore = result.page.hasMore,
                         nextCursor = result.page.nextCursor,
                         tagGroupTotals = groups,
+                        totalCount = totalCount,
                     ),
                 )
             } catch (failure: IllegalStateException) {

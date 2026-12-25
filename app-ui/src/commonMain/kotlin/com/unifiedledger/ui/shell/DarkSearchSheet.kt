@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.SearchCondition
+import com.unifiedledger.application.SearchTimeWindow
 import com.unifiedledger.application.TagMerchantFilterCursor
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.LocalAppearancePreferences
@@ -63,6 +64,7 @@ import com.unifiedledger.ui.searchWindowOf
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiChip
 import ui.feice.mochi.basic.MochiChipGroup
@@ -223,6 +225,9 @@ internal fun DarkSearchSheet(
     var editing by remember { mutableStateOf(true) }
     var tagFiltersExpanded by remember { mutableStateOf(false) }
     var tagMode by remember { mutableStateOf(false) }
+    val facetCache = remember { DarkSearchFacetCache() }
+    var facetCounts by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
+    var combinedTotalCount by remember { mutableStateOf<Long?>(null) }
 
     val draftCondition =
         darkCombinedSearchCondition(
@@ -274,6 +279,64 @@ internal fun DarkSearchSheet(
 
     LaunchedEffect(editing, controller.submitted, tagController.submitted) {
         listState.scrollToItem(0)
+    }
+
+    val facetKey =
+        darkSearchFacetKey(
+            ledgerId = gateway?.ledgerId?.value,
+            dataVersion = reloadKey.toLong(),
+            keyword = keyword,
+            tagIds = tagController.selectedTagIds,
+            merchantId = tagController.selectedMerchantId,
+            catalogVersion = tagController.catalog?.catalogItemVersion,
+            customStartText = customStartText,
+            customEndText = customEndText,
+        )
+    LaunchedEffect(facetKey, gateway, editing) {
+        val generation = facetCache.activate(facetKey)
+        facetCounts = facetCache.snapshot()
+        if (!editing || gateway == null) return@LaunchedEffect
+        delay(DARK_SEARCH_FACET_DEBOUNCE_MILLIS)
+        val baseCondition =
+            darkCombinedSearchCondition(
+                keyword = keyword,
+                windowChoice = SearchWindowChoice.LAST_NINETY_DAYS,
+                customStartText = "",
+                customEndText = "",
+                tagIds = tagController.selectedTagIds,
+                merchantId = tagController.selectedMerchantId,
+            ) ?: return@LaunchedEffect
+        val targets = ArrayList<DarkSearchFacetTarget>(SearchWindowChoice.entries.size)
+        targets +=
+            DarkSearchFacetTarget(
+                key = darkSearchFacetKeyForWindow(SearchWindowChoice.CURRENT_MONTH),
+                window = SearchTimeWindow.CurrentMonth,
+            )
+        targets +=
+            DarkSearchFacetTarget(
+                key = darkSearchFacetKeyForWindow(SearchWindowChoice.LAST_NINETY_DAYS),
+                window = SearchTimeWindow.LastNinetyDays,
+            )
+        searchWindowOf(SearchWindowChoice.CUSTOM, customStartText, customEndText)?.let { customWindow ->
+            targets +=
+                DarkSearchFacetTarget(
+                    key = darkSearchFacetKeyForWindow(SearchWindowChoice.CUSTOM),
+                    window = customWindow,
+                )
+        }
+        val loaded = darkLoadSearchFacetCounts(gateway, baseCondition, targets)
+        if (facetCache.publish(generation, facetKey, loaded)) {
+            facetCounts = facetCache.snapshot()
+        }
+    }
+
+    LaunchedEffect(tagMode, tagController.submittedSearchCondition, tagController.loading, tagController.submitted) {
+        val condition = tagController.submittedSearchCondition
+        if (!tagMode || condition == null || tagController.loading) {
+            combinedTotalCount = null
+            return@LaunchedEffect
+        }
+        combinedTotalCount = darkLoadCombinedSearchTotalCount(tagMerchantGateway, condition)
     }
 
     val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
@@ -336,6 +399,7 @@ internal fun DarkSearchSheet(
                     item(key = "search-window") {
                         DarkSearchWindowPicker(
                             selected = windowChoice,
+                            counts = facetCounts,
                             onSelect = { windowChoice = it },
                         )
                     }
@@ -413,6 +477,7 @@ internal fun DarkSearchSheet(
                             controller = tagController,
                             scope = scope,
                             onOpenTransaction = onOpenTransaction,
+                            totalCount = combinedTotalCount,
                         )
                     } else if (controller.loading) {
                         item(key = "search-loading") {
@@ -509,6 +574,7 @@ internal fun DarkSearchFailureCard(message: String) {
 @Composable
 private fun DarkSearchWindowPicker(
     selected: SearchWindowChoice,
+    counts: Map<String, Long?>,
     onSelect: (SearchWindowChoice) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -523,8 +589,13 @@ private fun DarkSearchWindowPicker(
             wrap = true,
         ) {
             SearchWindowChoice.entries.forEach { choice ->
+                val label =
+                    darkSearchFacetChipLabel(
+                        baseLabel = searchWindowLabel(choice),
+                        count = counts[darkSearchFacetKeyForWindow(choice)],
+                    )
                 MochiChip(
-                    label = searchWindowLabel(choice),
+                    label = label,
                     selected = selected == choice,
                     onClick = { onSelect(choice) },
                 )
