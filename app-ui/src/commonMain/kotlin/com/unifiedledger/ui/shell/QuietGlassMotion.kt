@@ -21,20 +21,41 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
-/** Restrained 4.5% swell at full press (down from the 10.5% liquid-glass bounce). */
-internal const val QUIET_PRESS_SWELL = 0.045f
+/** Standard glass circular buttons swell 7% at full press. */
+internal const val QUIET_PRESS_SWELL = 0.07f
 
-/** Restrained 2.0% glyph swell at full press (down from the 5.8% liquid-glass bounce). */
-internal const val QUIET_ICON_SWELL = 0.020f
+/** Standard glass circular buttons swell their glyph 3% at full press. */
+internal const val QUIET_ICON_SWELL = 0.03f
+
+/** Standard glass circular buttons scale their ripple wave 2.5% at full press. */
+internal const val QUIET_WAVE_SCALE = 0.025f
+
+/** Prominent quick-entry glass bead swells 9% at full press. */
+internal const val QUIET_PROMINENT_PRESS_SWELL = 0.09f
+
+/** Prominent quick-entry glass bead swells its glyph 4.5% at full press. */
+internal const val QUIET_PROMINENT_ICON_SWELL = 0.045f
+
+/** Prominent quick-entry glass bead scales its ripple wave 4.5% at full press. */
+internal const val QUIET_PROMINENT_WAVE_SCALE = 0.045f
 
 /** Spring stiffness (per second squared) shared by press and release. */
 internal const val QUIET_PRESS_STIFFNESS = 28.0
 
+/** Spring frequency parameter shared by both glass button profiles. */
+internal const val QUIET_PRESS_FREQUENCY = 28.0
+
 /** Damping ratio for press-in and for releases past the quick-tap threshold. */
-internal const val QUIET_PRESS_DAMPING = 0.85
+internal const val QUIET_PRESS_DAMPING = 0.82
+
+/** Softer damping ratio for the prominent bead press-in. */
+internal const val QUIET_PROMINENT_PRESS_DAMPING = 0.78
 
 /** Slightly softer damping ratio used when a quick tap finishes its minimum flourish. */
-internal const val QUIET_QUICK_RELEASE_DAMPING = 0.76
+internal const val QUIET_QUICK_RELEASE_DAMPING = 0.70
+
+/** Softer quick-release damping ratio for the prominent quick-entry bead. */
+internal const val QUIET_PROMINENT_QUICK_RELEASE_DAMPING = 0.65
 
 /** A release below this normalized press depth is treated as a quick tap. */
 internal const val QUIET_QUICK_TAP_THRESHOLD = 0.71f
@@ -55,6 +76,38 @@ internal const val QUIET_SPRING_SETTLE_THRESHOLD = 0.00065
 internal const val QUIET_SPRING_SETTLE_VELOCITY_SECONDS = 0.02
 
 private const val NANOS_PER_SECOND = 1_000_000_000.0
+
+/** Tuning for a calm glass circular button: scale swells, spring response and release feel. */
+internal data class QuietGlassButtonMotionProfile(
+    val pressSwell: Float,
+    val iconSwell: Float,
+    val waveScale: Float,
+    val pressFrequency: Double,
+    val pressDamping: Double,
+    val quickReleaseDamping: Double,
+)
+
+/** Standard glass circular controls (settings, back, close): 7% swell, firm damping. */
+internal val QuietGlassStandardProfile =
+    QuietGlassButtonMotionProfile(
+        pressSwell = QUIET_PRESS_SWELL,
+        iconSwell = QUIET_ICON_SWELL,
+        waveScale = QUIET_WAVE_SCALE,
+        pressFrequency = QUIET_PRESS_FREQUENCY,
+        pressDamping = QUIET_PRESS_DAMPING,
+        quickReleaseDamping = QUIET_QUICK_RELEASE_DAMPING,
+    )
+
+/** Prominent `+` quick-entry glass bead: 9% swell, slightly softer damping. */
+internal val QuietGlassProminentProfile =
+    QuietGlassButtonMotionProfile(
+        pressSwell = QUIET_PROMINENT_PRESS_SWELL,
+        iconSwell = QUIET_PROMINENT_ICON_SWELL,
+        waveScale = QUIET_PROMINENT_WAVE_SCALE,
+        pressFrequency = QUIET_PRESS_FREQUENCY,
+        pressDamping = QUIET_PROMINENT_PRESS_DAMPING,
+        quickReleaseDamping = QUIET_PROMINENT_QUICK_RELEASE_DAMPING,
+    )
 
 /**
  * Dimensionless damped harmonic spring. `value` approaches `target` with natural frequency
@@ -114,21 +167,26 @@ internal class QuietGlassSpring(
  *
  * Unlike a bounce, the state is never reset on a new press: calling [begin] mid-rebound keeps the
  * current position and velocity so rapid taps pick up the motion where it is. Quick taps below
- * [QUIET_QUICK_TAP_THRESHOLD] finish rising to [QUIET_QUICK_TAP_APEX] before releasing with
- * [QUIET_QUICK_RELEASE_DAMPING], so a short tap still reads as tactile.
+ * [QUIET_QUICK_TAP_THRESHOLD] finish rising to [QUIET_QUICK_TAP_APEX] before releasing with the
+ * profile's quick-release damping, so a short tap still reads as tactile.
+ *
+ * [profile] selects the tuning: [QuietGlassStandardProfile] for standard circular controls and
+ * [QuietGlassProminentProfile] for the prominent quick-entry bead.
  */
-internal class QuietGlassButtonMotion {
-    private val spring = QuietGlassSpring()
+internal class QuietGlassButtonMotion(
+    val profile: QuietGlassButtonMotionProfile = QuietGlassStandardProfile,
+) {
+    private val spring = QuietGlassSpring(profile.pressFrequency, profile.pressDamping)
 
     /** Normalized press depth clamped to `0..1`; drives the press-linked rim glint. */
     var pressure: Float by mutableFloatStateOf(0f)
         private set
 
-    /** Wrapper scale (`1f` at rest, `1f + QUIET_PRESS_SWELL` at full press). */
+    /** Wrapper scale (`1f` at rest, `1f + profile.pressSwell` at full press). */
     var scale: Float by mutableFloatStateOf(1f)
         private set
 
-    /** Glyph scale (`1f` at rest, `1f + QUIET_ICON_SWELL` at full press). */
+    /** Glyph scale (`1f` at rest, `1f + profile.iconSwell` at full press). */
     var iconScale: Float by mutableFloatStateOf(1f)
         private set
 
@@ -156,7 +214,7 @@ internal class QuietGlassButtonMotion {
         if (reduced) {
             spring.snapTo(1.0)
         } else {
-            spring.configure(QUIET_PRESS_STIFFNESS, QUIET_PRESS_DAMPING)
+            spring.configure(profile.pressFrequency, profile.pressDamping)
             // Keep value and velocity: catching a rebound continues from the current motion.
             spring.target = 1.0
         }
@@ -173,7 +231,7 @@ internal class QuietGlassButtonMotion {
             return
         }
         if (!wasPressed && spring.target == 0.0) return
-        spring.configure(QUIET_PRESS_STIFFNESS, QUIET_PRESS_DAMPING)
+        spring.configure(profile.pressFrequency, profile.pressDamping)
         if (spring.value < QUIET_QUICK_TAP_THRESHOLD) {
             // Minimum tap flourish: keep rising gently before releasing.
             pendingQuickRelease = true
@@ -191,7 +249,7 @@ internal class QuietGlassButtonMotion {
         if (reduced) {
             spring.snapTo(0.0)
         } else {
-            spring.configure(QUIET_PRESS_STIFFNESS, QUIET_PRESS_DAMPING)
+            spring.configure(profile.pressFrequency, profile.pressDamping)
             spring.target = 0.0
         }
         publish()
@@ -202,7 +260,7 @@ internal class QuietGlassButtonMotion {
         spring.step(dtSeconds)
         if (pendingQuickRelease && spring.value >= QUIET_QUICK_TAP_APEX) {
             pendingQuickRelease = false
-            spring.configure(QUIET_PRESS_STIFFNESS, QUIET_QUICK_RELEASE_DAMPING)
+            spring.configure(profile.pressFrequency, profile.quickReleaseDamping)
             spring.target = 0.0
         }
         publish()
@@ -211,8 +269,8 @@ internal class QuietGlassButtonMotion {
     private fun publish() {
         val clamped = spring.value.coerceIn(0.0, 1.0).toFloat()
         pressure = clamped
-        scale = 1f + QUIET_PRESS_SWELL * clamped
-        iconScale = 1f + QUIET_ICON_SWELL * clamped
+        scale = 1f + profile.pressSwell * clamped
+        iconScale = 1f + profile.iconSwell * clamped
     }
 }
 
@@ -225,11 +283,13 @@ internal class QuietGlassButtonMotion {
 @Composable
 internal fun rememberQuietGlassButtonMotion(
     interactionSource: InteractionSource,
+    prominent: Boolean = false,
     reduced: Boolean = false,
 ): QuietGlassButtonMotion {
-    val motion = remember { QuietGlassButtonMotion() }
+    val profile = if (prominent) QuietGlassProminentProfile else QuietGlassStandardProfile
+    val motion = remember(profile) { QuietGlassButtonMotion(profile) }
     val reducedMotion = rememberUpdatedState(reduced)
-    LaunchedEffect(interactionSource) {
+    LaunchedEffect(interactionSource, profile) {
         coroutineScope {
             var frameJob: Job? = null
             val frameScope = this
