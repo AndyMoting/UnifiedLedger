@@ -200,6 +200,8 @@ fun DarkAssetsTabScreen(
     onSelectAccount: (DarkAssetAccountItem) -> Unit = {},
     catalogGateway: DarkCatalogGateway? = null,
     onCatalogChanged: () -> Unit = {},
+    lendingAvailable: Boolean = false,
+    onOpenLendingPositions: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     var assets by remember { mutableStateOf<DarkAssetsData?>(null) }
@@ -324,6 +326,8 @@ fun DarkAssetsTabScreen(
                     onSelectAccount = onSelectAccount,
                     manageController = manageController,
                     scope = scope,
+                    lendingAvailable = lendingAvailable,
+                    onOpenLendingPositions = onOpenLendingPositions,
                 )
             }
         }
@@ -345,6 +349,8 @@ private fun DarkAssetsLoaded(
     onSelectAccount: (DarkAssetAccountItem) -> Unit = {},
     manageController: DarkAssetAccountManageController? = null,
     scope: CoroutineScope? = null,
+    lendingAvailable: Boolean = false,
+    onOpenLendingPositions: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     LazyColumn(
@@ -364,6 +370,11 @@ private fun DarkAssetsLoaded(
                 onSelectKind = onSelectKind,
                 onSubmit = onSubmitCreate,
             )
+        }
+        if (lendingAvailable && onOpenLendingPositions != null) {
+            item(key = "asset-lending") {
+                DarkLendingEntryCard(onClick = onOpenLendingPositions)
+            }
         }
         if (data.isEmpty) {
             item(key = "asset-empty") {
@@ -498,6 +509,44 @@ private fun DarkAssetCreateCard(
                 fontSize = 12.sp,
             )
         }
+    }
+}
+
+@Composable
+private fun DarkLendingEntryCard(onClick: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .clickable(role = Role.Button, onClickLabel = DARK_LENDING_POSITIONS_TITLE, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = DARK_LENDING_POSITIONS_TITLE,
+                color = colors.ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "查看往来对象余额、借出与收回记录",
+                color = colors.muted,
+                fontSize = 12.sp,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = ">",
+            color = colors.faint,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
@@ -807,7 +856,7 @@ private fun DarkAssetManageAction(
         }
     val textColor =
         when {
-            !enabled -> colors.faint
+            !enabled -> colors.muted
             destructive -> colors.signal
             else -> colors.accentText
         }

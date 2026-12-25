@@ -538,12 +538,21 @@ internal fun DarkTransactionDetailSheet(
     voidSnapshotProvider: DarkVoidRequestSnapshotProvider? = gateway as? DarkVoidRequestSnapshotProvider,
     unresolvedOperations: DarkUnresolvedOperationHolder? = null,
     onSubmittingChange: (Boolean) -> Unit = {},
+    tagMerchantGateway: DarkTagMerchantGateway? = null,
+    importGateway: DarkImportGateway? = null,
+    entryRefundAvailable: Boolean = false,
+    onStartRefund: (TransactionId) -> Unit = {},
+    onEditAnnotations: (TransactionId) -> Unit = {},
+    onOpenRouteReplacement: (TransactionId) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     var detail by remember { mutableStateOf<DarkTransactionDetailData?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableStateOf(0) }
+    var annotation by remember { mutableStateOf<DarkTransactionAnnotation?>(null) }
+    var annotationCatalog by remember { mutableStateOf<DarkTagMerchantCatalog?>(null) }
+    var routeReplacementAvailable by remember { mutableStateOf(false) }
     var voidExpanded by remember { mutableStateOf(false) }
     var selectedReason by remember { mutableStateOf<VoidReasonCode?>(null) }
     var note by remember { mutableStateOf("") }
@@ -637,6 +646,59 @@ internal fun DarkTransactionDetailSheet(
                 loadError = result.message
             }
         }
+    }
+
+    LaunchedEffect(tagMerchantGateway, transactionId, reloadKey, reloadNonce) {
+        val active = tagMerchantGateway
+        if (active == null || !active.annotationAvailable) {
+            annotation = null
+            annotationCatalog = null
+            return@LaunchedEffect
+        }
+        val annotationResult =
+            try {
+                active.loadTransactionAnnotation(transactionId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        val catalogResult =
+            try {
+                active.loadCatalog()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        if (annotationResult is DarkTransactionAnnotationResult.Loaded) {
+            annotation = annotationResult.annotation
+            annotationCatalog = (catalogResult as? DarkTagMerchantCatalogResult.Loaded)?.catalog
+        } else {
+            annotation = null
+            annotationCatalog = null
+        }
+    }
+
+    LaunchedEffect(importGateway, transactionId, reloadKey, reloadNonce, detail?.isVoided == true) {
+        val active = importGateway
+        if (active == null || !active.routeReplacementAvailable || detail?.isVoided == true) {
+            routeReplacementAvailable = false
+            return@LaunchedEffect
+        }
+        routeReplacementAvailable =
+            try {
+                when (active.previewRouteReplacement(transactionId)) {
+                    is DarkRouteReplacementPreviewResult.Available -> true
+                    is DarkRouteReplacementPreviewResult.NotOffered,
+                    is DarkRouteReplacementPreviewResult.InvalidRead,
+                    -> false
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
     }
 
     val confirmVoid: () -> Unit = {
@@ -756,8 +818,23 @@ internal fun DarkTransactionDetailSheet(
                     )
                 }
                 else -> {
+                    val actionsEnabled = darkDetailActionsEnabled(anySubmitting, voidUnresolved, editUnresolved)
                     DarkDetailContent(
                         detail = loaded,
+                        annotation = annotation,
+                        annotationCatalog = annotationCatalog,
+                        refundActionVisible = darkDetailRefundActionVisible(loaded, entryRefundAvailable),
+                        annotationActionVisible =
+                            darkDetailAnnotationActionVisible(
+                                loaded,
+                                tagMerchantGateway?.annotationAvailable == true,
+                            ),
+                        routeReplacementActionVisible =
+                            darkDetailRouteReplacementActionVisible(loaded, routeReplacementAvailable),
+                        actionsEnabled = actionsEnabled,
+                        onStartRefund = { if (actionsEnabled) onStartRefund(loaded.transactionId) },
+                        onEditAnnotations = { if (actionsEnabled) onEditAnnotations(loaded.transactionId) },
+                        onOpenRouteReplacement = { if (actionsEnabled) onOpenRouteReplacement(loaded.transactionId) },
                         voidExpanded = voidExpanded,
                         onToggleVoid = {
                             voidExpanded = !voidExpanded
@@ -869,6 +946,15 @@ private fun DarkDetailTopBar(
 @Composable
 private fun DarkDetailContent(
     detail: DarkTransactionDetailData,
+    annotation: DarkTransactionAnnotation?,
+    annotationCatalog: DarkTagMerchantCatalog?,
+    refundActionVisible: Boolean,
+    annotationActionVisible: Boolean,
+    routeReplacementActionVisible: Boolean,
+    actionsEnabled: Boolean,
+    onStartRefund: () -> Unit,
+    onEditAnnotations: () -> Unit,
+    onOpenRouteReplacement: () -> Unit,
     voidExpanded: Boolean,
     onToggleVoid: () -> Unit,
     selectedReason: VoidReasonCode?,
@@ -915,6 +1001,20 @@ private fun DarkDetailContent(
     ) {
         DarkDetailAmountCard(detail = detail)
         DarkDetailInfoCard(detail = detail)
+        if (annotation != null) {
+            DarkDetailAnnotationCard(annotation = annotation, catalog = annotationCatalog)
+        }
+        if (refundActionVisible || annotationActionVisible || routeReplacementActionVisible) {
+            DarkDetailActionsSection(
+                refundVisible = refundActionVisible,
+                annotationVisible = annotationActionVisible,
+                routeReplacementVisible = routeReplacementActionVisible,
+                enabled = actionsEnabled,
+                onStartRefund = onStartRefund,
+                onEditAnnotations = onEditAnnotations,
+                onOpenRouteReplacement = onOpenRouteReplacement,
+            )
+        }
         if (detail.versionHistory.isNotEmpty() || detail.versionHistoryError != null) {
             DarkVersionHistoryCard(detail = detail)
         }
@@ -1038,6 +1138,97 @@ private fun DarkDetailInfoCard(detail: DarkTransactionDetailData) {
         DarkDetailInfoRow(label = "统计时间", value = detail.statisticsAtText)
         DarkDetailInfoRow(label = "来源", value = detail.creationEntryLabel)
         DarkDetailInfoRow(label = "备注", value = detail.note?.takeIf { it.isNotBlank() } ?: "无备注")
+    }
+}
+
+@Composable
+private fun DarkDetailAnnotationCard(
+    annotation: DarkTransactionAnnotation,
+    catalog: DarkTagMerchantCatalog?,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    val tagNames = annotation.tagIds.map { darkSearchTagName(catalog, it) }.sorted()
+    val merchantName = annotation.merchantId?.let { darkSearchMerchantName(catalog, it) }
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "标签与商家",
+            color = colors.ink,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        DarkDetailInfoRow(
+            label = "标签",
+            value = if (tagNames.isEmpty()) "无标签" else tagNames.joinToString("、"),
+        )
+        DarkDetailInfoRow(
+            label = "商家",
+            value = merchantName ?: "未关联商家",
+        )
+    }
+}
+
+@Composable
+private fun DarkDetailActionsSection(
+    refundVisible: Boolean,
+    annotationVisible: Boolean,
+    routeReplacementVisible: Boolean,
+    enabled: Boolean,
+    onStartRefund: () -> Unit,
+    onEditAnnotations: () -> Unit,
+    onOpenRouteReplacement: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "快捷操作",
+            color = colors.ink,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        if (refundVisible) {
+            DarkDetailActionButton(
+                text = "记录退款",
+                enabled = enabled,
+                primary = true,
+                onClick = onStartRefund,
+            )
+        }
+        if (annotationVisible) {
+            DarkDetailActionButton(
+                text = "编辑标签/商家",
+                enabled = enabled,
+                primary = false,
+                onClick = onEditAnnotations,
+            )
+        }
+        if (routeReplacementVisible) {
+            DarkDetailActionButton(
+                text = "修改入账方式",
+                enabled = enabled,
+                primary = false,
+                onClick = onOpenRouteReplacement,
+            )
+        }
     }
 }
 
@@ -1409,7 +1600,7 @@ private fun DarkEditNoteField(
                 Box(modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp)) {
                     if (note.isEmpty()) {
                         Text(
-                            text = "备注（可选，最多 $ENTRY_NOTE_MAX_CODE_POINTS 字）",
+                            text = "备注（选填，最多 $ENTRY_NOTE_MAX_CODE_POINTS 字）",
                             color = colors.faint,
                             fontSize = 13.sp,
                         )
@@ -1664,7 +1855,7 @@ private fun DarkVoidNoteField(
                 Box(modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp)) {
                     if (note.isEmpty()) {
                         Text(
-                            text = "补充说明（可选，最多 $VOID_REASON_NOTE_MAX_LENGTH 字）",
+                            text = "补充说明（选填，最多 $VOID_REASON_NOTE_MAX_LENGTH 字）",
                             color = colors.faint,
                             fontSize = 13.sp,
                         )
@@ -1703,7 +1894,7 @@ private fun DarkVoidConfirmButton(
     ) {
         Text(
             text = if (submitting) "提交中…" else "确认作废",
-            color = if (enabled) colors.bgDeep else colors.muted,
+            color = if (enabled) colors.accentOn else colors.muted,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
         )

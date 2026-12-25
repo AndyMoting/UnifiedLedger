@@ -11,17 +11,23 @@ import com.unifiedledger.application.SearchReadPort
 import com.unifiedledger.application.SearchReadResult
 import com.unifiedledger.application.SearchTimeWindow
 import com.unifiedledger.application.TagMerchantCatalogReader
+import com.unifiedledger.application.TagMerchantFilterCursor
+import com.unifiedledger.application.TagMerchantTagMatchMode
 import com.unifiedledger.application.export.readable.ReadableLedgerExportFailure
 import com.unifiedledger.application.export.readable.ReadableLedgerExportResult
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.Posting
 import com.unifiedledger.domain.PostingId
+import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.ui.shell.DARK_SEARCH_TAG_GROUP_NON_ADDITIVE_DISCLOSURE
 import com.unifiedledger.ui.shell.DARK_SEARCH_UNWIRED_MESSAGE
 import com.unifiedledger.ui.shell.DarkAssetsResult
 import com.unifiedledger.ui.shell.DarkLedgerMonthResult
@@ -30,17 +36,28 @@ import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkReadableExportController
 import com.unifiedledger.ui.shell.DarkReadableExportGateway
 import com.unifiedledger.ui.shell.DarkSearchPageResult
+import com.unifiedledger.ui.shell.DarkTagMerchantCatalog
+import com.unifiedledger.ui.shell.DarkTagMerchantFilterEntry
+import com.unifiedledger.ui.shell.DarkTagMerchantFilterPage
+import com.unifiedledger.ui.shell.DarkTagMerchantFilterResult
+import com.unifiedledger.ui.shell.DarkTagMerchantItem
+import com.unifiedledger.ui.shell.DarkTagMerchantSearchController
 import com.unifiedledger.ui.shell.DarkTransactionDetailResult
 import com.unifiedledger.ui.shell.DarkVoidResult
+import com.unifiedledger.ui.shell.FakeDarkTagMerchantGateway
+import com.unifiedledger.ui.shell.darkCombinedSearchCondition
 import com.unifiedledger.ui.shell.darkSearchCondition
 import com.unifiedledger.ui.shell.darkSearchPageResultFrom
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.YearMonth
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
@@ -331,4 +348,158 @@ class DarkReadableExportAndSearchTest {
         val result = kotlinx.coroutines.runBlocking { gateway.searchTransactions(SearchCondition()) }
         assertEquals(DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE), result)
     }
+
+    @Test
+    fun combinedSearchConditionPreservesKeywordWindowTagsAndMerchantAndRejectsInvalidRange() {
+        val tagId = TagId("tag-a")
+        val merchantId = MerchantId("m-1")
+        val combined =
+            assertNotNull(
+                darkCombinedSearchCondition(
+                    keyword = " 早餐 ",
+                    windowChoice = SearchWindowChoice.CUSTOM,
+                    customStartText = "2026-11-01",
+                    customEndText = "2026-11-03",
+                    tagIds = setOf(tagId),
+                    tagMatch = TagMerchantTagMatchMode.Any,
+                    merchantId = merchantId,
+                ),
+            )
+        assertEquals("早餐", combined.keyword)
+        val window = assertIs<SearchTimeWindow.Custom>(combined.window)
+        assertEquals(Instant.parse("2026-10-31T16:00:00Z"), window.startInclusive)
+        assertEquals(Instant.parse("2026-11-03T16:00:00Z"), window.endExclusive)
+        assertEquals(setOf(tagId), combined.tagIds)
+        assertEquals(TagMerchantTagMatchMode.Any, combined.tagMatch)
+        assertEquals(merchantId, combined.merchantFilterId)
+
+        // Invalid custom ranges must block submission even when tags / merchant are selected.
+        assertNull(
+            darkCombinedSearchCondition(
+                keyword = "早餐",
+                windowChoice = SearchWindowChoice.CUSTOM,
+                customStartText = "2026-11-04",
+                customEndText = "2026-11-03",
+                tagIds = setOf(tagId),
+                merchantId = merchantId,
+            ),
+        )
+        assertNull(
+            darkCombinedSearchCondition(
+                keyword = "",
+                windowChoice = SearchWindowChoice.CUSTOM,
+                customStartText = "",
+                customEndText = "",
+                tagIds = setOf(tagId),
+                merchantId = merchantId,
+            ),
+        )
+    }
+
+    private fun tagEntry(
+        id: String,
+        tagId: TagId,
+        merchantId: MerchantId? = null,
+        statisticsAt: String = "2026-11-02T02:00:00Z",
+    ): DarkTagMerchantFilterEntry =
+        DarkTagMerchantFilterEntry(
+            row = entry(id, statisticsAt),
+            tagIds = listOf(tagId),
+            merchantId = merchantId,
+        )
+
+    @Test
+    fun tagMerchantSearchUsesFullCombinedConditionForPagesSummaryAndTotals() =
+        runBlocking {
+            val tagId = TagId("tag-a")
+            val merchantId = MerchantId("m-1")
+            val catalog =
+                DarkTagMerchantCatalog(
+                    tags = listOf(DarkTagMerchantItem(CatalogItemKind.TAG, tagId.value, "餐饮", true, false, 1L)),
+                    merchants = listOf(DarkTagMerchantItem(CatalogItemKind.MERCHANT, merchantId.value, "商家甲", true, false, 1L)),
+                    counterparties = emptyList(),
+                    catalogItemVersion = 1L,
+                )
+            val gateway = FakeDarkTagMerchantGateway(initialCatalog = catalog)
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val controller = DarkTagMerchantSearchController(gateway, YearMonth(2026, 11))
+            assertTrue(controller.loadCatalog(scope))
+            controller.toggleTag(tagId)
+            controller.selectMerchant(merchantId)
+            val combined =
+                assertNotNull(
+                    darkCombinedSearchCondition(
+                        keyword = "早餐",
+                        windowChoice = SearchWindowChoice.CUSTOM,
+                        customStartText = "2026-11-01",
+                        customEndText = "2026-11-03",
+                        tagIds = controller.selectedTagIds,
+                        merchantId = controller.selectedMerchantId,
+                    ),
+                )
+            val cursor = TagMerchantFilterCursor(100L, "tx-1")
+            gateway.combinedFilterResponder = { _, _, pageCursor ->
+                if (pageCursor == null) {
+                    DarkTagMerchantFilterResult.Loaded(
+                        DarkTagMerchantFilterPage(
+                            catalogItemVersion = 1L,
+                            entries = listOf(tagEntry("tx-1", tagId, merchantId)),
+                            hasMore = true,
+                            nextCursor = cursor,
+                            tagGroupTotals = mapOf(tagId to mapOf(cny to 1_200L)),
+                        ),
+                    )
+                } else {
+                    DarkTagMerchantFilterResult.Loaded(
+                        DarkTagMerchantFilterPage(
+                            catalogItemVersion = 1L,
+                            entries = listOf(tagEntry("tx-2", tagId, merchantId)),
+                            hasMore = false,
+                            nextCursor = null,
+                            tagGroupTotals = mapOf(tagId to mapOf(cny to 800L)),
+                        ),
+                    )
+                }
+            }
+
+            assertTrue(controller.submit(scope, combined))
+            val firstCall = gateway.combinedFilterCalls.first()
+            assertEquals(combined, firstCall.first)
+            assertEquals("早餐", firstCall.first.keyword)
+            val firstWindow = assertIs<SearchTimeWindow.Custom>(firstCall.first.window)
+            assertEquals(Instant.parse("2026-10-31T16:00:00Z"), firstWindow.startInclusive)
+            assertEquals(Instant.parse("2026-11-03T16:00:00Z"), firstWindow.endExclusive)
+            assertEquals(setOf(tagId), firstCall.first.tagIds)
+            assertEquals(merchantId, firstCall.first.merchantFilterId)
+            assertNull(firstCall.third)
+            assertTrue(controller.submittedSummary.contains("关键词「早餐」"))
+            assertTrue(controller.submittedSummary.contains("2026-11-01"))
+            assertTrue(controller.submittedSummary.contains("餐饮"))
+            assertTrue(controller.submittedSummary.contains("商家甲"))
+
+            assertTrue(controller.loadMore(scope))
+            val secondCall = gateway.combinedFilterCalls.last()
+            assertEquals(combined, secondCall.first)
+            assertEquals(cursor, secondCall.third)
+            assertEquals(listOf("tx-1", "tx-2"), controller.entries.map { it.row.transactionId.value })
+            assertEquals(2_000L, controller.tagGroupTotals.getValue(tagId).getValue(cny))
+            assertTrue(DARK_SEARCH_TAG_GROUP_NON_ADDITIVE_DISCLOSURE.contains("不可相加"))
+            assertFalse(DARK_SEARCH_TAG_GROUP_NON_ADDITIVE_DISCLOSURE.isBlank())
+
+            // A reversed custom window is refused before any read starts.
+            val callsBefore = gateway.combinedFilterCalls.size
+            assertFalse(
+                controller.submit(
+                    scope,
+                    combined.copy(
+                        window =
+                            SearchTimeWindow.Custom(
+                                Instant.parse("2026-11-04T00:00:00Z"),
+                                Instant.parse("2026-11-03T00:00:00Z"),
+                            ),
+                    ),
+                ),
+            )
+            assertEquals(callsBefore, gateway.combinedFilterCalls.size)
+        }
 }

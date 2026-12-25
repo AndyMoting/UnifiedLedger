@@ -20,10 +20,12 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,27 @@ private val DARK_INSIGHTS_PERIOD_KINDS =
 private val DARK_INSIGHTS_STRIP_WIDTH = 5.dp
 
 private const val DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE = "洞察数据暂时不可用，请稍后重试"
+
+/**
+ * N8: freezes the month the budget sheet was opened for across report reloads. The sheet stays
+ * mounted (and keeps its submission feedback) even while a data-version reload clears
+ * `reportResult`; only an explicit dismiss clears the frozen month.
+ */
+internal class DarkBudgetSheetLauncher {
+    var editingMonth by mutableStateOf<YearMonth?>(null)
+        private set
+
+    val isOpen: Boolean
+        get() = editingMonth != null
+
+    fun open(month: YearMonth?) {
+        if (editingMonth == null && month != null) editingMonth = month
+    }
+
+    fun dismiss() {
+        editingMonth = null
+    }
+}
 
 internal class DarkInsightsController(
     private val gateway: DarkInsightsGateway?,
@@ -98,6 +121,9 @@ internal class DarkInsightsController(
 
     val trendSurfaceAvailable: Boolean
         get() = gateway?.available == true && gateway.trendAvailable
+
+    val budgetSurfaceAvailable: Boolean
+        get() = gateway?.budgetAvailable == true
 
     val period: P806Period
         get() = darkInsightsPeriodForKind(selectedKind)
@@ -240,18 +266,27 @@ internal class DarkInsightsController(
 }
 
 @Composable
-fun DarkInsightsTabScreen(
+internal fun DarkInsightsTabScreen(
     insightsGateway: DarkInsightsGateway?,
     dataVersion: Int,
     modifier: Modifier = Modifier,
+    onBudgetChanged: () -> Unit = {},
+    onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val controller = remember(insightsGateway) { DarkInsightsController(insightsGateway) }
+    val budgetSheetLauncher = remember(controller) { DarkBudgetSheetLauncher() }
+    var budgetReloadNonce by remember(controller) { mutableStateOf(0) }
+    var budgetBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
     LaunchedEffect(controller, dataVersion, controller.selectedKind, controller.reloadNonce) {
         controller.loadReport()
     }
     val resolvedMonth = controller.resolvedMonth
-    LaunchedEffect(controller, dataVersion, controller.selectedKind, controller.reloadNonce, resolvedMonth) {
+    val openBudgetSheet: () -> Unit = {
+        resolvedMonth?.let { month -> budgetSheetLauncher.open(month) }
+    }
+    LaunchedEffect(controller, dataVersion, controller.selectedKind, controller.reloadNonce, resolvedMonth, budgetReloadNonce) {
         controller.loadBudget()
     }
     LaunchedEffect(
@@ -263,6 +298,49 @@ fun DarkInsightsTabScreen(
         resolvedMonth,
     ) {
         controller.loadTrend()
+    }
+    val budgetSheetShown = budgetSheetLauncher.isOpen
+    val latestBudgetBackHandler = rememberUpdatedState(budgetBackHandler)
+    val nestedBudgetBackHandler =
+        if (budgetSheetShown) {
+            remember(controller, budgetSheetShown) {
+                {
+                    val inner = latestBudgetBackHandler.value
+                    if (inner != null && inner()) {
+                        true
+                    } else {
+                        budgetBackHandler = null
+                        budgetSheetLauncher.dismiss()
+                        true
+                    }
+                }
+            }
+        } else {
+            null
+        }
+    val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
+    DisposableEffect(nestedBudgetBackHandler) {
+        latestOnBackHandlerChanged.value(nestedBudgetBackHandler)
+        onDispose { latestOnBackHandlerChanged.value(null) }
+    }
+    val editingBudgetMonth = budgetSheetLauncher.editingMonth
+    if (budgetSheetShown && editingBudgetMonth != null) {
+        DarkBudgetSheet(
+            gateway = insightsGateway,
+            month = editingBudgetMonth,
+            onDismiss = {
+                budgetBackHandler = null
+                budgetSheetLauncher.dismiss()
+            },
+            modifier = Modifier.fillMaxSize(),
+            onBudgetChanged = {
+                budgetReloadNonce += 1
+                onBudgetChanged()
+            },
+            onBackHandlerChanged = { budgetBackHandler = it },
+            onBudgetBusyChanged = onBudgetBusyChanged,
+        )
+        return
     }
     val reportLoading = controller.reportLoading
     val reportResult = controller.reportResult
@@ -341,12 +419,14 @@ fun DarkInsightsTabScreen(
                             controller = controller,
                             data = result.data,
                             showMonthly = resolvedMonth != null,
+                            onManageBudget = openBudgetSheet,
                         )
                     is DarkInsightsReportResult.Ready ->
                         darkInsightsReportItems(
                             controller = controller,
                             data = result.data,
                             showMonthly = resolvedMonth != null,
+                            onManageBudget = openBudgetSheet,
                         )
                 }
             }
@@ -358,6 +438,7 @@ private fun LazyListScope.darkInsightsReportItems(
     controller: DarkInsightsController,
     data: DarkInsightsReportData,
     showMonthly: Boolean,
+    onManageBudget: () -> Unit,
 ) {
     item(key = "insights-summary") {
         DarkInsightsSummaryCard(
@@ -378,6 +459,8 @@ private fun LazyListScope.darkInsightsReportItems(
             DarkInsightsBudgetSection(
                 budgetLoading = controller.budgetLoading,
                 budgetProgress = controller.budgetProgress,
+                budgetAvailable = controller.budgetSurfaceAvailable,
+                onManageBudget = onManageBudget,
             )
         }
         item(key = "insights-trend") {
@@ -884,20 +967,59 @@ private fun DarkInsightsRatioBar(
 private fun DarkInsightsBudgetSection(
     budgetLoading: Boolean,
     budgetProgress: DarkBudgetProgress?,
+    budgetAvailable: Boolean,
+    onManageBudget: () -> Unit,
 ) {
     when {
-        budgetProgress != null -> DarkInsightsBudgetCard(budgetProgress)
+        budgetProgress != null ->
+            DarkInsightsBudgetCard(
+                budget = budgetProgress,
+                budgetAvailable = budgetAvailable,
+                onManageBudget = onManageBudget,
+            )
         budgetLoading ->
             DarkInsightsMessageCard(
                 text = "正在读取预算进度…",
                 barColor = DarkLedgerTheme.colors.accent,
             )
+        budgetAvailable -> DarkInsightsBudgetUnconfiguredCard(onManageBudget = onManageBudget)
         else -> Unit
     }
 }
 
 @Composable
-private fun DarkInsightsBudgetCard(budget: DarkBudgetProgress) {
+private fun DarkInsightsBudgetUnconfiguredCard(onManageBudget: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    DarkInsightsStripedCard(barColor = colors.accent) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "月度预算",
+                color = colors.muted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "未设置",
+                color = colors.muted,
+                fontSize = 12.sp,
+            )
+        }
+        Text(
+            text = "本月还没设预算",
+            color = colors.ink2,
+            fontSize = 13.sp,
+        )
+        DarkInsightsBudgetManageButton(text = "设置预算", onClick = onManageBudget)
+    }
+}
+
+@Composable
+private fun DarkInsightsBudgetCard(
+    budget: DarkBudgetProgress,
+    budgetAvailable: Boolean,
+    onManageBudget: () -> Unit,
+) {
     val colors = DarkLedgerTheme.colors
     val overspent = budget.isOverspent
     DarkInsightsStripedCard(barColor = if (overspent) colors.signal else colors.accent) {
@@ -931,6 +1053,36 @@ private fun DarkInsightsBudgetCard(budget: DarkBudgetProgress) {
                 fontSize = 12.sp,
             )
         }
+        if (budgetAvailable) {
+            DarkInsightsBudgetManageButton(text = "管理预算", onClick = onManageBudget)
+        }
+    }
+}
+
+@Composable
+private fun DarkInsightsBudgetManageButton(
+    text: String,
+    onClick: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .clip(shape)
+                .background(colors.surface2)
+                .border(1.dp, colors.line2, shape)
+                .clickable(role = Role.Button, onClickLabel = text, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = colors.accentText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 

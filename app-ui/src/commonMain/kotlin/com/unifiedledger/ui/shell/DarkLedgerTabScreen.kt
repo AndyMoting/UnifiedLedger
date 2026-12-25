@@ -650,7 +650,7 @@ private fun DarkLedgerLoadMoreFooter(
         when {
             loadingMore -> {
                 Text(
-                    text = "加载中…",
+                    text = "正在加载更多…",
                     color = colors.muted,
                     fontSize = 13.sp,
                 )

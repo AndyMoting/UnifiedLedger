@@ -69,7 +69,7 @@ internal const val DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE = "当前暂不支持查看
 internal const val DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE = "暂时读不到账户流水，请稍后再试"
 internal const val DARK_ACCOUNT_FLOW_EMPTY_MESSAGE = "该账户暂无流水记录"
 internal const val DARK_RECYCLE_BIN_UNWIRED_MESSAGE = "当前暂不支持读取回收站"
-internal const val DARK_VOID_IDENTITY_CONFLICT_MESSAGE = "请求身份冲突：本次请求与该请求编号的既有快照不一致。"
+internal const val DARK_VOID_IDENTITY_CONFLICT_MESSAGE = "这条记录刚才有变动，刷新一下再试"
 internal const val DARK_VOID_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对结果」确认，不要重复提交"
 internal const val DARK_VOID_RECHECK_ABSENT_MESSAGE = "未找到该次提交记录，可再次核对"
 internal const val DARK_VOID_RECHECK_UNAVAILABLE_MESSAGE = "暂时无法核对，请稍后重试"
@@ -80,11 +80,11 @@ internal const val DARK_EDIT_RECHECK_SNAPSHOT_MISSING_MESSAGE = "缺少核对信
 internal const val DARK_RESTORE_SNAPSHOT_UNAVAILABLE_MESSAGE = "暂时无法准备恢复核对信息，本次未提交，请稍后重试"
 internal const val DARK_RESTORE_RECHECK_SNAPSHOT_MISSING_MESSAGE = "缺少核对信息，请刷新回收站或重启应用后确认是否已恢复"
 
-internal fun darkVoidRejectionMessage(code: P705FailureCode): String = "无法作废：${p705FailureCodeLabel(code)}（${code.code}）"
+internal fun darkVoidRejectionMessage(code: P705FailureCode): String = "无法作废：${p705FailureCodeLabel(code)}"
 
-internal fun darkCorrectionRejectionMessage(code: P705FailureCode): String = "无法更正：${p705FailureCodeLabel(code)}（${code.code}）"
+internal fun darkCorrectionRejectionMessage(code: P705FailureCode): String = "无法更正：${p705FailureCodeLabel(code)}"
 
-internal fun darkRestoreRejectionMessage(code: P705FailureCode): String = "无法恢复：${p705FailureCodeLabel(code)}（${code.code}）"
+internal fun darkRestoreRejectionMessage(code: P705FailureCode): String = "无法恢复：${p705FailureCodeLabel(code)}"
 
 // ---------------------------------------------------------------- monthly ledger models
 
@@ -191,7 +191,7 @@ data class DarkDetailLeg(
     val amount: Money,
 ) {
     val amountText: String get() = presentationAmountText(amount.minorUnits, amount.currency)
-    val categoryText: String get() = categoryName ?: "无分类"
+    val categoryText: String get() = categoryName ?: "未分类"
 }
 
 data class DarkTransactionDetailData(
@@ -211,6 +211,7 @@ data class DarkTransactionDetailData(
     val editAccountOptions: List<Pair<AccountId, String>> = emptyList(),
     val versionHistory: List<DarkVersionHistoryItem> = emptyList(),
     val versionHistoryError: String? = null,
+    val isVoided: Boolean = false,
 )
 
 /** One read-only financial version row of the detail's `版本历史` block. */
@@ -311,7 +312,7 @@ data class DarkAssetAccountItem(
     val currency: CurrencyUnit,
     val minorUnits: Long,
 ) {
-    val displayName: String get() = if (active) name else "$name 已停用"
+    val displayName: String get() = if (active) name else "$name（已停用）"
     val balanceText: String get() = presentationAmountText(minorUnits, currency)
 }
 
@@ -483,6 +484,7 @@ internal fun darkTransactionDetailData(
         creationEntryLabel = detail.creationEntry.label,
         note = detail.note,
         canVoid = canVoid,
+        isVoided = false,
         currentVersionId = detail.currentVersionId,
         canEdit = canEdit,
         editOrigin = editOrigin,

@@ -45,7 +45,7 @@ private const val INITIAL_SWEEP_STEPS = 8
  * The candidate library is seeded through the real intake and published before the app opens.
  * This case launches the app, opens 「我的」 from the top-right avatar, and crosses the three
  * pages by explicitly scrolling to the footer and clicking 「加载更多」:
- *  - page one is awaited at 待确认候选（50）;
+ *  - page one is awaited at 待确认明细（50）;
  *  - each click appends exactly one whole page (50 -> 100 -> 150), observed at the header after
  *    returning to the top because a lazy list disposes the off-screen header;
  *  - after page three the full page keeps the cursor non-null, so one more footer click issues the
@@ -143,7 +143,7 @@ class ImportReviewPagingInstrumentedTest {
         log("pages=1..3 sizes=${pageOne.size}/${pageTwo.size}/${pageThree.size} loads=$pageLoads rows=${walked.size}")
     }
 
-    private fun pendingCountText(count: Int): String = "待确认候选（$count）"
+    private fun pendingCountText(count: Int): String = "待确认明细（$count）"
 
     /**
      * Waits until the pending header names [count]. The dark 「我的」 screen stacks the
@@ -216,6 +216,13 @@ class ImportReviewPagingInstrumentedTest {
         var steps = 0
         while (SystemClock.elapsedRealtime() < deadline) {
             if (ui.has(header)) return
+            if (ui.has("账单导入")) {
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining > 0) {
+                    awaitInitialPendingCount(ui, expected, timeoutMillis = remaining)
+                    return
+                }
+            }
             steps++
             val semanticMoved = semanticScrollBatch(ui, forward = false)
             runCatching { ui.resetAutomationCache() }

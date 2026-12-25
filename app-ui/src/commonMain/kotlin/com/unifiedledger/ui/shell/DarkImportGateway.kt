@@ -36,11 +36,25 @@ import com.unifiedledger.application.ImportReviewRowsPageResult
 import com.unifiedledger.application.ImportReviewRowsResult
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteProjection
+import com.unifiedledger.application.ImportRouteReplacementCommitResolution
+import com.unifiedledger.application.ImportRouteReplacementPreview
+import com.unifiedledger.application.ImportRouteReplacementPreviewFailure
+import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
+import com.unifiedledger.application.ImportRouteReplacementPreviewReason
+import com.unifiedledger.application.ImportRouteReplacementPreviewResult
+import com.unifiedledger.application.ImportRouteReplacementRequest
+import com.unifiedledger.application.ImportRouteReplacementResult
 import com.unifiedledger.application.ImportRouteRevisionRequest
 import com.unifiedledger.application.ImportRouteRevisionResult
+import com.unifiedledger.application.ImportSessionDetail
+import com.unifiedledger.application.ImportSessionListItem
 import com.unifiedledger.application.ImportSessionSelectionWriteResult
+import com.unifiedledger.application.ImportSessionUndoPreviewResult
+import com.unifiedledger.application.ImportSessionUndoRequest
+import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.ManualExpenseOptions
 import com.unifiedledger.application.ManualIncomeOptions
+import com.unifiedledger.application.ManualRefundCandidate
 import com.unifiedledger.application.ManualRefundCandidatesResult
 import com.unifiedledger.application.ManualTransferOptions
 import com.unifiedledger.application.ParseManualExpenseAmount
@@ -57,6 +71,7 @@ import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.BoundedFileRead
+import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.IMPORT_BATCH_DECISION_INCOMPLETE
 import com.unifiedledger.ui.IMPORT_BATCH_DISPATCH_UNAVAILABLE
 import com.unifiedledger.ui.IMPORT_BATCH_ITEM_NOT_CONFIRMABLE
@@ -120,9 +135,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.toLocalDateTime
+import kotlin.concurrent.Volatile
 import kotlin.time.Instant
 
 // Round 4 dark-shell import seam: the platform-neutral bridge between the 「我的」 screen and the
@@ -133,15 +151,15 @@ import kotlin.time.Instant
 
 internal const val DARK_IMPORT_NOT_READY_MESSAGE = "账本还没准备好，请稍后再试"
 internal const val DARK_IMPORT_UNAVAILABLE_MESSAGE = "当前版本暂不支持导入账单"
-internal const val DARK_IMPORT_READ_FAILED_MESSAGE = "待确认清单读取失败，请稍后再试"
+internal const val DARK_IMPORT_READ_FAILED_MESSAGE = "待确认明细读取失败，请稍后再试"
 internal const val DARK_IMPORT_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对状态」确认，不要重复提交"
-internal const val DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE = "修正入账路线结果未确认，请稍后再核对；在确认路线结果前不会重复提交入账"
-internal const val DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE = "未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
-internal const val DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE = "候选内容已变化，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
-internal const val DARK_IMPORT_ROUTE_MISMATCH_MESSAGE = "候选路线与原请求不一致，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
-internal const val DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE = "未找到候选行，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
+internal const val DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE = "修改入账方式的结果未确认，请稍后再核对；确认前不会重复提交入账"
+internal const val DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE = "未能确认原入账方式修改已入账，暂不自动入账，请核查明细详情"
+internal const val DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE = "明细内容已变化，未能确认原入账方式修改已入账，暂不自动入账，请核查明细详情"
+internal const val DARK_IMPORT_ROUTE_MISMATCH_MESSAGE = "入账方式与原操作不一致，未能确认修改已入账，暂不自动入账，请核查明细详情"
+internal const val DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE = "未找到该条明细，未能确认原入账方式修改已入账，暂不自动入账，请核查明细详情"
 internal const val DARK_IMPORT_CONFIRM_FAILED_MESSAGE = "暂时无法确认入账，请稍后再试"
-internal const val DARK_IMPORT_IGNORE_FAILED_MESSAGE = "暂时无法忽略这条候选，请稍后再试"
+internal const val DARK_IMPORT_IGNORE_FAILED_MESSAGE = "暂时无法忽略这条明细，请稍后再试"
 internal const val DARK_IMPORT_PENDING_PAGE_SIZE: Long = 50L
 internal const val DARK_IMPORT_PREVIEW_PAGE_SIZE: Long = 200L
 private const val DARK_IMPORT_CREATE_MAX_RETRIES = 2
@@ -152,7 +170,7 @@ internal const val DARK_IMPORT_ACCOUNT_LINK_FAILED_MESSAGE = "保存账户关联
 internal const val DARK_IMPORT_CREATE_ACCOUNT_FAILED_MESSAGE = "新建账户失败，请稍后再试"
 internal const val DARK_IMPORT_SHARE_UNAVAILABLE_MESSAGE = "分享文件已失效，请重新分享"
 internal const val DARK_IMPORT_REFUND_OPTIONS_FAILED_MESSAGE = "退款原交易列表读取失败，请稍后重试"
-internal const val DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE = "明细或入账路线已变化，请返回确认页重新选择后再入账"
+internal const val DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE = "明细或入账方式已变化，请返回确认页重新选择后再入账"
 internal const val DARK_IMPORT_BATCH_SELECTION_MISMATCH_MESSAGE = "所选明细与待处理批次不一致，请重新选择后重试"
 internal const val DARK_IMPORT_MIXED_TARGET_PRECISION_MESSAGE = "无法获取目标账户精度，请检查账户设置后重试"
 
@@ -331,7 +349,7 @@ enum class DarkImportAccountSlot(
     CREDIT("信用账户", AccountKind.LIABILITY),
     FROM("转出账户", AccountKind.ASSET),
     TO("转入账户", AccountKind.ASSET),
-    ASSET("资产腿账户", AccountKind.ASSET),
+    ASSET("资产账户", AccountKind.ASSET),
 }
 
 data class DarkImportFormatOption(
@@ -749,6 +767,161 @@ sealed interface DarkImportIgnoreResult {
     ) : DarkImportIgnoreResult
 }
 
+// ---- Feature #6A: import-session management & whole-batch undo seam ----
+
+public const val DARK_IMPORT_SESSION_PAGE_SIZE: Int = 20
+
+internal const val DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE = "当前版本暂不支持导入记录管理"
+internal const val DARK_IMPORT_SESSION_READ_FAILED_MESSAGE = "导入记录读取失败，请稍后再试"
+internal const val DARK_IMPORT_SESSION_DETAIL_READ_FAILED_MESSAGE = "导入记录详情读取失败，请稍后再试"
+internal const val DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE = "整批撤销校验失败，请稍后再试"
+internal const val DARK_IMPORT_SESSION_UNDO_UNAVAILABLE_MESSAGE = "当前版本暂不支持整批撤销"
+internal const val DARK_IMPORT_UNKNOWN_SAFETY_WARNING = "提交结果尚未确认，请先点「核对状态」，不要重复提交。"
+internal const val DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE = DARK_IMPORT_UNKNOWN_SAFETY_WARNING
+internal const val DARK_IMPORT_SESSION_UNDO_FAILED_MESSAGE = "整批撤销失败，请稍后再试"
+internal const val DARK_IMPORT_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重新读取后再试"
+internal const val DARK_IMPORT_STALE_PREVIEW_MESSAGE = "账本已更新，本次提交未发出，请重新读取后再试"
+internal const val DARK_IMPORT_LEDGER_CHANGED_MESSAGE = "当前账本已切换，请切回原账本后再核对状态"
+internal const val DARK_IMPORT_SESSION_UNDO_CANCELLED_MESSAGE = "已取消提交，未发出请求，请重新确认"
+internal const val DARK_ROUTE_REPLACEMENT_CANCELLED_MESSAGE = "已取消提交，未发出请求，请重新确认"
+
+sealed interface DarkImportSessionsResult {
+    data class Loaded(
+        val sessions: List<ImportSessionListItem>,
+        val nextAfterInputRef: String?,
+        val generation: Generation? = null,
+    ) : DarkImportSessionsResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkImportSessionsResult
+}
+
+sealed interface DarkImportSessionDetailResult {
+    data class Found(
+        val detail: ImportSessionDetail,
+        val generation: Generation? = null,
+    ) : DarkImportSessionDetailResult
+
+    data object Absent : DarkImportSessionDetailResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkImportSessionDetailResult
+}
+
+sealed interface DarkImportSessionUndoPreviewResult {
+    data class Loaded(
+        val preview: ImportSessionUndoPreviewResult,
+        val previewGeneration: Generation? = null,
+    ) : DarkImportSessionUndoPreviewResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkImportSessionUndoPreviewResult
+}
+
+sealed interface DarkImportSessionUndoExecutionResult {
+    data class Completed(
+        val result: ImportSessionUndoResult,
+        val executionGeneration: Generation? = null,
+    ) : DarkImportSessionUndoExecutionResult
+
+    data class UnknownCommit(
+        val savedRequest: ImportSessionUndoRequest,
+        val message: String,
+        val diagnostic: String? = null,
+    ) : DarkImportSessionUndoExecutionResult
+
+    /** The runtime proved nothing was sent (not Ready, the ledger changed, or the commit use case is unwired). */
+    data class NotSent(
+        val message: String,
+    ) : DarkImportSessionUndoExecutionResult
+
+    /** The preview generation was stale BEFORE any command ran: proven zero writes. */
+    data class StalePreview(
+        val message: String = DARK_IMPORT_STALE_PREVIEW_MESSAGE,
+    ) : DarkImportSessionUndoExecutionResult
+}
+
+// ---- Feature #6B: confirmed import route-replacement seam ----
+
+public const val DARK_ROUTE_REPLACEMENT_REFUND_PAGE_SIZE: Int = 50
+
+internal const val DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE = "当前版本暂不支持修改入账方式"
+internal const val DARK_ROUTE_REPLACEMENT_PREVIEW_FAILED_MESSAGE = "入账方式预览读取失败，请稍后再试"
+internal const val DARK_ROUTE_REPLACEMENT_REFUND_READ_FAILED_MESSAGE = "可退交易读取失败，请重试"
+internal const val DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE = DARK_IMPORT_UNKNOWN_SAFETY_WARNING
+
+sealed interface DarkRouteReplacementPreviewResult {
+    data class Available(
+        val preview: ImportRouteReplacementPreview,
+        val transferAccounts: List<PaymentAccountOption> = emptyList(),
+        val transferAccountsUnavailable: Boolean = false,
+        val previewGeneration: Generation? = null,
+    ) : DarkRouteReplacementPreviewResult
+
+    data class NotOffered(
+        val reason: ImportRouteReplacementPreviewReason,
+    ) : DarkRouteReplacementPreviewResult
+
+    data class InvalidRead(
+        val reason: ImportRouteReplacementPreviewFailure = ImportRouteReplacementPreviewFailure.LEDGER_READ_UNAVAILABLE,
+        val message: String = DARK_ROUTE_REPLACEMENT_PREVIEW_FAILED_MESSAGE,
+    ) : DarkRouteReplacementPreviewResult
+}
+
+sealed interface DarkRouteReplacementRefundCandidatesResult {
+    data class Loaded(
+        val candidates: List<ManualRefundCandidate>,
+        val hasMore: Boolean,
+    ) : DarkRouteReplacementRefundCandidatesResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkRouteReplacementRefundCandidatesResult
+}
+
+sealed interface DarkRouteReplacementExecutionResult {
+    data class Completed(
+        val result: ImportRouteReplacementResult,
+        val executionGeneration: Generation? = null,
+    ) : DarkRouteReplacementExecutionResult
+
+    data class UnknownCommit(
+        val savedRequest: ImportRouteReplacementRequest,
+        val message: String,
+        val diagnostic: String? = null,
+    ) : DarkRouteReplacementExecutionResult
+
+    /** The runtime proved nothing was sent (not Ready, the ledger changed, or the commit use case is unwired). */
+    data class NotSent(
+        val message: String,
+    ) : DarkRouteReplacementExecutionResult
+
+    /** The preview generation was stale BEFORE any command ran: proven zero writes. */
+    data class StalePreview(
+        val message: String = DARK_IMPORT_STALE_PREVIEW_MESSAGE,
+    ) : DarkRouteReplacementExecutionResult
+}
+
+/** Structured key for write-success callback dedup (never a delimiter-joined string). */
+internal data class RouteReplacementNotificationKey(
+    val ledgerId: LedgerId,
+    val requestId: ImportRequestId,
+)
+
+/** Thread-safe dispatch-phase marker shared between the gateway callback and controller. */
+internal class DarkDispatchTracker {
+    @Volatile
+    var dispatched: Boolean = false
+        private set
+
+    fun markDispatched() {
+        dispatched = true
+    }
+}
+
 /** Platform-independent import seam consumed by the dark 「我的」 screen. */
 interface DarkImportGateway {
     fun availableFormats(): List<DarkImportFormatOption>
@@ -928,6 +1101,118 @@ interface DarkImportGateway {
     fun launchTemplateDownload(): Boolean = false
 
     fun subscribeTemplateResults(listener: (ImportTemplateDownloadResult) -> Unit): () -> Unit = {}
+
+    // ---- Feature #6: availability flags & shared read-only context; defaults keep old fakes compatible ----
+
+    /** The import-session management list and whole-batch undo surface is fully wired. */
+    val sessionManagementAvailable: Boolean
+        get() = false
+
+    /** The confirmed import route-replacement surface (preview + commit + recovery) is fully wired. */
+    val routeReplacementAvailable: Boolean
+        get() = false
+
+    /** The ledger the current runtime serves, or null when the composition is not ready yet. */
+    val ledgerId: LedgerId?
+        get() = null
+
+    /**
+     * Whether [generation] is still the active runtime graph generation. Fakes/legacy gateways
+     * that never captured a runtime generation answer `true`; the production lease gateway checks
+     * the owner's active generation and fails closed for a missing/superseded capture.
+     */
+    fun isCurrentGeneration(generation: Generation?): Boolean = true
+
+    /** The audit instant text the facade clock reports, or null when unavailable (fail closed). */
+    fun currentTimeText(): String? = null
+
+    // ---- Feature #6A: import-session management & whole-batch undo ----
+
+    suspend fun loadImportSessions(
+        pageSize: Int = DARK_IMPORT_SESSION_PAGE_SIZE,
+        afterInputRef: String? = null,
+    ): DarkImportSessionsResult = DarkImportSessionsResult.Unavailable(DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE)
+
+    suspend fun loadImportSessionDetail(inputRef: String): DarkImportSessionDetailResult = DarkImportSessionDetailResult.Unavailable(DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE)
+
+    suspend fun previewImportSessionUndo(inputRef: String): DarkImportSessionUndoPreviewResult = DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE)
+
+    fun nextImportSessionUndoRequestId(): String? = null
+
+    suspend fun executeImportSessionUndo(request: ImportSessionUndoRequest): DarkImportSessionUndoExecutionResult = DarkImportSessionUndoExecutionResult.NotSent(DARK_IMPORT_SESSION_UNDO_UNAVAILABLE_MESSAGE)
+
+    /**
+     * Generation-guarded undo commit/recheck. A pre-dispatch generation mismatch is a proven
+     * zero-write [DarkImportSessionUndoExecutionResult.StalePreview]; a generation change AFTER
+     * dispatch is [DarkImportSessionUndoExecutionResult.UnknownCommit] retaining [request].
+     * Older gateways without generation capture keep the legacy [executeImportSessionUndo] behavior.
+     */
+    suspend fun executeImportSessionUndoAt(
+        request: ImportSessionUndoRequest,
+        expectedGeneration: Generation?,
+    ): DarkImportSessionUndoExecutionResult = executeImportSessionUndo(request)
+
+    /**
+     * Dispatch-boundary-aware variant: [onDispatched] fires immediately before the command port
+     * is invoked, so the controller can prove a cancellation before it was never sent. The
+     * default keeps legacy gateways source-compatible (they are treated as pre-dispatch until
+     * they opt in).
+     */
+    suspend fun executeImportSessionUndoAt(
+        request: ImportSessionUndoRequest,
+        expectedGeneration: Generation?,
+        onDispatched: () -> Unit,
+    ): DarkImportSessionUndoExecutionResult = executeImportSessionUndoAt(request, expectedGeneration)
+
+    // ---- Feature #6B: confirmed import route replacement ----
+
+    suspend fun previewRouteReplacement(transactionId: TransactionId): DarkRouteReplacementPreviewResult =
+        DarkRouteReplacementPreviewResult.InvalidRead(
+            reason = ImportRouteReplacementPreviewFailure.LEDGER_READ_UNAVAILABLE,
+            message = DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE,
+        )
+
+    suspend fun loadRouteReplacementRefundCandidates(
+        pageSize: Int = DARK_ROUTE_REPLACEMENT_REFUND_PAGE_SIZE,
+        pageOffset: Int = 0,
+    ): DarkRouteReplacementRefundCandidatesResult = DarkRouteReplacementRefundCandidatesResult.Unavailable(DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE)
+
+    fun nextRouteReplacementRequestId(): String? = null
+
+    suspend fun executeRouteReplacement(request: ImportRouteReplacementRequest): DarkRouteReplacementExecutionResult = DarkRouteReplacementExecutionResult.NotSent(DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE)
+
+    /**
+     * Generation-guarded route-replacement commit. A pre-dispatch generation mismatch is a proven
+     * zero-write [DarkRouteReplacementExecutionResult.StalePreview]; a generation change AFTER
+     * dispatch is [DarkRouteReplacementExecutionResult.UnknownCommit] retaining [request].
+     */
+    suspend fun executeRouteReplacementAt(
+        request: ImportRouteReplacementRequest,
+        expectedGeneration: Generation?,
+    ): DarkRouteReplacementExecutionResult = executeRouteReplacement(request)
+
+    /**
+     * Dispatch-boundary-aware variant: [onDispatched] fires immediately before the command port
+     * is invoked so a cancellation before it is proven unsent.
+     */
+    suspend fun executeRouteReplacementAt(
+        request: ImportRouteReplacementRequest,
+        expectedGeneration: Generation?,
+        onDispatched: () -> Unit,
+    ): DarkRouteReplacementExecutionResult = executeRouteReplacementAt(request, expectedGeneration)
+
+    suspend fun recheckRouteReplacement(retainedRequest: ImportRouteReplacementRequest): ImportRouteReplacementCommitResolution = ImportRouteReplacementCommitResolution.Unavailable
+
+    /**
+     * Ledger-identity read-only recheck. The production gateway resolves the frozen request on the
+     * ledger named by the request even after a post-dispatch generation swap, and answers
+     * [ImportRouteReplacementCommitResolution.Unavailable] (without touching the new ledger) when
+     * a different ledger is active or the read lands on a superseded graph.
+     */
+    suspend fun recheckRouteReplacementAt(
+        retainedRequest: ImportRouteReplacementRequest,
+        expectedGeneration: Generation?,
+    ): ImportRouteReplacementCommitResolution = recheckRouteReplacement(retainedRequest)
 }
 
 private const val DARK_IMPORT_BATCH_CHUNK_SIZE = 20
@@ -947,6 +1232,11 @@ class LedgerLeaseDarkImportGateway(
     // Positive stage proof: confirm request ids observed entering a formal confirm execution in
     // this gateway instance. Cache-missing replays without this proof stay fail-closed.
     private val formalConfirmAttempts = MutableStateFlow<Set<String>>(emptySet())
+
+    // Receipts whose write-success callback already fired in this gateway instance. Structured
+    // key + Mutex-guarded check-and-insert: atomic, never a delimiter-joined string collision.
+    private val routeReplacementNotificationMutex = Mutex()
+    private val routeReplacementWriteSuccessNotified = mutableSetOf<RouteReplacementNotificationKey>()
 
     private fun routeUnknownKey(
         ledgerId: LedgerId,
@@ -1462,6 +1752,574 @@ class LedgerLeaseDarkImportGateway(
                 null
             }
         }
+
+    // ---- Feature #6: availability, context and session management / route replacement ----
+
+    override val sessionManagementAvailable: Boolean
+        get() {
+            val surfaces = leaseScope.surfaces
+            return surfaces.importSessionManagement && surfaces.importSessionUndo
+        }
+
+    override val routeReplacementAvailable: Boolean
+        get() {
+            val surfaces = leaseScope.surfaces
+            return surfaces.routeReplacement && surfaces.manualRefundCandidateRead
+        }
+
+    override val ledgerId: LedgerId?
+        get() =
+            try {
+                leaseScope.ledgerId
+            } catch (_: Exception) {
+                null
+            }
+
+    override fun currentTimeText(): String? =
+        try {
+            leaseScope.ledgerClock.now().toString()
+        } catch (_: Exception) {
+            null
+        }
+
+    override fun nextImportSessionUndoRequestId(): String? = leaseScope.importSessionUndoRequestIdSource?.invoke()
+
+    override fun nextRouteReplacementRequestId(): String? = leaseScope.importRouteReplacementRequestId()
+
+    override suspend fun loadImportSessions(
+        pageSize: Int,
+        afterInputRef: String?,
+    ): DarkImportSessionsResult {
+        val loaded =
+            withContext(Dispatchers.IO) {
+                try {
+                    when (
+                        val outcome =
+                            leaseScope.leasedCurrentGraph { facade, generation ->
+                                val port = facade.importSessionManagement
+                                if (port == null) {
+                                    DarkImportSessionsResult.Unavailable(DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE)
+                                } else {
+                                    val size = if (pageSize > 0) pageSize.toLong() else DARK_IMPORT_SESSION_PAGE_SIZE.toLong()
+                                    val cursor = afterInputRef?.takeIf { it.isNotEmpty() } ?: ""
+                                    val page = port.loadSessionPage(facade.ledgerId, size, cursor)
+                                    DarkImportSessionsResult.Loaded(
+                                        sessions = page.sessions,
+                                        nextAfterInputRef = page.nextAfterInputRef,
+                                        generation = generation,
+                                    )
+                                }
+                            }
+                    ) {
+                        LeaseOutcome.NotReady -> DarkImportSessionsResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
+                        is LeaseOutcome.Completed -> {
+                            val value = outcome.value
+                            if (value is DarkImportSessionsResult.Loaded && !leaseScope.isCurrentGeneration(outcome.generation)) {
+                                DarkImportSessionsResult.Unavailable(DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+                            } else {
+                                value
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkImportSessionsResult.Unavailable(DARK_IMPORT_SESSION_READ_FAILED_MESSAGE)
+                }
+            }
+        return if (
+            loaded is DarkImportSessionsResult.Loaded &&
+            loaded.generation != null &&
+            !leaseScope.isCurrentGeneration(loaded.generation)
+        ) {
+            DarkImportSessionsResult.Unavailable(DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+        } else {
+            loaded
+        }
+    }
+
+    override suspend fun loadImportSessionDetail(inputRef: String): DarkImportSessionDetailResult {
+        val loaded =
+            withContext(Dispatchers.IO) {
+                try {
+                    when (
+                        val outcome =
+                            leaseScope.leasedCurrentGraph { facade, generation ->
+                                val port = facade.importSessionManagement
+                                if (port == null) {
+                                    DarkImportSessionDetailResult.Unavailable(DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE)
+                                } else {
+                                    when (val detail = port.loadSessionDetail(facade.ledgerId, inputRef)) {
+                                        null -> DarkImportSessionDetailResult.Absent
+                                        else -> DarkImportSessionDetailResult.Found(detail, generation = generation)
+                                    }
+                                }
+                            }
+                    ) {
+                        LeaseOutcome.NotReady -> DarkImportSessionDetailResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
+                        is LeaseOutcome.Completed -> {
+                            val value = outcome.value
+                            if (value is DarkImportSessionDetailResult.Found && !leaseScope.isCurrentGeneration(outcome.generation)) {
+                                DarkImportSessionDetailResult.Unavailable(DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+                            } else {
+                                value
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkImportSessionDetailResult.Unavailable(DARK_IMPORT_SESSION_DETAIL_READ_FAILED_MESSAGE)
+                }
+            }
+        return if (
+            loaded is DarkImportSessionDetailResult.Found &&
+            loaded.generation != null &&
+            !leaseScope.isCurrentGeneration(loaded.generation)
+        ) {
+            DarkImportSessionDetailResult.Unavailable(DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+        } else {
+            loaded
+        }
+    }
+
+    override fun isCurrentGeneration(generation: Generation?): Boolean = leaseScope.isCurrentGeneration(generation)
+
+    override suspend fun previewImportSessionUndo(inputRef: String): DarkImportSessionUndoPreviewResult =
+        withContext(Dispatchers.IO) {
+            try {
+                when (
+                    val outcome =
+                        leaseScope.leasedCurrentGraph { facade, generation ->
+                            val useCase = facade.importSessionUndoPreview
+                            if (useCase == null) {
+                                DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_SESSION_UNDO_UNAVAILABLE_MESSAGE)
+                            } else {
+                                DarkImportSessionUndoPreviewResult.Loaded(
+                                    preview = useCase.execute(facade.ledgerId, inputRef),
+                                    previewGeneration = generation,
+                                )
+                            }
+                        }
+                ) {
+                    LeaseOutcome.NotReady -> DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
+                    is LeaseOutcome.Completed -> {
+                        val result = outcome.value
+                        if (
+                            result is DarkImportSessionUndoPreviewResult.Loaded &&
+                            !leaseScope.isCurrentGeneration(outcome.generation)
+                        ) {
+                            DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+                        } else {
+                            result
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE)
+            }
+        }
+
+    override suspend fun executeImportSessionUndo(request: ImportSessionUndoRequest): DarkImportSessionUndoExecutionResult = executeImportSessionUndoAt(request, null) {}
+
+    override suspend fun executeImportSessionUndoAt(
+        request: ImportSessionUndoRequest,
+        expectedGeneration: Generation?,
+    ): DarkImportSessionUndoExecutionResult = executeImportSessionUndoAt(request, expectedGeneration) {}
+
+    override suspend fun executeImportSessionUndoAt(
+        request: ImportSessionUndoRequest,
+        expectedGeneration: Generation?,
+        onDispatched: () -> Unit,
+    ): DarkImportSessionUndoExecutionResult {
+        val raw =
+            withContext(Dispatchers.IO) {
+                try {
+                    when (
+                        val outcome =
+                            leaseScope.leasedCurrentGraph { facade, generation ->
+                                when {
+                                    // A stale preview BEFORE dispatch is proven zero-write: never Unknown.
+                                    expectedGeneration != null && generation != expectedGeneration ->
+                                        DarkImportSessionUndoExecutionResult.StalePreview(DARK_IMPORT_STALE_PREVIEW_MESSAGE)
+
+                                    // Never execute an unresolved request against a different ledger.
+                                    facade.ledgerId != request.ledgerId ->
+                                        DarkImportSessionUndoExecutionResult.NotSent(DARK_IMPORT_LEDGER_CHANGED_MESSAGE)
+
+                                    else -> {
+                                        val useCase = facade.importSessionUndoCommit
+                                        if (useCase == null) {
+                                            DarkImportSessionUndoExecutionResult.NotSent(DARK_IMPORT_SESSION_UNDO_UNAVAILABLE_MESSAGE)
+                                        } else {
+                                            onDispatched()
+                                            DarkImportSessionUndoExecutionResult.Completed(
+                                                result = useCase.execute(request),
+                                                executionGeneration = generation,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        LeaseOutcome.NotReady ->
+                            DarkImportSessionUndoExecutionResult.NotSent(DARK_IMPORT_NOT_READY_MESSAGE)
+                        is LeaseOutcome.Completed -> {
+                            val value = outcome.value
+                            if (
+                                value is DarkImportSessionUndoExecutionResult.Completed &&
+                                !leaseScope.isCurrentGeneration(outcome.generation)
+                            ) {
+                                DarkImportSessionUndoExecutionResult.UnknownCommit(
+                                    savedRequest = request,
+                                    message = DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE,
+                                    diagnostic = DARK_IMPORT_GENERATION_CHANGED_MESSAGE,
+                                )
+                            } else {
+                                value
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkImportSessionUndoExecutionResult.UnknownCommit(request, DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE)
+                }
+            }
+        // Main-thread landing hop: re-verify the execution generation right before applying state
+        // or firing the write-success callback on the current ledger graph.
+        val result =
+            if (
+                raw is DarkImportSessionUndoExecutionResult.Completed &&
+                raw.executionGeneration != null &&
+                !leaseScope.isCurrentGeneration(raw.executionGeneration)
+            ) {
+                DarkImportSessionUndoExecutionResult.UnknownCommit(
+                    savedRequest = request,
+                    message = DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE,
+                    diagnostic = DARK_IMPORT_GENERATION_CHANGED_MESSAGE,
+                )
+            } else {
+                raw
+            }
+        if (result is DarkImportSessionUndoExecutionResult.Completed) {
+            val generationCurrent =
+                result.executionGeneration?.let { leaseScope.isCurrentGeneration(it) } ?: true
+            if (generationCurrent) {
+                when (result.result) {
+                    is ImportSessionUndoResult.Created,
+                    is ImportSessionUndoResult.NoChange,
+                    -> onWriteSuccess()
+
+                    is ImportSessionUndoResult.Rejected,
+                    is ImportSessionUndoResult.RequestIdentityConflict,
+                    -> Unit
+                }
+            }
+        }
+        return result
+    }
+
+    override suspend fun previewRouteReplacement(transactionId: TransactionId): DarkRouteReplacementPreviewResult =
+        withContext(Dispatchers.IO) {
+            try {
+                when (
+                    val outcome =
+                        leaseScope.leasedCurrentGraph { facade, generation ->
+                            val port = facade.importRouteReplacementPreview
+                            if (port == null) {
+                                DarkRouteReplacementPreviewResult.InvalidRead(
+                                    reason = ImportRouteReplacementPreviewFailure.LEDGER_READ_UNAVAILABLE,
+                                    message = DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE,
+                                )
+                            } else {
+                                when (val result = port.preview(facade.ledgerId, transactionId)) {
+                                    is ImportRouteReplacementPreviewResult.NotOffered ->
+                                        DarkRouteReplacementPreviewResult.NotOffered(result.reason)
+
+                                    is ImportRouteReplacementPreviewResult.InvalidRead ->
+                                        DarkRouteReplacementPreviewResult.InvalidRead(result.reason)
+
+                                    is ImportRouteReplacementPreviewResult.Available ->
+                                        routeReplacementAvailablePreview(facade, result.preview, generation)
+                                }
+                            }
+                        }
+                ) {
+                    LeaseOutcome.NotReady ->
+                        DarkRouteReplacementPreviewResult.InvalidRead(
+                            reason = ImportRouteReplacementPreviewFailure.LEDGER_READ_UNAVAILABLE,
+                            message = DARK_IMPORT_NOT_READY_MESSAGE,
+                        )
+                    is LeaseOutcome.Completed -> {
+                        val value = outcome.value
+                        if (value is DarkRouteReplacementPreviewResult.Available && !leaseScope.isCurrentGeneration(outcome.generation)) {
+                            DarkRouteReplacementPreviewResult.InvalidRead(
+                                reason = ImportRouteReplacementPreviewFailure.LEDGER_READ_UNAVAILABLE,
+                                message = DARK_IMPORT_GENERATION_CHANGED_MESSAGE,
+                            )
+                        } else {
+                            value
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkRouteReplacementPreviewResult.InvalidRead(
+                    reason = ImportRouteReplacementPreviewFailure.LEDGER_READ_UNAVAILABLE,
+                    message = DARK_ROUTE_REPLACEMENT_PREVIEW_FAILED_MESSAGE,
+                )
+            }
+        }
+
+    private fun routeReplacementAvailablePreview(
+        facade: P503LedgerFacade,
+        preview: ImportRouteReplacementPreview,
+        generation: Generation?,
+    ): DarkRouteReplacementPreviewResult.Available {
+        if (preview.offer !is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer) {
+            return DarkRouteReplacementPreviewResult.Available(
+                preview = preview,
+                transferAccounts = emptyList(),
+                transferAccountsUnavailable = false,
+                previewGeneration = generation,
+            )
+        }
+        val accounts =
+            if (!facade.transferOptionsWired) {
+                null
+            } else {
+                try {
+                    facade.transferOptionsProvider.queryOptionsOrNull()?.ownedAssetAccounts
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        return DarkRouteReplacementPreviewResult.Available(
+            preview = preview,
+            transferAccounts = accounts.orEmpty(),
+            transferAccountsUnavailable = accounts == null,
+            previewGeneration = generation,
+        )
+    }
+
+    override suspend fun loadRouteReplacementRefundCandidates(
+        pageSize: Int,
+        pageOffset: Int,
+    ): DarkRouteReplacementRefundCandidatesResult =
+        withContext(Dispatchers.IO) {
+            try {
+                when (
+                    val outcome =
+                        leaseScope.leasedCurrentGraph { facade, _ ->
+                            val port = facade.readManualRefundCandidates
+                            if (port == null) {
+                                DarkRouteReplacementRefundCandidatesResult.Unavailable(DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE)
+                            } else {
+                                val size = if (pageSize > 0) pageSize else DARK_ROUTE_REPLACEMENT_REFUND_PAGE_SIZE
+                                val offset = if (pageOffset >= 0) pageOffset else 0
+                                when (val page = port.readPage(facade.ledgerId, size, offset)) {
+                                    is ManualRefundCandidatesResult.Loaded ->
+                                        DarkRouteReplacementRefundCandidatesResult.Loaded(page.candidates, page.hasMore)
+
+                                    ManualRefundCandidatesResult.Unavailable ->
+                                        DarkRouteReplacementRefundCandidatesResult.Unavailable(DARK_ROUTE_REPLACEMENT_REFUND_READ_FAILED_MESSAGE)
+                                }
+                            }
+                        }
+                ) {
+                    LeaseOutcome.NotReady ->
+                        DarkRouteReplacementRefundCandidatesResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
+                    is LeaseOutcome.Completed ->
+                        if (!leaseScope.isCurrentGeneration(outcome.generation)) {
+                            DarkRouteReplacementRefundCandidatesResult.Unavailable(DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+                        } else {
+                            outcome.value
+                        }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkRouteReplacementRefundCandidatesResult.Unavailable(DARK_ROUTE_REPLACEMENT_REFUND_READ_FAILED_MESSAGE)
+            }
+        }
+
+    override suspend fun executeRouteReplacement(request: ImportRouteReplacementRequest): DarkRouteReplacementExecutionResult = executeRouteReplacementAt(request, null) {}
+
+    override suspend fun executeRouteReplacementAt(
+        request: ImportRouteReplacementRequest,
+        expectedGeneration: Generation?,
+    ): DarkRouteReplacementExecutionResult = executeRouteReplacementAt(request, expectedGeneration) {}
+
+    override suspend fun executeRouteReplacementAt(
+        request: ImportRouteReplacementRequest,
+        expectedGeneration: Generation?,
+        onDispatched: () -> Unit,
+    ): DarkRouteReplacementExecutionResult {
+        val raw =
+            withContext(Dispatchers.IO) {
+                try {
+                    when (
+                        val outcome =
+                            leaseScope.leasedCurrentGraph { facade, generation ->
+                                when {
+                                    expectedGeneration != null && generation != expectedGeneration ->
+                                        DarkRouteReplacementExecutionResult.StalePreview(DARK_IMPORT_STALE_PREVIEW_MESSAGE)
+
+                                    facade.ledgerId != request.identity.ledgerId ->
+                                        DarkRouteReplacementExecutionResult.NotSent(DARK_IMPORT_LEDGER_CHANGED_MESSAGE)
+
+                                    else -> {
+                                        val useCase = facade.replaceImportRoute
+                                        val idSource = facade.importRouteReplacementIdSource
+                                        if (useCase == null || idSource == null) {
+                                            DarkRouteReplacementExecutionResult.NotSent(DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE)
+                                        } else {
+                                            onDispatched()
+                                            DarkRouteReplacementExecutionResult.Completed(
+                                                result = useCase.execute(request) { idSource.next() },
+                                                executionGeneration = generation,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        LeaseOutcome.NotReady ->
+                            DarkRouteReplacementExecutionResult.NotSent(DARK_IMPORT_NOT_READY_MESSAGE)
+                        is LeaseOutcome.Completed -> {
+                            val value = outcome.value
+                            if (
+                                value is DarkRouteReplacementExecutionResult.Completed &&
+                                !leaseScope.isCurrentGeneration(outcome.generation)
+                            ) {
+                                DarkRouteReplacementExecutionResult.UnknownCommit(
+                                    savedRequest = request,
+                                    message = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE,
+                                    diagnostic = DARK_IMPORT_GENERATION_CHANGED_MESSAGE,
+                                )
+                            } else {
+                                value
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    DarkRouteReplacementExecutionResult.UnknownCommit(request, DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE)
+                }
+            }
+        // Main-thread landing hop: never apply a result or fire write success on a superseded graph.
+        val result =
+            if (
+                raw is DarkRouteReplacementExecutionResult.Completed &&
+                raw.executionGeneration != null &&
+                !leaseScope.isCurrentGeneration(raw.executionGeneration)
+            ) {
+                DarkRouteReplacementExecutionResult.UnknownCommit(
+                    savedRequest = request,
+                    message = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE,
+                    diagnostic = DARK_IMPORT_GENERATION_CHANGED_MESSAGE,
+                )
+            } else {
+                raw
+            }
+        if (result is DarkRouteReplacementExecutionResult.Completed) {
+            val generationCurrent =
+                result.executionGeneration?.let { leaseScope.isCurrentGeneration(it) } ?: true
+            if (generationCurrent) {
+                when (val routeResult = result.result) {
+                    is ImportRouteReplacementResult.Replaced ->
+                        notifyRouteReplacementWriteSuccess(request.identity.ledgerId, routeResult.receipt.requestId)
+
+                    is ImportRouteReplacementResult.NoChange ->
+                        notifyRouteReplacementWriteSuccess(request.identity.ledgerId, routeResult.receipt.requestId)
+
+                    is ImportRouteReplacementResult.Rejected -> Unit
+                }
+            }
+        }
+        return result
+    }
+
+    override suspend fun recheckRouteReplacement(retainedRequest: ImportRouteReplacementRequest): ImportRouteReplacementCommitResolution = recheckRouteReplacementAt(retainedRequest, null)
+
+    @Suppress("UNUSED_PARAMETER")
+    override suspend fun recheckRouteReplacementAt(
+        retainedRequest: ImportRouteReplacementRequest,
+        expectedGeneration: Generation?,
+    ): ImportRouteReplacementCommitResolution {
+        // Recheck is a ledger-identity read, not a preview-generation gate: a post-dispatch graph
+        // swap (same ledger, new generation) must still be queryable, while a different ledger is
+        // refused without touching it.
+        val resolvedPair: Pair<ImportRouteReplacementCommitResolution, Generation?> =
+            withContext(Dispatchers.IO) {
+                try {
+                    when (
+                        val outcome =
+                            leaseScope.leasedCurrentGraph { facade, resolvedGeneration ->
+                                if (facade.ledgerId != retainedRequest.identity.ledgerId) {
+                                    ImportRouteReplacementCommitResolution.Unavailable to resolvedGeneration
+                                } else {
+                                    val resolved =
+                                        facade.resolveRouteReplacementCommitStatus?.resolve(retainedRequest)
+                                            ?: ImportRouteReplacementCommitResolution.Unavailable
+                                    resolved to resolvedGeneration
+                                }
+                            }
+                    ) {
+                        LeaseOutcome.NotReady -> ImportRouteReplacementCommitResolution.Unavailable to null
+                        is LeaseOutcome.Completed -> {
+                            val value = outcome.value
+                            if (!leaseScope.isCurrentGeneration(outcome.generation)) {
+                                ImportRouteReplacementCommitResolution.Unavailable to outcome.generation
+                            } else {
+                                value
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    ImportRouteReplacementCommitResolution.Unavailable to null
+                }
+            }
+        val resolution = resolvedPair.first
+        val generation = resolvedPair.second
+        if (
+            resolution is ImportRouteReplacementCommitResolution.MatchingReceipt &&
+            generation != null &&
+            !leaseScope.isCurrentGeneration(generation)
+        ) {
+            return ImportRouteReplacementCommitResolution.Unavailable
+        }
+        if (resolution is ImportRouteReplacementCommitResolution.MatchingReceipt) {
+            notifyRouteReplacementWriteSuccess(retainedRequest.identity.ledgerId, resolution.receipt.requestId)
+        }
+        return resolution
+    }
+
+    /**
+     * Atomically deduplicated write-success callback for route-replacement receipts: both the
+     * direct execute path and a manual recheck that resolves to a matching receipt invalidate
+     * widgets/insights/ledger exactly once per structured (ledgerId, requestId) key.
+     */
+    private suspend fun notifyRouteReplacementWriteSuccess(
+        ledgerId: LedgerId,
+        requestId: ImportRequestId,
+    ) {
+        val key = RouteReplacementNotificationKey(ledgerId, requestId)
+        val first =
+            routeReplacementNotificationMutex.withLock {
+                routeReplacementWriteSuccessNotified.add(key)
+            }
+        if (first) onWriteSuccess()
+    }
 
     private fun loadRefundOriginalOptionsInLease(facade: P503LedgerFacade): DarkImportRefundOptionsResult {
         val read = facade.readManualRefundCandidates ?: return DarkImportRefundOptionsResult.Loaded(emptyList())
@@ -3057,7 +3915,7 @@ class LedgerLeaseDarkImportGateway(
             summaryText = buildImportDisplayNote(row.readableFields),
             amountText = importCandidateAmountText(row),
             timeText = importLocalTimeText(row.occurredAt),
-            directionLabel = row.directionToken?.let { direction -> importDirectionLabel(row.candidateKind, direction) } ?: "方向未解",
+            directionLabel = row.directionToken?.let { direction -> importDirectionLabel(row.candidateKind, direction) } ?: "方向未知",
             candidateKindLabel = importCandidateKindLabel(row),
             status = status,
             statusLabel = statusLabel,
@@ -3666,7 +4524,7 @@ class LedgerLeaseDarkImportGateway(
                 return routeUnknownFailure(
                     snapshot = null,
                     existingRequest = existingRequest,
-                    message = "暂未读取到该候选，无法核对原确认结果；请稍后重试核对",
+                    message = "暂未读取到该条明细，无法核对上次确认结果，请稍后重试核对",
                     routePreAppendUnknown = false,
                 )
             }
@@ -3682,8 +4540,8 @@ class LedgerLeaseDarkImportGateway(
             if (!rowHashMatches || !routeMatches) {
                 val reason =
                     when {
-                        !rowHashMatches -> "候选内容已变化，暂不重放原确认请求，请核查候选详情"
-                        else -> "候选路线与原确认请求不一致，暂不重放原确认请求，请核查候选详情"
+                        !rowHashMatches -> "明细内容已变化，暂不重复提交，请核查明细详情"
+                        else -> "入账方式与原操作不一致，暂不重复提交，请核查明细详情"
                     }
                 return routeUnknownFailure(
                     snapshot = null,
@@ -3952,15 +4810,15 @@ class LedgerLeaseDarkImportGateway(
         if (routeSnapshot != null) {
             decisionFields =
                 importBatchRouteDecisionFields(routeSnapshot)
-                    ?: return DarkConfirmRequestBuild.Failed("入账路线信息不完整，请刷新后重试")
+                    ?: return DarkConfirmRequestBuild.Failed("入账方式信息不完整，请刷新后重试")
             routeSequence = routeSnapshot.sequence
         } else if (route != null) {
             val snapshot =
                 importBatchRouteSnapshot(row)
-                    ?: return DarkConfirmRequestBuild.Failed("入账路线信息不完整，请刷新后重试")
+                    ?: return DarkConfirmRequestBuild.Failed("入账方式信息不完整，请刷新后重试")
             decisionFields =
                 importBatchRouteDecisionFields(snapshot)
-                    ?: return DarkConfirmRequestBuild.Failed("入账路线信息不完整，请刷新后重试")
+                    ?: return DarkConfirmRequestBuild.Failed("入账方式信息不完整，请刷新后重试")
             routeSequence = snapshot.sequence
         } else {
             val mixedPrecision =
@@ -4068,9 +4926,9 @@ class LedgerLeaseDarkImportGateway(
         facade: P503LedgerFacade,
         item: DarkImportCandidateItem,
     ): DarkImportIgnoreResult {
-        val port = facade.importSessionSelection ?: return DarkImportIgnoreResult.Failed("当前版本暂不支持忽略这条候选")
-        val ordinal = item.sessionRecordOrdinal ?: return DarkImportIgnoreResult.Failed("找不到这条明细的会话记录，请刷新后重试")
-        if (item.sourceInputRef.isBlank()) return DarkImportIgnoreResult.Failed("找不到这条明细的会话记录，请刷新后重试")
+        val port = facade.importSessionSelection ?: return DarkImportIgnoreResult.Failed("当前版本暂不支持忽略这条明细")
+        val ordinal = item.sessionRecordOrdinal ?: return DarkImportIgnoreResult.Failed("找不到这条待确认明细，请刷新后重试")
+        if (item.sourceInputRef.isBlank()) return DarkImportIgnoreResult.Failed("找不到这条待确认明细，请刷新后重试")
         val result =
             try {
                 port.recordSelection(facade.ledgerId, item.sourceInputRef, ordinal, selected = false)
@@ -4081,7 +4939,7 @@ class LedgerLeaseDarkImportGateway(
             }
         return when (result) {
             is ImportSessionSelectionWriteResult.Recorded -> DarkImportIgnoreResult.Ignored
-            ImportSessionSelectionWriteResult.RowNotFound -> DarkImportIgnoreResult.Failed("找不到这条明细的会话记录，请刷新后重试")
+            ImportSessionSelectionWriteResult.RowNotFound -> DarkImportIgnoreResult.Failed("找不到这条待确认明细，请刷新后重试")
             ImportSessionSelectionWriteResult.ConfirmedDuplicateBlocked -> DarkImportIgnoreResult.Failed("该明细已确认为重复，不会入账")
             null -> DarkImportIgnoreResult.Failed(DARK_IMPORT_IGNORE_FAILED_MESSAGE)
         }
@@ -4463,4 +5321,46 @@ private fun darkConfirmUseCase(
         is ImportConfirmDecisionFields.CreditRepaymentFlow -> useCases.creditRepayment
         is ImportConfirmDecisionFields.MixedPaymentFlow -> useCases.mixedPayment
     }
+}
+
+/**
+ * Lightweight default fake for the dark import seam. Untouched callers and tests can extend it and
+ * override only the surface they exercise; every Feature #6 method keeps the interface's safe
+ * fail-closed default unless overridden, and the availability flags default to false.
+ */
+open class FakeDarkImportGateway : DarkImportGateway {
+    override var sessionManagementAvailable: Boolean = false
+
+    override var routeReplacementAvailable: Boolean = false
+
+    override var ledgerId: LedgerId? = null
+
+    override fun currentTimeText(): String? = null
+
+    override fun availableFormats(): List<DarkImportFormatOption> = emptyList()
+
+    override fun subscribePickResults(listener: ((ImportFilePickResult) -> Unit)?): () -> Unit = {}
+
+    override fun launchFilePick(format: ImportFormatId): Boolean = false
+
+    override suspend fun intakePickedFile(
+        format: ImportFormatId,
+        file: PickedImportFile,
+    ): DarkImportIntakeResult = DarkImportIntakeResult.Unavailable(DARK_IMPORT_UNAVAILABLE_MESSAGE)
+
+    override suspend fun loadPendingCandidates(
+        sessionInputRef: String?,
+        afterCandidateId: String?,
+    ): DarkImportPendingPageResult = DarkImportPendingPageResult.Unavailable(DARK_IMPORT_READ_FAILED_MESSAGE)
+
+    override suspend fun confirmCandidate(
+        candidateId: ImportCandidateId,
+        decision: DarkImportConfirmDecision,
+        existingRequest: ImportCandidateConfirmRequest?,
+    ): DarkImportConfirmResult = DarkImportConfirmResult.Rejected(DARK_IMPORT_CONFIRM_FAILED_MESSAGE)
+
+    override suspend fun ignoreCandidate(
+        candidateId: ImportCandidateId,
+        item: DarkImportCandidateItem,
+    ): DarkImportIgnoreResult = DarkImportIgnoreResult.Failed(DARK_IMPORT_IGNORE_FAILED_MESSAGE)
 }

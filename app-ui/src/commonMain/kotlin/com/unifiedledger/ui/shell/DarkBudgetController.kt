@@ -1,0 +1,310 @@
+package com.unifiedledger.ui.shell
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.unifiedledger.application.BUDGET_CONFIGURED_CURRENCY
+import com.unifiedledger.domain.BudgetScope
+import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.parseExactDecimal
+import com.unifiedledger.ui.BudgetLimitDraft
+import com.unifiedledger.ui.formatMinorUnits
+import kotlinx.coroutines.CancellationException
+import kotlinx.datetime.YearMonth
+
+/**
+ * Exact decimal-to-minor-units parsing for budget limit entry. The same grammar family as the
+ * manual-entry parser but STRICT about scale: a negative value, an internal whitespace, a leading
+ * zero or fraction digits beyond the currency precision are all invalid (never rounded, never
+ * binary floating point). Short fractions are right-padded exactly; overflow is invalid.
+ */
+internal fun darkBudgetLimitDraft(
+    text: String,
+    currency: CurrencyUnit,
+): BudgetLimitDraft {
+    val precision = currency.precision
+    if (precision !in 0..18) return BudgetLimitDraft.Invalid
+    val trimmed = text.trim { character -> character.isBudgetAsciiWhitespace() }
+    if (trimmed.isEmpty()) return BudgetLimitDraft.Invalid
+    if (trimmed.any { character -> character.isBudgetAsciiWhitespace() }) return BudgetLimitDraft.Invalid
+    if (trimmed.startsWith("-") || trimmed.startsWith("+")) return BudgetLimitDraft.Invalid
+    val pattern =
+        if (precision == 0) {
+            Regex("^(0|[1-9][0-9]*)$")
+        } else {
+            Regex("^(0|[1-9][0-9]*)(\\.[0-9]{1,$precision})?$")
+        }
+    if (!pattern.matches(trimmed)) return BudgetLimitDraft.Invalid
+    val scaled =
+        if (precision == 0) {
+            trimmed
+        } else {
+            val dot = trimmed.indexOf('.')
+            if (dot < 0) {
+                trimmed + "." + "0".repeat(precision)
+            } else {
+                trimmed.substring(0, dot + 1) + trimmed.substring(dot + 1).padEnd(precision, '0')
+            }
+        }
+    val minorUnits = parseExactDecimal(scaled, precision) ?: return BudgetLimitDraft.Invalid
+    if (minorUnits < 0L) return BudgetLimitDraft.Invalid
+    return BudgetLimitDraft.Valid(minorUnits)
+}
+
+private fun Char.isBudgetAsciiWhitespace(): Boolean = this == ' ' || this == '\t' || this == '\r' || this == '\n'
+
+internal class DarkBudgetController(
+    private val gateway: DarkInsightsGateway?,
+    val month: YearMonth,
+    private val onSubmittingChanged: ((Boolean) -> Unit)? = null,
+    private val onBudgetChanged: () -> Unit = {},
+) {
+    var loading by mutableStateOf(false)
+        private set
+
+    var state by mutableStateOf<DarkBudgetEditorState?>(null)
+        private set
+
+    var loadError by mutableStateOf<String?>(null)
+        private set
+
+    var submitting by mutableStateOf(false)
+        private set
+
+    var notice by mutableStateOf<String?>(null)
+        private set
+
+    var noticeIsError by mutableStateOf(false)
+        private set
+
+    var editing by mutableStateOf<DarkBudgetEditorEntry?>(null)
+        private set
+
+    var limitText by mutableStateOf("")
+        private set
+
+    var editorError by mutableStateOf<String?>(null)
+        private set
+
+    private var loadRequestId = 0L
+
+    val available: Boolean
+        get() = gateway?.budgetAvailable == true
+
+    val currency: CurrencyUnit
+        get() = state?.currency ?: BUDGET_CONFIGURED_CURRENCY
+
+    val limitDraft: BudgetLimitDraft
+        get() = darkBudgetLimitDraft(limitText, currency)
+
+    val saveEnabled: Boolean
+        get() = !submitting && available && editing != null && limitDraft is BudgetLimitDraft.Valid
+
+    val closeEnabled: Boolean
+        get() = !submitting && available && editing?.isMonitored == true
+
+    private fun updateSubmitting(value: Boolean) {
+        if (submitting == value) return
+        submitting = value
+        onSubmittingChanged?.invoke(value)
+    }
+
+    fun canEdit(entry: DarkBudgetEditorEntry): Boolean = !(entry.revision == 0L && entry.scope is BudgetScope.Category && !entry.categoryActive)
+
+    fun openEditor(entry: DarkBudgetEditorEntry): Boolean {
+        if (submitting || !available) return false
+        if (!canEdit(entry)) {
+            notice = DARK_BUDGET_INACTIVE_CATEGORY_MESSAGE
+            noticeIsError = true
+            return false
+        }
+        editing = entry
+        limitText = entry.limitMinorUnits?.let { limit -> formatMinorUnits(limit, currency.precision) }.orEmpty()
+        editorError = null
+        notice = null
+        noticeIsError = false
+        return true
+    }
+
+    fun openScope(scope: BudgetScope): Boolean {
+        val entry = state?.entryFor(scope) ?: return false
+        return openEditor(entry)
+    }
+
+    fun openAddCategory(choice: DarkBudgetCategoryChoice): Boolean {
+        if (choice.expectedRevision != 0L) return false
+        val allowed =
+            state?.addableCategories?.any { candidate -> candidate.categoryId == choice.categoryId } != false
+        if (!allowed) {
+            notice = DARK_BUDGET_INACTIVE_CATEGORY_MESSAGE
+            noticeIsError = true
+            return false
+        }
+        val entry =
+            DarkBudgetEditorEntry(
+                scope = choice.scope,
+                categoryId = choice.categoryId,
+                label = choice.name,
+                categoryActive = true,
+                state = DarkBudgetConfigState.Unconfigured,
+                revision = 0L,
+                netExpenseMinorUnits = null,
+            )
+        return openEditor(entry)
+    }
+
+    fun openAddCategory(categoryId: CategoryId): Boolean {
+        val choice = state?.addableCategories?.firstOrNull { choice -> choice.categoryId == categoryId } ?: return false
+        return openAddCategory(choice)
+    }
+
+    fun updateLimitText(text: String) {
+        limitText = text
+        editorError = null
+    }
+
+    fun cancelEditor() {
+        if (submitting) return
+        editing = null
+        limitText = ""
+        editorError = null
+    }
+
+    fun clearNotice() {
+        notice = null
+        noticeIsError = false
+    }
+
+    suspend fun load() {
+        val requestId = ++loadRequestId
+        loading = true
+        loadError = null
+        val active = gateway
+        if (active == null || !active.budgetAvailable) {
+            if (requestId == loadRequestId) {
+                loading = false
+                state = null
+                loadError = DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE
+            }
+            return
+        }
+        val result =
+            try {
+                active.loadBudgetEditorState(month)
+            } catch (cancelled: CancellationException) {
+                if (requestId == loadRequestId) loading = false
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
+            }
+        if (requestId != loadRequestId) return
+        loading = false
+        when (result) {
+            is DarkBudgetEditorStateResult.Loaded -> {
+                state = result.state
+                loadError = null
+                editing?.let { current ->
+                    state?.entryFor(current.scope)?.let { refreshed -> editing = refreshed }
+                }
+            }
+            is DarkBudgetEditorStateResult.Unavailable -> {
+                state = null
+                loadError = result.message
+            }
+        }
+    }
+
+    suspend fun saveLimit(): DarkBudgetWriteResult? {
+        val entry = editing ?: return null
+        if (submitting || !available) return null
+        if (!canEdit(entry)) {
+            editorError = DARK_BUDGET_INACTIVE_CATEGORY_MESSAGE
+            return null
+        }
+        val draft = darkBudgetLimitDraft(limitText, currency)
+        if (draft !is BudgetLimitDraft.Valid) {
+            editorError = DARK_BUDGET_LIMIT_INVALID_MESSAGE
+            return null
+        }
+        val active = gateway ?: return null
+        updateSubmitting(true)
+        editorError = null
+        notice = null
+        noticeIsError = false
+        val result =
+            try {
+                active.setBudgetLimit(
+                    month = month,
+                    scope = entry.scope,
+                    limitMinorUnits = draft.minorUnits,
+                    expectedRevision = entry.revision,
+                )
+            } catch (cancelled: CancellationException) {
+                updateSubmitting(false)
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkBudgetWriteResult.Unavailable(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE)
+            }
+        updateSubmitting(false)
+        handleWriteResult(result)
+        return result
+    }
+
+    suspend fun closeBudget(): DarkBudgetWriteResult? {
+        val entry = editing ?: return null
+        if (submitting || !available) return null
+        if (!canEdit(entry)) {
+            editorError = DARK_BUDGET_INACTIVE_CATEGORY_MESSAGE
+            return null
+        }
+        if (entry.revision <= 0L || !entry.isMonitored) {
+            editorError = DARK_BUDGET_CLOSE_UNAVAILABLE_MESSAGE
+            return null
+        }
+        val active = gateway ?: return null
+        updateSubmitting(true)
+        editorError = null
+        notice = null
+        noticeIsError = false
+        val result =
+            try {
+                active.closeBudget(
+                    month = month,
+                    scope = entry.scope,
+                    expectedRevision = entry.revision,
+                )
+            } catch (cancelled: CancellationException) {
+                updateSubmitting(false)
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkBudgetWriteResult.Unavailable(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE)
+            }
+        updateSubmitting(false)
+        handleWriteResult(result)
+        return result
+    }
+
+    private suspend fun handleWriteResult(result: DarkBudgetWriteResult) {
+        notice = darkBudgetWriteNoticeText(result)
+        noticeIsError = result !is DarkBudgetWriteResult.Accepted && result !is DarkBudgetWriteResult.NoChange
+        when (result) {
+            is DarkBudgetWriteResult.Accepted,
+            is DarkBudgetWriteResult.NoChange,
+            -> {
+                editing = null
+                limitText = ""
+                editorError = null
+                onBudgetChanged()
+                load()
+            }
+            is DarkBudgetWriteResult.Conflict -> {
+                // CAS pointer moved: reload the authoritative revision and rebase any open editor.
+                load()
+            }
+            is DarkBudgetWriteResult.Rejected,
+            is DarkBudgetWriteResult.Unavailable,
+            -> Unit
+        }
+    }
+}

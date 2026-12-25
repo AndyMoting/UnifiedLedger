@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 internal const val DARK_CATALOG_UNWIRED_MESSAGE = "当前版本暂不支持目录管理"
 internal const val DARK_CATALOG_READ_FAILED_MESSAGE = "暂时读不到目录数据，请稍后再试"
 internal const val DARK_CATALOG_COMMAND_FAILED_MESSAGE = "操作失败，请稍后再试"
-internal const val DARK_CATALOG_GENERATION_CHANGED_MESSAGE = "账本状态已切换，请重试"
+internal const val DARK_CATALOG_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
 private const val DARK_CATALOG_CONFLICT_MAX_RETRIES = 1
 
 sealed interface DarkCatalogSnapshotResult {

@@ -618,7 +618,7 @@ class DarkInsightsTabScreenTest {
         assertTrue(noPeriod.data.currencies.isEmpty())
         assertEquals("普通收支笔数：暂无", darkInsightsTransactionCountText(noPeriod.data))
         assertEquals("全部：暂无统计期间", darkInsightsPeriodLabel(P806PeriodKind.ALL, noPeriod.data.resolvedPeriod))
-        assertEquals("该账本还没有可归属的统计期间，暂不呈现金额与日均。", darkInsightsEmptyText(noPeriod.data))
+        assertEquals("还没有可统计的账目记录，暂无法展示金额与日均。", darkInsightsEmptyText(noPeriod.data))
 
         val zeroView =
             reportView(
@@ -706,7 +706,7 @@ class DarkInsightsTabScreenTest {
         assertEquals("餐饮：18.00 CNY，5.00 USD", darkInsightsCategoryRowText(mapped))
         assertEquals("一级分类 餐饮，合计 18.00 CNY，5.00 USD", darkInsightsCategoryAccessibilityText(mapped, 1))
         assertEquals("二级分类 早餐，合计 8.00 CNY", darkInsightsCategoryAccessibilityText(mapped.children.first(), 2))
-        assertEquals("无分类：4.00 CNY", darkInsightsUncategorizedRowText(data.uncategorizedExpenseTotals))
+        assertEquals("未分类：4.00 CNY", darkInsightsUncategorizedRowText(data.uncategorizedExpenseTotals))
         assertNull(darkInsightsUncategorizedRowText(emptyList()))
 
         val scale = darkInsightsSectionScale(listOf(mapped), data.uncategorizedExpenseTotals)

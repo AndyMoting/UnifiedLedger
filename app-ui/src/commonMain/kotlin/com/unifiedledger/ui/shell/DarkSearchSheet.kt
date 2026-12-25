@@ -42,9 +42,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.application.LedgerClock
+import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.SearchCondition
 import com.unifiedledger.application.TagMerchantFilterCursor
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_END_LABEL
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_INVALID_TEXT
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_START_LABEL
@@ -56,12 +59,14 @@ import com.unifiedledger.ui.P8_SEARCH_SUBMIT_LABEL
 import com.unifiedledger.ui.P8_SEARCH_TITLE
 import com.unifiedledger.ui.P8_SEARCH_WINDOW_HEADER
 import com.unifiedledger.ui.SearchWindowChoice
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.searchWindowLabel
 import com.unifiedledger.ui.searchWindowOf
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.time.Clock
 
 private const val DARK_SEARCH_SUBMIT_DESCRIPTION = "提交搜索"
 private const val DARK_SEARCH_LOAD_MORE_LABEL = "加载更多"
@@ -198,46 +203,72 @@ internal fun DarkSearchSheet(
     onOpenTransaction: (TransactionId) -> Unit,
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
+    tagMerchantGateway: DarkTagMerchantGateway? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val controller = remember(gateway) { DarkSearchController(gateway) }
+    val tagFilterAvailable = tagMerchantGateway?.filterAvailable == true
+    val defaultMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
+    val tagController = remember(tagMerchantGateway) { DarkTagMerchantSearchController(tagMerchantGateway, defaultMonth) }
     var keyword by remember { mutableStateOf("") }
     var windowChoice by remember { mutableStateOf(SearchWindowChoice.LAST_NINETY_DAYS) }
     var customStartText by remember { mutableStateOf("") }
     var customEndText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf(true) }
+    var tagFiltersExpanded by remember { mutableStateOf(false) }
+    var tagMode by remember { mutableStateOf(false) }
 
     val draftCondition =
-        darkSearchCondition(
+        darkCombinedSearchCondition(
             keyword = keyword,
             windowChoice = windowChoice,
             customStartText = customStartText,
             customEndText = customEndText,
+            tagIds = tagController.selectedTagIds,
+            merchantId = tagController.selectedMerchantId,
         )
     val customWindowInvalid =
         windowChoice == SearchWindowChoice.CUSTOM &&
             searchWindowOf(windowChoice, customStartText, customEndText) == null &&
             (customStartText.isNotBlank() || customEndText.isNotBlank())
-    val submitEnabled = !controller.loading && draftCondition != null
+    val tagSubmitActive = tagFilterAvailable && tagController.filterActive
+    val submitEnabled = !controller.loading && !tagController.loading && draftCondition != null
 
-    fun submit(condition: SearchCondition) {
+    fun submit() {
+        val condition = draftCondition ?: return
         val summary =
-            darkSearchFilterSummary(
-                keyword = keyword,
-                windowChoice = windowChoice,
-                customStartText = customStartText,
-                customEndText = customEndText,
+            darkCombinedSearchSummary(
+                condition = condition,
+                catalog = tagController.catalog,
             )
+        if (tagSubmitActive) {
+            if (tagController.submit(scope, condition)) {
+                tagMode = true
+                editing = false
+            }
+            return
+        }
+        tagMode = false
         if (controller.submit(condition, summary, scope)) editing = false
     }
 
-    LaunchedEffect(reloadKey) {
-        if (controller.submitted) controller.refresh(scope)
+    LaunchedEffect(tagController.selectedMerchantId, tagController.month, reloadKey, tagFilterAvailable) {
+        if (tagFilterAvailable && tagController.selectedMerchantId != null) {
+            tagController.loadAccumulation(scope)
+        }
     }
 
-    LaunchedEffect(editing, controller.submitted) {
+    LaunchedEffect(reloadKey, tagMerchantGateway, tagFilterAvailable) {
+        if (controller.submitted) controller.refresh(scope)
+        if (tagFilterAvailable) {
+            tagController.loadCatalog(scope)
+            if (tagController.submitted) tagController.refresh(scope)
+        }
+    }
+
+    LaunchedEffect(editing, controller.submitted, tagController.submitted) {
         listState.scrollToItem(0)
     }
 
@@ -306,11 +337,21 @@ internal fun DarkSearchSheet(
                     }
                 }
             }
+            if (tagFilterAvailable) {
+                item(key = "search-tag-merchant") {
+                    DarkSearchTagMerchantFilterSection(
+                        controller = tagController,
+                        scope = scope,
+                        expanded = tagFiltersExpanded,
+                        onToggleExpanded = { tagFiltersExpanded = !tagFiltersExpanded },
+                    )
+                }
+            }
             item(key = "search-submit") {
                 DarkPrimaryButton(
                     text = P8_SEARCH_SUBMIT_LABEL,
                     enabled = submitEnabled,
-                    onClick = { draftCondition?.let(::submit) },
+                    onClick = { submit() },
                     modifier = Modifier.semantics { contentDescription = DARK_SEARCH_SUBMIT_DESCRIPTION },
                 )
             }
@@ -320,8 +361,9 @@ internal fun DarkSearchSheet(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val activeBusy = if (tagMode) tagController.loading else controller.loading
                     Text(
-                        text = controller.submittedSummary,
+                        text = if (tagMode) tagController.submittedSummary else controller.submittedSummary,
                         color = colors.ink2,
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f),
@@ -334,12 +376,18 @@ internal fun DarkSearchSheet(
                         modifier =
                             Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !controller.loading, role = Role.Button) { editing = true }
+                                .clickable(enabled = !activeBusy, role = Role.Button) { editing = true }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
             }
-            if (controller.loading) {
+            if (tagMode) {
+                darkSearchTagMerchantResults(
+                    controller = tagController,
+                    scope = scope,
+                    onOpenTransaction = onOpenTransaction,
+                )
+            } else if (controller.loading) {
                 item(key = "search-loading") {
                     Text(
                         text = P8_SEARCH_LOADING_TEXT,
@@ -389,7 +437,7 @@ internal fun DarkSearchSheet(
                     if (controller.nextCursor != null) {
                         item(key = "search-load-more") {
                             DarkSecondaryButton(
-                                text = DARK_SEARCH_LOAD_MORE_LABEL,
+                                text = if (controller.loadingMore) "正在加载更多…" else DARK_SEARCH_LOAD_MORE_LABEL,
                                 enabled = !controller.loadingMore,
                                 onClick = { controller.loadMore(scope) },
                             )
@@ -413,7 +461,7 @@ private fun applySearchResult(
 }
 
 @Composable
-private fun DarkSearchFailureCard(message: String) {
+internal fun DarkSearchFailureCard(message: String) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(14.dp)
     Column(
@@ -498,12 +546,21 @@ private fun DarkSearchField(
     }
 }
 
+internal fun darkSearchResultAmountLineText(
+    line: DarkLedgerAmountLine,
+    masked: Boolean = false,
+): String {
+    val amountText = if (masked) maskAmountText(line.text) else line.text
+    return "${line.accountName} $amountText"
+}
+
 @Composable
-private fun DarkSearchResultRow(
+internal fun DarkSearchResultRow(
     item: DarkSearchResultItem,
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier =
@@ -545,7 +602,7 @@ private fun DarkSearchResultRow(
         } else {
             item.amountLines.forEach { line ->
                 Text(
-                    text = "${line.accountName} ${line.text}",
+                    text = darkSearchResultAmountLineText(line, amountMasked),
                     color = if (line.minorUnits < 0L) colors.red else colors.ink,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,

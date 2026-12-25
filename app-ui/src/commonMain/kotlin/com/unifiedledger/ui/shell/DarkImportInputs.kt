@@ -96,14 +96,14 @@ internal data class DarkMixedPaymentSplit(
 
 internal fun darkMixedPaymentSplitErrorText(error: DarkMixedPaymentSplitError): String =
     when (error) {
-        DarkMixedPaymentSplitError.MISSING -> "请填写两腿金额"
+        DarkMixedPaymentSplitError.MISSING -> "请填写两部分金额"
         DarkMixedPaymentSplitError.NEGATIVE_AMOUNT -> "金额不能为负数"
         DarkMixedPaymentSplitError.INVALID_AMOUNT -> "金额格式不正确"
         DarkMixedPaymentSplitError.NON_POSITIVE_AMOUNT -> "金额必须大于零"
         DarkMixedPaymentSplitError.TOTAL_UNAVAILABLE -> "明细总金额不可用"
         DarkMixedPaymentSplitError.TOTAL_NOT_REPRESENTABLE -> "明细总金额无法按目标账户精度精确转换"
         DarkMixedPaymentSplitError.TARGET_PRECISION_UNAVAILABLE -> "无法获取目标账户精度，请重新选择账户"
-        DarkMixedPaymentSplitError.SUM_MISMATCH -> "两腿金额之和必须等于明细总金额"
+        DarkMixedPaymentSplitError.SUM_MISMATCH -> "两部分金额之和必须等于明细总金额"
     }
 
 /**

@@ -1,5 +1,11 @@
 package com.unifiedledger.ui.shell
 
+import com.unifiedledger.application.BUDGET_CONFIGURED_CURRENCY
+import com.unifiedledger.application.BudgetAuthority
+import com.unifiedledger.application.BudgetAuthorityReader
+import com.unifiedledger.application.BudgetFailureCode
+import com.unifiedledger.application.BudgetMonthView
+import com.unifiedledger.application.BudgetTarget
 import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.MonthlyCurrencyActivity
@@ -11,8 +17,18 @@ import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.application.P806ReportView
 import com.unifiedledger.application.P806ResolvedPeriod
 import com.unifiedledger.application.P806SnapshotFailure
+import com.unifiedledger.application.budgetMonthKey
+import com.unifiedledger.application.budgetScopeKey
+import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.LedgerCatalog
+import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.ui.budgetConfigStatusText
+import com.unifiedledger.ui.budgetScopeLabel
+import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.p806MinorUnitsText
 import com.unifiedledger.ui.p806ReportPeriodKindLabel
 import com.unifiedledger.ui.p806ReportResolvedPeriodText
@@ -30,7 +46,7 @@ internal const val DARK_INSIGHTS_REPORT_UNAVAILABLE_MESSAGE = "当前暂不支�
 internal const val DARK_INSIGHTS_REPORT_FAILED_MESSAGE = "洞察读取失败，请稍后再试"
 internal const val DARK_INSIGHTS_REPORT_INVALID_MESSAGE = "洞察数据不一致，暂时无法展示"
 internal const val DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE = "账目目录已更新，请重试"
-internal const val DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE = "账本状态已切换，请重试"
+internal const val DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
 internal const val DARK_INSIGHTS_TREND_FAILED_MESSAGE = "近月趋势读取失败，请稍后再试"
 internal const val DARK_INSIGHTS_TREND_UNAVAILABLE_MESSAGE = "近月趋势暂不可用"
 
@@ -258,7 +274,7 @@ internal fun darkInsightsTransactionCountText(data: DarkInsightsReportData): Str
 
 internal fun darkInsightsEmptyText(data: DarkInsightsReportData): String =
     if (data.hasNoPeriod) {
-        "该账本还没有可归属的统计期间，暂不呈现金额与日均。"
+        "还没有可统计的账目记录，暂无法展示金额与日均。"
     } else {
         "该期间暂无普通收支记录。"
     }
@@ -276,7 +292,7 @@ internal fun darkInsightsCategoryAccessibilityText(
     level: Int,
 ): String = "${if (level <= 1) "一级分类" else "二级分类"} ${node.name}，合计 ${darkInsightsCategoryTotalsText(node.totals)}"
 
-internal fun darkInsightsUncategorizedLabel(): String = "无分类"
+internal fun darkInsightsUncategorizedLabel(): String = "未分类"
 
 internal fun darkInsightsUncategorizedRowText(totals: List<DarkInsightsCategoryAmount>): String? = if (totals.isEmpty()) null else "${darkInsightsUncategorizedLabel()}：${darkInsightsCategoryTotalsText(totals)}"
 
@@ -413,4 +429,267 @@ internal fun darkInsightsSectionScale(
     walk(categories)
     record(uncategorized)
     return DarkInsightsSectionScale(maxByCurrency.toMap())
+}
+
+// ---------------------------------------------------------------- budget editor models
+
+internal const val DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE = "当前暂不支持设置预算"
+internal const val DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE = "预算设置读取失败，请稍后再试"
+internal const val DARK_BUDGET_EDITOR_INVALID_MESSAGE = "预算数据不一致，暂时无法设置"
+internal const val DARK_BUDGET_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
+internal const val DARK_BUDGET_WRITE_UNKNOWN_MESSAGE = "提交结果未确认，请刷新预算查看上次修改是否已保存，暂勿重复提交。"
+internal const val DARK_BUDGET_LIMIT_INVALID_MESSAGE = "请输入有效额度（非负数，最多两位小数）"
+internal const val DARK_BUDGET_INACTIVE_CATEGORY_MESSAGE = "已停用的分类不能新增预算"
+internal const val DARK_BUDGET_CLOSE_UNAVAILABLE_MESSAGE = "当前没有可关闭的预算"
+
+/**
+ * The three distinct configuration states of one scope. A configured monitored zero limit is
+ * [Monitored] with `limitMinorUnits == 0L` — never conflated with [Unconfigured] or [Closed].
+ */
+sealed interface DarkBudgetConfigState {
+    data object Unconfigured : DarkBudgetConfigState
+
+    data class Monitored(
+        val limitMinorUnits: Long,
+    ) : DarkBudgetConfigState
+
+    data object Closed : DarkBudgetConfigState
+}
+
+data class DarkBudgetEditorEntry(
+    val scope: BudgetScope,
+    val categoryId: CategoryId?,
+    val label: String,
+    val categoryActive: Boolean,
+    val state: DarkBudgetConfigState,
+    val revision: Long,
+    val netExpenseMinorUnits: Long?,
+) {
+    val limitMinorUnits: Long? get() = (state as? DarkBudgetConfigState.Monitored)?.limitMinorUnits
+    val isUnconfigured: Boolean get() = state is DarkBudgetConfigState.Unconfigured
+    val isMonitored: Boolean get() = state is DarkBudgetConfigState.Monitored
+    val isClosed: Boolean get() = state is DarkBudgetConfigState.Closed
+}
+
+/** One active EXPENSE category that can receive a fresh binding (expected revision `0`). */
+data class DarkBudgetCategoryChoice(
+    val categoryId: CategoryId,
+    val name: String,
+    val expectedRevision: Long = 0L,
+) {
+    val scope: BudgetScope get() = BudgetScope.Category(categoryId)
+}
+
+data class DarkBudgetEditorState(
+    val month: YearMonth,
+    val currency: CurrencyUnit,
+    val total: DarkBudgetEditorEntry,
+    val categories: List<DarkBudgetEditorEntry>,
+    val addableCategories: List<DarkBudgetCategoryChoice>,
+) {
+    val entries: List<DarkBudgetEditorEntry> get() = listOf(total) + categories
+    val hasConfiguredBudget: Boolean get() = total.isMonitored || total.isClosed || categories.isNotEmpty()
+    val isEmpty: Boolean get() = !hasConfiguredBudget
+
+    fun entryFor(scope: BudgetScope): DarkBudgetEditorEntry? = entries.firstOrNull { entry -> entry.scope == scope }
+}
+
+sealed interface DarkBudgetEditorStateResult {
+    data class Loaded(
+        val state: DarkBudgetEditorState,
+    ) : DarkBudgetEditorStateResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkBudgetEditorStateResult
+}
+
+sealed interface DarkBudgetWriteResult {
+    data class Accepted(
+        val newRevision: Long,
+    ) : DarkBudgetWriteResult
+
+    data class NoChange(
+        val newRevision: Long,
+    ) : DarkBudgetWriteResult
+
+    data class Conflict(
+        val failureCode: BudgetFailureCode,
+    ) : DarkBudgetWriteResult
+
+    data class Rejected(
+        val failureCode: BudgetFailureCode,
+    ) : DarkBudgetWriteResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkBudgetWriteResult
+}
+
+internal fun darkBudgetConfigStateText(
+    entry: DarkBudgetEditorEntry,
+    currency: CurrencyUnit,
+    masked: Boolean = false,
+): String {
+    val text =
+        budgetConfigStatusText(
+            revision = entry.revision,
+            closed = entry.isClosed,
+            limitMinorUnits = entry.limitMinorUnits,
+            currency = currency,
+        )
+    return if (masked) maskAmountText(text) else text
+}
+
+internal fun darkBudgetUsedText(
+    entry: DarkBudgetEditorEntry,
+    currency: CurrencyUnit,
+    masked: Boolean = false,
+): String? {
+    val net = entry.netExpenseMinorUnits ?: return null
+    val text = "已用 ${formatMinorUnits(net, currency.precision)} ${currency.code}"
+    return if (masked) maskAmountText(text) else text
+}
+
+internal fun darkBudgetFailureMessage(code: BudgetFailureCode): String =
+    when (code) {
+        BudgetFailureCode.BUDGET_LIMIT_NEGATIVE -> "预算额度不能为负数"
+        BudgetFailureCode.BUDGET_SCOPE_UNSUPPORTED -> "当前不支持该预算范围"
+        BudgetFailureCode.BUDGET_SCOPE_CATEGORY_INVALID -> "所选分类不可设置预算，请刷新后重试"
+        BudgetFailureCode.BUDGET_CURRENCY_UNSUPPORTED -> "当前币种暂不支持设置预算"
+        BudgetFailureCode.BUDGET_REVISION_CONFLICT -> "预算刚被更新，已刷新最新设置，请核对后重试"
+        BudgetFailureCode.REQUEST_IDENTITY_CONFLICT -> "提交信息与原操作不一致，请刷新后重试"
+        BudgetFailureCode.BUDGET_CONSTRAINT_VIOLATION -> "预算未能保存，请检查填写内容后重试"
+    }
+
+internal fun darkBudgetWriteNoticeText(result: DarkBudgetWriteResult): String =
+    when (result) {
+        is DarkBudgetWriteResult.Accepted -> "预算已保存"
+        is DarkBudgetWriteResult.NoChange -> "预算已保存，无需重复提交"
+        is DarkBudgetWriteResult.Conflict -> darkBudgetFailureMessage(result.failureCode)
+        is DarkBudgetWriteResult.Rejected -> darkBudgetFailureMessage(result.failureCode)
+        is DarkBudgetWriteResult.Unavailable -> result.message
+    }
+
+/**
+ * Builds the editor state from one landed month view, the current catalog and the per-scope
+ * authority reader. Returns `null` when the view and the authority disagree (a configured scope
+ * without an authority row, or a non-category observation) so the caller fails closed instead of
+ * inventing a revision or a limit. Unconfigured scopes carry revision `0`; closed scopes keep their
+ * revision and a `null` limit; a monitored zero keeps `Monitored(0L)`.
+ */
+internal fun darkBudgetEditorStateFrom(
+    ledgerId: LedgerId,
+    month: YearMonth,
+    view: BudgetMonthView,
+    catalog: LedgerCatalog,
+    authorityReader: BudgetAuthorityReader,
+): DarkBudgetEditorState? {
+    val currency = BUDGET_CONFIGURED_CURRENCY
+    val categoryByName = catalog.categories.associateBy { category -> category.id }
+
+    fun targetFor(scope: BudgetScope): BudgetTarget =
+        BudgetTarget(
+            ledgerId = ledgerId,
+            monthKey = budgetMonthKey(month),
+            currency = currency,
+            scopeKey = budgetScopeKey(scope),
+            scopeCategoryId = (scope as? BudgetScope.Category)?.categoryId,
+        )
+
+    fun labelFor(scope: BudgetScope): String = budgetScopeLabel(scope) { categoryId -> categoryByName[categoryId]?.name }
+
+    val totalObservation = view.total?.budgetMonth
+    val totalAuthority = authorityReader.load(targetFor(BudgetScope.Total))
+    if (totalObservation != null && totalAuthority == null) return null
+    val total =
+        darkBudgetEditorEntryFrom(
+            scope = BudgetScope.Total,
+            label = "总预算",
+            categoryActive = true,
+            authority = totalAuthority,
+            netExpenseMinorUnits = totalObservation?.netExpenseMinorUnits,
+            requireAuthority = false,
+        ) ?: return null
+
+    val configuredCategoryIds = LinkedHashSet<CategoryId>()
+    val categories = ArrayList<DarkBudgetEditorEntry>(view.categories.size)
+    for (observation in view.categories) {
+        val budget = observation.budgetMonth
+        val scope = budget.scope as? BudgetScope.Category ?: return null
+        val categoryId = scope.categoryId
+        configuredCategoryIds.add(categoryId)
+        val authority = authorityReader.load(targetFor(scope)) ?: return null
+        val entry =
+            darkBudgetEditorEntryFrom(
+                scope = scope,
+                label = labelFor(scope),
+                categoryActive = categoryByName[categoryId]?.active ?: false,
+                authority = authority,
+                netExpenseMinorUnits = budget.netExpenseMinorUnits,
+                requireAuthority = true,
+            ) ?: return null
+        categories.add(entry)
+    }
+
+    val addable =
+        catalog.categories
+            .filter { category ->
+                category.kind == CategoryKind.EXPENSE &&
+                    category.active &&
+                    category.id !in configuredCategoryIds
+            }.sortedWith(compareBy({ it.parentId != null }, { it.name }))
+            .map { category ->
+                DarkBudgetCategoryChoice(
+                    categoryId = category.id,
+                    name = category.name,
+                    expectedRevision = 0L,
+                )
+            }
+
+    return DarkBudgetEditorState(
+        month = month,
+        currency = currency,
+        total = total,
+        categories = categories,
+        addableCategories = addable,
+    )
+}
+
+private fun darkBudgetEditorEntryFrom(
+    scope: BudgetScope,
+    label: String,
+    categoryActive: Boolean,
+    authority: BudgetAuthority?,
+    netExpenseMinorUnits: Long?,
+    requireAuthority: Boolean,
+): DarkBudgetEditorEntry? {
+    if (authority == null) {
+        if (requireAuthority) return null
+        return DarkBudgetEditorEntry(
+            scope = scope,
+            categoryId = (scope as? BudgetScope.Category)?.categoryId,
+            label = label,
+            categoryActive = categoryActive,
+            state = DarkBudgetConfigState.Unconfigured,
+            revision = 0L,
+            netExpenseMinorUnits = netExpenseMinorUnits,
+        )
+    }
+    val limit = authority.limitMinorUnits
+    val state =
+        when {
+            limit != null -> DarkBudgetConfigState.Monitored(limit)
+            authority.revision > 0L -> DarkBudgetConfigState.Closed
+            else -> DarkBudgetConfigState.Unconfigured
+        }
+    return DarkBudgetEditorEntry(
+        scope = scope,
+        categoryId = (scope as? BudgetScope.Category)?.categoryId,
+        label = label,
+        categoryActive = categoryActive,
+        state = state,
+        revision = authority.revision,
+        netExpenseMinorUnits = netExpenseMinorUnits,
+    )
 }

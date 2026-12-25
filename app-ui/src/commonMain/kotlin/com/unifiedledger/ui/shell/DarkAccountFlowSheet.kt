@@ -23,11 +23,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
@@ -158,22 +161,78 @@ internal class DarkAccountFlowController(
 }
 
 @Composable
-fun DarkAccountFlowSheet(
+internal fun DarkAccountFlowSheet(
     gateway: DarkLedgerReadGateway?,
     account: DarkAssetAccountItem,
     onDismiss: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
+    reconciliationGateway: DarkReconciliationGateway? = null,
+    onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    confirmIdentityStore: DarkReconciliationConfirmIdentityStore? = null,
+    ledgerIdProvider: (() -> LedgerId?)? = null,
+    onBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     var reloadNonce by remember { mutableStateOf(0) }
+    var showReconciliation by remember(gateway, account.accountId, reconciliationGateway) { mutableStateOf(false) }
     val controller = remember(gateway, account.accountId) { DarkAccountFlowController(gateway, account.accountId) }
     val scope = rememberCoroutineScope()
     val onLoadMore: () -> Unit = { scope.launch { controller.loadMore() } }
+    var reconciliationBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
+    val latestReconciliationBackHandler = rememberUpdatedState(reconciliationBackHandler)
+    val resolvedConfirmIdentityStore =
+        remember(gateway, account.accountId, confirmIdentityStore) {
+            confirmIdentityStore ?: InMemoryDarkReconciliationConfirmIdentityStore()
+        }
+    val latestLedgerIdProvider = rememberUpdatedState(ledgerIdProvider)
+    val effectiveLedgerIdProvider: () -> LedgerId? = {
+        latestLedgerIdProvider.value?.invoke() ?: reconciliationGateway?.ledgerId ?: gateway?.ledgerId
+    }
+    val reconciliationShown = showReconciliation && reconciliationGateway != null
+    val nestedBackHandler =
+        if (reconciliationShown) {
+            remember(controller, reconciliationShown) {
+                {
+                    val inner = latestReconciliationBackHandler.value
+                    if (inner != null && inner()) {
+                        true
+                    } else {
+                        showReconciliation = false
+                        true
+                    }
+                }
+            }
+        } else {
+            null
+        }
+    val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
+    DisposableEffect(nestedBackHandler) {
+        latestOnBackHandlerChanged.value(nestedBackHandler)
+        onDispose { latestOnBackHandlerChanged.value(null) }
+    }
 
     LaunchedEffect(gateway, account.accountId, reloadKey, reloadNonce) {
         controller.reload()
+    }
+
+    if (reconciliationShown && reconciliationGateway != null) {
+        DarkReconciliationSheet(
+            gateway = reconciliationGateway,
+            account = account,
+            onDismiss = {
+                reconciliationBackHandler = null
+                showReconciliation = false
+            },
+            modifier = modifier.fillMaxSize(),
+            onChanged = { reloadNonce += 1 },
+            onBackHandlerChanged = { reconciliationBackHandler = it },
+            confirmIdentityStore = resolvedConfirmIdentityStore,
+            ledgerIdProvider = effectiveLedgerIdProvider,
+            onBusyChanged = onBusyChanged,
+        )
+        return
     }
 
     Column(
@@ -184,7 +243,11 @@ fun DarkAccountFlowSheet(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        DarkAccountFlowTopBar(onDismiss = onDismiss)
+        DarkAccountFlowTopBar(
+            onDismiss = onDismiss,
+            showReconciliation = reconciliationGateway?.available == true,
+            onOpenReconciliation = { showReconciliation = true },
+        )
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -229,7 +292,11 @@ fun DarkAccountFlowSheet(
 }
 
 @Composable
-private fun DarkAccountFlowTopBar(onDismiss: () -> Unit) {
+private fun DarkAccountFlowTopBar(
+    onDismiss: () -> Unit,
+    showReconciliation: Boolean = false,
+    onOpenReconciliation: (() -> Unit)? = null,
+) {
     val colors = DarkLedgerTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
@@ -242,7 +309,14 @@ private fun DarkAccountFlowTopBar(onDismiss: () -> Unit) {
             color = colors.ink,
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
         )
+        if (showReconciliation && onOpenReconciliation != null) {
+            DarkAccountFlowPillButton(
+                text = "账户对账",
+                onClick = onOpenReconciliation,
+            )
+        }
     }
 }
 

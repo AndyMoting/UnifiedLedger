@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -40,16 +41,22 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.TransactionVoidRequestSnapshot
+import com.unifiedledger.application.UuidV7Generator
+import com.unifiedledger.application.UuidV7P801ReconciliationIdSource
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.VoidReason
+import com.unifiedledger.ui.LocalAppearanceMode
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.P503StartupState
 import com.unifiedledger.ui.PointerMissingRecoveryState
 import com.unifiedledger.ui.PointerRecoveryCandidateVerdict
+import com.unifiedledger.ui.isDarkAppearance
 import com.unifiedledger.ui.shell.DarkBackupRestoreHost
 import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkLedgerShell
+import com.unifiedledger.ui.shell.DarkPendingOperationsHost
 import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
 import com.unifiedledger.ui.shell.LedgerLeaseDarkBackupRestoreGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkCatalogGateway
@@ -57,27 +64,24 @@ import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkInsightsGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkLendingGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReadableExportGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkReconciliationGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkTagMerchantGateway
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collect
+import java.security.SecureRandom
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // D-203 startup trace: the earliest application-code point of the cold-start path.
         StartupTrace.emit("entry.activityCreate")
         super.onCreate(savedInstanceState)
-        // targetSdk 37 enforces edge-to-edge on Android 15+ with no opt-out; enable it explicitly
-        // before setContent per the official migration path so insets dispatch is set up (D-128).
-        // D-134 D2-D2: the icon appearance contract is explicit — auto follows the system dark
-        // mode (dark icons on the now-light window background in light mode, light icons in dark
-        // mode); transparent scrims are inert at minSdk 34 (> API 29).
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-        )
+        // targetSdk 37 enforces edge-to-edge on Android 15+ with no opt-out; the system bar
+        // appearance follows the resolved appearance mode inside the composition (D-128, D-134).
         // P7-09 09.A (spec sections 2.1/2.2): the cold-start share. The Intent that launched this
         // Activity is validated into a neutral request here (before the composition subscribes);
         // the channel buffers it and the host routes it once Ready. A non-share launch is a no-op.
@@ -104,6 +108,22 @@ class MainActivity : ComponentActivity() {
         AppShortcuts.publishOnce(this)
         val holder = ledgerProcessHolderFor(this)
         setContent {
+            val appearancePreferences = remember { AndroidAppearancePreferences(applicationContext) }
+            val appearanceMode = appearancePreferences.appearance()
+            val darkTheme = isDarkAppearance(appearanceMode)
+            DisposableEffect(darkTheme) {
+                val barStyle =
+                    if (darkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+                onDispose {}
+            }
             val importSafLauncher =
                 rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     holder?.safSlot?.deliverOpenDocumentResult?.invoke(uri)
@@ -152,92 +172,136 @@ class MainActivity : ComponentActivity() {
             val controller = holder?.controller
             val ledger = controller?.ledger
             val startupView = darkStartupViewFor(controller?.state, ledgerReady = ledger != null)
-            if (controller != null && startupView == DarkStartupView.Shell && ledger != null) {
-                val activeLedger = ledger
-                val gateway =
-                    remember(activeLedger) {
-                        LedgerLeaseDarkEntryGateway(
-                            leaseScope = activeLedger,
-                            onWriteSuccess = { holder?.invalidateAllWidgets() },
-                        )
-                    }
-                val readGateway =
-                    remember(activeLedger) {
-                        val delegate =
-                            LedgerLeaseDarkLedgerReadGateway(
+            CompositionLocalProvider(
+                LocalAppearancePreferences provides appearancePreferences,
+                LocalAppearanceMode provides appearanceMode,
+            ) {
+                if (controller != null && startupView == DarkStartupView.Shell && ledger != null) {
+                    val activeLedger = ledger
+                    val gateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkEntryGateway(
                                 leaseScope = activeLedger,
                                 onWriteSuccess = { holder?.invalidateAllWidgets() },
                             )
-                        DarkReadGatewayWithVoidSnapshot(
-                            delegate = delegate,
-                            // A null snapshot (ledger not ready) is rejected by the void controller
-                            // before it sends an unresolvable request.
-                            ledgerIdProvider = { runCatching { activeLedger.ledgerId }.getOrNull() },
-                        )
-                    }
-                val importGateway =
-                    remember(activeLedger) {
-                        LedgerLeaseDarkImportGateway(
-                            leaseScope = activeLedger,
-                            onWriteSuccess = { holder?.invalidateAllWidgets() },
-                        )
-                    }
-                val readableExportGateway =
-                    remember(activeLedger) {
-                        LedgerLeaseDarkReadableExportGateway(leaseScope = activeLedger)
-                    }
-                val backupRestoreGateway =
-                    remember(activeLedger) {
-                        LedgerLeaseDarkBackupRestoreGateway(
-                            leaseScope = activeLedger,
-                            onRestoreCommitted = { holder?.invalidateAllWidgets() },
-                        )
-                    }
-                val catalogGateway =
-                    remember(activeLedger) {
-                        LedgerLeaseDarkCatalogGateway(
-                            leaseScope = activeLedger,
-                            onWriteSuccess = { holder?.invalidateAllWidgets() },
-                        )
-                    }
-                val insightsGateway =
-                    remember(activeLedger) {
-                        LedgerLeaseDarkInsightsGateway(leaseScope = activeLedger)
-                    }
-                val restoreConfirmHost =
-                    remember(holder) {
-                        holder?.let(DarkRestoreConfirmHostRegistry::hostFor)
-                    }
-                DarkLedgerShell(
-                    entryGateway = gateway,
-                    readGateway = readGateway,
-                    importGateway = importGateway,
-                    readableExportGateway = readableExportGateway,
-                    backupRestoreGateway = backupRestoreGateway,
-                    onRestoreCommitted = {
-                        holder?.let(DarkRestoreConfirmHostRegistry::release)
-                    },
-                    restoreConfirmHost = restoreConfirmHost,
-                    catalogGateway = catalogGateway,
-                    // Bootstrap-only widget notification; catalog writes invalidate through
-                    // LedgerLeaseDarkCatalogGateway.onWriteSuccess exactly once.
-                    onCatalogChanged = { holder?.invalidateAllWidgets() },
-                    insightsGateway = insightsGateway,
-                    externalNavigationChannel = holder?.externalNavigationChannel,
-                    inboundHostToken = this@MainActivity,
-                    backHandler = { enabled, back ->
-                        BackHandler(enabled = enabled, onBack = back)
-                    },
-                    onExit = { finish() },
-                )
-            } else {
-                DarkStartupGate(
-                    view = startupView,
-                    onRetry = { controller?.start() },
-                    onExit = { finish() },
-                    onAdoptPointer = { controller?.adoptPointerRecovery() },
-                    onDiscardAndReUpgrade = { controller?.discardPointerRecoveryAndReUpgrade() },
-                )
+                        }
+                    val readGateway =
+                        remember(activeLedger) {
+                            val delegate =
+                                LedgerLeaseDarkLedgerReadGateway(
+                                    leaseScope = activeLedger,
+                                    onWriteSuccess = { holder?.invalidateAllWidgets() },
+                                )
+                            DarkReadGatewayWithVoidSnapshot(
+                                delegate = delegate,
+                                // A null snapshot (ledger not ready) is rejected by the void controller
+                                // before it sends an unresolvable request.
+                                ledgerIdProvider = { runCatching { activeLedger.ledgerId }.getOrNull() },
+                            )
+                        }
+                    val importGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkImportGateway(
+                                leaseScope = activeLedger,
+                                onWriteSuccess = { holder?.invalidateAllWidgets() },
+                            )
+                        }
+                    val readableExportGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkReadableExportGateway(leaseScope = activeLedger)
+                        }
+                    val backupRestoreGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkBackupRestoreGateway(
+                                leaseScope = activeLedger,
+                                onRestoreCommitted = { holder?.invalidateAllWidgets() },
+                            )
+                        }
+                    val catalogGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkCatalogGateway(
+                                leaseScope = activeLedger,
+                                onWriteSuccess = { holder?.invalidateAllWidgets() },
+                            )
+                        }
+                    val insightsGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkInsightsGateway(
+                                leaseScope = activeLedger,
+                                onWriteSuccess = { holder?.invalidateAllWidgets() },
+                            )
+                        }
+                    val tagMerchantGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkTagMerchantGateway(
+                                leaseScope = activeLedger,
+                                onWriteSuccess = { holder?.invalidateAllWidgets() },
+                            )
+                        }
+                    val lendingGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkLendingGateway(leaseScope = activeLedger)
+                        }
+                    val reconciliationRandom = remember { SecureRandom() }
+                    val reconciliationGateway =
+                        remember(activeLedger, reconciliationRandom) {
+                            LedgerLeaseDarkReconciliationGateway(
+                                leaseScope = activeLedger,
+                                reconciliationIdSource =
+                                    UuidV7P801ReconciliationIdSource(
+                                        UuidV7Generator(
+                                            randomBytes = { count -> ByteArray(count).also(reconciliationRandom::nextBytes) },
+                                        ),
+                                    ),
+                            )
+                        }
+                    val restoreConfirmHost =
+                        remember(holder) {
+                            holder?.let(DarkRestoreConfirmHostRegistry::hostFor)
+                        }
+                    val pendingOperationsHost =
+                        remember(holder) {
+                            holder?.let(DarkPendingOperationsHostRegistry::hostFor)
+                        }
+                    DarkLedgerShell(
+                        entryGateway = gateway,
+                        readGateway = readGateway,
+                        importGateway = importGateway,
+                        readableExportGateway = readableExportGateway,
+                        backupRestoreGateway = backupRestoreGateway,
+                        onRestoreCommitted = {
+                            holder?.let {
+                                DarkRestoreConfirmHostRegistry.release(it)
+                                DarkPendingOperationsHostRegistry.clear(it)
+                            }
+                        },
+                        restoreConfirmHost = restoreConfirmHost,
+                        pendingOperationsHost = pendingOperationsHost,
+                        catalogGateway = catalogGateway,
+                        // Bootstrap-only widget notification; catalog writes invalidate through
+                        // LedgerLeaseDarkCatalogGateway.onWriteSuccess exactly once.
+                        onCatalogChanged = { holder?.invalidateAllWidgets() },
+                        insightsGateway = insightsGateway,
+                        reconciliationGateway = reconciliationGateway,
+                        tagMerchantGateway = tagMerchantGateway,
+                        lendingGateway = lendingGateway,
+                        externalNavigationChannel = holder?.externalNavigationChannel,
+                        inboundHostToken = this@MainActivity,
+                        backHandler = { enabled, back ->
+                            BackHandler(enabled = enabled, onBack = back)
+                        },
+                        onExit = { finish() },
+                    )
+                } else {
+                    DarkStartupGate(
+                        view = startupView,
+                        onRetry = { controller?.start() },
+                        onExit = { finish() },
+                        onAdoptPointer = { controller?.adoptPointerRecovery() },
+                        onDiscardAndReUpgrade = { controller?.discardPointerRecoveryAndReUpgrade() },
+                        darkTheme = darkTheme,
+                    )
+                }
             }
         }
     }
@@ -442,6 +506,26 @@ private object DarkRestoreConfirmHostRegistry {
     }
 }
 
+/**
+ * B1-C / M5-B: process-scoped pending-operations host keyed by the process ledger holder (never an
+ * Activity context). Every Activity composing the shell shares the same host, so unresolved Entry,
+ * route-replacement, undo-authorization and reconciliation-confirm identities survive multi-Activity
+ * handoff; a committed restore explicitly clears the pending state.
+ */
+internal object DarkPendingOperationsHostRegistry {
+    private val hosts = java.util.concurrent.ConcurrentHashMap<Any, DarkPendingOperationsHost>()
+
+    fun hostFor(owner: Any): DarkPendingOperationsHost {
+        hosts[owner]?.let { return it }
+        val created = DarkPendingOperationsHost()
+        return hosts.putIfAbsent(owner, created) ?: created
+    }
+
+    fun clear(owner: Any) {
+        hosts[owner]?.clear()
+    }
+}
+
 private class DarkReadGatewayWithVoidSnapshot(
     private val delegate: LedgerLeaseDarkLedgerReadGateway,
     private val ledgerIdProvider: () -> LedgerId?,
@@ -551,13 +635,14 @@ private fun DarkStartupGate(
     onExit: () -> Unit,
     onAdoptPointer: () -> Unit,
     onDiscardAndReUpgrade: () -> Unit,
+    darkTheme: Boolean,
 ) {
     if (view == DarkStartupView.Loading) {
-        DarkStartupLoading()
+        DarkStartupLoading(darkTheme = darkTheme)
         return
     }
     if (view == DarkStartupView.Shell) return
-    DarkLedgerTheme {
+    DarkLedgerTheme(darkTheme = darkTheme) {
         val colors = DarkLedgerTheme.colors
         Box(
             modifier =
@@ -686,8 +771,8 @@ private fun DarkStartupActionButton(
 }
 
 @Composable
-private fun DarkStartupLoading() {
-    DarkLedgerTheme {
+private fun DarkStartupLoading(darkTheme: Boolean) {
+    DarkLedgerTheme(darkTheme = darkTheme) {
         val colors = DarkLedgerTheme.colors
         Box(
             modifier =

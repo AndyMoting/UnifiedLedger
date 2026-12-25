@@ -777,7 +777,7 @@ private fun DarkPreviewSelectableCard(
             )
             if (item.routeSequence != null) {
                 Text(
-                    text = "按已存路线 #${item.routeSequence} 入账",
+                    text = "按已存方式 #${item.routeSequence} 入账",
                     color = colors.muted,
                     fontSize = 12.sp,
                 )
@@ -991,7 +991,7 @@ internal fun DarkImportDecisionExtraInputs(
             )
             if (decision.originalTransactionId == null) {
                 Text(
-                    text = "信用退款需关联原交易，可点选候选或手动输入编号",
+                    text = "信用退款需关联原交易，可点选记录或手动输入编号",
                     color = colors.signal,
                     fontSize = 11.sp,
                 )
@@ -1018,14 +1018,14 @@ internal fun DarkImportDecisionExtraInputs(
             val displayPrecision = precision ?: sourcePrecision
             DarkImportInputField(
                 value = darkDecisionAssetLegText(decision, displayPrecision),
-                placeholder = "资产腿金额",
+                placeholder = "资产支付金额",
                 isError = split.error != null && split.assetLegMinor == null,
                 enabled = editable,
                 onValueChange = onUpdateAssetLegAmount,
             )
             DarkImportInputField(
                 value = darkDecisionCreditLegText(decision, displayPrecision),
-                placeholder = "信用腿金额",
+                placeholder = "信用支付金额",
                 isError = split.error != null && split.creditLegMinor == null,
                 enabled = editable,
                 onValueChange = onUpdateCreditLegAmount,
@@ -1039,7 +1039,7 @@ internal fun DarkImportDecisionExtraInputs(
             }
             if (split.isValid) {
                 Text(
-                    text = "两腿金额之和已等于总金额",
+                    text = "两部分金额之和已等于总金额",
                     color = colors.green,
                     fontSize = 11.sp,
                 )
@@ -1273,7 +1273,7 @@ private fun DarkImportBatchResultCard(
                         is ImportBatchItemOutcome.Skipped -> "已跳过：${importBatchOutcomeReasonText(outcome.code)}"
                         is ImportBatchItemOutcome.Rejected -> "未入账：${importBatchOutcomeReasonText(outcome.code)}"
                         is ImportBatchItemOutcome.CheckConflict -> "核对冲突：${importBatchOutcomeReasonText(outcome.code)}"
-                        ImportBatchItemOutcome.Unknown -> "结果未知，可核对"
+                        ImportBatchItemOutcome.Unknown -> "结果未确认，请核对"
                         is ImportBatchItemOutcome.Confirmed -> ""
                     }
                 val title =

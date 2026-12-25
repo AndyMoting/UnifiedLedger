@@ -849,7 +849,8 @@ class DarkLedgerReadTest {
             voidPort.onCommit = { _, _ -> VoidTransactionResult.Rejected(P705FailureCode.P705_TRANSACTION_NOT_FOUND) }
             val rejected = assertIs<DarkVoidResult.Rejected>(gateway.voidTransaction(TransactionId("t-void"), reason, RequestId("req-rejected")))
             assertTrue(rejected.message.contains("无法作废"))
-            assertTrue(rejected.message.contains("P705_TRANSACTION_NOT_FOUND"))
+            assertTrue(rejected.message.contains("交易不存在或不在当前账本"))
+            assertFalse(rejected.message.contains("P705_"))
             assertFalse(rejected.message.contains("手滑"))
             assertEquals(1, writes)
 
@@ -1049,7 +1050,7 @@ class DarkLedgerReadTest {
             assertEquals("1000.00 USD", data.assetAccounts.last().balanceText)
             assertEquals(listOf(cardId, usdCardId, inactiveCardId), data.liabilityAccounts.map { it.accountId })
             assertEquals("2000.00 CNY", data.liabilityAccounts.first().balanceText)
-            assertEquals("旧卡 已停用", data.liabilityAccounts.last().displayName)
+            assertEquals("旧卡（已停用）", data.liabilityAccounts.last().displayName)
             assertFalse(data.liabilityAccounts.last().active)
             assertEquals("0.00 CNY", data.liabilityAccounts.last().balanceText)
             assertFalse(data.isEmpty)

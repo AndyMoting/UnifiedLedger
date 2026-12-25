@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
@@ -7,6 +8,8 @@ import com.unifiedledger.application.EntryType
 import com.unifiedledger.ui.shell.DARK_MINE_LABEL
 import com.unifiedledger.ui.shell.DARK_MINE_PLACEHOLDER
 import com.unifiedledger.ui.shell.DarkEntryKind
+import com.unifiedledger.ui.shell.DarkLedgerShell
+import com.unifiedledger.ui.shell.DarkReconciliationGateway
 import com.unifiedledger.ui.shell.DarkShellBusyState
 import com.unifiedledger.ui.shell.DarkShellNavigation
 import com.unifiedledger.ui.shell.DarkShellOverlay
@@ -19,6 +22,7 @@ import com.unifiedledger.ui.shell.darkReleasedShareDeliveryOnDefer
 import com.unifiedledger.ui.shell.darkReleasedShareDeliveryOnReplace
 import com.unifiedledger.ui.shell.darkSettleShareDeliveryId
 import com.unifiedledger.ui.shell.darkShareRejectionMessage
+import com.unifiedledger.ui.shell.darkShellBumpedDataVersion
 import com.unifiedledger.ui.shell.darkShellMineAvatarTabs
 import com.unifiedledger.ui.shell.darkShellMineReadinessPending
 import com.unifiedledger.ui.shell.darkShellOverlayDismissBlocked
@@ -36,6 +40,7 @@ import com.unifiedledger.ui.theme.tabularNumbers
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -521,5 +526,41 @@ class DarkLedgerShellTest {
         assertEquals(null, darkSettleShareDeliveryId("delivery-1", "delivery-1"))
         assertEquals("delivery-1", darkSettleShareDeliveryId("delivery-1", null))
         assertEquals(null, darkSettleShareDeliveryId(null, "delivery-1"))
+    }
+
+    @Test
+    fun budgetWriteBumpsShellDataVersionForLedgerAndInsightsReload() {
+        assertEquals(1, darkShellBumpedDataVersion(0))
+        assertEquals(4, darkShellBumpedDataVersion(3))
+    }
+
+    @Test
+    fun appearanceModeSwitchingResolvesShellDarkThemeAcrossAllModes() {
+        val preferences = InMemoryAppearancePreferences()
+        for (systemDark in listOf(false, true)) {
+            for (mode in listOf(AppearanceMode.FollowSystem, AppearanceMode.Light, AppearanceMode.Dark)) {
+                preferences.setAppearance(mode)
+                assertEquals(
+                    resolveDarkMode(mode, systemDark),
+                    resolveDarkMode(preferences.appearance(), systemDark),
+                )
+            }
+            preferences.setAppearance(AppearanceMode.FollowSystem)
+            assertEquals(systemDark, resolveDarkMode(preferences.appearance(), systemDark))
+            preferences.setAppearance(AppearanceMode.Light)
+            assertFalse(resolveDarkMode(preferences.appearance(), systemDark))
+            preferences.setAppearance(AppearanceMode.Dark)
+            assertTrue(resolveDarkMode(preferences.appearance(), systemDark))
+        }
+    }
+
+    @Test
+    fun shellAcceptsReconciliationGatewayAndKeepsLegacyDefault() {
+        val gateway = object : DarkReconciliationGateway {}
+        val wired: @Composable () -> Unit = { DarkLedgerShell(reconciliationGateway = gateway) }
+        val legacy: @Composable () -> Unit = { DarkLedgerShell() }
+        assertNotNull(wired)
+        assertNotNull(legacy)
+        assertFalse(gateway.available)
     }
 }

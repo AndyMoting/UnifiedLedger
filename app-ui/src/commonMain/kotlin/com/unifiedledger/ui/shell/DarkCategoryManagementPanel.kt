@@ -475,7 +475,7 @@ internal fun DarkCategoryManagementEntryCard(
         Text(
             text =
                 if (available) {
-                    "管理支出与收入一级分组及二级子分类，支持新建、重命名、停启用与删除。"
+                    "管理支出与收入一级分组及二级子分类，支持新建、重命名、停用、启用与删除。"
                 } else {
                     "当前版本暂未开放分类管理。"
                 },
@@ -933,7 +933,7 @@ private fun DarkCategoryInlineAction(
         }
     val textColor =
         when {
-            !enabled -> colors.faint
+            !enabled -> colors.muted
             destructive -> colors.signal
             else -> colors.ink2
         }
@@ -1053,7 +1053,7 @@ private fun DarkCategoryActionCard(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "确定要删除「${dialog.categoryName}」吗？若已有交易引用，系统将拒绝删除，可改用停用。",
+                    text = "确定删掉「${dialog.categoryName}」吗？如果已经记过账就删不了，可以改用停用。",
                     color = colors.ink2,
                     fontSize = 13.sp,
                 )
@@ -1201,7 +1201,7 @@ private fun DarkCategoryDestructiveButton(
     ) {
         Text(
             text = text,
-            color = if (enabled) colors.bgDeep else colors.muted,
+            color = if (enabled) colors.accentOn else colors.muted,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
         )
