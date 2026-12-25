@@ -1,7 +1,6 @@
 package com.unifiedledger.ui
 
 import com.unifiedledger.application.ConfirmImportCandidate
-import com.unifiedledger.application.CreditRefundOriginalExpense
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportCommitIds
 import com.unifiedledger.application.ImportConfirmationId
@@ -16,6 +15,7 @@ import com.unifiedledger.application.TransactionDetailResult
 import com.unifiedledger.application.UuidV7Generator
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CreditRefundOriginalExpense
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.PostingSetId
 import com.unifiedledger.domain.TransactionId
