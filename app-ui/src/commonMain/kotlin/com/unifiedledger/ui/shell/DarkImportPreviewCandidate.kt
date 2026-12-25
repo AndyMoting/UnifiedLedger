@@ -78,7 +78,20 @@ internal fun DarkPreviewSelectableCard(
             ready = ready,
         )
     val masked = LocalAmountMask.current
-    val amountDisplay = if (masked) maskAmountText(item.amountText) else item.amountText
+    val amountTone = resolveDarkPreviewAmountTone(item.row.directionToken, item.usesIncomeCategory)
+    val signedAmount =
+        formatDarkPreviewSignedAmount(
+            amountText = item.amountText,
+            directionToken = item.row.directionToken,
+            usesIncomeCategory = item.usesIncomeCategory,
+        )
+    val amountDisplay = if (masked) maskAmountText(signedAmount) else signedAmount
+    val amountColor =
+        when (amountTone) {
+            DarkPreviewAmountTone.INCOME -> colors.green
+            DarkPreviewAmountTone.EXPENSE -> colors.red
+            DarkPreviewAmountTone.NEUTRAL -> colors.ink
+        }
     Column(
         modifier =
             Modifier
@@ -104,7 +117,7 @@ internal fun DarkPreviewSelectableCard(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = amountDisplay,
-                color = colors.ink,
+                color = amountColor,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),

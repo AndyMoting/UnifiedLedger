@@ -53,6 +53,7 @@ internal fun DarkTransactionDetailSheet(
     var reloadNonce by remember { mutableStateOf(0) }
     var annotation by remember { mutableStateOf<DarkTransactionAnnotation?>(null) }
     var annotationCatalog by remember { mutableStateOf<DarkTagMerchantCatalog?>(null) }
+    var annotationField by remember { mutableStateOf<DarkDetailAnnotationField?>(null) }
     var routeReplacementAvailable by remember { mutableStateOf(false) }
     var voidExpanded by remember { mutableStateOf(false) }
     var selectedReason by remember { mutableStateOf<VoidReasonCode?>(null) }
@@ -207,7 +208,8 @@ internal fun DarkTransactionDetailSheet(
                             darkDetailRouteReplacementActionVisible(loaded, routeReplacementAvailable),
                         actionsEnabled = actionsEnabled,
                         onStartRefund = { if (actionsEnabled) onStartRefund(loaded.transactionId) },
-                        onEditAnnotations = { if (actionsEnabled) onEditAnnotations(loaded.transactionId) },
+                        onEditTags = { if (actionsEnabled) annotationField = DarkDetailAnnotationField.TAGS },
+                        onEditMerchant = { if (actionsEnabled) annotationField = DarkDetailAnnotationField.MERCHANT },
                         onOpenRouteReplacement = { if (actionsEnabled) onOpenRouteReplacement(loaded.transactionId) },
                         voidExpanded = voidExpanded,
                         onToggleVoid = {
@@ -273,5 +275,21 @@ internal fun DarkTransactionDetailSheet(
                 }
             }
         }
+    }
+    val activeField = annotationField
+    val activeAnnotation = annotation
+    if (activeField != null && activeAnnotation != null) {
+        DarkDetailAnnotationPickerDialog(
+            field = activeField,
+            gateway = tagMerchantGateway,
+            annotation = activeAnnotation,
+            catalog = annotationCatalog,
+            onDismiss = { annotationField = null },
+            onSaved = {
+                annotationField = null
+                reloadNonce += 1
+            },
+            onReloadRequested = { reloadNonce += 1 },
+        )
     }
 }

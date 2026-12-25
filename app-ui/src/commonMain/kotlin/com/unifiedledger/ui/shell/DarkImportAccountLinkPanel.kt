@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,11 +28,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -221,6 +217,10 @@ private fun DarkAccountLinkCard(
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(18.dp)
+    val mapped = accounts.firstOrNull { it.accountId == selectedAccountId }
+    // A linked channel starts collapsed to one sleek row; an unlinked one starts expanded so the
+    // account chips are immediately reachable. Selecting an account auto-collapses the card.
+    var expanded by remember(link.accountLinkKey, mapped == null) { mutableStateOf(mapped == null) }
     var creating by rememberSaveable(link.accountLinkKey) { mutableStateOf(false) }
     var createName by rememberSaveable(link.accountLinkKey) {
         val suggested =
@@ -248,6 +248,14 @@ private fun DarkAccountLinkCard(
             dismissCreateForm()
         }
     }
+    if (mapped != null && !expanded) {
+        DarkLinkedAccountCompactRow(
+            title = "${link.label} · ${link.rowCount} 笔",
+            accountLabel = mapped.label,
+            onClick = { expanded = true },
+        )
+        return
+    }
     Column(
         modifier =
             Modifier
@@ -258,7 +266,6 @@ private fun DarkAccountLinkCard(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val mapped = accounts.firstOrNull { it.accountId == selectedAccountId }
         val effectiveStatus =
             if (mapped != null) DarkImportAccountLinkStatus.LINKED else link.status
         val badgeColor =
@@ -273,7 +280,18 @@ private fun DarkAccountLinkCard(
                 DarkImportAccountLinkStatus.INACTIVE -> "关联账户已停用"
                 DarkImportAccountLinkStatus.MISSING -> "未关联"
             }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier =
+                if (mapped != null) {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !busy, role = Role.Button) { expanded = !expanded }
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = link.label,
@@ -289,14 +307,25 @@ private fun DarkAccountLinkCard(
                     fontSize = 11.sp,
                 )
             }
-            DarkBadge(text = badgeText, color = badgeColor)
-        }
-        if (mapped != null) {
-            Text(
-                text = "已关联：${mapped.label}",
-                color = colors.ink2,
-                fontSize = 12.sp,
-            )
+            if (mapped != null) {
+                Text(
+                    text = "→ ${mapped.label}",
+                    color = colors.green,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "收起",
+                    color = colors.accentText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            } else {
+                DarkBadge(text = badgeText, color = badgeColor)
+            }
         }
         Text(
             text = "选择已有账户",
@@ -320,7 +349,10 @@ private fun DarkAccountLinkCard(
                         text = account.label,
                         selected = account.accountId == selectedAccountId,
                         enabled = !busy,
-                        onClick = { onSelectAccount(link.accountLinkKey, account.accountId) },
+                        onClick = {
+                            onSelectAccount(link.accountLinkKey, account.accountId)
+                            expanded = false
+                        },
                     )
                 }
             }
@@ -356,6 +388,7 @@ private fun DarkAccountLinkCard(
                                     onClearCreateError()
                                     onSelectAccount(link.accountLinkKey, existingNameMatch.accountId)
                                     dismissCreateForm()
+                                    expanded = false
                                 }
                             }.padding(horizontal = 10.dp, vertical = 8.dp),
                 )
@@ -381,187 +414,5 @@ private fun DarkAccountLinkCard(
                 },
             )
         }
-    }
-}
-
-@Composable
-private fun DarkUnlinkedDefaultAccountCard(
-    rowCount: Int,
-    createErrorMessage: String?,
-    onClearCreateError: () -> Unit,
-    createSuccessVersion: Int,
-    accounts: List<DarkImportAccountOption>,
-    selectedAccountId: AccountId?,
-    busy: Boolean,
-    onSelectAccount: (AccountId) -> Unit,
-    onCreateAccount: (String, AccountKind) -> Unit,
-) {
-    val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
-    var creating by rememberSaveable { mutableStateOf(false) }
-    var createName by rememberSaveable { mutableStateOf("") }
-    var createKind by rememberSaveable { mutableStateOf(AccountKind.ASSET) }
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    var lastHandledSuccessVersion by remember { mutableStateOf(createSuccessVersion) }
-    LaunchedEffect(createSuccessVersion) {
-        if (createSuccessVersion > lastHandledSuccessVersion) {
-            lastHandledSuccessVersion = createSuccessVersion
-            creating = false
-            createName = ""
-            focusManager.clearFocus()
-            keyboardController?.hide()
-        }
-    }
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            text = "未标明支付方式（$rowCount 笔）默认账户",
-            color = colors.ink,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Text(
-            text =
-                listOfNotNull(
-                    "这些记录没有标出支付方式，会默认记到下面这个资产账户，也可以换一个。",
-                    darkUnlinkedDefaultSelectedLabel(selectedAccountId, accounts),
-                ).joinToString("\n"),
-            color = colors.muted,
-            fontSize = 12.sp,
-        )
-        if (accounts.isEmpty()) {
-            Text(
-                text = "还没有可用的资产账户，请先关联或新建一个资产账户。",
-                color = colors.signal,
-                fontSize = 12.sp,
-            )
-        } else {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                accounts.forEach { account ->
-                    DarkChip(
-                        text = account.label,
-                        selected = account.accountId == selectedAccountId,
-                        enabled = !busy,
-                        onClick = { onSelectAccount(account.accountId) },
-                    )
-                }
-            }
-        }
-        Text(
-            text = if (creating) "收起新建表单" else "＋新建账户",
-            color = colors.accentText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            modifier =
-                Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = !busy, role = Role.Button) {
-                        if (creating) onClearCreateError()
-                        creating = !creating
-                    }.padding(vertical = 4.dp),
-        )
-        if (creating) {
-            DarkInlineAccountCreateForm(
-                name = createName,
-                kind = createKind,
-                busy = busy,
-                submitText = "创建账户",
-                errorMessage = createErrorMessage,
-                onChangeName = {
-                    createName = it
-                    onClearCreateError()
-                },
-                onSelectKind = {
-                    createKind = it
-                    onClearCreateError()
-                },
-                onSubmit = {
-                    if (createName.isNotBlank()) {
-                        onCreateAccount(createName, createKind)
-                    }
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun DarkInlineAccountCreateForm(
-    name: String,
-    kind: AccountKind,
-    busy: Boolean,
-    submitText: String,
-    errorMessage: String? = null,
-    onChangeName: (String) -> Unit,
-    onSelectKind: (AccountKind) -> Unit,
-    onSubmit: () -> Unit,
-) {
-    val colors = DarkLedgerTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BasicTextField(
-            value = name,
-            onValueChange = onChangeName,
-            singleLine = true,
-            textStyle = TextStyle(color = colors.ink, fontSize = 14.sp),
-            cursorBrush = SolidColor(colors.accent),
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.surface2)
-                    .border(1.dp, colors.line2, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            decorationBox = { inner ->
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    if (name.isEmpty()) {
-                        Text(
-                            text = "账户名称，例如：微信零钱",
-                            color = colors.faint,
-                            fontSize = 14.sp,
-                        )
-                    }
-                    inner()
-                }
-            },
-        )
-        errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
-            Text(
-                text = message,
-                color = colors.signal,
-                fontSize = 12.sp,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DarkChip(
-                text = "资产",
-                selected = kind == AccountKind.ASSET,
-                enabled = !busy,
-                onClick = { onSelectKind(AccountKind.ASSET) },
-            )
-            DarkChip(
-                text = "负债",
-                selected = kind == AccountKind.LIABILITY,
-                enabled = !busy,
-                onClick = { onSelectKind(AccountKind.LIABILITY) },
-            )
-        }
-        DarkPrimaryButton(
-            text = if (busy) "正在创建…" else submitText,
-            enabled = !busy && name.isNotBlank(),
-            onClick = onSubmit,
-        )
     }
 }

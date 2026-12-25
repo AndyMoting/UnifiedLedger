@@ -8,12 +8,15 @@ import com.unifiedledger.ui.shell.DarkImportIntakeResult
 import com.unifiedledger.ui.shell.DarkImportParseStage
 import com.unifiedledger.ui.shell.DarkImportProgress
 import com.unifiedledger.ui.shell.DarkMineController
+import com.unifiedledger.ui.shell.DarkPreviewAmountTone
 import com.unifiedledger.ui.shell.FakeDarkImportGateway
 import com.unifiedledger.ui.shell.MAX_DARK_PREVIEW_CHIPS
 import com.unifiedledger.ui.shell.darkPreviewSemanticChips
 import com.unifiedledger.ui.shell.formatDarkImportPreviewSubtitle
 import com.unifiedledger.ui.shell.formatDarkImportProgressText
+import com.unifiedledger.ui.shell.formatDarkPreviewSignedAmount
 import com.unifiedledger.ui.shell.importProgress
+import com.unifiedledger.ui.shell.resolveDarkPreviewAmountTone
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -227,5 +230,57 @@ class DarkImportFlowTest : DarkMineTestFixtures() {
             )
         assertEquals(MAX_DARK_PREVIEW_CHIPS, capped.size)
         assertEquals(listOf("疑似重复——待审核", "默认入普通收支"), capped.map { it.text })
+    }
+
+    @Test
+    fun signedPreviewAmountPrefixesIncomeAndExpenseAndKeepsTransfersUnsigned() {
+        assertEquals("+0.30 CNY", formatDarkPreviewSignedAmount("0.30 CNY", "in", usesIncomeCategory = false))
+        assertEquals("+12.00 CNY", formatDarkPreviewSignedAmount("12.00 CNY", null, usesIncomeCategory = true))
+        assertEquals("-0.97 CNY", formatDarkPreviewSignedAmount("0.97 CNY", "out", usesIncomeCategory = false))
+        assertEquals("5.00 CNY", formatDarkPreviewSignedAmount("5.00 CNY", null, usesIncomeCategory = false))
+        // Already-signed amounts stay idempotent (including the Unicode minus sign).
+        assertEquals("+0.30 CNY", formatDarkPreviewSignedAmount("+0.30 CNY", "in", usesIncomeCategory = false))
+        assertEquals("-0.97 CNY", formatDarkPreviewSignedAmount("-0.97 CNY", "out", usesIncomeCategory = false))
+        assertEquals("−0.97 CNY", formatDarkPreviewSignedAmount("−0.97 CNY", "in", usesIncomeCategory = true))
+        // Non-numeric placeholders are never decorated.
+        assertEquals("金额未解", formatDarkPreviewSignedAmount("金额未解", "out", usesIncomeCategory = false))
+    }
+
+    @Test
+    fun previewAmountToneResolvesIncomeExpenseAndNeutral() {
+        assertEquals(DarkPreviewAmountTone.INCOME, resolveDarkPreviewAmountTone("in", usesIncomeCategory = false))
+        assertEquals(DarkPreviewAmountTone.INCOME, resolveDarkPreviewAmountTone(null, usesIncomeCategory = true))
+        assertEquals(DarkPreviewAmountTone.EXPENSE, resolveDarkPreviewAmountTone("out", usesIncomeCategory = false))
+        assertEquals(DarkPreviewAmountTone.NEUTRAL, resolveDarkPreviewAmountTone(null, usesIncomeCategory = false))
+    }
+
+    @Test
+    fun previewSubtitleDropsChannelContainedInAccountLabel() {
+        val collapsed =
+            formatDarkImportPreviewSubtitle(
+                timeText = "2026-03-15 10:00",
+                accountText = "微信零钱",
+                channelText = "零钱",
+            )
+        assertEquals("微信零钱 · 2026-03-15 10:00", collapsed)
+        assertFalse(collapsed.contains("微信零钱 · 零钱"))
+
+        // Reverse containment (the account label is inside the raw channel) also collapses.
+        val reverseContainment =
+            formatDarkImportPreviewSubtitle(
+                timeText = "2026-03-15 10:00",
+                accountText = "零钱",
+                channelText = "微信零钱",
+            )
+        assertEquals("零钱 · 2026-03-15 10:00", reverseContainment)
+
+        // Case-insensitive equality collapses the redundant channel.
+        val caseInsensitive =
+            formatDarkImportPreviewSubtitle(
+                timeText = "2026-03-15 10:00",
+                accountText = "Alipay",
+                channelText = "alipay",
+            )
+        assertEquals("Alipay · 2026-03-15 10:00", caseInsensitive)
     }
 }

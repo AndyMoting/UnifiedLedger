@@ -20,6 +20,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,7 +76,6 @@ internal fun DarkDetailTopBar(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
-        PrivacyMaskToggleButton()
     }
 }
 
@@ -86,7 +89,8 @@ internal fun DarkDetailContent(
     routeReplacementActionVisible: Boolean,
     actionsEnabled: Boolean,
     onStartRefund: () -> Unit,
-    onEditAnnotations: () -> Unit,
+    onEditTags: () -> Unit,
+    onEditMerchant: () -> Unit,
     onOpenRouteReplacement: () -> Unit,
     voidExpanded: Boolean,
     onToggleVoid: () -> Unit,
@@ -135,67 +139,86 @@ internal fun DarkDetailContent(
         DarkDetailAmountCard(detail = detail)
         DarkDetailInfoCard(detail = detail)
         if (annotation != null) {
-            DarkDetailAnnotationCard(annotation = annotation, catalog = annotationCatalog)
-        }
-        if (refundActionVisible || annotationActionVisible || routeReplacementActionVisible) {
-            DarkDetailActionsSection(
-                refundVisible = refundActionVisible,
-                annotationVisible = annotationActionVisible,
-                routeReplacementVisible = routeReplacementActionVisible,
-                enabled = actionsEnabled,
-                onStartRefund = onStartRefund,
-                onEditAnnotations = onEditAnnotations,
-                onOpenRouteReplacement = onOpenRouteReplacement,
+            DarkDetailAnnotationCard(
+                annotation = annotation,
+                catalog = annotationCatalog,
+                editable = annotationActionVisible && actionsEnabled,
+                onEditTags = onEditTags,
+                onEditMerchant = onEditMerchant,
             )
         }
-        if (detail.versionHistory.isNotEmpty() || detail.versionHistoryError != null) {
-            DarkVersionHistoryCard(detail = detail)
+        if (refundActionVisible) {
+            DarkPrimaryButton(
+                text = "记录退款",
+                enabled = actionsEnabled,
+                onClick = onStartRefund,
+            )
         }
         val editOrigin = detail.editOrigin
-        if (detail.canEdit && editOrigin != null) {
-            DarkEditSection(
-                expanded = editExpanded,
-                onToggle = onToggleEdit,
-                origin = editOrigin,
-                amount = editAmount,
-                onAmountChange = onEditAmountChange,
-                note = editNote,
-                onNoteChange = onEditNoteChange,
-                categoryId = editCategoryId,
-                onSelectCategory = onSelectEditCategory,
-                categoryOptions = detail.editCategoryOptions,
-                fundingAccountId = editFundingAccountId,
-                onSelectFundingAccount = onSelectEditFundingAccount,
-                accountOptions = detail.editAccountOptions,
-                submitting = editSubmitting,
-                rechecking = editRechecking,
-                message = editMessage,
-                stale = editStale,
-                unknown = editUnknown,
-                unknownRecheckable = editUnknownRecheckable,
-                blockedByVoid = editBlockedByVoid,
-                confirmEdit = confirmEdit,
-                recheckEdit = recheckEdit,
-                onRefreshDetail = onRefreshEditDetail,
-            )
-        }
-        if (detail.canVoid) {
-            DarkVoidSection(
-                expanded = voidExpanded,
-                onToggle = onToggleVoid,
-                selectedReason = selectedReason,
-                onSelectReason = onSelectReason,
-                note = note,
-                onNoteChange = onNoteChange,
-                submitting = submitting,
-                rechecking = rechecking,
-                message = voidMessage,
-                unknown = unknownRequestId != null,
-                unknownRecheckable = unknownRecheckable,
-                blockedByEdit = voidBlockedByEdit,
-                confirmVoid = confirmVoid,
-                recheckVoid = recheckVoid,
-            )
+        val hasVersionHistory = detail.versionHistory.isNotEmpty() || detail.versionHistoryError != null
+        val hasEdit = detail.canEdit && editOrigin != null
+        val moreVisible = routeReplacementActionVisible || hasVersionHistory || hasEdit || detail.canVoid
+        if (moreVisible) {
+            var moreExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
+            DarkDetailMoreSection(
+                expanded = moreExpanded || editExpanded || voidExpanded,
+                onToggle = { moreExpanded = !moreExpanded },
+            ) {
+                if (routeReplacementActionVisible) {
+                    DarkDetailRouteReplacementRow(
+                        enabled = actionsEnabled,
+                        onClick = onOpenRouteReplacement,
+                    )
+                }
+                if (hasVersionHistory) {
+                    DarkVersionHistoryCard(detail = detail)
+                }
+                if (detail.canEdit && editOrigin != null) {
+                    DarkEditSection(
+                        expanded = editExpanded,
+                        onToggle = onToggleEdit,
+                        origin = editOrigin,
+                        amount = editAmount,
+                        onAmountChange = onEditAmountChange,
+                        note = editNote,
+                        onNoteChange = onEditNoteChange,
+                        categoryId = editCategoryId,
+                        onSelectCategory = onSelectEditCategory,
+                        categoryOptions = detail.editCategoryOptions,
+                        fundingAccountId = editFundingAccountId,
+                        onSelectFundingAccount = onSelectEditFundingAccount,
+                        accountOptions = detail.editAccountOptions,
+                        submitting = editSubmitting,
+                        rechecking = editRechecking,
+                        message = editMessage,
+                        stale = editStale,
+                        unknown = editUnknown,
+                        unknownRecheckable = editUnknownRecheckable,
+                        blockedByVoid = editBlockedByVoid,
+                        confirmEdit = confirmEdit,
+                        recheckEdit = recheckEdit,
+                        onRefreshDetail = onRefreshEditDetail,
+                    )
+                }
+                if (detail.canVoid) {
+                    DarkVoidSection(
+                        expanded = voidExpanded,
+                        onToggle = onToggleVoid,
+                        selectedReason = selectedReason,
+                        onSelectReason = onSelectReason,
+                        note = note,
+                        onNoteChange = onNoteChange,
+                        submitting = submitting,
+                        rechecking = rechecking,
+                        message = voidMessage,
+                        unknown = unknownRequestId != null,
+                        unknownRecheckable = unknownRecheckable,
+                        blockedByEdit = voidBlockedByEdit,
+                        confirmVoid = confirmVoid,
+                        recheckVoid = recheckVoid,
+                    )
+                }
+            }
         }
     }
 }

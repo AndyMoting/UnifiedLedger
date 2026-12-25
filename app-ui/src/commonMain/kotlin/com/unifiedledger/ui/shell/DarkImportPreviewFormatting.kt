@@ -49,10 +49,27 @@ internal fun normalizeDarkPreviewSubtitlePart(raw: String?): String? {
 }
 
 /**
+ * True when two subtitle segments describe the same fact (exact match or one contains the other,
+ * case-insensitive), e.g. the linked account `微信零钱` and the raw channel `零钱`.
+ */
+internal fun darkPreviewSubtitleOverlaps(
+    account: String,
+    channel: String,
+): Boolean {
+    val left = account.trim()
+    val right = channel.trim()
+    if (left.isEmpty() || right.isEmpty()) return false
+    return left.equals(right, ignoreCase = true) ||
+        left.contains(right, ignoreCase = true) ||
+        right.contains(left, ignoreCase = true)
+}
+
+/**
  * Builds the compact second-line subtitle of one preview candidate row from the resolved category,
- * account/channel and date-time fragments. Duplicate segments collapse and placeholder noise is
- * omitted while the date, account and resolved category survive verbatim. Pure, so row de-noising
- * is asserted without Compose.
+ * account/channel and date-time fragments. Duplicate segments collapse, a channel already contained
+ * in the account label (e.g. `微信零钱` + `零钱`) is dropped, and placeholder noise is omitted while
+ * the date, account and resolved category survive verbatim. Pure, so row de-noising is asserted
+ * without Compose.
  */
 internal fun formatDarkImportPreviewSubtitle(
     timeText: String,
@@ -60,11 +77,61 @@ internal fun formatDarkImportPreviewSubtitle(
     categoryText: String? = null,
     channelText: String? = null,
 ): String {
+    val normalizedAccount = normalizeDarkPreviewSubtitlePart(accountText)
+    val normalizedChannel =
+        normalizeDarkPreviewSubtitlePart(channelText)?.takeUnless { channel ->
+            normalizedAccount != null && darkPreviewSubtitleOverlaps(normalizedAccount, channel)
+        }
     val parts =
-        listOf(categoryText, accountText, channelText, timeText)
+        listOf(categoryText, normalizedAccount, normalizedChannel, timeText)
             .mapNotNull(::normalizeDarkPreviewSubtitlePart)
             .distinct()
     return parts.joinToString(" · ")
+}
+
+/** Semantic income/expense/neutral tone of one preview-row amount. */
+internal enum class DarkPreviewAmountTone {
+    INCOME,
+    EXPENSE,
+    NEUTRAL,
+}
+
+/**
+ * Resolves the signed-amount tone of one preview row from its direction token and category kind.
+ * Incoming rows (`directionToken == "in"` or income-category rows) are income; outgoing rows
+ * (`directionToken == "out"`) are expense; anything else (transfers, unknown) stays neutral.
+ */
+internal fun resolveDarkPreviewAmountTone(
+    directionToken: String?,
+    usesIncomeCategory: Boolean,
+): DarkPreviewAmountTone =
+    when {
+        directionToken == "in" -> DarkPreviewAmountTone.INCOME
+        directionToken == "out" -> DarkPreviewAmountTone.EXPENSE
+        usesIncomeCategory -> DarkPreviewAmountTone.INCOME
+        else -> DarkPreviewAmountTone.NEUTRAL
+    }
+
+/**
+ * Prefixes one already-formatted display amount with an explicit `+`/`-` sign for income/expense
+ * rows, leaving transfers unsigned. An amount that already carries a sign (or a non-numeric
+ * placeholder such as `金额未解`) is returned unchanged so the helper is idempotent. Pure display
+ * formatting only — never touches money arithmetic.
+ */
+internal fun formatDarkPreviewSignedAmount(
+    amountText: String,
+    directionToken: String?,
+    usesIncomeCategory: Boolean,
+): String {
+    val trimmed = amountText.trim()
+    if (trimmed.isEmpty()) return amountText
+    if (trimmed.startsWith("+") || trimmed.startsWith("-") || trimmed.startsWith("−")) return trimmed
+    if (trimmed.firstOrNull()?.isDigit() != true) return trimmed
+    return when (resolveDarkPreviewAmountTone(directionToken, usesIncomeCategory)) {
+        DarkPreviewAmountTone.INCOME -> "+$trimmed"
+        DarkPreviewAmountTone.EXPENSE -> "-$trimmed"
+        DarkPreviewAmountTone.NEUTRAL -> trimmed
+    }
 }
 
 /** The resolved category label of a candidate (null when not required or still unresolved). */
