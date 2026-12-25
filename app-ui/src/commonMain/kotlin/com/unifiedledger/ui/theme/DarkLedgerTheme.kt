@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -26,6 +27,7 @@ import com.unifiedledger.ui.shell.QuietStyleTokens
 import ui.feice.mochi.ios.iosColorScheme
 import ui.feice.mochi.nothing.nothingColorScheme
 import ui.feice.mochi.theme.MochiColorScheme
+import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.darkColorScheme as mochiDarkColorScheme
 import ui.feice.mochi.theme.lightColorScheme as mochiLightColorScheme
 
@@ -436,14 +438,57 @@ fun DarkLedgerTheme(
         }
     CompositionLocalProvider(
         LocalDarkLedgerColors provides resolvedColors,
-        LocalDarkLedgerTextStyles provides textStyles,
     ) {
         QuietLedgerTheme(darkTheme = darkTheme, stylePreset = stylePreset) {
-            MaterialTheme(
-                colorScheme = colorScheme,
-                typography = typography,
-                content = content,
-            )
+            val bridgedTextStyles = rememberBridgedTextStyles(textStyles)
+            val bridgedTypography =
+                remember(typography, textStyles, bridgedTextStyles) {
+                    if (typography == darkLedgerTypography(textStyles)) {
+                        darkLedgerTypography(bridgedTextStyles)
+                    } else {
+                        typography
+                    }
+                }
+            CompositionLocalProvider(LocalDarkLedgerTextStyles provides bridgedTextStyles) {
+                MaterialTheme(
+                    colorScheme = colorScheme,
+                    typography = bridgedTypography,
+                    content = content,
+                )
+            }
         }
+    }
+}
+
+/**
+ * Bridges the active Mochi theme's typography (including Nothing's dot-matrix display font) into
+ * Quiet Ledger's own [DarkLedgerTextStyles]. The default tokens adopt the Mochi metrics while
+ * keeping tabular numerals on the amount-bearing display/headline styles; caller-supplied custom
+ * styles keep their metrics and only inherit the active Mochi font family.
+ */
+@Composable
+private fun rememberBridgedTextStyles(textStyles: DarkLedgerTextStyles): DarkLedgerTextStyles {
+    val mochiText = MochiTheme.textStyles
+    return remember(textStyles, mochiText) {
+        val useMochiMetrics = textStyles == DarkLedgerTextStyles()
+        fun adopt(base: TextStyle, mochiStyle: TextStyle, tabular: Boolean = false): TextStyle {
+            val fontFamily = mochiStyle.fontFamily ?: base.fontFamily
+            val merged = if (useMochiMetrics) mochiStyle.copy(fontFamily = fontFamily) else base.copy(fontFamily = fontFamily)
+            return if (tabular) merged.tabularNumbers() else merged
+        }
+        DarkLedgerTextStyles(
+            displaySmall = adopt(textStyles.displaySmall, mochiText.displaySmall, tabular = true),
+            headlineMedium = adopt(textStyles.headlineMedium, mochiText.headlineMedium, tabular = true),
+            headlineSmall = adopt(textStyles.headlineSmall, mochiText.headlineSmall, tabular = true),
+            titleLarge = adopt(textStyles.titleLarge, mochiText.titleLarge),
+            titleMedium = adopt(textStyles.titleMedium, mochiText.titleMedium),
+            titleSmall = adopt(textStyles.titleSmall, mochiText.titleSmall),
+            bodyLarge = adopt(textStyles.bodyLarge, mochiText.bodyLarge),
+            bodyMedium = adopt(textStyles.bodyMedium, mochiText.bodyMedium),
+            bodySmall = adopt(textStyles.bodySmall, mochiText.bodySmall),
+            labelLarge = adopt(textStyles.labelLarge, mochiText.labelLarge),
+            labelMedium = adopt(textStyles.labelMedium, mochiText.labelMedium),
+            labelSmall = adopt(textStyles.labelSmall, mochiText.labelSmall),
+        )
     }
 }

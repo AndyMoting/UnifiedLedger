@@ -15,12 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -56,12 +50,15 @@ internal fun QuietFloatingDock(
     onOpenSearch: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val ledgerIcon = DarkShellIcons.Ledger
+    val assetsIcon = DarkShellIcons.Assets
+    val insightsIcon = DarkShellIcons.Insights
     val items =
-        remember {
+        remember(ledgerIcon, assetsIcon, insightsIcon) {
             persistentListOf(
-                MochiTabItem(label = DarkShellTab.LEDGER.label, icon = DarkShellIcons.Ledger),
-                MochiTabItem(label = DarkShellTab.ASSETS.label, icon = DarkShellIcons.Assets),
-                MochiTabItem(label = DarkShellTab.INSIGHTS.label, icon = DarkShellIcons.Insights),
+                MochiTabItem(label = DarkShellTab.LEDGER.label, icon = ledgerIcon),
+                MochiTabItem(label = DarkShellTab.ASSETS.label, icon = assetsIcon),
+                MochiTabItem(label = DarkShellTab.INSIGHTS.label, icon = insightsIcon),
             )
         }
     val selectedIndex = DarkShellTab.entries.indexOf(selectedTab).coerceAtLeast(0)
@@ -119,30 +116,11 @@ private fun QuietDockSearchOrb(onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = QuietDockSearchIcon,
+                imageVector = DarkShellIcons.Search,
                 contentDescription = QUIET_DOCK_SEARCH_LABEL,
                 tint = colors.ink,
                 modifier = Modifier.size(QUIET_DOCK_ACTION_ICON_SIZE),
             )
         }
     }
-}
-
-private val QuietDockSearchIcon: ImageVector by lazy {
-    ImageVector
-        .Builder(
-            name = "QuietDock.Search",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = addPathNodes("M10.5 4.5a6 6 0 1 0 0 12a6 6 0 0 0 0-12ZM15 15l4.5 4.5"),
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.9f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
 }

@@ -1,21 +1,18 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.LocalUiStylePreset
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiIconButton
 
-private val AVATAR_SIZE = 36.dp
+private val AVATAR_SIZE = 38.dp
 private val AVATAR_ICON_SIZE = 18.dp
 internal val AVATAR_MARGIN = 16.dp
 internal val BORDER_STROKE = 1.dp
@@ -42,20 +39,29 @@ internal fun darkShellShowMineAvatar(
         !showRecycleBin
 
 @Composable
+private fun chromeCornerRadius(): Dp =
+    if (LocalUiStylePreset.current == UiStylePreset.NOTHING) 10.dp else 19.dp
+
+@Composable
+private fun chromeButtonStyle(): MochiButtonStyle =
+    if (LocalUiStylePreset.current == UiStylePreset.NOTHING) {
+        MochiButtonStyle.Outlined
+    } else {
+        MochiButtonStyle.Tonal
+    }
+
+@Composable
 internal fun DarkMineAvatarButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(AVATAR_SIZE)
-                .clip(CircleShape)
-                .background(colors.surface2)
-                .border(BORDER_STROKE, colors.line2, CircleShape)
-                .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+    MochiIconButton(
+        onClick = onClick,
+        modifier = modifier,
+        style = chromeButtonStyle(),
+        size = AVATAR_SIZE,
+        cornerRadius = chromeCornerRadius(),
     ) {
         Icon(
             imageVector = DarkShellIcons.Mine,
@@ -73,14 +79,12 @@ internal fun DarkQuickEntryButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(AVATAR_SIZE)
-                .clip(CircleShape)
-                .background(colors.accent)
-                .clickable(role = Role.Button, onClickLabel = QUIET_DOCK_QUICK_ENTRY_LABEL, onClick = onClick),
-        contentAlignment = Alignment.Center,
+    MochiIconButton(
+        onClick = onClick,
+        modifier = modifier,
+        style = MochiButtonStyle.Filled,
+        size = AVATAR_SIZE,
+        cornerRadius = chromeCornerRadius(),
     ) {
         Icon(
             imageVector = DarkShellIcons.Add,
@@ -97,15 +101,12 @@ internal fun DarkBackButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(AVATAR_SIZE)
-                .clip(CircleShape)
-                .background(colors.surface2)
-                .border(BORDER_STROKE, colors.line2, CircleShape)
-                .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+    MochiIconButton(
+        onClick = onClick,
+        modifier = modifier,
+        style = chromeButtonStyle(),
+        size = AVATAR_SIZE,
+        cornerRadius = chromeCornerRadius(),
     ) {
         Icon(
             imageVector = DarkShellIcons.Back,

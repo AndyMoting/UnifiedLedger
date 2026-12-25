@@ -1,16 +1,11 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -22,13 +17,9 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -36,10 +27,18 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.icons.rememberMochiLucideIcon
 import ui.feice.mochi.ios.MochiIosTheme
 import ui.feice.mochi.nothing.MochiNothingTheme
+import ui.feice.mochi.theme.MochiIconProvider
 import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.ProvideMochiIcons
 import ui.feice.mochi.theme.darkColorScheme as mochiDarkColorScheme
 import ui.feice.mochi.theme.lightColorScheme as mochiLightColorScheme
 
@@ -88,6 +87,15 @@ fun quietStyleTokens(preset: UiStylePreset): QuietStyleTokens =
 
 val LocalQuietStyleTokens = staticCompositionLocalOf { quietStyleTokens(UiStylePreset.IOS) }
 
+private val QuietLucideIconProvider =
+    object : MochiIconProvider {
+        @Composable
+        override fun resolve(
+            name: String,
+            filled: Boolean,
+        ): ImageVector? = rememberMochiLucideIcon(name = name)
+    }
+
 /**
  * Wave 2 Lane 2A: the Quiet Ledger 2.0 theme bridge over `mochi-compose` 0.7.0.
  *
@@ -98,7 +106,8 @@ val LocalQuietStyleTokens = staticCompositionLocalOf { quietStyleTokens(UiStyleP
  * - [UiStylePreset.NOTHING]: `MochiNothingTheme` (Nothing-style monochrome).
  *
  * The resolved preset is provided through [LocalUiStylePreset] so shell composables never need to
- * reach back into the preference port.
+ * reach back into the preference port. Native Lucide icons are supplied to every Mochi component
+ * through [ProvideMochiIcons].
  */
 @Composable
 fun QuietLedgerTheme(
@@ -109,32 +118,34 @@ fun QuietLedgerTheme(
     val latestContent by rememberUpdatedState(content)
     // Preserve navigation/sheet state across style-preset switches instead of tearing down the subtree.
     val movableContent = remember { movableContentOf { latestContent() } }
-    CompositionLocalProvider(
-        LocalUiStylePreset provides stylePreset,
-        LocalQuietStyleTokens provides quietStyleTokens(stylePreset),
-    ) {
-        when (stylePreset) {
-            UiStylePreset.IOS -> {
-                MochiIosTheme(
-                    isDark = darkTheme,
-                    pureBlackDark = false,
-                    glass = true,
-                    blur = true,
-                    content = movableContent,
-                )
-            }
-            UiStylePreset.DEFAULT -> {
-                MochiTheme(
-                    colors = if (darkTheme) mochiDarkColorScheme() else mochiLightColorScheme(),
-                    content = movableContent,
-                )
-            }
-            UiStylePreset.NOTHING -> {
-                MochiNothingTheme(
-                    isDark = darkTheme,
-                    pureBlackDark = false,
-                    content = movableContent,
-                )
+    ProvideMochiIcons(QuietLucideIconProvider) {
+        CompositionLocalProvider(
+            LocalUiStylePreset provides stylePreset,
+            LocalQuietStyleTokens provides quietStyleTokens(stylePreset),
+        ) {
+            when (stylePreset) {
+                UiStylePreset.IOS -> {
+                    MochiIosTheme(
+                        isDark = darkTheme,
+                        pureBlackDark = false,
+                        glass = true,
+                        blur = true,
+                        content = movableContent,
+                    )
+                }
+                UiStylePreset.DEFAULT -> {
+                    MochiTheme(
+                        colors = if (darkTheme) mochiDarkColorScheme() else mochiLightColorScheme(),
+                        content = movableContent,
+                    )
+                }
+                UiStylePreset.NOTHING -> {
+                    MochiNothingTheme(
+                        isDark = darkTheme,
+                        pureBlackDark = false,
+                        content = movableContent,
+                    )
+                }
             }
         }
     }
@@ -151,21 +162,25 @@ fun QuietTonalCard(
     val style = DarkLedgerTheme.style
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(style.cardCornerRadius)
-    Column(
+    MochiSurface(
         modifier =
-            modifier
-                .clip(shape)
-                .background(color)
-                .then(
-                    if (style.cardBorderWidth > 0.dp) {
-                        Modifier.border(style.cardBorderWidth, colors.line2, shape)
-                    } else {
-                        Modifier
-                    },
-                ).padding(contentPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        content = content,
-    )
+            modifier.then(
+                if (style.cardBorderWidth > 0.dp) {
+                    Modifier.border(style.cardBorderWidth, colors.line2, shape)
+                } else {
+                    Modifier
+                },
+            ),
+        shape = shape,
+        color = color,
+        contentColor = colors.ink,
+    ) {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
+        )
+    }
 }
 
 /** Quiet Ledger 2.0 primary action: inverted ink fill, ink-on label, zero elevation. */
@@ -176,18 +191,23 @@ fun QuietPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val colors = DarkLedgerTheme.colors
-    QuietActionButton(
-        text = text,
+    MochiButton(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        container = if (enabled) colors.ink else colors.surface3,
-        label = if (enabled) colors.inkOn else colors.muted,
-    )
+        style = MochiButtonStyle.Filled,
+        cornerRadius = DarkLedgerTheme.style.controlCornerRadius,
+    ) {
+        Text(
+            text = text,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
 }
 
-/** Quiet Ledger 2.0 secondary action: tonal surface fill with no outline. */
+/** Quiet Ledger 2.0 secondary action: tonal surface fill (outlined in the Nothing preset). */
 @Composable
 fun QuietSurfaceButton(
     text: String,
@@ -195,41 +215,23 @@ fun QuietSurfaceButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val colors = DarkLedgerTheme.colors
-    QuietActionButton(
-        text = text,
+    MochiButton(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        container = colors.surface2,
-        label = if (enabled) colors.ink else colors.muted,
-    )
-}
-
-@Composable
-private fun QuietActionButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier,
-    enabled: Boolean,
-    container: Color,
-    label: Color,
-) {
-    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
-    Box(
-        modifier =
-            modifier
-                .clip(shape)
-                .background(container)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+        style =
+            if (LocalUiStylePreset.current == UiStylePreset.NOTHING) {
+                MochiButtonStyle.Outlined
+            } else {
+                MochiButtonStyle.Tonal
+            },
+        cornerRadius = DarkLedgerTheme.style.controlCornerRadius,
     ) {
         Text(
             text = text,
-            color = label,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
         )
     }
 }
@@ -249,8 +251,8 @@ fun QuietSwitch(
 }
 
 /**
- * Quiet Ledger 2.0 segmented selector: a borderless tonal track with an inverted-ink pill for the
- * selected item. Keeps the [`selected`] semantics so assistive tech and tests read the active item.
+ * Quiet Ledger 2.0 segmented selector backed by the native Mochi segmented control so the active
+ * preset owns the selected-pill treatment and the [`selected`] semantics.
  */
 @Composable
 fun QuietSegmentedSelector(
@@ -259,43 +261,11 @@ fun QuietSegmentedSelector(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = DarkLedgerTheme.colors
-    val controlRadius = DarkLedgerTheme.style.controlCornerRadius
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(controlRadius + 2.dp))
-                .background(colors.surface2)
-                .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        items.forEachIndexed { index, label ->
-            val isSelected = index == selectedIndex
-            Box(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(controlRadius))
-                        .background(if (isSelected) colors.ink else Color.Transparent)
-                        .semantics { selected = isSelected }
-                        .clickable(
-                            role = Role.Tab,
-                            onClickLabel = "选择$label",
-                        ) {
-                            onSelect(index)
-                        },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) colors.inkOn else colors.ink2,
-                    fontSize = 13.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+    val immutableItems = remember(items) { items.toImmutableList() }
+    MochiSegmentedControl(
+        items = immutableItems,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        modifier = modifier.fillMaxWidth(),
+    )
 }
