@@ -42,8 +42,8 @@ data class DarkImportProgress(
 fun formatDarkImportProgressText(progress: DarkImportProgress): String {
     val stage = progress.stage
     val base = "${stage.stepIndex}/${stage.totalSteps} ${stage.label}"
-    val processed = progress.processedCount?.takeIf { it >= 0 }
     val total = progress.totalCount?.takeIf { it > 0 }
+    val processed = progress.processedCount?.takeIf { it > 0 || (it == 0 && total != null) }
     return when {
         processed != null && total != null -> "$base（$processed/$total）"
         processed != null -> "$base（已处理 $processed 条）"
