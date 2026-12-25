@@ -90,6 +90,10 @@ sealed interface DarkLendingPositionLookupResult {
 }
 
 interface DarkLendingGateway {
+    /** True when the active ledger facade exposes the lending read port (pure probe, never a read). */
+    val available: Boolean
+        get() = true
+
     suspend fun listPositions(): DarkLendingPositionsResult
 
     suspend fun findPosition(counterpartyId: CounterpartyId): DarkLendingPositionLookupResult
@@ -98,6 +102,9 @@ interface DarkLendingGateway {
 class LedgerLeaseDarkLendingGateway(
     private val leaseScope: LedgerLeaseScope,
 ) : DarkLendingGateway {
+    override val available: Boolean
+        get() = leaseScope.probe { facade -> facade.lendingPositions != null } == true
+
     override suspend fun listPositions(): DarkLendingPositionsResult =
         try {
             when (

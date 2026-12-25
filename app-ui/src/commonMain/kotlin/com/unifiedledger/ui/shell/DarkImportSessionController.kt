@@ -245,6 +245,9 @@ internal class DarkImportSessionController(
 
     private fun navigationLocked(): Boolean = undoing || rechecking || undoPhase == DarkImportSessionUndoPhase.SUBMITTING || undoPhase == DarkImportSessionUndoPhase.UNKNOWN
 
+    val isNavigationLocked: Boolean
+        get() = navigationLocked()
+
     fun openSession(
         inputRef: String,
         scope: CoroutineScope,

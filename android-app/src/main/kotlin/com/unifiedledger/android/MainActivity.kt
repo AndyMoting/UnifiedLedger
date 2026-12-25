@@ -63,8 +63,10 @@ import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkInsightsGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkLendingGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReadableExportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReconciliationGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkTagMerchantGateway
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -228,6 +230,17 @@ class MainActivity : ComponentActivity() {
                                 onWriteSuccess = { holder?.invalidateAllWidgets() },
                             )
                         }
+                    val tagMerchantGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkTagMerchantGateway(
+                                leaseScope = activeLedger,
+                                onWriteSuccess = { holder?.invalidateAllWidgets() },
+                            )
+                        }
+                    val lendingGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkLendingGateway(leaseScope = activeLedger)
+                        }
                     val reconciliationRandom = remember { SecureRandom() }
                     val reconciliationGateway =
                         remember(activeLedger, reconciliationRandom) {
@@ -261,6 +274,8 @@ class MainActivity : ComponentActivity() {
                         onCatalogChanged = { holder?.invalidateAllWidgets() },
                         insightsGateway = insightsGateway,
                         reconciliationGateway = reconciliationGateway,
+                        tagMerchantGateway = tagMerchantGateway,
+                        lendingGateway = lendingGateway,
                         externalNavigationChannel = holder?.externalNavigationChannel,
                         inboundHostToken = this@MainActivity,
                         backHandler = { enabled, back ->

@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -298,10 +299,17 @@ internal fun DarkAnnotationEditSheet(
     onSaved: () -> Unit = {},
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
+    onSubmittingChange: (Boolean) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val controller = remember(gateway, transactionId) { DarkAnnotationEditController(gateway) }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(controller.submitting) {
+        onSubmittingChange(controller.submitting)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSubmittingChange(false) }
+    }
     LaunchedEffect(gateway, transactionId, reloadKey) {
         controller.load(transactionId)
     }

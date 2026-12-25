@@ -381,6 +381,10 @@ sealed interface DarkCounterpartyCreateResult {
 
 /** Platform-independent quick-entry write seam consumed by [DarkQuickEntrySheet]. */
 interface DarkEntryGateway {
+    /** True when the manual refund-receipt entry is fully wired (read + submit + recovery). */
+    val refundEntryAvailable: Boolean
+        get() = false
+
     suspend fun loadOptions(): DarkEntryOptionsResult
 
     suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult
@@ -419,6 +423,14 @@ class LedgerLeaseDarkEntryGateway(
     private val leaseScope: LedgerLeaseScope,
     private val onWriteSuccess: () -> Unit,
 ) : DarkEntryGateway {
+    override val refundEntryAvailable: Boolean
+        get() =
+            leaseScope.probe { facade ->
+                facade.readManualRefundCandidates != null &&
+                    facade.submitEntry?.hasRefundDelegate == true &&
+                    facade.resolveManualRefundCommitStatus != null
+            } == true
+
     override suspend fun loadOptions(): DarkEntryOptionsResult =
         withContext(Dispatchers.IO) {
             try {

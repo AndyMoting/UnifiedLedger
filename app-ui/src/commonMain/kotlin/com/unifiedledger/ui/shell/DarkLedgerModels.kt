@@ -211,6 +211,7 @@ data class DarkTransactionDetailData(
     val editAccountOptions: List<Pair<AccountId, String>> = emptyList(),
     val versionHistory: List<DarkVersionHistoryItem> = emptyList(),
     val versionHistoryError: String? = null,
+    val isVoided: Boolean = false,
 )
 
 /** One read-only financial version row of the detail's `版本历史` block. */
@@ -483,6 +484,7 @@ internal fun darkTransactionDetailData(
         creationEntryLabel = detail.creationEntry.label,
         note = detail.note,
         canVoid = canVoid,
+        isVoided = false,
         currentVersionId = detail.currentVersionId,
         canEdit = canEdit,
         editOrigin = editOrigin,

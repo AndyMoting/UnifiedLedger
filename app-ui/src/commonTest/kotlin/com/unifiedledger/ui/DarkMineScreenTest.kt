@@ -4691,6 +4691,7 @@ class DarkMineScreenTest {
                 "dark-readable-export-card",
                 "dark-backup-restore-card",
                 "dark-category-management-card",
+                "dark-tag-merchant-card",
                 "dark-catalog-bootstrap",
             ),
             DARK_MINE_SETTINGS_CARD_ORDER,

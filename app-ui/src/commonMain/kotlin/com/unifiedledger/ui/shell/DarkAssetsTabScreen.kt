@@ -856,7 +856,7 @@ private fun DarkAssetManageAction(
         }
     val textColor =
         when {
-            !enabled -> colors.faint
+            !enabled -> colors.muted
             destructive -> colors.signal
             else -> colors.accentText
         }

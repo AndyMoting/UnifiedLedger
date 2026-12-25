@@ -104,11 +104,13 @@ internal fun dispatchDarkMineSystemBack(
     backupRestoreController: DarkBackupRestoreController?,
     onBack: () -> Unit,
     categoryManagementController: DarkCategoryManagementController? = null,
+    importSessionController: DarkImportSessionController? = null,
 ) {
     if (backupRestoreController?.isTerminal == true) return
     if (exportController.running) return
     if (backupRestoreController?.isBusy == true) return
     if (categoryManagementController?.isBusy == true) return
+    if (importSessionController?.isNavigationLocked == true) return
     if (controller.templateDownloadRunning) return
     when {
         controller.step == DarkMineStep.READABLE_EXPORT -> {
@@ -122,6 +124,8 @@ internal fun dispatchDarkMineSystemBack(
         controller.step == DarkMineStep.CATEGORY_MANAGEMENT -> {
             if (categoryManagementController?.goBack() != true) controller.closeCategoryManagement()
         }
+        controller.step == DarkMineStep.TAG_MERCHANT_MANAGER -> controller.closeTagMerchantManager()
+        controller.step == DarkMineStep.IMPORT_SESSION_MANAGEMENT -> controller.closeImportSessionManagement()
         !controller.goBackStep() -> {
             if (controller.leaveBlockMessage() != null) {
                 controller.reportLeaveBlocked()
@@ -152,8 +156,10 @@ internal fun launchGuardedMineLeave(
     templateDownloadRunning: Boolean = false,
     restoreTerminalActive: Boolean = false,
     navigate: () -> Unit,
+    importSessionBusy: Boolean = false,
+    importSessionUnknown: Boolean = false,
 ): Job? {
-    if (backupRestoreBusy || categoryManagementBusy || templateDownloadRunning || restoreTerminalActive) return null
+    if (backupRestoreBusy || categoryManagementBusy || templateDownloadRunning || restoreTerminalActive || importSessionBusy || importSessionUnknown) return null
 
     fun completeLeave() {
         val deliveryId = controller.pendingShareIdForUi
@@ -195,7 +201,9 @@ internal const val DARK_MINE_APPEARANCE_CARD_KEY = "dark-appearance-card"
 internal const val DARK_MINE_READABLE_EXPORT_CARD_KEY = "dark-readable-export-card"
 internal const val DARK_MINE_BACKUP_RESTORE_CARD_KEY = "dark-backup-restore-card"
 internal const val DARK_MINE_CATEGORY_MANAGEMENT_CARD_KEY = "dark-category-management-card"
+internal const val DARK_MINE_TAG_MERCHANT_CARD_KEY = "dark-tag-merchant-card"
 internal const val DARK_MINE_CATALOG_BOOTSTRAP_CARD_KEY = "dark-catalog-bootstrap"
+internal const val DARK_MINE_IMPORT_SESSION_CARD_KEY = "dark-import-session-card"
 
 /** The settings cards of the Mine entry screen, top to bottom. */
 internal val DARK_MINE_SETTINGS_CARD_ORDER: List<String> =
@@ -204,6 +212,7 @@ internal val DARK_MINE_SETTINGS_CARD_ORDER: List<String> =
         DARK_MINE_READABLE_EXPORT_CARD_KEY,
         DARK_MINE_BACKUP_RESTORE_CARD_KEY,
         DARK_MINE_CATEGORY_MANAGEMENT_CARD_KEY,
+        DARK_MINE_TAG_MERCHANT_CARD_KEY,
         DARK_MINE_CATALOG_BOOTSTRAP_CARD_KEY,
     )
 
@@ -216,6 +225,8 @@ internal data class DarkImportActivityState(
     val restoreConfirmRunning: Boolean = false,
     val categoryManagementBusy: Boolean = false,
     val templateDownloadRunning: Boolean = false,
+    val importSessionBusy: Boolean = false,
+    val importSessionUnknownPending: Boolean = false,
 )
 
 @Composable
@@ -244,6 +255,8 @@ internal fun DarkMineScreen(
     restoreConfirmHost: DarkBackupRestoreHost? = null,
     onRestoreTerminal: (DarkRestoreTerminalState) -> Unit = {},
     onCatalogBootstrapChanged: () -> Unit = {},
+    tagMerchantGateway: DarkTagMerchantGateway? = null,
+    onDataChanged: () -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val initialHoistedUnknownState = remember(gateway, readGateway, ledgerGenerationKey) { hoistedUnknownState }
@@ -327,6 +340,7 @@ internal fun DarkMineScreen(
         savedTemplateDownloadRunning = controller.templateDownloadRunning
     }
     val latestCatalogChanged = rememberUpdatedState(onCatalogChanged)
+    val latestDataChanged = rememberUpdatedState(onDataChanged)
     val categoryManagementController =
         remember(catalogGateway, ledgerGenerationKey) {
             DarkCategoryManagementController(
@@ -334,6 +348,20 @@ internal fun DarkMineScreen(
                 onCatalogChanged = { latestCatalogChanged.value() },
             )
         }
+    val importSessionController =
+        remember(gateway, ledgerGenerationKey) {
+            DarkImportSessionController(
+                gateway = gateway,
+                onUndoSucceeded = { latestDataChanged.value() },
+            )
+        }
+    val importSessionBusy = importSessionController.isBusy
+    val importSessionUnknown =
+        importSessionController.unknownUndoRequest != null ||
+            importSessionController.undoPhase == DarkImportSessionUndoPhase.UNKNOWN
+    SideEffect {
+        controller.updateSessionUndoGuard(busy = importSessionBusy, unknown = importSessionUnknown)
+    }
     val draftPersistJobs = remember { mutableMapOf<ImportCandidateId, Job>() }
 
     fun scheduleDraftPersist(candidateId: ImportCandidateId) {
@@ -372,6 +400,8 @@ internal fun DarkMineScreen(
             restoreConfirmRunning = backupRestoreController.confirmRunning,
             categoryManagementBusy = categoryManagementController.isBusy,
             templateDownloadRunning = controller.templateDownloadRunning,
+            importSessionBusy = importSessionBusy,
+            importSessionUnknownPending = importSessionUnknown,
         )
     val unknownState =
         DarkMineUnknownState(
@@ -414,6 +444,8 @@ internal fun DarkMineScreen(
             categoryManagementBusy = categoryManagementController.isBusy,
             templateDownloadRunning = controller.templateDownloadRunning,
             restoreTerminalActive = backupRestoreController.isTerminal,
+            importSessionBusy = importSessionBusy,
+            importSessionUnknown = importSessionUnknown,
             navigate = onBack,
         )
     }
@@ -423,6 +455,7 @@ internal fun DarkMineScreen(
             exportController = exportController,
             backupRestoreController = backupRestoreController,
             categoryManagementController = categoryManagementController,
+            importSessionController = importSessionController,
             onBack = leaveMine,
         )
     }
@@ -432,6 +465,7 @@ internal fun DarkMineScreen(
             exportController = exportController,
             backupRestoreController = backupRestoreController,
             categoryManagementController = categoryManagementController,
+            importSessionController = importSessionController,
             onBack = leaveMine,
         )
     }
@@ -488,6 +522,12 @@ internal fun DarkMineScreen(
                         onOpenBackupRestore = { controller.openBackupRestore() },
                         categoryManagementAvailable = categoryManagementController.available,
                         onOpenCategoryManagement = controller::openCategoryManagement,
+                        sessionManagementAvailable = gateway?.sessionManagementAvailable == true,
+                        onOpenImportSessionManagement = controller::openImportSessionManagement,
+                        tagMerchantManagementAvailable =
+                            tagMerchantGateway?.catalogAvailable == true ||
+                                tagMerchantGateway?.counterpartyAvailable == true,
+                        onOpenTagMerchantManager = controller::openTagMerchantManager,
                         onLaunchTemplateDownload = {
                             controller.launchTemplateDownload()
                             savedTemplateDownloadRunning = controller.templateDownloadRunning
@@ -591,6 +631,8 @@ internal fun DarkMineScreen(
                                 categoryManagementBusy = categoryManagementController.isBusy,
                                 templateDownloadRunning = controller.templateDownloadRunning,
                                 restoreTerminalActive = backupRestoreController.isTerminal,
+                                importSessionBusy = importSessionBusy,
+                                importSessionUnknown = importSessionUnknown,
                                 navigate = { onOpenLedgerMonth(month) },
                             )
                         },
@@ -606,6 +648,19 @@ internal fun DarkMineScreen(
                 DarkMineStep.CATEGORY_MANAGEMENT ->
                     DarkCategoryManagementPanel(
                         controller = categoryManagementController,
+                        onBack = handleBack,
+                    )
+
+                DarkMineStep.TAG_MERCHANT_MANAGER ->
+                    DarkTagMerchantManagerPanel(
+                        gateway = tagMerchantGateway,
+                        onDismiss = handleBack,
+                        onCatalogChanged = { latestCatalogChanged.value() },
+                    )
+
+                DarkMineStep.IMPORT_SESSION_MANAGEMENT ->
+                    DarkImportSessionPanel(
+                        controller = importSessionController,
                         onBack = handleBack,
                     )
 
@@ -681,6 +736,10 @@ private fun DarkMineContent(
     onOpenBackupRestore: () -> Unit = {},
     categoryManagementAvailable: Boolean = false,
     onOpenCategoryManagement: () -> Unit = {},
+    sessionManagementAvailable: Boolean = false,
+    onOpenImportSessionManagement: () -> Unit = {},
+    tagMerchantManagementAvailable: Boolean = false,
+    onOpenTagMerchantManager: () -> Unit = {},
     onLaunchTemplateDownload: () -> Unit = {},
     onSelectCategory: (ImportCandidateId, CategoryId) -> Unit = { candidateId, categoryId -> controller.selectCategory(candidateId, categoryId) },
     onSelectAccount: (ImportCandidateId, DarkImportAccountSlot, AccountId) -> Unit = { candidateId, slot, accountId ->
@@ -711,6 +770,11 @@ private fun DarkMineContent(
                 onLaunchTemplateDownload = onLaunchTemplateDownload,
             )
         }
+        if (sessionManagementAvailable) {
+            item(key = DARK_MINE_IMPORT_SESSION_CARD_KEY) {
+                DarkImportSessionEntryCard(onOpen = onOpenImportSessionManagement)
+            }
+        }
         if (controller.hasUnknownCommitState) {
             item(key = "dark-unknown-recovery") {
                 DarkUnknownRecoveryCard(
@@ -740,6 +804,11 @@ private fun DarkMineContent(
                 available = categoryManagementAvailable,
                 onOpen = onOpenCategoryManagement,
             )
+        }
+        if (tagMerchantManagementAvailable) {
+            item(key = DARK_MINE_TAG_MERCHANT_CARD_KEY) {
+                DarkTagMerchantEntryCard(onOpen = onOpenTagMerchantManager)
+            }
         }
         item(key = DARK_MINE_CATALOG_BOOTSTRAP_CARD_KEY) {
             DarkCatalogBootstrapCard(controller = controller, onBootstrap = onBootstrapCatalog)
@@ -972,6 +1041,72 @@ private fun DarkReadableExportEntryCard(
         DarkSecondaryButton(
             text = "导出账目",
             enabled = available,
+            onClick = onOpen,
+        )
+    }
+}
+
+@Composable
+private fun DarkImportSessionEntryCard(onOpen: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "导入批次与撤销",
+            color = colors.ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "查看历史导入批次及整批撤销预检；撤销以追加作废记录完成，不删除原始记录。",
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        DarkSecondaryButton(
+            text = "查看导入批次",
+            enabled = true,
+            onClick = onOpen,
+        )
+    }
+}
+
+@Composable
+private fun DarkTagMerchantEntryCard(onOpen: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.line2, shape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "标签、商家与往来对象",
+            color = colors.ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "管理标签、商家目录与借贷往来对象；停用或删除后仍保留历史记录。",
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        DarkSecondaryButton(
+            text = "管理标签与往来对象",
+            enabled = true,
             onClick = onOpen,
         )
     }
@@ -1658,6 +1793,8 @@ internal enum class DarkMineStep {
     READABLE_EXPORT,
     BACKUP_RESTORE,
     CATEGORY_MANAGEMENT,
+    TAG_MERCHANT_MANAGER,
+    IMPORT_SESSION_MANAGEMENT,
 }
 
 /**
@@ -2424,6 +2561,16 @@ internal class DarkMineController(
     private var leaveConflict = false
     var sessionSwitchPending by mutableStateOf(false)
         private set
+    private var sessionUndoBusy by mutableStateOf(false)
+    private var sessionUndoUnknown by mutableStateOf(false)
+
+    fun updateSessionUndoGuard(
+        busy: Boolean,
+        unknown: Boolean,
+    ) {
+        if (sessionUndoBusy != busy) sessionUndoBusy = busy
+        if (sessionUndoUnknown != unknown) sessionUndoUnknown = unknown
+    }
 
     val hasPendingShareDelivery: Boolean get() = pendingShareDeliveryId != null
     val pendingShareIdForUi: String? get() = pendingShareDeliveryId
@@ -2834,6 +2981,8 @@ internal class DarkMineController(
                     DarkMineStep.READABLE_EXPORT -> DarkMineStep.READABLE_EXPORT
                     DarkMineStep.BACKUP_RESTORE -> DarkMineStep.BACKUP_RESTORE
                     DarkMineStep.CATEGORY_MANAGEMENT -> DarkMineStep.CATEGORY_MANAGEMENT
+                    DarkMineStep.TAG_MERCHANT_MANAGER -> DarkMineStep.TAG_MERCHANT_MANAGER
+                    DarkMineStep.IMPORT_SESSION_MANAGEMENT -> DarkMineStep.IMPORT_SESSION_MANAGEMENT
                     else -> DarkMineStep.ENTRY
                 }
             if (step == DarkMineStep.ENTRY) loadPending()
@@ -2868,6 +3017,8 @@ internal class DarkMineController(
             DarkMineStep.READABLE_EXPORT -> step = DarkMineStep.READABLE_EXPORT
             DarkMineStep.BACKUP_RESTORE -> step = DarkMineStep.BACKUP_RESTORE
             DarkMineStep.CATEGORY_MANAGEMENT -> step = DarkMineStep.CATEGORY_MANAGEMENT
+            DarkMineStep.TAG_MERCHANT_MANAGER -> step = DarkMineStep.TAG_MERCHANT_MANAGER
+            DarkMineStep.IMPORT_SESSION_MANAGEMENT -> step = DarkMineStep.IMPORT_SESSION_MANAGEMENT
             DarkMineStep.ENTRY -> {
                 step = DarkMineStep.ENTRY
                 loadPending()
@@ -3057,6 +3208,14 @@ internal class DarkMineController(
                 resetToEntry()
                 true
             }
+            DarkMineStep.TAG_MERCHANT_MANAGER -> {
+                resetToEntry()
+                true
+            }
+            DarkMineStep.IMPORT_SESSION_MANAGEMENT -> {
+                resetToEntry()
+                true
+            }
         }
     }
 
@@ -3123,6 +3282,8 @@ internal class DarkMineController(
     fun restoreEntryBlockMessage(): String? =
         when {
             isFormalCommitHandoffActive || sessionSwitchPending -> DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
+            sessionUndoUnknown -> DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
+            sessionUndoBusy -> DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
             hasUnknownCommitState -> DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
             hasUnsavedDraftChanges -> DARK_RESTORE_ENTRY_DRAFT_BLOCKED_MESSAGE
             else -> null
@@ -3162,6 +3323,26 @@ internal class DarkMineController(
     }
 
     fun closeCategoryManagement() {
+        invalidateRestore()
+        resetToEntry()
+    }
+
+    fun openTagMerchantManager() {
+        invalidateRestore()
+        step = DarkMineStep.TAG_MERCHANT_MANAGER
+    }
+
+    fun closeTagMerchantManager() {
+        invalidateRestore()
+        resetToEntry()
+    }
+
+    fun openImportSessionManagement() {
+        invalidateRestore()
+        step = DarkMineStep.IMPORT_SESSION_MANAGEMENT
+    }
+
+    fun closeImportSessionManagement() {
         invalidateRestore()
         resetToEntry()
     }
