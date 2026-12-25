@@ -17,6 +17,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +40,8 @@ import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.ios.MochiIosTheme
 import ui.feice.mochi.nothing.MochiNothingTheme
 import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.darkColorScheme as mochiDarkColorScheme
+import ui.feice.mochi.theme.lightColorScheme as mochiLightColorScheme
 
 /** Quiet Ledger 2.0 tonal card corner radius shared by cards and settings sections. */
 val QUIET_CARD_RADIUS = 20.dp
@@ -100,6 +106,9 @@ fun QuietLedgerTheme(
     stylePreset: UiStylePreset = LocalUiStylePreset.current,
     content: @Composable () -> Unit,
 ) {
+    val latestContent by rememberUpdatedState(content)
+    // Preserve navigation/sheet state across style-preset switches instead of tearing down the subtree.
+    val movableContent = remember { movableContentOf { latestContent() } }
     CompositionLocalProvider(
         LocalUiStylePreset provides stylePreset,
         LocalQuietStyleTokens provides quietStyleTokens(stylePreset),
@@ -111,15 +120,20 @@ fun QuietLedgerTheme(
                     pureBlackDark = false,
                     glass = true,
                     blur = true,
-                    content = content,
+                    content = movableContent,
                 )
             }
-            UiStylePreset.DEFAULT -> MochiTheme(content = content)
+            UiStylePreset.DEFAULT -> {
+                MochiTheme(
+                    colors = if (darkTheme) mochiDarkColorScheme() else mochiLightColorScheme(),
+                    content = movableContent,
+                )
+            }
             UiStylePreset.NOTHING -> {
                 MochiNothingTheme(
                     isDark = darkTheme,
                     pureBlackDark = false,
-                    content = content,
+                    content = movableContent,
                 )
             }
         }

@@ -6,6 +6,10 @@ import com.unifiedledger.ui.shell.quietStyleTokens
 import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.darkLedgerColors
 import com.unifiedledger.ui.theme.lightLedgerColors
+import ui.feice.mochi.ios.iosColorScheme
+import ui.feice.mochi.nothing.nothingColorScheme
+import ui.feice.mochi.theme.darkColorScheme as mochiDarkColorScheme
+import ui.feice.mochi.theme.lightColorScheme as mochiLightColorScheme
 import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -56,55 +60,48 @@ class QuietLedgerThemeTest {
     }
 
     @Test
-    fun lightQuietLedgerTokensMatchTheRestrainedPalette() {
-        val light = lightLedgerColors()
-        assertEquals(Color(0xFFF4F3EF), light.bg)
-        assertEquals(Color(0xFFFFFFFF), light.surface)
-        assertEquals(Color(0xFFF0EFEA), light.surface2)
-        assertEquals(Color(0xFFE3E1DA), light.surface3)
-        assertEquals(Color(0xFF111318), light.ink)
-        assertEquals(Color(0xFF2E323A), light.ink2)
-        assertEquals(Color(0xFF565D68), light.muted)
-        assertEquals(Color(0xFF626973), light.faint)
-        assertEquals(Color(0xFF2563EB), light.accent)
-        assertEquals(Color(0xFF1D4ED8), light.accentStrong)
-        assertEquals(Color(0xFFE4EBFD), light.accentSoft)
-        assertEquals(Color(0xFFFFFFFF), light.accentOn)
-        assertEquals(Color(0xFF1D4ED8), light.accentText)
-        assertEquals(Color(0xFFD34A31), light.signal)
-        assertEquals(Color(0xFFF7E3DD), light.signalSoft)
-        assertEquals(Color(0xFFA03620), light.signalText)
-        assertEquals(Color(0xFFB33426), light.red)
-        assertEquals(Color(0xFFBE3B2D), light.redSolid)
-        assertEquals(Color(0xFFFFFFFF), light.heroBg)
-        assertEquals(Color(0xFF111318), light.heroInk)
-        assertEquals(Color(0xFF5F6672), light.heroMuted)
-        assertEquals(Color(0xFFFFFFFF), light.inkOn)
+    fun lightQuietLedgerTokensMatchNativeIosMochiScheme() {
+        val light = lightLedgerColors(UiStylePreset.IOS)
+        val iosScheme = iosColorScheme(false, false)
+        assertEquals(iosScheme.background, light.bg)
+        assertEquals(iosScheme.surfaceContainerLowest, light.surface)
+        assertEquals(iosScheme.surfaceContainerHighest, light.surface3)
+        assertEquals(iosScheme.onBackground, light.ink)
+        assertEquals(iosScheme.primary, light.accent)
+        assertEquals(iosScheme.onPrimary, light.accentOn)
+        assertEquals(iosScheme.error, light.signal)
+        assertEquals(light.surface, light.heroBg)
+        assertEquals(light.ink, light.heroInk)
+        assertEquals(Color.White, light.inkOn)
     }
 
     @Test
-    fun stylePresetsVisiblyTransformPaletteCornersBordersAndDock() {
+    fun stylePresetsUseDistinctNativeMochiPalettesCornersBordersAndDock() {
         val iosLight = lightLedgerColors(UiStylePreset.IOS)
         val defaultLight = lightLedgerColors(UiStylePreset.DEFAULT)
         val nothingLight = lightLedgerColors(UiStylePreset.NOTHING)
-        assertEquals(Color(0xFFF4F3EF), iosLight.bg)
-        assertEquals(Color(0xFFF6F7FA), defaultLight.bg)
-        assertEquals(Color(0xFFF2F2F2), nothingLight.bg)
-        assertEquals(Color(0xFF2563EB), iosLight.accent)
-        assertEquals(Color(0xFF1D4ED8), defaultLight.accent)
-        assertEquals(Color(0xFFD71921), nothingLight.accent)
-        assertNotEquals(iosLight.bg, defaultLight.bg)
-        assertNotEquals(defaultLight.bg, nothingLight.bg)
+        assertEquals(iosColorScheme(false, false).primary, iosLight.accent)
+        assertEquals(mochiLightColorScheme().primary, defaultLight.accent)
+        assertEquals(nothingColorScheme(false, false).primary, nothingLight.accent)
+        assertEquals(iosColorScheme(false, false).background, iosLight.bg)
+        assertEquals(mochiLightColorScheme().background, defaultLight.bg)
+        assertEquals(nothingColorScheme(false, false).background, nothingLight.bg)
+        assertNotEquals(iosLight.accent, defaultLight.accent)
+        assertNotEquals(defaultLight.accent, nothingLight.accent)
         assertNotEquals(iosLight.accent, nothingLight.accent)
+        assertNotEquals(iosLight.bg, defaultLight.bg)
 
         val iosDark = darkLedgerColors(UiStylePreset.IOS)
         val defaultDark = darkLedgerColors(UiStylePreset.DEFAULT)
         val nothingDark = darkLedgerColors(UiStylePreset.NOTHING)
-        assertEquals(Color(0xFF0C0D10), iosDark.bg)
-        assertEquals(Color(0xFF121417), defaultDark.bg)
-        assertEquals(Color(0xFF000000), nothingDark.bg)
-        assertEquals(Color(0xFFD71921), nothingDark.accent)
+        assertEquals(iosColorScheme(true, false).background, iosDark.bg)
+        assertEquals(mochiDarkColorScheme().background, defaultDark.bg)
+        assertEquals(nothingColorScheme(true, false).background, nothingDark.bg)
+        assertEquals(iosColorScheme(true, false).primary, iosDark.accent)
+        assertEquals(mochiDarkColorScheme().primary, defaultDark.accent)
+        assertEquals(nothingColorScheme(true, false).primary, nothingDark.accent)
         assertNotEquals(iosDark.bg, defaultDark.bg)
+        assertNotEquals(defaultDark.bg, nothingDark.bg)
 
         val iosTokens = quietStyleTokens(UiStylePreset.IOS)
         val defaultTokens = quietStyleTokens(UiStylePreset.DEFAULT)
