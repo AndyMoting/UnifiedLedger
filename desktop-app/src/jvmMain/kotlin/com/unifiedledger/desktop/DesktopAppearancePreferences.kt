@@ -58,11 +58,9 @@ class DesktopAppearancePreferences(
         const val KEY_AMOUNT_MASKED: String = "appearance.amountMasked"
 
         /** The product root: one user-scoped Preferences node per OS user. */
-        fun forUser(): DesktopAppearancePreferences =
-            DesktopAppearancePreferences(Preferences.userRoot().node(NODE_PATH))
+        fun forUser(): DesktopAppearancePreferences = DesktopAppearancePreferences(Preferences.userRoot().node(NODE_PATH))
 
         /** Maps a stored token to a mode, falling back fail-closed to [AppearanceMode.FollowSystem]. */
-        internal fun readAppearanceMode(stored: String?): AppearanceMode =
-            AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
+        internal fun readAppearanceMode(stored: String?): AppearanceMode = AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
     }
 }

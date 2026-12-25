@@ -1,6 +1,5 @@
 package com.unifiedledger.ui
 
-import com.unifiedledger.application.presentationWallClockText
 import com.unifiedledger.domain.CategoryId
 
 /*

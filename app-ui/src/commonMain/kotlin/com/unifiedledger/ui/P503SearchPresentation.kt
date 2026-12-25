@@ -1,7 +1,6 @@
 package com.unifiedledger.ui
 
 import com.unifiedledger.application.MonthlyBuckets
-import com.unifiedledger.application.SearchCondition
 import com.unifiedledger.application.SearchFailureCode
 import com.unifiedledger.application.SearchTimeWindow
 import com.unifiedledger.application.TagMerchantTagMatchMode

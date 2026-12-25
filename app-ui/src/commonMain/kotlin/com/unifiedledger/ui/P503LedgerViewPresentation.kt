@@ -210,6 +210,7 @@ data class FlowRowsView(
     /** B1: the reporting month this page set belongs to; null for the legacy ledger-wide list. */
     val month: kotlinx.datetime.YearMonth? = null,
 )
+
 /** G3: the frozen-domain month-stepper edges shared by the month selector and the trend arrows. */
 internal data class MonthStepEdges(
     val previous: YearMonth?,

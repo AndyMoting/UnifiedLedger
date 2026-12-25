@@ -249,6 +249,7 @@ internal fun importRouteResaveAvailable(
  * concurrent writer still fails typed instead of stacking a stale revision.
  */
 internal fun importRouteExpectedSequence(row: ImportReviewRow): Int = row.route?.sequence ?: 0
+
 /**
  * D-372 batch 2c: the candidate-detail repair-route entry.
  *

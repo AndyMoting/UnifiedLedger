@@ -211,8 +211,7 @@ internal class P801ChainFixture(
     }
 
     /** The lease scope bound to the opened graph; valid once [open] succeeded. */
-    fun leaseScope(): LedgerLeaseScope =
-        checkNotNull(leaseScope) { "the fixture must be opened before the lease scope is read" }
+    fun leaseScope(): LedgerLeaseScope = checkNotNull(leaseScope) { "the fixture must be opened before the lease scope is read" }
 
     /** The owner's in-flight operation-lease count (every gateway call must release its lease). */
     fun inFlightLeaseCount(): Int = owner?.inFlightLeaseCount ?: 0

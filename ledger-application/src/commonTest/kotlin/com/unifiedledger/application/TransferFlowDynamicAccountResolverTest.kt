@@ -41,7 +41,10 @@ class TransferFlowDynamicAccountResolverTest {
                 assertIs<DomainResult.Success<ImportFormalCommit>>(
                     factory.create(outInput, ids("dynamic-out-$index")),
                 ).value
-            val outPostings = outCommit.transaction.postingSets.single().postings
+            val outPostings =
+                outCommit.transaction.postingSets
+                    .single()
+                    .postings
             assertEquals(listOf(observed, other), outPostings.map { it.accountId })
             assertEquals(listOf(-1000L, 1000L), outPostings.map { it.amount.minorUnits })
 
@@ -51,7 +54,10 @@ class TransferFlowDynamicAccountResolverTest {
                 assertIs<DomainResult.Success<ImportFormalCommit>>(
                     factory.create(inInput, ids("dynamic-in-$index")),
                 ).value
-            val inPostings = inCommit.transaction.postingSets.single().postings
+            val inPostings =
+                inCommit.transaction.postingSets
+                    .single()
+                    .postings
             assertEquals(listOf(other, observed), inPostings.map { it.accountId })
             assertEquals(listOf(-1000L, 1000L), inPostings.map { it.amount.minorUnits })
         }
@@ -197,7 +203,10 @@ class TransferFlowDynamicAccountResolverTest {
             ).value
         assertEquals(
             listOf(bankAccount, alipayAccount),
-            outOk.transaction.postingSets.single().postings.map { it.accountId },
+            outOk.transaction.postingSets
+                .single()
+                .postings
+                .map { it.accountId },
         )
 
         val inOk =
@@ -209,7 +218,10 @@ class TransferFlowDynamicAccountResolverTest {
             ).value
         assertEquals(
             listOf(alipayAccount, bankAccount),
-            inOk.transaction.postingSets.single().postings.map { it.accountId },
+            inOk.transaction.postingSets
+                .single()
+                .postings
+                .map { it.accountId },
         )
 
         // Fixed observed account rejects the mirrored legs (exact pre-refactor behavior).

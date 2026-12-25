@@ -69,8 +69,7 @@ class TransferFlowFormalFactory(
          * the candidate's direction leg, validated against the current catalog's manageable
          * real asset accounts via [resolveObservedTransferAccountId].
          */
-        fun dynamic(catalog: LedgerCatalog): TransferFlowFormalFactory =
-            TransferFlowFormalFactory(catalog) { input -> resolveObservedTransferAccountId(input, catalog) }
+        fun dynamic(catalog: LedgerCatalog): TransferFlowFormalFactory = TransferFlowFormalFactory(catalog) { input -> resolveObservedTransferAccountId(input, catalog) }
     }
 }
 
