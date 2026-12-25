@@ -1,6 +1,5 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +23,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiToastHost
+import ui.feice.mochi.basic.rememberMochiToastState
 
 internal const val TOAST_DURATION_MILLIS = 1600L
 
@@ -56,6 +59,12 @@ internal fun DarkLedgerShellBanners(
     onDismissShareRejection: () -> Unit,
     onOpenMine: () -> Unit,
 ) {
+    val toastState = rememberMochiToastState()
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            toastState.show(title = toastMessage, durationMillis = TOAST_DURATION_MILLIS)
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         shareRejection?.let { reason ->
             DarkShareRejectionBanner(
@@ -81,15 +90,13 @@ internal fun DarkLedgerShellBanners(
             )
         }
 
-        toastMessage?.let { message ->
-            DarkToast(
-                message = message,
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = contentBottomClearance),
-            )
-        }
+        MochiToastHost(
+            state = toastState,
+            modifier =
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars),
+        )
     }
 }
 
@@ -101,34 +108,38 @@ private fun DarkShellUnknownIndicator(
 ) {
     val colors = DarkLedgerTheme.colors
     val typography = DarkLedgerTheme.typography
-    val shape = RoundedCornerShape(14.dp)
-    Row(
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
+    MochiSurface(
         modifier =
             modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface2)
-                .border(BORDER_STROKE, colors.signal, shape)
-                .clickable(role = Role.Button, onClick = onOpen)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+                .border(BORDER_STROKE, colors.signal, shape),
+        shape = shape,
+        color = colors.surface2,
+        contentColor = colors.ink,
+        onClick = onOpen,
     ) {
-        Text(
-            text = "有 $count 笔提交结果未确认",
-            color = colors.ink,
-            style = typography.bodySmall,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = "去核对",
-            color = colors.signal,
-            style = typography.labelMedium,
-            modifier =
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "有 $count 笔提交结果未确认",
+                color = colors.ink,
+                style = typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "去核对",
+                color = colors.signal,
+                style = typography.labelMedium,
+                modifier =
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
@@ -140,56 +151,37 @@ private fun DarkShareRejectionBanner(
 ) {
     val colors = DarkLedgerTheme.colors
     val typography = DarkLedgerTheme.typography
-    val shape = RoundedCornerShape(14.dp)
-    Row(
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
+    MochiSurface(
         modifier =
             modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface2)
-                .border(BORDER_STROKE, colors.signal, shape)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+                .border(BORDER_STROKE, colors.signal, shape),
+        shape = shape,
+        color = colors.surface2,
+        contentColor = colors.ink,
     ) {
-        Text(
-            text = message,
-            color = colors.ink,
-            style = typography.bodySmall,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = "知道了",
-            color = colors.signal,
-            style = typography.labelMedium,
-            modifier =
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = onDismiss)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-    }
-}
-
-@Composable
-private fun DarkToast(
-    message: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(16.dp)
-    Box(
-        modifier =
-            modifier
-                .clip(shape)
-                .background(colors.surface3)
-                .border(BORDER_STROKE, colors.line2, shape)
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-    ) {
-        Text(
-            text = message,
-            color = colors.ink,
-            style = DarkLedgerTheme.typography.labelMedium,
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                color = colors.ink,
+                style = typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "知道了",
+                color = colors.signal,
+                style = typography.labelMedium,
+                modifier =
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
     }
 }

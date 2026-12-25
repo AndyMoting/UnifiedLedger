@@ -1,11 +1,11 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,15 +20,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
-import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import com.unifiedledger.ui.theme.tabularNumbers
+import ui.feice.mochi.basic.MochiHorizontalDivider
 
 /** Signed display text of one detail leg: `+` for income, `-` for expense, masked when requested. */
 internal fun darkDetailSignedAmount(
@@ -43,35 +43,28 @@ internal fun darkDetailSignedAmount(
 @Composable
 internal fun DarkDetailAmountCard(detail: DarkTransactionDetailData) {
     val colors = DarkLedgerTheme.colors
+    val textStyles = DarkLedgerTheme.textStyles
     val masked = LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()
-    val shape = RoundedCornerShape(20.dp)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Text(
             text = detail.kindLabel,
             color = colors.muted,
-            fontSize = 12.sp,
+            style = textStyles.bodySmall,
         )
         val single = detail.legs.singleOrNull()
         if (single != null) {
             Text(
                 text = darkDetailSignedAmount(single, masked),
                 color = darkDetailAmountColor(single.amount.minorUnits),
-                fontSize = 28.sp,
-                fontWeight = FontWeight.SemiBold,
-                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+                style = textStyles.displaySmall.tabularNumbers(),
             )
             Text(
                 text = "${single.accountName} · ${single.categoryText}",
                 color = colors.ink2,
-                fontSize = 12.sp,
+                style = textStyles.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -102,9 +95,7 @@ internal fun DarkDetailAmountCard(detail: DarkTransactionDetailData) {
                     Text(
                         text = darkDetailSignedAmount(leg, masked),
                         color = darkDetailAmountColor(leg.amount.minorUnits),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+                        style = textStyles.titleMedium.tabularNumbers(),
                     )
                 }
             }
@@ -124,17 +115,10 @@ private fun darkDetailAmountColor(minorUnits: Long): androidx.compose.ui.graphic
 
 @Composable
 internal fun DarkDetailInfoCard(detail: DarkTransactionDetailData) {
-    val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
     val sameTime = detail.occurredAtText == detail.statisticsAtText
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         DarkDetailInfoRow(
             label = if (sameTime) "时间" else "发生时间",
@@ -157,23 +141,16 @@ internal fun DarkDetailAnnotationCard(
     onEditMerchant: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
     val tagNames = annotation.tagIds.map { darkSearchTagName(catalog, it) }.sorted()
     val merchantName = annotation.merchantId?.let { darkSearchMerchantName(catalog, it) }
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Text(
             text = "标签与商家",
             color = colors.ink,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
+            style = DarkLedgerTheme.textStyles.titleSmall,
         )
         DarkDetailAnnotationRow(
             label = "标签",
@@ -183,6 +160,7 @@ internal fun DarkDetailAnnotationCard(
             editable = editable,
             onClick = onEditTags,
         )
+        MochiHorizontalDivider(color = colors.line)
         DarkDetailAnnotationRow(
             label = "商家",
             pills = emptyList(),
@@ -280,16 +258,9 @@ internal fun DarkDetailMoreSection(
     content: @Composable () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Row(
             modifier =
@@ -319,6 +290,7 @@ internal fun DarkDetailMoreSection(
             )
         }
         if (expanded) {
+            MochiHorizontalDivider(color = colors.line)
             content()
         }
     }
