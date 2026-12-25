@@ -1758,3 +1758,60 @@ Q3 三档的候选身份：每档 `host.json` 的 `talkback.version=16.0.0.73866
 **取代与保留：** 取代 `D-375` 作为 `MainActivity` 的当前活跃外壳（`D-375` 规格保留归档）。不变量不变：零账务语义与写入路径改动、零 schema/迁移改动（维持 `v43`）、保留 `D-369` 账务呈现契约、金额端到端精确十进制 / 整数分、Desktop 继续使用 `P8`。
 
 **关联决定：** `D-375`（被取代的活跃外壳）、`D-376`（全渠道三步导入）、`D-369`（账务呈现契约）、`D-301`（三 Tab 基线）。
+
+## D-378 Quiet Ledger 2.0 界面统一至 `mochi-compose` 0.7.0 并清退旧界面层
+
+**状态：** 已实施（分支 `feat/quiet-ledger-2-mochi`；2026-12-25）。
+
+**背景：** `DarkLedgerShell` 完成高频能力收口后，仓库仍并存 `D-375` 旧第三方 Compose 组件库、`io.github.kyant0:backdrop`、`hig/*` 与 `P503App` 历史外壳，导致依赖冗余、维护双轨且风格无法跨端统一。
+
+**决定：**
+
+1. **统一组件库与风格预设：** `app-ui` 引入 Maven Central 制品 `io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`，通过 `QuietLedgerTheme` 与 `DarkLedgerTheme` 桥接组件主题与色彩 token；新增 `UiStylePreset`（`IOS` 默认/失败关闭、`DEFAULT`、`NOTHING`），与深色/浅色/跟随系统三档外观正交组合并由 `AppearancePreferences` 持久化。
+2. **清退旧界面层与旧依赖：** 移除 `D-375` 引入的旧第三方 Compose 组件库、`io.github.kyant0:backdrop`、`hig/*` 目录及 `P503App` 旧外壳；`DarkLedgerShell` 成为唯一活跃界面外壳。
+3. **账本列表与月份选择器整理：** 账本首页月份选择器移除字面量 `▾` 字符、改用矢量下拉箭头图标；账本行副标题移除尾部「统计 ...」冗余后缀，保留分类与账户信息。
+
+**取代与保留：** 取代 `D-375` 第 2 条的组件库依赖与 `D-377` 中暂缓视觉换肤的阶段性安排；保留 `D-369` 账务呈现契约、精确整数分金额与 `v43` schema（零 DDL、零账务语义改动）。
+
+**关联决定：** `D-377`（`DarkLedgerShell` 外壳）、`D-375`（被清退的旧组件库与外壳）、`D-379`（Desktop 同壳统一）、`D-369`（账务呈现契约）。
+
+## D-379 Desktop 端统一至 `DarkLedgerShell` 与 `java.util.prefs.Preferences` 外观持久化
+
+**状态：** 已实施（分支 `feat/quiet-ledger-2-mochi`；2026-12-25）。
+
+**背景：** `desktop-app` 此前仍沿用独立旧桌面外壳，与 Android 的 `DarkLedgerShell` 分叉，且缺少与 Android 对齐的外观模式、金额掩码与界面风格持久化。
+
+**决定：**
+
+1. **双端外壳统一：** 退役独立旧桌面外壳，`desktop-app` 经 `DesktopDarkShell` 统一接入 `app-ui` 的 `DarkLedgerShell` 与 `QuietLedgerTheme`，与 Android 共享同一套页面状态机和三 Tab 信息架构。
+2. **外观持久化：** `desktop-app` 新增 `DesktopAppearancePreferences`，使用标准库 `java.util.prefs.Preferences` 持久化外观模式、金额掩码与 `UiStylePreset`；读取异常或未知值时按失败关闭策略回退至 `UiStylePreset.IOS` 与默认安全值。
+
+**取代与保留：** 取代 `D-377` 中「Desktop 继续使用 P8」的临时边界；双端继续严格遵守 `app-ui` 不依赖 `ledger-data` / SQLDelight 的模块隔离边界，零 schema 改动。
+
+**关联决定：** `D-378`（Quiet Ledger 2.0 统一）、`D-377`（`DarkLedgerShell` 外壳）、`D-300`（双端共享核心）。
+
+## D-380 可读导出与备份导出成功提示语澄清
+
+**状态：** 已实施（分支 `feat/quiet-ledger-2-mochi`；2026-12-25）。
+
+**背景：** 真机验收发现，可读导出与备份导出在正常完成且清理无异常时，提示文案不应混入失败或取消路径专用的临时文件残留警告，以免误导用户怀疑导出文件损坏。
+
+**决定：**
+
+1. **成功态直述结果：** 可读导出成功时直接展示结果文案（如「已导出 N 笔。」），备份导出正常完成时直接展示成功提示，不附带残留文件警告。
+2. **失败/取消态保留残留边界：** 「可能留有不完整的文件，请删除」等残留提示严格限定在取消或写入失败等可能产生半成品文件的分支中呈现。
+
+**关联决定：** `D-331`（P8-05 用户可读导出设计门）、`D-177`（P7-06 加密备份导出）。
+
+## D-381 `TransferFlowFormalFactory.dynamic(catalog)` 失败关闭式动态解析转账观测账户
+
+**状态：** 已实施（分支 `feat/quiet-ledger-2-mochi`；2026-12-25）。
+
+**背景：** 转账导入确认路径此前在生产接线中绑定固定默认支付账户作为 `observedAccountId`，在多真实账户场景下会导致合法转账被误判或错绑，且不符合真实账户显式确认原则。
+
+**决定：**
+
+1. **按方向动态解析：** 生产组合根改为使用 `TransferFlowFormalFactory.dynamic(catalog)`，通过 `resolveObservedTransferAccountId(input, catalog)` 按来源方向（`out` 取 `fromAccountId`，`in` 取 `toAccountId`）逐条解析观测账户。
+2. **严格失败关闭：** 仅当解析出的账户在当前目录中唯一匹配且为自有真实 `ASSET` 账户，且转出与转入账户不同时放行；方向未知、两腿相同、账户缺失、重复或不合格时一律返回 `null` 并类型化拒绝（零写入），绝不静默猜测或回退默认账户。
+
+**关联决定：** `D-100`（P4-04 转账正式化语义）、`D-376`（全渠道账单导入重做）。
