@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +50,7 @@ import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 internal enum class DarkTagMerchantManagerTab(
@@ -65,6 +67,7 @@ internal fun darkManagerSupportsDelete(kind: CatalogItemKind?): Boolean = kind =
 
 internal class DarkTagMerchantManagerController(
     private val gateway: DarkTagMerchantGateway?,
+    private val onBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     var catalog by mutableStateOf<DarkTagMerchantCatalog?>(null)
         private set
@@ -88,6 +91,12 @@ internal class DarkTagMerchantManagerController(
     /** Dismissal and exit navigation are blocked while any catalog write is in flight. */
     val canDismiss: Boolean
         get() = !busy
+
+    private fun updateBusy(value: Boolean) {
+        if (busy == value) return
+        busy = value
+        onBusyChanged?.invoke(value)
+    }
 
     suspend fun load(): DarkTagMerchantCatalogResult {
         loading = true
@@ -163,7 +172,7 @@ internal class DarkTagMerchantManagerController(
             gateway
                 ?: return DarkTagMerchantCommandOutcome.Unavailable("当前暂不支持标签与商家管理")
         if (busy) return DarkTagMerchantCommandOutcome.Unavailable("正在处理，请稍候")
-        busy = true
+        updateBusy(true)
         clearFeedback()
         val result =
             try {
@@ -173,7 +182,7 @@ internal class DarkTagMerchantManagerController(
             } catch (failure: Exception) {
                 DarkTagMerchantCommandOutcome.Unavailable("操作未生效，请稍后再试")
             } finally {
-                busy = false
+                updateBusy(false)
             }
         when (result) {
             DarkTagMerchantCommandOutcome.Accepted -> {
@@ -218,7 +227,7 @@ internal class DarkTagMerchantManagerController(
             gateway
                 ?: return DarkCounterpartyCommandOutcome.Unavailable("当前暂不支持往来对象管理")
         if (busy) return DarkCounterpartyCommandOutcome.Unavailable("正在处理，请稍候")
-        busy = true
+        updateBusy(true)
         clearFeedback()
         val result =
             try {
@@ -228,7 +237,7 @@ internal class DarkTagMerchantManagerController(
             } catch (failure: Exception) {
                 DarkCounterpartyCommandOutcome.Unavailable("操作未生效，请稍后再试")
             } finally {
-                busy = false
+                updateBusy(false)
             }
         when (result) {
             is DarkCounterpartyCommandOutcome.Accepted -> {
@@ -268,16 +277,20 @@ internal fun DarkTagMerchantManagerPanel(
     onBusyChanged: (Boolean) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
-    val controller = remember(gateway) { DarkTagMerchantManagerController(gateway) }
+    val latestOnBusyChanged = rememberUpdatedState(onBusyChanged)
+    val controller =
+        remember(gateway) {
+            DarkTagMerchantManagerController(
+                gateway = gateway,
+                onBusyChanged = { busy -> latestOnBusyChanged.value(busy) },
+            )
+        }
     val scope = rememberCoroutineScope()
     LaunchedEffect(gateway, reloadKey) {
         controller.load()
     }
-    LaunchedEffect(controller.busy) {
-        onBusyChanged(controller.busy)
-    }
     DisposableEffect(Unit) {
-        onDispose { onBusyChanged(false) }
+        onDispose { latestOnBusyChanged.value(false) }
     }
     val tabs =
         buildList {
@@ -505,7 +518,7 @@ private fun DarkManagerCatalogTab(
                     enabled = !controller.busy && nameInput.isNotBlank(),
                     onClick = {
                         val name = nameInput
-                        scope.launch {
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             val result =
                                 if (kind == CatalogItemKind.TAG) {
                                     controller.createTag(name)
@@ -544,7 +557,7 @@ private fun DarkManagerCatalogTab(
                 onCancelRename = { renamingId = null },
                 onSubmitRename = {
                     val name = renameText
-                    scope.launch {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         val result = controller.renameItem(item, name)
                         if (result == DarkTagMerchantCommandOutcome.Accepted) {
                             renamingId = null
@@ -560,7 +573,7 @@ private fun DarkManagerCatalogTab(
                 },
                 onCancelDelete = { confirmDeleteId = null },
                 onConfirmDelete = {
-                    scope.launch {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         val result = controller.deleteItem(item)
                         if (result == DarkTagMerchantCommandOutcome.Accepted) {
                             confirmDeleteId = null
@@ -569,7 +582,7 @@ private fun DarkManagerCatalogTab(
                     }
                 },
                 onToggleActive = {
-                    scope.launch {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         val result = controller.setItemActive(item, !item.active)
                         if (result == DarkTagMerchantCommandOutcome.Accepted) onCatalogChanged()
                     }
@@ -746,7 +759,7 @@ private fun DarkManagerCounterpartyTab(
                     enabled = !controller.busy && nameInput.isNotBlank(),
                     onClick = {
                         val name = nameInput
-                        scope.launch {
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             val result = controller.createCounterparty(name)
                             if (result is DarkCounterpartyCommandOutcome.Accepted) {
                                 nameInput = ""
@@ -812,7 +825,7 @@ private fun DarkManagerCounterpartyTab(
                                 enabled = !controller.busy && renameText.isNotBlank(),
                                 onClick = {
                                     val name = renameText
-                                    scope.launch {
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                         val result = controller.renameCounterparty(item, name)
                                         if (result is DarkCounterpartyCommandOutcome.Accepted) {
                                             renamingId = null
@@ -842,7 +855,7 @@ private fun DarkManagerCounterpartyTab(
                             text = if (item.active) "停用" else "启用",
                             enabled = !controller.busy,
                             onClick = {
-                                scope.launch {
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                     val result = controller.setCounterpartyActive(item, !item.active)
                                     if (result is DarkCounterpartyCommandOutcome.Accepted) onCatalogChanged()
                                 }

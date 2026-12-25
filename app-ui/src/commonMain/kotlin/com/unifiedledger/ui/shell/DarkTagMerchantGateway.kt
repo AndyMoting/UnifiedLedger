@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.AnnotationFailureCode
+import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.CounterpartyCommandResult
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.MerchantMonthlyAccumulationResult
@@ -15,6 +16,7 @@ import com.unifiedledger.application.TagMerchantFilterEntry
 import com.unifiedledger.application.TagMerchantFilterFailureCode
 import com.unifiedledger.application.TagMerchantFilterPage
 import com.unifiedledger.application.TagMerchantFilterReadResult
+import com.unifiedledger.application.TransactionAnnotationReader
 import com.unifiedledger.application.TransactionAnnotationResult
 import com.unifiedledger.application.foldTagMerchantGroups
 import com.unifiedledger.application.sortTagMerchantFilterEntriesForDisplay
@@ -48,6 +50,9 @@ import kotlinx.datetime.YearMonth
  */
 
 internal const val DARK_TAG_MERCHANT_CATALOG_UNAVAILABLE_MESSAGE = "暂时读不到标签与商家目录，请稍后再试"
+internal const val DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请刷新后重试"
+internal const val DARK_TAG_MERCHANT_ANNOTATION_UNAVAILABLE_MESSAGE = "当前暂不支持按标签或商家筛选"
+internal const val DARK_TAG_MERCHANT_ANNOTATION_READ_FAILED_MESSAGE = "标签与商家数据读取失败，请稍后再试"
 
 /** Mandatory disclosure carried by every merchant monthly accumulation projection. */
 internal const val DARK_MERCHANT_ACCUMULATION_DISCLOSURE: String = "不含特殊消费"
@@ -170,7 +175,13 @@ data class DarkTagMerchantFilterEntry(
     val row: LedgerEntryRow,
     val tagIds: List<TagId>,
     val merchantId: MerchantId?,
-)
+    /** The full projected display item (amount/category/currency) built in the same lease. */
+    val searchItem: DarkSearchResultItem? = null,
+) {
+    /** Alias exposing the projected item under a result-oriented name. */
+    val projectedItem: DarkSearchResultItem?
+        get() = searchItem
+}
 
 data class DarkTagMerchantFilterPage(
     val catalogItemVersion: Long,
@@ -392,6 +403,7 @@ internal fun darkTagMerchantFilterResultFromRead(
     result: TagMerchantFilterReadResult,
     selectedTagIds: Set<TagId>,
     ledgerId: LedgerId,
+    projectEntry: (TagMerchantFilterEntry) -> DarkSearchResultItem? = { null },
 ): DarkTagMerchantFilterResult =
     when (result) {
         is TagMerchantFilterReadResult.Failed ->
@@ -406,7 +418,15 @@ internal fun darkTagMerchantFilterResultFromRead(
                 DarkTagMerchantFilterResult.Loaded(
                     DarkTagMerchantFilterPage(
                         catalogItemVersion = result.page.catalogItemVersion,
-                        entries = sorted.map { DarkTagMerchantFilterEntry(it.row, it.tagIds, it.merchantId) },
+                        entries =
+                            sorted.map { entry ->
+                                DarkTagMerchantFilterEntry(
+                                    row = entry.row,
+                                    tagIds = entry.tagIds,
+                                    merchantId = entry.merchantId,
+                                    searchItem = projectEntry(entry),
+                                )
+                            },
                         hasMore = result.page.hasMore,
                         nextCursor = result.page.nextCursor,
                         tagGroupTotals = groups,
@@ -425,6 +445,51 @@ internal fun darkTagMerchantFilterResultFromRead(
             }
         }
     }
+
+internal sealed interface DarkTagMerchantAnnotatedEntriesResult {
+    data class Loaded(
+        val entries: List<TagMerchantFilterEntry>,
+    ) : DarkTagMerchantAnnotatedEntriesResult
+
+    data class Failed(
+        val message: String,
+    ) : DarkTagMerchantAnnotatedEntriesResult
+}
+
+/**
+ * Attaches the current annotation association to each search row. A missing reader, a `null`
+ * snapshot for a row that the search just returned, or any exception is an explicit failure — never
+ * a silent empty-tag association that would undercount tag groups.
+ */
+internal fun darkTagMerchantAnnotatedEntries(
+    ledgerId: LedgerId,
+    rows: List<LedgerEntryRow>,
+    reader: TransactionAnnotationReader?,
+): DarkTagMerchantAnnotatedEntriesResult {
+    val annotationReader =
+        reader ?: return DarkTagMerchantAnnotatedEntriesResult.Failed(DARK_TAG_MERCHANT_ANNOTATION_UNAVAILABLE_MESSAGE)
+    val entries = ArrayList<TagMerchantFilterEntry>(rows.size)
+    for (row in rows) {
+        val snapshot =
+            try {
+                annotationReader.load(ledgerId, row.transactionId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                return DarkTagMerchantAnnotatedEntriesResult.Failed(DARK_TAG_MERCHANT_ANNOTATION_READ_FAILED_MESSAGE)
+            }
+        if (snapshot == null) {
+            return DarkTagMerchantAnnotatedEntriesResult.Failed(DARK_TAG_MERCHANT_ANNOTATION_READ_FAILED_MESSAGE)
+        }
+        entries +=
+            TagMerchantFilterEntry(
+                row = row,
+                tagIds = snapshot.tagIds,
+                merchantId = snapshot.merchantId,
+            )
+    }
+    return DarkTagMerchantAnnotatedEntriesResult.Loaded(entries)
+}
 
 internal fun darkMerchantMonthlyAccumulationResult(
     merchantId: MerchantId,
@@ -484,7 +549,12 @@ class LedgerLeaseDarkTagMerchantGateway(
                             }
                         }
                 ) {
-                    is LeaseOutcome.Completed -> outcome.value
+                    is LeaseOutcome.Completed ->
+                        if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                            outcome.value
+                        } else {
+                            DarkTagMerchantCatalogResult.Unavailable(DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE)
+                        }
                     LeaseOutcome.NotReady -> DarkTagMerchantCatalogResult.Unavailable(NOT_READY_MESSAGE)
                 }
             } catch (cancelled: CancellationException) {
@@ -626,7 +696,12 @@ class LedgerLeaseDarkTagMerchantGateway(
                             }
                         }
                 ) {
-                    is LeaseOutcome.Completed -> outcome.value
+                    is LeaseOutcome.Completed ->
+                        if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                            outcome.value
+                        } else {
+                            DarkTransactionAnnotationResult.Unavailable(DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE)
+                        }
                     LeaseOutcome.NotReady -> DarkTransactionAnnotationResult.Unavailable(NOT_READY_MESSAGE)
                 }
             } catch (cancelled: CancellationException) {
@@ -674,7 +749,12 @@ class LedgerLeaseDarkTagMerchantGateway(
                                 }
                             }
                     ) {
-                        is LeaseOutcome.Completed -> outcome.value
+                        is LeaseOutcome.Completed ->
+                            if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                                outcome.value
+                            } else {
+                                DarkAnnotationUpdateOutcome.Unavailable(DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE)
+                            }
                         LeaseOutcome.NotReady -> DarkAnnotationUpdateOutcome.Unavailable(NOT_READY_MESSAGE)
                     }
                 }
@@ -725,11 +805,23 @@ class LedgerLeaseDarkTagMerchantGateway(
                                         pageSize = pageSize,
                                         cursor = cursor,
                                     )
-                                darkTagMerchantFilterResultFromRead(read, condition.tagIds, facade.ledgerId)
+                                val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
+                                darkTagMerchantFilterResultFromRead(read, condition.tagIds, facade.ledgerId) { entry ->
+                                    val pageCatalog = (read as? TagMerchantFilterReadResult.Success)?.page?.catalog
+                                    darkSearchResultItem(entry.row, snapshot, pageCatalog)
+                                }
                             }
                         }
                 ) {
-                    is LeaseOutcome.Completed -> outcome.value
+                    is LeaseOutcome.Completed ->
+                        if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                            outcome.value
+                        } else {
+                            DarkTagMerchantFilterResult.Failed(
+                                TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
+                                DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE,
+                            )
+                        }
                     LeaseOutcome.NotReady ->
                         DarkTagMerchantFilterResult.Failed(
                             TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
@@ -766,7 +858,15 @@ class LedgerLeaseDarkTagMerchantGateway(
                             }
                         }
                 ) {
-                    is LeaseOutcome.Completed -> outcome.value
+                    is LeaseOutcome.Completed ->
+                        if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                            outcome.value
+                        } else {
+                            DarkTagMerchantFilterResult.Failed(
+                                TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
+                                DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE,
+                            )
+                        }
                     LeaseOutcome.NotReady ->
                         DarkTagMerchantFilterResult.Failed(
                             TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
@@ -813,19 +913,33 @@ class LedgerLeaseDarkTagMerchantGateway(
                     TagMerchantFilterFailureCode.FILTER_BAD_CATALOG,
                     darkTagMerchantFilterFailureMessage(TagMerchantFilterFailureCode.FILTER_BAD_CATALOG),
                 )
-        val entries =
-            page.entries.map { row ->
-                val annotation = runCatching { facade.transactionAnnotationSnapshot(row.transactionId) }.getOrNull()
-                TagMerchantFilterEntry(
-                    row = row,
-                    tagIds = annotation?.tagIds.orEmpty(),
-                    merchantId = annotation?.merchantId,
+        val expectedVersion =
+            facade.tagMerchantExpectedCatalogItemVersion()
+                ?: return DarkTagMerchantFilterResult.Failed(
+                    TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
+                    darkTagMerchantFilterFailureMessage(TagMerchantFilterFailureCode.FILTER_UNAVAILABLE),
                 )
+        val annotated =
+            when (
+                val result =
+                    darkTagMerchantAnnotatedEntries(
+                        ledgerId = facade.ledgerId,
+                        rows = page.entries,
+                        reader = facade.transactionAnnotationReader,
+                    )
+            ) {
+                is DarkTagMerchantAnnotatedEntriesResult.Loaded -> result.entries
+                is DarkTagMerchantAnnotatedEntriesResult.Failed ->
+                    return DarkTagMerchantFilterResult.Failed(
+                        TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
+                        result.message,
+                    )
             }
+        val snapshot: CatalogSnapshotView? = runCatching { facade.catalogSnapshot() }.getOrNull()
         val readPage =
             TagMerchantFilterPage(
-                catalogItemVersion = facade.tagMerchantExpectedCatalogItemVersion() ?: 0L,
-                entries = entries,
+                catalogItemVersion = expectedVersion,
+                entries = annotated,
                 hasMore = page.hasMore,
                 nextCursor = page.nextCursor,
                 catalog = catalog,
@@ -834,7 +948,7 @@ class LedgerLeaseDarkTagMerchantGateway(
             TagMerchantFilterReadResult.Success(readPage),
             condition.tagIds,
             facade.ledgerId,
-        )
+        ) { entry -> darkSearchResultItem(entry.row, snapshot, catalog) }
     }
 
     override suspend fun loadMerchantMonthlyAccumulation(
@@ -872,7 +986,15 @@ class LedgerLeaseDarkTagMerchantGateway(
                             }
                         }
                 ) {
-                    is LeaseOutcome.Completed -> outcome.value
+                    is LeaseOutcome.Completed ->
+                        if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                            outcome.value
+                        } else {
+                            DarkMerchantMonthlyAccumulationResult.Failed(
+                                TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
+                                DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE,
+                            )
+                        }
                     LeaseOutcome.NotReady ->
                         DarkMerchantMonthlyAccumulationResult.Failed(
                             TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
@@ -949,7 +1071,12 @@ class LedgerLeaseDarkTagMerchantGateway(
                                 }
                             }
                     ) {
-                        is LeaseOutcome.Completed -> outcome.value
+                        is LeaseOutcome.Completed ->
+                            if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                                outcome.value
+                            } else {
+                                DarkTagMerchantCommandOutcome.Unavailable(DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE)
+                            }
                         LeaseOutcome.NotReady -> DarkTagMerchantCommandOutcome.Unavailable(NOT_READY_MESSAGE)
                     }
                 }
@@ -983,7 +1110,12 @@ class LedgerLeaseDarkTagMerchantGateway(
                                 }
                             }
                     ) {
-                        is LeaseOutcome.Completed -> outcome.value
+                        is LeaseOutcome.Completed ->
+                            if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                                outcome.value
+                            } else {
+                                DarkCounterpartyCommandOutcome.Unavailable(DARK_TAG_MERCHANT_GENERATION_CHANGED_MESSAGE)
+                            }
                         LeaseOutcome.NotReady -> DarkCounterpartyCommandOutcome.Unavailable(NOT_READY_MESSAGE)
                     }
                 }

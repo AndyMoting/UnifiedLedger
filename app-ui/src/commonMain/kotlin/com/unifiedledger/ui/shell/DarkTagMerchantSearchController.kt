@@ -3,6 +3,7 @@ package com.unifiedledger.ui.shell
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.SearchCondition
 import com.unifiedledger.application.SearchTimeWindow
 import com.unifiedledger.application.TagMerchantFilterCondition
@@ -13,9 +14,11 @@ import com.unifiedledger.application.sortTagMerchantFilterEntriesForDisplay
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
+import com.unifiedledger.ui.P8_SEARCH_SUMMARY_RANGE_WORD
 import com.unifiedledger.ui.P8_SEARCH_SUMMARY_SEPARATOR
 import com.unifiedledger.ui.SearchWindowChoice
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.searchCustomWindowDateTexts
 import com.unifiedledger.ui.searchWindowLabel
 import com.unifiedledger.ui.searchWindowOf
@@ -24,6 +27,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Instant
 import com.unifiedledger.application.TagMerchantFilterEntry as ApplicationFilterEntry
 
 /*
@@ -65,16 +71,20 @@ internal fun darkSearchMerchantName(
     merchantId: MerchantId,
 ): String = catalog?.merchants?.firstOrNull { it.id == merchantId.value }?.name ?: merchantId.value
 
-internal fun darkSearchTagGroupAmountText(amounts: Map<CurrencyUnit, Long>): String =
+internal fun darkSearchTagGroupAmountText(
+    amounts: Map<CurrencyUnit, Long>,
+    masked: Boolean = false,
+): String =
     amounts.entries
         .sortedBy { (currency, _) -> currency.code }
         .joinToString(" · ") { (currency, minorUnits) ->
-            "${formatMinorUnits(minorUnits, currency.precision)} ${currency.code}"
+            darkSearchAmountText(minorUnits, currency, masked)
         }
 
 internal fun darkSearchTagGroupTotalDisplays(
     totals: Map<TagId, Map<CurrencyUnit, Long>>,
     catalog: DarkTagMerchantCatalog?,
+    masked: Boolean = false,
 ): List<DarkTagGroupTotalDisplay> =
     totals.entries
         .filter { (_, amounts) -> amounts.isNotEmpty() }
@@ -84,17 +94,29 @@ internal fun darkSearchTagGroupTotalDisplays(
                 tagName = darkSearchTagName(catalog, tagId),
                 amountLines =
                     amounts.entries.sortedBy { (currency, _) -> currency.code }.map { (currency, minorUnits) ->
-                        "${formatMinorUnits(minorUnits, currency.precision)} ${currency.code}"
+                        darkSearchAmountText(minorUnits, currency, masked)
                     },
             )
         }.sortedWith(compareBy<DarkTagGroupTotalDisplay> { it.tagName }.thenBy { it.tagId.value })
 
-internal fun darkSearchMerchantAccumulationAmountLines(accumulation: DarkMerchantMonthlyAccumulation): List<String> =
+internal fun darkSearchMerchantAccumulationAmountLines(
+    accumulation: DarkMerchantMonthlyAccumulation,
+    masked: Boolean = false,
+): List<String> =
     accumulation.netExpenseByCurrency.entries
         .sortedBy { (currency, _) -> currency.code }
         .map { (currency, minorUnits) ->
-            "${formatMinorUnits(minorUnits, currency.precision)} ${currency.code}"
+            darkSearchAmountText(minorUnits, currency, masked)
         }
+
+private fun darkSearchAmountText(
+    minorUnits: Long,
+    currency: CurrencyUnit,
+    masked: Boolean,
+): String {
+    val text = "${formatMinorUnits(minorUnits, currency.precision)} ${currency.code}"
+    return if (masked) maskAmountText(text) else text
+}
 
 internal fun darkSearchMerchantAccumulationDisclosure(accumulation: DarkMerchantMonthlyAccumulation): String = accumulation.disclosure.ifBlank { DARK_MERCHANT_ACCUMULATION_DISCLOSURE }
 
@@ -118,13 +140,29 @@ internal fun darkSearchTagMerchantFilterSummary(
     return parts.joinToString(P8_SEARCH_SUMMARY_SEPARATOR)
 }
 
+private fun isLocalMidnight(instant: Instant): Boolean =
+    instant ==
+        instant
+            .toLocalDateTime(MonthlyBuckets.REPORT_TIME_ZONE)
+            .date
+            .atStartOfDayIn(MonthlyBuckets.REPORT_TIME_ZONE)
+
+/**
+ * N14: date-only custom windows render as inclusive `YYYY-MM-DD` dates; exact ISO-Instant windows
+ * render the exact instants so a same-day instant range never displays an inclusive end date that
+ * falls before the start date.
+ */
 internal fun darkSearchWindowSummary(window: SearchTimeWindow): String =
     when (window) {
         SearchTimeWindow.LastNinetyDays -> searchWindowLabel(SearchWindowChoice.LAST_NINETY_DAYS)
         SearchTimeWindow.CurrentMonth -> searchWindowLabel(SearchWindowChoice.CURRENT_MONTH)
         is SearchTimeWindow.Custom -> {
-            val (start, end) = searchCustomWindowDateTexts(window)
-            searchWindowSummaryLabel(SearchWindowChoice.CUSTOM, start, end)
+            if (isLocalMidnight(window.startInclusive) && isLocalMidnight(window.endExclusive)) {
+                val (start, end) = searchCustomWindowDateTexts(window)
+                searchWindowSummaryLabel(SearchWindowChoice.CUSTOM, start, end)
+            } else {
+                "${window.startInclusive}$P8_SEARCH_SUMMARY_RANGE_WORD${window.endExclusive}"
+            }
         }
     }
 
@@ -181,10 +219,21 @@ internal fun darkCombinedSearchSummary(
 
 internal fun darkSortTagMerchantFilterEntries(
     entries: List<DarkTagMerchantFilterEntry>,
-): List<DarkTagMerchantFilterEntry> =
-    sortTagMerchantFilterEntriesForDisplay(
-        entries.map { ApplicationFilterEntry(row = it.row, tagIds = it.tagIds, merchantId = it.merchantId) },
-    ).map { DarkTagMerchantFilterEntry(row = it.row, tagIds = it.tagIds, merchantId = it.merchantId) }
+): List<DarkTagMerchantFilterEntry> {
+    val sorted =
+        sortTagMerchantFilterEntriesForDisplay(
+            entries.map { ApplicationFilterEntry(row = it.row, tagIds = it.tagIds, merchantId = it.merchantId) },
+        )
+    val itemById = entries.associateBy { it.row.transactionId }
+    return sorted.map { entry ->
+        DarkTagMerchantFilterEntry(
+            row = entry.row,
+            tagIds = entry.tagIds,
+            merchantId = entry.merchantId,
+            searchItem = itemById[entry.row.transactionId]?.searchItem,
+        )
+    }
+}
 
 internal class DarkTagMerchantSearchController(
     private val gateway: DarkTagMerchantGateway?,
@@ -416,19 +465,28 @@ internal class DarkTagMerchantSearchController(
         when (result) {
             is DarkTagMerchantFilterResult.Loaded -> {
                 val page = result.page
-                if (merge) {
-                    // Never double-count a transaction in the cumulative tag-group totals: an
-                    // overlapping cursor page is rejected cleanly and pagination stops.
-                    val existingIds = entries.mapTo(HashSet()) { it.row.transactionId }
-                    val incomingIds = page.entries.map { it.row.transactionId }
-                    val hasOverlap =
-                        incomingIds.size != incomingIds.toSet().size || incomingIds.any { it in existingIds }
-                    if (hasOverlap) {
+                // Never double-count a transaction in the cumulative tag-group totals (and never
+                // emit a duplicate LazyColumn key): intra-page duplicates are rejected on BOTH the
+                // first page and appended pages, and cross-page overlap is rejected when merging.
+                val incomingIds = page.entries.map { it.row.transactionId }
+                val hasIntraPageDuplicate = incomingIds.size != incomingIds.toSet().size
+                val existingIds = if (merge) entries.mapTo(HashSet()) { it.row.transactionId } else emptySet()
+                val hasOverlap =
+                    hasIntraPageDuplicate || (merge && incomingIds.any { it in existingIds })
+                if (hasOverlap) {
+                    if (merge) {
                         loadMoreFailure = DARK_SEARCH_TAG_MERCHANT_OVERLAP_MESSAGE
                         nextCursor = null
                         hasMore = false
-                        return
+                    } else {
+                        failure = DARK_SEARCH_TAG_MERCHANT_OVERLAP_MESSAGE
+                        entries = emptyList()
+                        tagGroupTotals = emptyMap()
+                        nextCursor = null
+                        hasMore = false
+                        loadMoreFailure = null
                     }
+                    return
                 }
                 val combinedEntries =
                     if (merge) {

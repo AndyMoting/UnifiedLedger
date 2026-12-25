@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +46,7 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 internal fun darkAnnotationTagLabel(item: DarkTagMerchantItem): String = if (item.active) item.name else "${item.name}（已停用）"
@@ -63,6 +65,7 @@ internal fun darkAnnotationVisibleMerchants(
 
 internal class DarkAnnotationEditController(
     private val gateway: DarkTagMerchantGateway?,
+    private val onSubmittingChanged: ((Boolean) -> Unit)? = null,
 ) {
     var annotation by mutableStateOf<DarkTransactionAnnotation?>(null)
         private set
@@ -89,6 +92,12 @@ internal class DarkAnnotationEditController(
     /** Dismissal is blocked while an annotation write is in flight. */
     val canDismiss: Boolean
         get() = !submitting
+
+    private fun updateSubmitting(value: Boolean) {
+        if (submitting == value) return
+        submitting = value
+        onSubmittingChanged?.invoke(value)
+    }
 
     suspend fun load(transactionId: TransactionId): Boolean {
         loadedTransactionId = transactionId
@@ -205,7 +214,7 @@ internal class DarkAnnotationEditController(
         val current = annotation ?: return null
         val active = gateway ?: return null
         if (submitting) return null
-        submitting = true
+        updateSubmitting(true)
         outcome = null
         feedbackMessage = null
         feedbackIsError = false
@@ -225,7 +234,7 @@ internal class DarkAnnotationEditController(
             } catch (failure: Exception) {
                 DarkAnnotationUpdateOutcome.Unavailable("保存标签与商家失败，请稍后再试")
             } finally {
-                submitting = false
+                updateSubmitting(false)
             }
         outcome = result
         when (result) {
@@ -307,16 +316,23 @@ internal fun DarkAnnotationEditSheet(
     onBusyChanged: (Boolean) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
-    val controller = remember(gateway, transactionId) { DarkAnnotationEditController(gateway) }
+    val latestOnSubmittingChange = rememberUpdatedState(onSubmittingChange)
+    val latestOnBusyChanged = rememberUpdatedState(onBusyChanged)
+    val controller =
+        remember(gateway, transactionId) {
+            DarkAnnotationEditController(
+                gateway = gateway,
+                onSubmittingChanged = { busy ->
+                    latestOnSubmittingChange.value(busy)
+                    latestOnBusyChanged.value(busy)
+                },
+            )
+        }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(controller.submitting) {
-        onSubmittingChange(controller.submitting)
-        onBusyChanged(controller.submitting)
-    }
     DisposableEffect(Unit) {
         onDispose {
-            onSubmittingChange(false)
-            onBusyChanged(false)
+            latestOnSubmittingChange.value(false)
+            latestOnBusyChanged.value(false)
         }
     }
     LaunchedEffect(gateway, transactionId, reloadKey) {
@@ -453,7 +469,7 @@ internal fun DarkAnnotationEditSheet(
                                 text = if (controller.submitting) "提交中…" else "确认修改",
                                 enabled = !controller.submitting,
                                 onClick = {
-                                    scope.launch {
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                         val result = controller.submit()
                                         if (
                                             result is DarkAnnotationUpdateOutcome.Accepted ||

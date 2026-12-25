@@ -57,6 +57,7 @@ private fun Char.isBudgetAsciiWhitespace(): Boolean = this == ' ' || this == '\t
 internal class DarkBudgetController(
     private val gateway: DarkInsightsGateway?,
     val month: YearMonth,
+    private val onSubmittingChanged: ((Boolean) -> Unit)? = null,
     private val onBudgetChanged: () -> Unit = {},
 ) {
     var loading by mutableStateOf(false)
@@ -102,6 +103,12 @@ internal class DarkBudgetController(
 
     val closeEnabled: Boolean
         get() = !submitting && available && editing?.isMonitored == true
+
+    private fun updateSubmitting(value: Boolean) {
+        if (submitting == value) return
+        submitting = value
+        onSubmittingChanged?.invoke(value)
+    }
 
     fun canEdit(entry: DarkBudgetEditorEntry): Boolean = !(entry.revision == 0L && entry.scope is BudgetScope.Category && !entry.categoryActive)
 
@@ -221,7 +228,7 @@ internal class DarkBudgetController(
             return null
         }
         val active = gateway ?: return null
-        submitting = true
+        updateSubmitting(true)
         editorError = null
         notice = null
         noticeIsError = false
@@ -234,12 +241,12 @@ internal class DarkBudgetController(
                     expectedRevision = entry.revision,
                 )
             } catch (cancelled: CancellationException) {
-                submitting = false
+                updateSubmitting(false)
                 throw cancelled
             } catch (failure: Exception) {
                 DarkBudgetWriteResult.Unavailable(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE)
             }
-        submitting = false
+        updateSubmitting(false)
         handleWriteResult(result)
         return result
     }
@@ -256,7 +263,7 @@ internal class DarkBudgetController(
             return null
         }
         val active = gateway ?: return null
-        submitting = true
+        updateSubmitting(true)
         editorError = null
         notice = null
         noticeIsError = false
@@ -268,12 +275,12 @@ internal class DarkBudgetController(
                     expectedRevision = entry.revision,
                 )
             } catch (cancelled: CancellationException) {
-                submitting = false
+                updateSubmitting(false)
                 throw cancelled
             } catch (failure: Exception) {
                 DarkBudgetWriteResult.Unavailable(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE)
             }
-        submitting = false
+        updateSubmitting(false)
         handleWriteResult(result)
         return result
     }

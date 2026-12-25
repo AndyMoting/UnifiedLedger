@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.datetime.DateTimeUnit
@@ -194,6 +195,7 @@ private fun DarkSearchMonthSwitcher(controller: DarkTagMerchantSearchController)
 @Composable
 internal fun DarkMerchantMonthlyAccumulationCard(controller: DarkTagMerchantSearchController) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier =
@@ -224,7 +226,7 @@ internal fun DarkMerchantMonthlyAccumulationCard(controller: DarkTagMerchantSear
                 Text(text = DARK_SEARCH_MERCHANT_MONTH_LOADING_TEXT, color = colors.muted, fontSize = 12.sp)
             }
             else -> {
-                val lines = darkSearchMerchantAccumulationAmountLines(loaded)
+                val lines = darkSearchMerchantAccumulationAmountLines(loaded, masked = amountMasked)
                 if (lines.isEmpty()) {
                     Text(text = DARK_SEARCH_MERCHANT_MONTH_EMPTY_TEXT, color = colors.muted, fontSize = 12.sp)
                 } else {
@@ -251,7 +253,8 @@ internal fun DarkMerchantMonthlyAccumulationCard(controller: DarkTagMerchantSear
 internal fun DarkTagGroupTotalsCard(controller: DarkTagMerchantSearchController) {
     val colors = DarkLedgerTheme.colors
     if (controller.selectedTagIds.isEmpty()) return
-    val displays = darkSearchTagGroupTotalDisplays(controller.tagGroupTotals, controller.catalog)
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
+    val displays = darkSearchTagGroupTotalDisplays(controller.tagGroupTotals, controller.catalog, masked = amountMasked)
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier =
@@ -347,7 +350,10 @@ internal fun LazyListScope.darkSearchTagMerchantResults(
     }
     items(controller.entries, key = { it.row.transactionId.value }) { entry ->
         DarkSearchResultRow(
-            item = darkSearchResultItem(entry.row, null, null),
+            item =
+                requireNotNull(entry.searchItem) {
+                    "标签/商家搜索结果缺少金额投影数据"
+                },
             onClick = { onOpenTransaction(entry.row.transactionId) },
         )
     }

@@ -47,6 +47,7 @@ import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.SearchCondition
 import com.unifiedledger.application.TagMerchantFilterCursor
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_END_LABEL
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_INVALID_TEXT
 import com.unifiedledger.ui.P8_SEARCH_CUSTOM_START_LABEL
@@ -58,6 +59,7 @@ import com.unifiedledger.ui.P8_SEARCH_SUBMIT_LABEL
 import com.unifiedledger.ui.P8_SEARCH_TITLE
 import com.unifiedledger.ui.P8_SEARCH_WINDOW_HEADER
 import com.unifiedledger.ui.SearchWindowChoice
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.searchWindowLabel
 import com.unifiedledger.ui.searchWindowOf
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -544,12 +546,21 @@ private fun DarkSearchField(
     }
 }
 
+internal fun darkSearchResultAmountLineText(
+    line: DarkLedgerAmountLine,
+    masked: Boolean = false,
+): String {
+    val amountText = if (masked) maskAmountText(line.text) else line.text
+    return "${line.accountName} $amountText"
+}
+
 @Composable
 internal fun DarkSearchResultRow(
     item: DarkSearchResultItem,
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier =
@@ -591,7 +602,7 @@ internal fun DarkSearchResultRow(
         } else {
             item.amountLines.forEach { line ->
                 Text(
-                    text = "${line.accountName} ${line.text}",
+                    text = darkSearchResultAmountLineText(line, amountMasked),
                     color = if (line.minorUnits < 0L) colors.red else colors.ink,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
