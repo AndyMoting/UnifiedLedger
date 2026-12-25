@@ -14,9 +14,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -95,16 +97,19 @@ private fun DarkInsightsBudgetCard(
         }
         Text(
             text = darkInsightsBudgetUsedText(budget),
+            style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
             color = if (overspent) colors.signal else colors.ink2,
             fontSize = 13.sp,
         )
         DarkInsightsRatioBar(
             weight = darkInsightsBudgetUsedWeight(budget.netExpenseMinorUnits, budget.limitMinorUnits),
             color = if (overspent) colors.signal else colors.accent,
+            trackColor = (if (overspent) colors.signal else colors.accent).copy(alpha = 0.14f),
         )
         darkInsightsBudgetStatusText(budget)?.let { status ->
             Text(
                 text = status,
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = if (overspent) colors.signal else colors.muted,
                 fontSize = 12.sp,
             )

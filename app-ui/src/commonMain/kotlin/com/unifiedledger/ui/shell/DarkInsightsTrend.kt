@@ -8,9 +8,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -102,6 +104,7 @@ private fun DarkInsightsTrendSeriesBlock(series: DarkInsightsTrendSeries) {
                     )
                     Text(
                         text = point.netExpenseText,
+                        style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                         color = colors.ink2,
                         fontSize = 11.sp,
                     )
@@ -109,7 +112,7 @@ private fun DarkInsightsTrendSeriesBlock(series: DarkInsightsTrendSeries) {
                 DarkInsightsRatioBar(
                     weight = weight,
                     color = colors.accent.copy(alpha = darkInsightsAlphaTier(weight)),
-                    trackColor = colors.accent.copy(alpha = 0.12f),
+                    trackColor = colors.accent.copy(alpha = 0.14f),
                 )
             }
         }

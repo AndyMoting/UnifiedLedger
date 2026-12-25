@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
-private val DARK_INSIGHTS_STRIP_WIDTH = 5.dp
+private val DARK_INSIGHTS_STRIP_WIDTH = 4.dp
 
 @Composable
 internal fun DarkInsightsStripedCard(
@@ -34,7 +34,7 @@ internal fun DarkInsightsStripedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier =
             modifier
@@ -46,9 +46,8 @@ internal fun DarkInsightsStripedCard(
                         color = barColor,
                         size = Size(DARK_INSIGHTS_STRIP_WIDTH.toPx(), size.height),
                     )
-                }.border(1.dp, colors.line2, shape)
-                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+                }.padding(start = 20.dp, end = 18.dp, top = 16.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content,
     )
 }

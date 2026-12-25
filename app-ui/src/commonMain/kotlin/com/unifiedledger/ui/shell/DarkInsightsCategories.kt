@@ -23,10 +23,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -126,6 +128,7 @@ private fun DarkInsightsCategoryRow(
             )
             Text(
                 text = darkInsightsCategoryTotalsText(node.totals),
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
                 textAlign = TextAlign.End,
@@ -163,6 +166,7 @@ private fun DarkInsightsUncategorizedRow(
             )
             Text(
                 text = darkInsightsCategoryTotalsText(totals),
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
                 textAlign = TextAlign.End,
@@ -199,7 +203,7 @@ private fun DarkInsightsCategoryBars(
                 DarkInsightsRatioBar(
                     weight = weight,
                     color = colors.accent.copy(alpha = darkInsightsAlphaTier(weight)),
-                    trackColor = colors.accent.copy(alpha = 0.12f),
+                    trackColor = colors.accent.copy(alpha = 0.14f),
                     modifier = Modifier.weight(1f),
                 )
             }

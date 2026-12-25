@@ -8,10 +8,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.p806ReportFutureMarkerText
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -121,7 +123,8 @@ private fun DarkInsightsCurrencySummaryBlock(row: DarkInsightsCurrencySummary) {
         )
         Text(
             text = row.balanceValueText,
-            color = if (row.isNegativeBalance) colors.red else colors.ink,
+            style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+            color = if (row.isNegativeBalance) colors.signal else colors.ink,
             fontSize = 26.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -131,12 +134,14 @@ private fun DarkInsightsCurrencySummaryBlock(row: DarkInsightsCurrencySummary) {
         ) {
             Text(
                 text = row.incomeLineText,
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = row.netExpenseLineText,
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f),
@@ -148,12 +153,14 @@ private fun DarkInsightsCurrencySummaryBlock(row: DarkInsightsCurrencySummary) {
         ) {
             Text(
                 text = row.dailyAverageLineText,
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = "笔数 ${row.transactionCount}",
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.muted,
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f),
