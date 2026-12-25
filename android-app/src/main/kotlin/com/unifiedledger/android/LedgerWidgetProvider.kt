@@ -49,8 +49,8 @@ import kotlin.time.Clock
  * platform period (`updatePeriodMillis` = 30 minutes in `ledger_widget_info.xml`), the
  * user-initiated refresh ([ACTION_REFRESH]), and the FIRST leg — "已知正式写入成功/恢复成功的合并失效"
  * (invalidating every widget after a confirmed write/restore). The first leg is bridged from the
- * composition: `P503App` reports each determinate landing through the platform-neutral
- * [com.unifiedledger.ui.WidgetInvalidationObserver], the Android root hands it
+ * composition: the dark ledger shell gateways report each determinate landing through their
+ * write-success callbacks, the Android root hands them
  * [LedgerProcessHolder.invalidateAllWidgets] (this class's [reRenderAllWidgets]), and that fans the
  * SAME guarded render path out to every host-assigned widget id — so a confirmed write is picked up
  * immediately instead of at the next platform period or manual refresh. The composition reports the
@@ -165,7 +165,8 @@ class LedgerWidgetProvider : AppWidgetProvider() {
         if (intent.action == ACTION_OPEN_CURRENT_MONTH) {
             // P7-09 09.C (spec sections 6.1/6.5; J5): the click route genuinely REUSES the existing
             // neutral request family — the process-scoped holder's channel delivers
-            // `OpenCurrentMonth` (ExternalNavigation.kt:34-35, routed at P503Reducer.kt:406) to the
+            // `OpenCurrentMonth` (ExternalNavigation.kt:34-35, routed by the dark ledger shell's
+            // external-navigation handling) to the
             // composition's routing gate, so a widget click lands on the app's current-month surface
             // through the SAME navigation door every other entry uses. This adds NO fourth neutral
             // request type (the A6 frozen face), and the extras carry the generic action only.
@@ -389,8 +390,8 @@ class LedgerWidgetProvider : AppWidgetProvider() {
          *
          * This is the receiver half of the first refresh leg — "已知正式写入成功/恢复成功的合并失效".
          * The Android root binds it (through [LedgerProcessHolder.invalidateAllWidgets]) to the
-         * platform-neutral `WidgetInvalidationObserver` the composition reports determinate
-         * successes through, so a confirmed write re-renders every widget immediately.
+         * dark ledger shell gateways' write-success callbacks, so a confirmed write re-renders
+         * every widget immediately.
          *
          * It reaches the provider by COMPONENT (never an Activity launch), enumerates the live
          * widget ids from the platform, and re-runs the SAME guarded render loop a broadcast update

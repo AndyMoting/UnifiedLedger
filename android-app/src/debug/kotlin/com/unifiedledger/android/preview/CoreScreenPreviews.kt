@@ -1,24 +1,24 @@
 package com.unifiedledger.android.preview
 
 import android.content.res.Configuration
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import com.unifiedledger.ui.AppearanceMode
-import com.unifiedledger.ui.preview.HigAccountsPreviewContent
-import com.unifiedledger.ui.preview.HigAnalysisPreviewContent
-import com.unifiedledger.ui.preview.HigHomePreviewContent
-import com.unifiedledger.ui.preview.HigSettingsPreviewContent
+import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 /**
- * Debug-only `@Preview` entry points for the four core HIG tabs.
+ * Debug-only `@Preview` entry point for the dark ledger design system.
  *
- * Every preview renders the shared gallery content, so the previewed pixels come from the SAME
- * composables the application composes. The two `@Preview` annotations per function request a
- * light and a dark rendering; the function reads the resolved system mode and forwards it to the
- * gallery, which supplies the HIG theme in that appearance.
+ * Renders the shared [DarkLedgerTheme] surface tokens in both appearances so the theme stays
+ * inspectable after the retired preview gallery was removed. The previewed colours come from
+ * the SAME theme the application composes.
  */
-
 @Preview(name = "Light", widthDp = 390, heightDp = 844, showBackground = true)
 @Preview(
     name = "Dark",
@@ -28,49 +28,17 @@ import com.unifiedledger.ui.preview.HigSettingsPreviewContent
     uiMode = Configuration.UI_MODE_NIGHT_YES,
 )
 @Composable
-fun HigHomeScreenPreview() {
-    val appearance = if (isSystemInDarkTheme()) AppearanceMode.Dark else AppearanceMode.Light
-    HigHomePreviewContent(appearance)
-}
-
-@Preview(name = "Light", widthDp = 390, heightDp = 844, showBackground = true)
-@Preview(
-    name = "Dark",
-    widthDp = 390,
-    heightDp = 844,
-    showBackground = true,
-    uiMode = Configuration.UI_MODE_NIGHT_YES,
-)
-@Composable
-fun HigAccountsScreenPreview() {
-    val appearance = if (isSystemInDarkTheme()) AppearanceMode.Dark else AppearanceMode.Light
-    HigAccountsPreviewContent(appearance)
-}
-
-@Preview(name = "Light", widthDp = 390, heightDp = 844, showBackground = true)
-@Preview(
-    name = "Dark",
-    widthDp = 390,
-    heightDp = 844,
-    showBackground = true,
-    uiMode = Configuration.UI_MODE_NIGHT_YES,
-)
-@Composable
-fun HigAnalysisScreenPreview() {
-    val appearance = if (isSystemInDarkTheme()) AppearanceMode.Dark else AppearanceMode.Light
-    HigAnalysisPreviewContent(appearance)
-}
-
-@Preview(name = "Light", widthDp = 390, heightDp = 844, showBackground = true)
-@Preview(
-    name = "Dark",
-    widthDp = 390,
-    heightDp = 844,
-    showBackground = true,
-    uiMode = Configuration.UI_MODE_NIGHT_YES,
-)
-@Composable
-fun HigSettingsScreenPreview() {
-    val appearance = if (isSystemInDarkTheme()) AppearanceMode.Dark else AppearanceMode.Light
-    HigSettingsPreviewContent(appearance)
+fun DarkLedgerThemePreview() {
+    DarkLedgerTheme(darkTheme = isSystemInDarkTheme()) {
+        val colors = DarkLedgerTheme.colors
+        Box(
+            modifier = Modifier.fillMaxSize().background(colors.bg),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                text = "DarkLedger",
+                style = DarkLedgerTheme.textStyles.titleLarge.copy(color = colors.ink),
+            )
+        }
+    }
 }

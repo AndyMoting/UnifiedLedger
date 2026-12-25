@@ -135,25 +135,39 @@ class AppShortcutsTest {
 
     @Test
     fun theFailureLegPreservationWiringRespectsTheExplicitClearDecision() {
-        // REVIEW REGRESSION PIN (the P2 found in review): the failure-leg preservation in P503App's
-        // dispatch tail must be told when the transition was an EXPLICIT user clear (保留当前 / 放弃后
-        // 切换). Without that signal it would re-hold the startup-wait request right after the host's
-        // `clearsExternalNavigation` branch nulled it, undoing the user's decision and pinning the Busy
-        // strip on screen on every non-slot surface. The behaviour is asserted at the pure seam
-        // (ExternalNavigationReducerTest.anExplicitUserClearIsNeverUndoneByTheFailureLegPreservation);
-        // this pins the CALL SITE so the two cannot drift apart. Pinned structurally because the fold
-        // runs inside the P503App composable, which has no JVM harness.
-        val app =
-            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/P503App.kt")
+        // REVIEW REGRESSION PIN, retargeted on the dark ledger shell: the deferred-navigation slot
+        // must be explicitly cleared on the same transition that applies the pending request (and
+        // the share-rejection notice cleared when a new request lands), so a stale deferred request
+        // can never be re-kept after the user's clear decision and pin the shell Busy state. The
+        // fold runs inside the shell's Compose effects, which have no JVM harness, so this pins the
+        // real CALL SITES in `DarkShellExternalNavigationEffects.kt` structurally.
+        val effects =
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkShellExternalNavigationEffects.kt")
                 .toFile()
                 .readText()
         assertTrue(
-            app.contains("startupHeldFallbackAfterLanding(landed, previousHeld, holdExplicitlyCleared = clearsExternalNavigation(event))"),
-            "the preservation must pass the explicit-clear decision, not a hard-coded false",
+            effects.contains("onPendingExternalNavigationEncodedChange(darkEncodeExternalNavigationRequest(request))"),
+            "a deferred inbound request must land in the persisted pending slot",
+        )
+        val clearAt = effects.indexOf("onPendingExternalNavigationEncodedChange(null)")
+        val applyAt = effects.indexOf("latestApplyExternalNavigation.value(pending!!)")
+        assertTrue(clearAt >= 0, "draining the deferred slot must clear it explicitly")
+        assertTrue(applyAt > clearAt, "the deferred slot must be cleared BEFORE the pending request is applied")
+        val rejectionClearAt = effects.indexOf("onShareRejectionChange(null)")
+        val tabApplyAt = effects.indexOf("onSelectedTabChange(outcome.selectedTab)")
+        assertTrue(rejectionClearAt >= 0, "applying a request must clear the previous share-rejection notice")
+        assertTrue(tabApplyAt > rejectionClearAt, "the rejection notice must be cleared before the request is routed")
+        val policy =
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkShellBusyPolicy.kt")
+                .toFile()
+                .readText()
+        assertTrue(
+            policy.contains("internal fun darkShellShouldDeferExternalNavigation("),
+            "the deferral decision must stay at the pure busy-policy seam",
         )
         assertTrue(
-            app.contains("clearsExternalNavigation(event) -> hostHeldNavigation = null"),
-            "the explicit-clear branch that nulls the fallback must remain",
+            policy.contains("internal fun darkShellShouldDrainDeferredNavigation("),
+            "the drain decision must stay at the pure busy-policy seam",
         )
     }
 

@@ -416,19 +416,23 @@ class LedgerWidgetSnapshotReaderTest {
     fun theProductionRootWiresTheWidgetInvalidationLegToTheProcessHolder() {
         // ASSEMBLY GUARD (the `AndroidRestoreWiringTest` source-pin precedent). This is a SOURCE-PIN:
         // it asserts the call-site LITERALS exist, not that the wiring behaves — replacing the
-        // observer body with a no-op while keeping the literals (or leaving them in a comment) would
-        // still pass. The BEHAVIOURAL coverage of the leg lives in the JVM coordinator tests
-        // (`P503HostCoordinatorTest`), which count the observer invocations on the real success
-        // branches; the two together are the evidence. The pin's job is only to catch a deletion or
-        // rename of the production wiring in the Android root/holder/provider.
-        val root = repositoryFile("android-app/src/main/kotlin/com/unifiedledger/android/App.kt").toFile().readText()
+        // callback body with a no-op while keeping the literals (or leaving them in a comment) would
+        // still pass. The BEHAVIOURAL coverage of the leg lives in the JVM gateway/coordinator tests,
+        // which count the write-success callback invocations on the real success branches; the two
+        // together are the evidence. The pin's job is only to catch a deletion or rename of the
+        // production wiring in the Android root/holder/provider.
+        val root = repositoryFile("android-app/src/main/kotlin/com/unifiedledger/android/MainActivity.kt").toFile().readText()
         assertTrue(
-            root.contains("widgetInvalidation ="),
-            "the Android root must pass the widget-invalidation observer to P503App (spec section 6.4)",
+            root.contains("onWriteSuccess = { holder?.invalidateAllWidgets() }"),
+            "the dark shell gateways' write-success callbacks must invoke the process holder's widget fan-out (spec section 6.4)",
         )
         assertTrue(
-            root.contains("invalidateAllWidgets()"),
-            "the observer must invoke the process holder's widget fan-out",
+            root.contains("onRestoreCommitted = { holder?.invalidateAllWidgets() }"),
+            "the restore-committed landing must invoke the process holder's widget fan-out (spec section 6.4)",
+        )
+        assertTrue(
+            root.contains("onCatalogChanged = { holder?.invalidateAllWidgets() }"),
+            "the catalog-changed landing must invoke the process holder's widget fan-out (spec section 6.4)",
         )
         val holder = repositoryFile("android-app/src/main/kotlin/com/unifiedledger/android/LedgerProcessHolder.kt").toFile().readText()
         assertTrue(
@@ -449,17 +453,25 @@ class LedgerWidgetSnapshotReaderTest {
     @Test
     fun theRestoreSwitchCommittedLandingAlsoInvalidatesTheWidgets() {
         // SOURCE-PIN (QUAL-003; spec section 6.4): 换库 (the backup-restore switch) is one of the
-        // frozen merge-invalidation causes, so its Committed closeout in `P503App` must invalidate
-        // the widgets beside its authoritative refresh. Source-pin only (it asserts the literals
-        // exist); the restore-switch path itself is not JVM-exercisable here.
-        val source = repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/P503App.kt").toFile().readText()
+        // frozen merge-invalidation causes, so its Committed closeout in the dark restore gateway
+        // must invalidate the widgets beside its authoritative refresh. Source-pin only (it asserts
+        // the literals exist); the restore-switch path itself is not JVM-exercisable here.
+        val gateway =
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkBackupRestoreGateway.kt")
+                .toFile()
+                .readText()
         assertTrue(
-            source.contains("BackupRestoreSwitchResult.Committed"),
-            "the restore-switch Committed closeout must exist in the composition root",
+            gateway.contains("if (result is BackupRestoreSwitchResult.Committed) {"),
+            "the restore-switch Committed closeout must exist in the shell restore gateway",
         )
         assertTrue(
-            source.contains("invalidateWidgetsBestEffort(currentWidgetInvalidation)"),
+            gateway.contains("onRestoreCommitted()"),
             "the restore-switch (换库) closeout must invalidate the widgets (spec section 6.4)",
+        )
+        val root = repositoryFile("android-app/src/main/kotlin/com/unifiedledger/android/MainActivity.kt").toFile().readText()
+        assertTrue(
+            root.contains("onRestoreCommitted = { holder?.invalidateAllWidgets() }"),
+            "the Android root must bind the restore-committed landing to the widget fan-out (spec section 6.4)",
         )
     }
 
