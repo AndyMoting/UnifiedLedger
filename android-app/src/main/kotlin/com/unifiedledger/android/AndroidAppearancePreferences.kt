@@ -33,7 +33,8 @@ class AndroidAppearancePreferences(
     private var stylePresetValue: UiStylePreset by mutableStateOf(
         UiStylePreset.fromStored(store.getString(KEY_STYLE_PRESET, null)),
     )
-    private val cardFaces = mutableStateMapOf<String, String>().apply {
+    private val cardFaces =
+        mutableStateMapOf<String, String>().apply {
         store.all.forEach { (key, value) ->
             if (key.startsWith(CARD_FACE_KEY_PREFIX) && value is String) {
                 put(key.removePrefix(CARD_FACE_KEY_PREFIX), value)
@@ -64,7 +65,10 @@ class AndroidAppearancePreferences(
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
-    override fun setAccountCardFace(accountId: String, encoded: String?) {
+    override fun setAccountCardFace(
+        accountId: String,
+        encoded: String?,
+    ) {
         val key = CARD_FACE_KEY_PREFIX + accountId
         if (encoded == null) {
             cardFaces.remove(accountId)
