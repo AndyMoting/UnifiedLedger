@@ -23,11 +23,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -158,7 +160,7 @@ internal class DarkAccountFlowController(
 }
 
 @Composable
-fun DarkAccountFlowSheet(
+internal fun DarkAccountFlowSheet(
     gateway: DarkLedgerReadGateway?,
     account: DarkAssetAccountItem,
     onDismiss: () -> Unit,
@@ -166,6 +168,7 @@ fun DarkAccountFlowSheet(
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
     reconciliationGateway: DarkReconciliationGateway? = null,
+    onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     var reloadNonce by remember { mutableStateOf(0) }
@@ -173,18 +176,46 @@ fun DarkAccountFlowSheet(
     val controller = remember(gateway, account.accountId) { DarkAccountFlowController(gateway, account.accountId) }
     val scope = rememberCoroutineScope()
     val onLoadMore: () -> Unit = { scope.launch { controller.loadMore() } }
+    var reconciliationBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
+    val latestReconciliationBackHandler = rememberUpdatedState(reconciliationBackHandler)
+    val reconciliationShown = showReconciliation && reconciliationGateway != null
+    val nestedBackHandler =
+        if (reconciliationShown) {
+            remember(controller, reconciliationShown) {
+                {
+                    val inner = latestReconciliationBackHandler.value
+                    if (inner != null && inner()) {
+                        true
+                    } else {
+                        showReconciliation = false
+                        true
+                    }
+                }
+            }
+        } else {
+            null
+        }
+    val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
+    DisposableEffect(nestedBackHandler) {
+        latestOnBackHandlerChanged.value(nestedBackHandler)
+        onDispose { latestOnBackHandlerChanged.value(null) }
+    }
 
     LaunchedEffect(gateway, account.accountId, reloadKey, reloadNonce) {
         controller.reload()
     }
 
-    if (showReconciliation && reconciliationGateway != null) {
+    if (reconciliationShown && reconciliationGateway != null) {
         DarkReconciliationSheet(
             gateway = reconciliationGateway,
             account = account,
-            onDismiss = { showReconciliation = false },
+            onDismiss = {
+                reconciliationBackHandler = null
+                showReconciliation = false
+            },
             modifier = modifier.fillMaxSize(),
             onChanged = { reloadNonce += 1 },
+            onBackHandlerChanged = { reconciliationBackHandler = it },
         )
         return
     }

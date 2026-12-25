@@ -24,11 +24,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,12 +62,13 @@ internal const val DARK_BUDGET_INACTIVE_CATEGORY_SUFFIX = "（已停用）"
 internal const val DARK_BUDGET_INACTIVE_EDIT_NOTICE = "该分类已停用，仅可修改或关闭既有预算。"
 
 @Composable
-fun DarkBudgetSheet(
+internal fun DarkBudgetSheet(
     gateway: DarkInsightsGateway?,
     month: YearMonth,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onBudgetChanged: () -> Unit = {},
+    onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val preferences = LocalAppearancePreferences.current
@@ -73,6 +76,24 @@ fun DarkBudgetSheet(
     val controller = remember(gateway, month) { DarkBudgetController(gateway, month, onBudgetChanged) }
     val scope = rememberCoroutineScope()
     var addingCategory by remember(controller) { mutableStateOf(false) }
+    val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
+    val backHandler =
+        remember(controller, controller.editing, controller.submitting) {
+            {
+                when {
+                    controller.submitting -> true
+                    controller.editing != null -> {
+                        controller.cancelEditor()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+    DisposableEffect(backHandler) {
+        latestOnBackHandlerChanged.value(backHandler)
+        onDispose { latestOnBackHandlerChanged.value(null) }
+    }
     LaunchedEffect(controller) { controller.load() }
     Column(
         modifier =

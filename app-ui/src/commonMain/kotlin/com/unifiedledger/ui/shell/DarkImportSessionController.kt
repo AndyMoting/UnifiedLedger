@@ -13,6 +13,7 @@ import com.unifiedledger.application.ImportSessionUndoReceipt
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.RequestId
+import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.ImportSessionUndoFailure
 import com.unifiedledger.ui.importSessionUndoBlockText
 import com.unifiedledger.ui.importSessionUndoFailureText
@@ -46,6 +47,26 @@ internal enum class DarkImportSessionUndoPhase {
 }
 
 /**
+ * Serializable/saveable snapshot of one frozen whole-batch undo operation. A snapshot is written
+ * BEFORE the backend dispatch starts, so an Activity recreation/Compose disposal during the
+ * in-flight call restores the operation as [DarkImportSessionUndoPhase.UNKNOWN] with the exact
+ * frozen request id/snapshot/generation — never as READY and never with a fresh request id.
+ */
+internal data class DarkImportSessionUndoOperationSnapshot(
+    val request: ImportSessionUndoRequest,
+    val previewGeneration: Generation? = null,
+    val message: String? = null,
+    val selectedInputRef: String = request.inputRef,
+    val detail: ImportSessionDetail? = null,
+    val undoPreview: ImportSessionUndoPreviewResult? = null,
+)
+
+/** Lifecycle-stable holder Wave 2 can host in the shell/saved state for the undo controller. */
+internal class DarkImportSessionUndoOperationStore(
+    var snapshot: DarkImportSessionUndoOperationSnapshot? = null,
+)
+
+/**
  * Feature #6A controller: keyset-paged import-session list, one opened session's authoritative
  * detail plus undo precheck, and the explicit whole-batch undo round.
  *
@@ -59,6 +80,7 @@ internal class DarkImportSessionController(
     private val pageSize: Int = DARK_IMPORT_SESSION_PAGE_SIZE,
     private val onBusyChange: (Boolean) -> Unit = {},
     private val onUndoSucceeded: () -> Unit = {},
+    private val operationStore: DarkImportSessionUndoOperationStore? = null,
 ) {
     var sessions by mutableStateOf<List<ImportSessionListItem>>(emptyList())
         private set
@@ -100,11 +122,17 @@ internal class DarkImportSessionController(
         private set
     var rechecking by mutableStateOf(false)
         private set
+    var previewGeneration by mutableStateOf<Generation?>(null)
+        private set
 
     private var openEpoch = 0L
     private var undoRoundEpoch = 0L
     private var lastBusyNotified = false
     private var lastNotifiedReceiptRequestId: RequestId? = null
+
+    init {
+        operationStore?.snapshot?.let { restoreFrozenOperation(it) }
+    }
 
     val isBusy: Boolean
         get() = listLoading || listLoadingMore || detailLoading || undoPhase == DarkImportSessionUndoPhase.PREVIEWING || undoing || rechecking
@@ -148,6 +176,52 @@ internal class DarkImportSessionController(
 
     val canRepreviewUndo: Boolean
         get() = gateway != null && selectedInputRef != null && !undoing && !rechecking && undoPhase != DarkImportSessionUndoPhase.SUBMITTING && undoPhase != DarkImportSessionUndoPhase.UNKNOWN
+
+    val hasUnresolvedOperation: Boolean
+        get() = undoPhase == DarkImportSessionUndoPhase.UNKNOWN || undoing || rechecking
+
+    val canDismiss: Boolean
+        get() = !undoing && !rechecking && undoPhase != DarkImportSessionUndoPhase.SUBMITTING && undoPhase != DarkImportSessionUndoPhase.UNKNOWN
+
+    fun frozenOperationSnapshot(): DarkImportSessionUndoOperationSnapshot? {
+        val request = frozenUndoRequest ?: return null
+        return DarkImportSessionUndoOperationSnapshot(
+            request = request,
+            previewGeneration = previewGeneration,
+            message = undoMessage,
+            selectedInputRef = selectedInputRef ?: request.inputRef,
+            detail = detail,
+            undoPreview = undoPreview,
+        )
+    }
+
+    /** Restore hook for an unresolved frozen operation from Activity/Compose recreation. */
+    fun restoreFrozenOperation(snapshot: DarkImportSessionUndoOperationSnapshot?) {
+        if (snapshot == null) return
+        selectedInputRef = snapshot.selectedInputRef
+        detail = snapshot.detail
+        detailLoading = false
+        detailAbsent = false
+        detailMessage = null
+        undoPreview = snapshot.undoPreview
+        undoPreviewUnavailable = false
+        previewGeneration = snapshot.previewGeneration
+        undoReceipt = null
+        frozenUndoRequest = snapshot.request
+        undoMessage = snapshot.message?.takeIf { it.isNotBlank() } ?: DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE
+        undoPhase = DarkImportSessionUndoPhase.UNKNOWN
+        operationStore?.snapshot = snapshot
+        refreshBusy()
+    }
+
+    private fun persistFrozenOperation(message: String?) {
+        val snapshot = frozenOperationSnapshot() ?: return
+        operationStore?.snapshot = snapshot.copy(message = message)
+    }
+
+    private fun clearFrozenOperation() {
+        operationStore?.snapshot = null
+    }
 
     fun undoBlockLines(): List<String> = undoBlocks.map(::importSessionUndoBlockText)
 
@@ -281,6 +355,8 @@ internal class DarkImportSessionController(
             undoReceipt = null
             undoMessage = null
             frozenUndoRequest = null
+            previewGeneration = null
+            clearFrozenOperation()
             undoPhase = DarkImportSessionUndoPhase.BLOCKED
             return
         }
@@ -297,6 +373,8 @@ internal class DarkImportSessionController(
         undoReceipt = null
         undoMessage = null
         frozenUndoRequest = null
+        previewGeneration = null
+        clearFrozenOperation()
         refreshBusy()
         try {
             val detailResult =
@@ -338,7 +416,7 @@ internal class DarkImportSessionController(
                     DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE)
                 }
             if (epoch != openEpoch || selectedInputRef != inputRef || round != undoRoundEpoch) return
-            applyUndoPreview(previewResult)
+            applyUndoPreview(previewResult, active)
         } finally {
             if (epoch == openEpoch && selectedInputRef == inputRef) {
                 detailLoading = false
@@ -351,15 +429,29 @@ internal class DarkImportSessionController(
         }
     }
 
-    private fun applyUndoPreview(result: DarkImportSessionUndoPreviewResult) {
-        when (result) {
+    private fun applyUndoPreview(
+        result: DarkImportSessionUndoPreviewResult,
+        active: DarkImportGateway? = null,
+    ) {
+        val landed =
+            if (
+                result is DarkImportSessionUndoPreviewResult.Loaded &&
+                active != null &&
+                !active.isCurrentGeneration(result.previewGeneration)
+            ) {
+                DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+            } else {
+                result
+            }
+        when (landed) {
             is DarkImportSessionUndoPreviewResult.Loaded -> {
-                undoPreview = result.preview
+                previewGeneration = landed.previewGeneration
+                undoPreview = landed.preview
                 undoPreviewUnavailable = false
                 undoReceipt = null
                 undoMessage = null
                 undoPhase =
-                    when (val preview = result.preview) {
+                    when (val preview = landed.preview) {
                         is ImportSessionUndoPreviewResult.Available ->
                             if (preview.members.isNotEmpty() && preview.blocks.isEmpty()) {
                                 DarkImportSessionUndoPhase.READY
@@ -374,10 +466,11 @@ internal class DarkImportSessionController(
             }
 
             is DarkImportSessionUndoPreviewResult.Unavailable -> {
+                previewGeneration = null
                 undoPreview = null
                 undoPreviewUnavailable = true
                 undoReceipt = null
-                undoMessage = result.message
+                undoMessage = landed.message
                 undoPhase = DarkImportSessionUndoPhase.BLOCKED
             }
         }
@@ -400,6 +493,8 @@ internal class DarkImportSessionController(
         undoReceipt = null
         undoMessage = null
         frozenUndoRequest = null
+        previewGeneration = null
+        clearFrozenOperation()
         undoPhase = DarkImportSessionUndoPhase.PREVIEWING
         refreshBusy()
         try {
@@ -412,7 +507,7 @@ internal class DarkImportSessionController(
                     DarkImportSessionUndoPreviewResult.Unavailable(DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE)
                 }
             if (round != undoRoundEpoch || selectedInputRef != inputRef) return
-            applyUndoPreview(result)
+            applyUndoPreview(result, active)
         } finally {
             if (round == undoRoundEpoch && selectedInputRef == inputRef && undoPhase == DarkImportSessionUndoPhase.PREVIEWING) {
                 undoPhase = DarkImportSessionUndoPhase.BLOCKED
@@ -457,14 +552,21 @@ internal class DarkImportSessionController(
         undoPhase = DarkImportSessionUndoPhase.SUBMITTING
         undoMessage = null
         undoReceipt = null
+        // Persist BEFORE the dispatch begins: a disposal/recreation during the in-flight call
+        // must restore as UNKNOWN with this exact frozen request, never as a fresh READY round.
+        persistFrozenOperation(DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE)
         refreshBusy()
         try {
-            val outcome = executeUndoRequest(active, request)
+            val outcome = executeUndoRequest(active, request, previewGeneration)
             handleUndoOutcome(outcome, request, isRecheck = false)
         } catch (cancelled: CancellationException) {
             if (undoPhase == DarkImportSessionUndoPhase.SUBMITTING) {
-                undoPhase = DarkImportSessionUndoPhase.READY
-                frozenUndoRequest = null
+                // Dispatch may already have committed: cancellation after dispatch is ambiguous.
+                undoPhase = DarkImportSessionUndoPhase.UNKNOWN
+                frozenUndoRequest = request
+                undoReceipt = null
+                undoMessage = DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE
+                persistFrozenOperation(DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE)
             }
             throw cancelled
         } finally {
@@ -487,11 +589,13 @@ internal class DarkImportSessionController(
         undoMessage = null
         refreshBusy()
         try {
-            val outcome = executeUndoRequest(active, request)
+            val outcome = executeUndoRequest(active, request, previewGeneration)
             handleUndoOutcome(outcome, request, isRecheck = true)
         } catch (cancelled: CancellationException) {
             undoPhase = DarkImportSessionUndoPhase.UNKNOWN
             frozenUndoRequest = request
+            undoMessage = DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE
+            persistFrozenOperation(DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE)
             throw cancelled
         } finally {
             rechecking = false
@@ -502,9 +606,10 @@ internal class DarkImportSessionController(
     private suspend fun executeUndoRequest(
         active: DarkImportGateway,
         request: ImportSessionUndoRequest,
+        expectedGeneration: Generation?,
     ): DarkImportSessionUndoExecutionResult =
         try {
-            active.executeImportSessionUndo(request)
+            active.executeImportSessionUndoAt(request, expectedGeneration)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -528,6 +633,7 @@ internal class DarkImportSessionController(
                         frozenUndoRequest = null
                         undoReceipt = null
                         undoMessage = importSessionUndoFailureText(ImportSessionUndoFailure.Rejected(result.code, result.blocks))
+                        clearFrozenOperation()
                     }
 
                     is ImportSessionUndoResult.RequestIdentityConflict -> {
@@ -535,6 +641,7 @@ internal class DarkImportSessionController(
                         frozenUndoRequest = null
                         undoReceipt = null
                         undoMessage = importSessionUndoFailureText(ImportSessionUndoFailure.IdentityConflict)
+                        clearFrozenOperation()
                     }
                 }
 
@@ -543,6 +650,7 @@ internal class DarkImportSessionController(
                 frozenUndoRequest = request
                 undoReceipt = null
                 undoMessage = outcome.message.ifBlank { DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE }
+                persistFrozenOperation(undoMessage)
             }
 
             is DarkImportSessionUndoExecutionResult.NotSent -> {
@@ -550,11 +658,13 @@ internal class DarkImportSessionController(
                     undoPhase = DarkImportSessionUndoPhase.UNKNOWN
                     frozenUndoRequest = request
                     undoMessage = outcome.message.ifBlank { DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE }
+                    persistFrozenOperation(undoMessage)
                 } else {
                     undoPhase = DarkImportSessionUndoPhase.READY
                     frozenUndoRequest = null
                     undoReceipt = null
                     undoMessage = outcome.message.ifBlank { DARK_IMPORT_SESSION_UNDO_FAILED_MESSAGE }
+                    clearFrozenOperation()
                 }
             }
         }
@@ -570,6 +680,7 @@ internal class DarkImportSessionController(
         frozenUndoRequest = request
         undoMessage = null
         undoPreviewUnavailable = false
+        clearFrozenOperation()
         if (lastNotifiedReceiptRequestId != receipt.requestId) {
             lastNotifiedReceiptRequestId = receipt.requestId
             onUndoSucceeded()

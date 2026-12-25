@@ -1,11 +1,25 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.CommitOnceInvocationTracker
+import com.unifiedledger.application.ConfirmedExpenseReceipt
+import com.unifiedledger.application.ConfirmedExpenseTransactionFactory
+import com.unifiedledger.application.ConfirmedIncomeReceipt
+import com.unifiedledger.application.ConfirmedManualExpenseCommitPort
+import com.unifiedledger.application.ConfirmedManualExpenseIdSource
+import com.unifiedledger.application.ConfirmedManualExpenseResult
+import com.unifiedledger.application.ConfirmedTransferReceipt
+import com.unifiedledger.application.CurrentVersionRow
+import com.unifiedledger.application.ExecuteConfirmedManualExpense
+import com.unifiedledger.application.ExecuteManualExpenseSave
+import com.unifiedledger.application.ExecuteManualExpenseSubmission
 import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_REFUND_ROUTE_KIND
 import com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_TRANSFER_ROUTE_KIND
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRequestIdentity
+import com.unifiedledger.application.ImportRouteReplacementCommitBinding
 import com.unifiedledger.application.ImportRouteReplacementCommitResolution
+import com.unifiedledger.application.ImportRouteReplacementCommitStatusReadPort
 import com.unifiedledger.application.ImportRouteReplacementPreview
 import com.unifiedledger.application.ImportRouteReplacementPreviewDirection
 import com.unifiedledger.application.ImportRouteReplacementPreviewFailure
@@ -17,27 +31,50 @@ import com.unifiedledger.application.ImportRouteReplacementReceipt
 import com.unifiedledger.application.ImportRouteReplacementRequest
 import com.unifiedledger.application.ImportRouteReplacementResult
 import com.unifiedledger.application.ImportRouteReplacementTarget
+import com.unifiedledger.application.LedgerClock
+import com.unifiedledger.application.LedgerCurrentStateReadPort
+import com.unifiedledger.application.ManualExpenseCommitRecord
+import com.unifiedledger.application.ManualExpenseRequestIdSource
+import com.unifiedledger.application.ManualIncomeCommitRecord
 import com.unifiedledger.application.ManualRefundCandidate
+import com.unifiedledger.application.ManualTransferCommitRecord
+import com.unifiedledger.application.OccupiedImportCommand
+import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.PaymentAccountOption
+import com.unifiedledger.application.QueryLedgerCurrentState
+import com.unifiedledger.application.QueryManualExpenseOptions
+import com.unifiedledger.application.RequestId
+import com.unifiedledger.application.ResolveImportRouteReplacementCommitStatus
+import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.RouteReplacementDiagnostics
+import com.unifiedledger.application.SummarizeLedgerActivity
+import com.unifiedledger.application.importRouteReplacementFingerprint
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.DomainResult
+import com.unifiedledger.domain.DomainViolation
+import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.ui.shell.DARK_IMPORT_GENERATION_CHANGED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_ROUTE_REPLACEMENT_SAME_ACCOUNT_MESSAGE
 import com.unifiedledger.ui.shell.DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
 import com.unifiedledger.ui.shell.DarkImportGateway
 import com.unifiedledger.ui.shell.DarkRouteReplacementController
 import com.unifiedledger.ui.shell.DarkRouteReplacementExecutionResult
+import com.unifiedledger.ui.shell.DarkRouteReplacementFrozenOperationStore
 import com.unifiedledger.ui.shell.DarkRouteReplacementPreviewResult
 import com.unifiedledger.ui.shell.DarkRouteReplacementRefundCandidatesResult
 import com.unifiedledger.ui.shell.FakeDarkImportGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkImportGateway
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -146,18 +183,24 @@ class DarkRouteReplacementControllerTest {
         preview: ImportRouteReplacementPreview = transferPreview(),
         accounts: List<PaymentAccountOption> = listOf(accountOption(observedAccount, "观察账户"), accountOption(otherAccount, "其它账户")),
         unavailable: Boolean = false,
+        previewGeneration: Int? = null,
     ): DarkRouteReplacementPreviewResult.Available =
         DarkRouteReplacementPreviewResult.Available(
             preview = preview,
             transferAccounts = accounts,
             transferAccountsUnavailable = unavailable,
+            previewGeneration = previewGeneration,
         )
 
-    private fun refundPreviewResult(preview: ImportRouteReplacementPreview = refundPreview()): DarkRouteReplacementPreviewResult.Available =
+    private fun refundPreviewResult(
+        preview: ImportRouteReplacementPreview = refundPreview(),
+        previewGeneration: Int? = null,
+    ): DarkRouteReplacementPreviewResult.Available =
         DarkRouteReplacementPreviewResult.Available(
             preview = preview,
             transferAccounts = emptyList(),
             transferAccountsUnavailable = false,
+            previewGeneration = previewGeneration,
         )
 
     private fun refundCandidate(
@@ -201,9 +244,13 @@ class DarkRouteReplacementControllerTest {
         val previewCalls = mutableListOf<TransactionId>()
         val refundPages = ArrayDeque<DarkRouteReplacementRefundCandidatesResult>()
         val refundCalls = mutableListOf<Pair<Int, Int>>()
+        var refundGate: CompletableDeferred<Unit>? = null
         val requestIds = ArrayDeque(listOf("route-req-1", "route-req-2", "route-req-3"))
         var requestIdCalls = 0
         var createdAt: String? = this@DarkRouteReplacementControllerTest.createdAt
+        var currentGeneration: Int? = null
+        val generationRejectedExecutions = mutableListOf<Int?>()
+        val generationRejectedRechecks = mutableListOf<Int?>()
         var executeHandler: suspend (ImportRouteReplacementRequest) -> DarkRouteReplacementExecutionResult = { request ->
             DarkRouteReplacementExecutionResult.Completed(
                 ImportRouteReplacementResult.Rejected(RouteReplacementDiagnostics.targetInvalid(request.candidateId)),
@@ -220,6 +267,33 @@ class DarkRouteReplacementControllerTest {
             ledgerId = this@DarkRouteReplacementControllerTest.ledgerId
         }
 
+        override fun isCurrentGeneration(generation: Int?): Boolean = if (generation == null || currentGeneration == null) true else generation == currentGeneration
+
+        override suspend fun executeRouteReplacementAt(
+            request: ImportRouteReplacementRequest,
+            expectedGeneration: Int?,
+        ): DarkRouteReplacementExecutionResult {
+            if (expectedGeneration != null && currentGeneration != null && expectedGeneration != currentGeneration) {
+                generationRejectedExecutions += expectedGeneration
+                return DarkRouteReplacementExecutionResult.UnknownCommit(
+                    request,
+                    DARK_IMPORT_GENERATION_CHANGED_MESSAGE,
+                )
+            }
+            return executeRouteReplacement(request)
+        }
+
+        override suspend fun recheckRouteReplacementAt(
+            retainedRequest: ImportRouteReplacementRequest,
+            expectedGeneration: Int?,
+        ): ImportRouteReplacementCommitResolution {
+            if (expectedGeneration != null && currentGeneration != null && expectedGeneration != currentGeneration) {
+                generationRejectedRechecks += expectedGeneration
+                return ImportRouteReplacementCommitResolution.Unavailable
+            }
+            return recheckRouteReplacement(retainedRequest)
+        }
+
         override fun currentTimeText(): String? = createdAt
 
         override suspend fun previewRouteReplacement(transactionId: TransactionId): DarkRouteReplacementPreviewResult {
@@ -233,6 +307,7 @@ class DarkRouteReplacementControllerTest {
             pageOffset: Int,
         ): DarkRouteReplacementRefundCandidatesResult {
             refundCalls += pageSize to pageOffset
+            refundGate?.await()
             return refundPages.removeFirstOrNull() ?: DarkRouteReplacementRefundCandidatesResult.Unavailable("no page scripted")
         }
 
@@ -257,6 +332,7 @@ class DarkRouteReplacementControllerTest {
         previewResult: DarkRouteReplacementPreviewResult = transferPreviewResult(),
         busy: MutableList<Boolean> = mutableListOf(),
         replaced: MutableList<Int> = mutableListOf(),
+        operationStore: DarkRouteReplacementFrozenOperationStore? = null,
     ): DarkRouteReplacementController {
         gateway.previewResult = previewResult
         val controller =
@@ -264,6 +340,7 @@ class DarkRouteReplacementControllerTest {
                 gateway = gateway,
                 onBusyChange = { busy += it },
                 onReplaced = { replaced += 1 },
+                operationStore = operationStore,
             )
         controller.loadPreview(transactionId)
         return controller
@@ -434,7 +511,6 @@ class DarkRouteReplacementControllerTest {
         runBlocking<Unit> {
             val gateway = ScriptedRouteGateway()
             val replaced = mutableListOf<Int>()
-            val controller = refundController(gateway, replaced = replaced)
             val firstOriginal = refundCandidate("original-1")
             val otherCurrency = refundCandidate("original-usd", currency = usd)
             val tooSmall = refundCandidate("original-small", remainingMinor = 1000L)
@@ -449,9 +525,11 @@ class DarkRouteReplacementControllerTest {
                     candidates = listOf(secondOriginal),
                     hasMore = false,
                 )
+            val controller = refundController(gateway, replaced = replaced)
 
-            controller.loadRefundCandidates()
+            // Opening the linked-refund mode auto-loads the first candidate page.
             assertEquals(listOf(50 to 0), gateway.refundCalls)
+            assertTrue(controller.refundCandidatesLoaded)
             assertEquals(3, controller.refundCandidates.rows.size)
             assertEquals(50, controller.refundCandidates.pageOffset)
             assertTrue(controller.refundCandidates.hasMore)
@@ -500,16 +578,58 @@ class DarkRouteReplacementControllerTest {
         }
 
     @Test
-    fun linkedRefundRejectsBlankDestinationAccount() =
+    fun initialLinkedRefundLoadDistinguishesUnloadedFromEmptyAndAutoLoadsFirstPage() =
         runBlocking<Unit> {
             val gateway = ScriptedRouteGateway()
-            val controller = refundController(gateway, previewResult = refundPreviewResult(refundPreview(destination = AccountId(""))))
             gateway.refundPages +=
                 DarkRouteReplacementRefundCandidatesResult.Loaded(
                     candidates = listOf(refundCandidate("original-1")),
                     hasMore = false,
                 )
-            controller.loadRefundCandidates()
+            val controller = refundController(gateway)
+            assertEquals(listOf(50 to 0), gateway.refundCalls)
+            assertTrue(controller.refundCandidatesLoaded)
+            assertEquals(1, controller.refundCandidates.rows.size)
+
+            val emptyGateway = ScriptedRouteGateway()
+            emptyGateway.refundPages +=
+                DarkRouteReplacementRefundCandidatesResult.Loaded(
+                    candidates = emptyList(),
+                    hasMore = false,
+                )
+            val emptyController = refundController(emptyGateway)
+            assertEquals(1, emptyGateway.refundCalls.size)
+            assertTrue(emptyController.refundCandidatesLoaded)
+            assertTrue(emptyController.refundCandidates.rows.isEmpty())
+
+            // While the very first query is suspended, the result is still loading/unloaded,
+            // never a completed empty result.
+            val slowGateway = ScriptedRouteGateway()
+            slowGateway.refundPages += DarkRouteReplacementRefundCandidatesResult.Loaded(emptyList(), false)
+            slowGateway.refundGate = CompletableDeferred()
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val slowController = DarkRouteReplacementController(slowGateway)
+            val job = scope.async { slowController.loadPreview(transactionId) }
+            assertTrue(slowController.refundCandidates.loading)
+            assertFalse(slowController.refundCandidatesLoaded)
+            assertEquals(1, slowGateway.refundCalls.size)
+            slowGateway.refundGate?.complete(Unit)
+            job.await()
+            assertFalse(slowController.refundCandidates.loading)
+            assertTrue(slowController.refundCandidatesLoaded)
+            scope.cancel()
+        }
+
+    @Test
+    fun linkedRefundRejectsBlankDestinationAccount() =
+        runBlocking<Unit> {
+            val gateway = ScriptedRouteGateway()
+            gateway.refundPages +=
+                DarkRouteReplacementRefundCandidatesResult.Loaded(
+                    candidates = listOf(refundCandidate("original-1")),
+                    hasMore = false,
+                )
+            val controller = refundController(gateway, previewResult = refundPreviewResult(refundPreview(destination = AccountId(""))))
 
             controller.selectRefundOriginal(TransactionId("original-1"))
             assertNotNull(controller.targetError)
@@ -524,7 +644,6 @@ class DarkRouteReplacementControllerTest {
     fun refundCandidateReadFailureKeepsRowsAndAllowsRetry() =
         runBlocking<Unit> {
             val gateway = ScriptedRouteGateway()
-            val controller = refundController(gateway)
             gateway.refundPages +=
                 DarkRouteReplacementRefundCandidatesResult.Loaded(
                     candidates = listOf(refundCandidate("original-1")),
@@ -536,8 +655,12 @@ class DarkRouteReplacementControllerTest {
                     candidates = listOf(refundCandidate("original-2")),
                     hasMore = false,
                 )
+            val controller = refundController(gateway)
 
-            controller.loadRefundCandidates()
+            assertEquals(1, controller.refundCandidates.rows.size)
+            assertEquals(50, controller.refundCandidates.pageOffset)
+            assertTrue(controller.refundCandidates.hasMore)
+
             controller.loadRefundCandidates()
             assertEquals(1, controller.refundCandidates.rows.size)
             assertEquals(50, controller.refundCandidates.pageOffset)
@@ -743,7 +866,7 @@ class DarkRouteReplacementControllerTest {
         }
 
     @Test
-    fun confirmCancellationRestoresSubmittingAndClearsFrozenRequest() =
+    fun confirmCancellationAfterDispatchPreservesFrozenRequestUnknownAndBlocksDismiss() =
         runBlocking<Unit> {
             val gateway = ScriptedRouteGateway()
             val replaced = mutableListOf<Int>()
@@ -754,11 +877,132 @@ class DarkRouteReplacementControllerTest {
             assertFailsWith<CancellationException> { controller.confirmReplacement() }
 
             assertFalse(controller.submitting)
-            assertFalse(controller.submitUnknown)
-            assertNull(controller.retainedRequest)
+            assertTrue(controller.submitUnknown)
+            assertTrue(controller.hasUnresolvedOperation)
+            assertFalse(controller.canDismiss)
+            val frozen = controller.retainedRequest
+            assertNotNull(frozen)
+            assertEquals(ImportRequestId("route-req-1"), frozen.identity.requestId)
             assertEquals(transferPreviewResult().preview, controller.preview)
-            assertTrue(controller.canConfirm)
+            assertFalse(controller.canConfirm)
+            assertTrue(controller.canRecheck)
+            assertEquals(1, gateway.requestIdCalls)
             assertTrue(replaced.isEmpty())
+
+            gateway.recheckHandler = {
+                ImportRouteReplacementCommitResolution.MatchingReceipt(transferReceipt("route-req-1"))
+            }
+            controller.recheckReplacement()
+            assertEquals(1, gateway.recheckCalls.size)
+            assertSame(frozen, gateway.recheckCalls.single())
+            assertFalse(controller.submitUnknown)
+            assertTrue(controller.canDismiss)
+            assertEquals(transferReceipt(), controller.receipt)
+            assertEquals(listOf(1), replaced)
+            assertEquals(1, gateway.requestIdCalls)
+        }
+
+    @Test
+    fun unknownCommitBlocksDismissAndRestoresFrozenRequestThroughStore() =
+        runBlocking<Unit> {
+            val gateway = ScriptedRouteGateway()
+            val replaced = mutableListOf<Int>()
+            val store = DarkRouteReplacementFrozenOperationStore()
+            gateway.executeHandler = { request ->
+                DarkRouteReplacementExecutionResult.UnknownCommit(request, "结果未知")
+            }
+            val controller = transferController(gateway, replaced = replaced, operationStore = store)
+            controller.selectTransferAccount(otherAccount)
+            controller.confirmReplacement()
+
+            val frozen = controller.retainedRequest
+            assertNotNull(frozen)
+            assertTrue(controller.submitUnknown)
+            assertFalse(controller.canDismiss)
+            assertTrue(controller.hasUnresolvedOperation)
+            assertNotNull(store.snapshot)
+            assertEquals(1, gateway.requestIdCalls)
+
+            val restored =
+                DarkRouteReplacementController(
+                    gateway = gateway,
+                    onReplaced = { replaced += 1 },
+                    operationStore = store,
+                )
+            assertTrue(restored.submitUnknown)
+            assertFalse(restored.canDismiss)
+            assertTrue(restored.hasUnresolvedOperation)
+            assertEquals(frozen, restored.retainedRequest)
+            assertEquals(transactionId, restored.transactionId)
+            assertTrue(restored.entryVisible)
+            assertEquals(transferPreviewResult().preview, restored.preview)
+            assertTrue(restored.canRecheck)
+            assertFalse(restored.canConfirm)
+            assertEquals(1, gateway.requestIdCalls)
+
+            gateway.recheckHandler = {
+                ImportRouteReplacementCommitResolution.MatchingReceipt(transferReceipt("route-req-1"))
+            }
+            restored.recheckReplacement()
+            assertEquals(1, gateway.recheckCalls.size)
+            assertSame(frozen, gateway.recheckCalls.single())
+            assertEquals(1, gateway.requestIdCalls)
+            assertFalse(restored.submitUnknown)
+            assertTrue(restored.canDismiss)
+            assertEquals(transferReceipt(), restored.receipt)
+            assertEquals(listOf(1), replaced)
+            assertNull(store.snapshot)
+        }
+
+    @Test
+    fun runtimeGenerationMismatchRejectsStalePreviewCommitAndRecheck() =
+        runBlocking<Unit> {
+            val gateway = ScriptedRouteGateway()
+            gateway.currentGeneration = 1
+            gateway.previewResult = transferPreviewResult(previewGeneration = 1)
+            val controller = DarkRouteReplacementController(gateway)
+            controller.loadPreview(transactionId)
+            assertEquals(1, controller.previewGeneration)
+            assertTrue(controller.entryVisible)
+
+            gateway.currentGeneration = 2
+            controller.selectTransferAccount(otherAccount)
+            gateway.executeHandler = { request ->
+                DarkRouteReplacementExecutionResult.Completed(
+                    ImportRouteReplacementResult.Replaced(transferReceipt(request.identity.requestId.value)),
+                )
+            }
+            controller.confirmReplacement()
+
+            assertTrue(controller.submitUnknown)
+            assertFalse(controller.canDismiss)
+            val frozen = controller.retainedRequest
+            assertNotNull(frozen)
+            assertEquals(ImportRequestId("route-req-1"), frozen.identity.requestId)
+            assertEquals(1, gateway.requestIdCalls)
+            assertTrue(gateway.executeCalls.isEmpty())
+            assertEquals(listOf<Int?>(1), gateway.generationRejectedExecutions)
+            assertEquals(DARK_IMPORT_GENERATION_CHANGED_MESSAGE, controller.commitMessage)
+
+            controller.recheckReplacement()
+            assertTrue(controller.submitUnknown)
+            assertSame(frozen, controller.retainedRequest)
+            assertEquals(RouteReplacementCheckOutcome.UNAVAILABLE, controller.checkOutcome)
+            assertTrue(gateway.recheckCalls.isEmpty())
+            assertEquals(listOf<Int?>(1), gateway.generationRejectedRechecks)
+            assertEquals(1, gateway.requestIdCalls)
+
+            // A preview read on generation 1 that lands after the runtime moved to generation 2 is
+            // discarded as an invalid read rather than shown or used for a commit.
+            val staleGateway = ScriptedRouteGateway()
+            staleGateway.currentGeneration = 2
+            staleGateway.previewResult = transferPreviewResult(previewGeneration = 1)
+            val staleController = DarkRouteReplacementController(staleGateway)
+            staleController.loadPreview(transactionId)
+            assertFalse(staleController.entryVisible)
+            val invalid = staleController.previewOutcome as DarkRouteReplacementPreviewResult.InvalidRead
+            assertEquals(DARK_IMPORT_GENERATION_CHANGED_MESSAGE, invalid.message)
+            assertFalse(staleController.canConfirm)
         }
 
     @Test
@@ -796,6 +1040,152 @@ class DarkRouteReplacementControllerTest {
             assertFalse(busy.last())
             assertEquals(1, gateway.previewCalls.size)
             scope.cancel()
+        }
+
+    private class FakeRouteReplacementStatusReadPort(
+        private val command: OccupiedImportCommand?,
+    ) : ImportRouteReplacementCommitStatusReadPort {
+        override fun find(
+            ledgerId: LedgerId,
+            requestId: ImportRequestId,
+        ): OccupiedImportCommand? = command
+    }
+
+    private fun noopStateReadPort(): LedgerCurrentStateReadPort =
+        object : LedgerCurrentStateReadPort {
+            override fun loadCurrentRows(ledgerId: LedgerId): List<CurrentVersionRow> = emptyList()
+
+            override fun findManualExpenseByRequest(
+                ledgerId: LedgerId,
+                requestId: RequestId,
+            ): ManualExpenseCommitRecord? = null
+
+            override fun findManualExpenseByReceipt(
+                ledgerId: LedgerId,
+                receipt: ConfirmedExpenseReceipt,
+            ): ManualExpenseCommitRecord? = null
+
+            override fun findManualIncomeByRequest(
+                ledgerId: LedgerId,
+                requestId: RequestId,
+            ): ManualIncomeCommitRecord? = null
+
+            override fun findManualIncomeByReceipt(
+                ledgerId: LedgerId,
+                receipt: ConfirmedIncomeReceipt,
+            ): ManualIncomeCommitRecord? = null
+
+            override fun findManualTransferByRequest(
+                ledgerId: LedgerId,
+                requestId: RequestId,
+            ): ManualTransferCommitRecord? = null
+
+            override fun findManualTransferByReceipt(
+                ledgerId: LedgerId,
+                receipt: ConfirmedTransferReceipt,
+            ): ManualTransferCommitRecord? = null
+        }
+
+    private fun facadeWithRouteStatus(command: OccupiedImportCommand): P503LedgerFacade {
+        val catalog = (LedgerCatalog.create(accounts = emptyList(), categories = emptyList()) as DomainResult.Success).value
+        val readPort = noopStateReadPort()
+        val resolver = ResolveManualExpenseCommitStatus(readPort)
+        val commitPort =
+            ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+                ConfirmedManualExpenseResult.Rejected(DomainViolation.InvalidOrdinaryExpense)
+            }
+        val tracker = CommitOnceInvocationTracker(commitPort)
+        val executeConfirmed =
+            ExecuteConfirmedManualExpense(
+                tracker,
+                ConfirmedManualExpenseIdSource { error("unused id source") },
+                ConfirmedExpenseTransactionFactory { _, _ -> error("unused transaction factory") },
+            )
+        val submission = ExecuteManualExpenseSubmission(ExecuteManualExpenseSave(executeConfirmed), tracker, resolver)
+        return P503LedgerFacade(
+            ledgerId = ledgerId,
+            currency = CurrencyUnit("CNY", 2),
+            catalog = catalog,
+            parseAmount = ParseManualExpenseAmount(),
+            baseOptionsProvider = QueryManualExpenseOptions(ledgerId, catalog),
+            baseQueryCurrentState = QueryLedgerCurrentState(readPort, ledgerId, catalog),
+            resolveCommitStatus = resolver,
+            submitExpense = submission,
+            requestIdSource = ManualExpenseRequestIdSource { RequestId("request-route-test") },
+            ledgerClock = LedgerClock { Instant.parse(createdAt) },
+            baseSummarizeActivity = SummarizeLedgerActivity(catalog),
+            resolveRouteReplacementCommitStatus =
+                ResolveImportRouteReplacementCommitStatus(FakeRouteReplacementStatusReadPort(command)),
+        )
+    }
+
+    private fun scopeFor(facade: P503LedgerFacade): LedgerLeaseScope {
+        val owner =
+            LedgerRuntimeOwner(
+                openGeneration = { facade },
+                closeGraph = {},
+                facadeOf = { it },
+            )
+        owner.startup()
+        return LedgerLeaseScope(owner)
+    }
+
+    @Test
+    fun matchingRouteReplacementRecheckTriggersDeduplicatedGatewayWriteSuccess() =
+        runBlocking<Unit> {
+            val request =
+                ImportRouteReplacementRequest(
+                    identity = ImportRequestIdentity(ledgerId, ImportRequestId("route-req-1")),
+                    candidateId = candidateId,
+                    expectedContentHash = "content-hash-1",
+                    expectedLatestRouteSequence = 1,
+                    expectedCurrentVersionId = versionId,
+                    target = ImportRouteReplacementTarget.CompleteOwnTransfer(observedAccount, otherAccount),
+                    createdAt = createdAt,
+                )
+            val binding =
+                ImportRouteReplacementCommitBinding(
+                    commandKind = "route_replace",
+                    scopeId = candidateId.value,
+                    requestFingerprint = importRouteReplacementFingerprint(request),
+                    candidateId = candidateId.value,
+                    transactionId = transactionId.value,
+                    createdTransactionId = transactionId.value,
+                    expectedRouteSequence = 1,
+                    expectedContentHash = request.expectedContentHash,
+                    expectedCurrentVersionId = versionId.value,
+                    resultKind = "accepted",
+                    routeSequence = 2,
+                    routeKind = IMPORT_ROUTE_REPLACEMENT_TRANSFER_ROUTE_KIND,
+                    routeCategoryId = null,
+                    routeFundingAccountId = null,
+                    routeFromAccountId = observedAccount.value,
+                    routeToAccountId = otherAccount.value,
+                    routeOriginalTransactionId = null,
+                    replacementVersionId = "version-replacement-1",
+                )
+            var writeSuccessCount = 0
+            val gateway =
+                LedgerLeaseDarkImportGateway(
+                    leaseScope = scopeFor(facadeWithRouteStatus(OccupiedImportCommand(binding))),
+                    onWriteSuccess = { writeSuccessCount += 1 },
+                )
+
+            val resolution = gateway.recheckRouteReplacementAt(request, expectedGeneration = 1)
+            assertEquals(
+                ImportRouteReplacementCommitResolution.MatchingReceipt(transferReceipt("route-req-1")),
+                resolution,
+            )
+            assertEquals(1, writeSuccessCount)
+
+            // The same frozen request rechecked again stays deduplicated.
+            gateway.recheckRouteReplacementAt(request, expectedGeneration = 1)
+            assertEquals(1, writeSuccessCount)
+
+            // A superseded generation is not even resolved and never invokes the write callback.
+            val stale = gateway.recheckRouteReplacementAt(request, expectedGeneration = 99)
+            assertEquals(ImportRouteReplacementCommitResolution.Unavailable, stale)
+            assertEquals(1, writeSuccessCount)
         }
 
     @Test
