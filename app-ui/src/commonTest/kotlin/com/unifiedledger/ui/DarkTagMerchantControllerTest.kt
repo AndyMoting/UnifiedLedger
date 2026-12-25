@@ -3,9 +3,11 @@ package com.unifiedledger.ui
 import com.unifiedledger.application.AnnotationFailureCode
 import com.unifiedledger.application.AnnotationReceiptOutcome
 import com.unifiedledger.application.AnnotationRequestId
+import com.unifiedledger.application.CatalogAuthority
 import com.unifiedledger.application.CounterpartyCommandResult
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.MerchantMonthlyAccumulationResult
+import com.unifiedledger.application.SearchTimeWindow
 import com.unifiedledger.application.TagMerchantCommandReceipt
 import com.unifiedledger.application.TagMerchantCommandResult
 import com.unifiedledger.application.TagMerchantFailureCode
@@ -15,8 +17,11 @@ import com.unifiedledger.application.TagMerchantFilterPage
 import com.unifiedledger.application.TagMerchantFilterReadResult
 import com.unifiedledger.application.TagMerchantReceiptOutcome
 import com.unifiedledger.application.TagMerchantRequestId
+import com.unifiedledger.application.TransactionAnnotationReader
 import com.unifiedledger.application.TransactionAnnotationReceipt
 import com.unifiedledger.application.TransactionAnnotationResult
+import com.unifiedledger.application.TransactionAnnotationSnapshot
+import com.unifiedledger.application.projectCatalogSnapshot
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
@@ -42,12 +47,16 @@ import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.ui.shell.DARK_MERCHANT_ACCUMULATION_DISCLOSURE
 import com.unifiedledger.ui.shell.DARK_SEARCH_TAG_MERCHANT_OVERLAP_MESSAGE
+import com.unifiedledger.ui.shell.DARK_TAG_MERCHANT_ANNOTATION_READ_FAILED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_TAG_MERCHANT_ANNOTATION_UNAVAILABLE_MESSAGE
 import com.unifiedledger.ui.shell.DarkAnnotationEditController
 import com.unifiedledger.ui.shell.DarkAnnotationUpdateOutcome
 import com.unifiedledger.ui.shell.DarkCounterpartyCommandOutcome
 import com.unifiedledger.ui.shell.DarkCounterpartyItem
+import com.unifiedledger.ui.shell.DarkLedgerAmountLine
 import com.unifiedledger.ui.shell.DarkMerchantMonthlyAccumulation
 import com.unifiedledger.ui.shell.DarkMerchantMonthlyAccumulationResult
+import com.unifiedledger.ui.shell.DarkTagMerchantAnnotatedEntriesResult
 import com.unifiedledger.ui.shell.DarkTagMerchantCatalog
 import com.unifiedledger.ui.shell.DarkTagMerchantCatalogResult
 import com.unifiedledger.ui.shell.DarkTagMerchantCommandOutcome
@@ -71,6 +80,14 @@ import com.unifiedledger.ui.shell.darkAnnotationVisibleTags
 import com.unifiedledger.ui.shell.darkCounterpartyCommandOutcome
 import com.unifiedledger.ui.shell.darkManagerSupportsDelete
 import com.unifiedledger.ui.shell.darkMerchantMonthlyAccumulationResult
+import com.unifiedledger.ui.shell.darkSearchMerchantAccumulationAmountLines
+import com.unifiedledger.ui.shell.darkSearchResultAmountLineText
+import com.unifiedledger.ui.shell.darkSearchResultItem
+import com.unifiedledger.ui.shell.darkSearchTagGroupAmountText
+import com.unifiedledger.ui.shell.darkSearchTagGroupTotalDisplays
+import com.unifiedledger.ui.shell.darkSearchWindowSummary
+import com.unifiedledger.ui.shell.darkSortTagMerchantFilterEntries
+import com.unifiedledger.ui.shell.darkTagMerchantAnnotatedEntries
 import com.unifiedledger.ui.shell.darkTagMerchantCommandOutcome
 import com.unifiedledger.ui.shell.darkTagMerchantFilterFailureMessage
 import com.unifiedledger.ui.shell.darkTagMerchantFilterResultFromRead
@@ -995,6 +1012,261 @@ class DarkTagMerchantControllerTest {
             )
             gate.complete(Unit)
             assertEquals(DarkTagMerchantCommandOutcome.Accepted, pending.await())
+            assertTrue(controller.canDismiss)
+        }
+
+    @Test
+    fun firstPageDuplicateTransactionIdsAreRejectedBeforeAggregation() =
+        runBlocking {
+            val gateway = FakeDarkTagMerchantGateway(initialCatalog = baseCatalog())
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val controller = DarkTagMerchantSearchController(gateway, march)
+            controller.toggleTag(tagA)
+            val duplicate =
+                DarkTagMerchantFilterEntry(
+                    row = filterEntry("tx-1", 10_000L, listOf(tagA), "2026-03-10T02:00:00Z").row,
+                    tagIds = listOf(tagA),
+                    merchantId = null,
+                )
+            gateway.combinedFilterResponder = { _, _, _ ->
+                DarkTagMerchantFilterResult.Loaded(
+                    DarkTagMerchantFilterPage(
+                        catalogItemVersion = 1L,
+                        entries = listOf(duplicate, duplicate),
+                        hasMore = true,
+                        nextCursor = TagMerchantFilterCursor(100L, "tx-1"),
+                        tagGroupTotals = mapOf(tagA to mapOf(cny to 10_000L)),
+                    ),
+                )
+            }
+            assertTrue(controller.submit(scope))
+            assertTrue(controller.entries.isEmpty())
+            assertEquals(DARK_SEARCH_TAG_MERCHANT_OVERLAP_MESSAGE, controller.failure)
+            assertTrue(controller.tagGroupTotals.isEmpty())
+            assertNull(controller.nextCursor)
+            assertFalse(controller.hasMore)
+            assertNull(controller.loadMoreFailure)
+        }
+
+    @Test
+    fun customWindowSummaryDistinguishesDateOnlyAndIsoInstantRanges() {
+        val instantSummary =
+            darkSearchWindowSummary(
+                SearchTimeWindow.Custom(
+                    Instant.parse("2026-05-01T00:30:00Z"),
+                    Instant.parse("2026-05-01T01:30:00Z"),
+                ),
+            )
+        assertFalse(instantSummary.contains("2026-04-30"))
+        assertTrue(instantSummary.contains("2026-05-01T00:30:00Z"))
+        assertTrue(instantSummary.contains("2026-05-01T01:30:00Z"))
+
+        val dateOnly = searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-01", "2026-11-30")
+        assertEquals("2026-11-01 至 2026-11-30", darkSearchWindowSummary(assertNotNull(dateOnly)))
+        val sameDay = searchWindowOf(SearchWindowChoice.CUSTOM, "2026-11-01", "2026-11-01")
+        assertEquals("2026-11-01 至 2026-11-01", darkSearchWindowSummary(assertNotNull(sameDay)))
+    }
+
+    @Test
+    fun tagMerchantAnnotatedEntriesFailExplicitlyOnAnnotationReadFailure() {
+        val row = filterEntry("tx-1", 10_000L, emptyList(), "2026-03-10T02:00:00Z").row
+        val missing =
+            assertIs<DarkTagMerchantAnnotatedEntriesResult.Failed>(
+                darkTagMerchantAnnotatedEntries(ledgerId, listOf(row), reader = null),
+            )
+        assertEquals(DARK_TAG_MERCHANT_ANNOTATION_UNAVAILABLE_MESSAGE, missing.message)
+
+        val throwing = TransactionAnnotationReader { _, _ -> throw IllegalStateException("annotation db failure") }
+        val failed =
+            assertIs<DarkTagMerchantAnnotatedEntriesResult.Failed>(
+                darkTagMerchantAnnotatedEntries(ledgerId, listOf(row), throwing),
+            )
+        assertEquals(DARK_TAG_MERCHANT_ANNOTATION_READ_FAILED_MESSAGE, failed.message)
+
+        val nullSnapshot = TransactionAnnotationReader { _, _ -> null }
+        val failedNull =
+            assertIs<DarkTagMerchantAnnotatedEntriesResult.Failed>(
+                darkTagMerchantAnnotatedEntries(ledgerId, listOf(row), nullSnapshot),
+            )
+        assertEquals(DARK_TAG_MERCHANT_ANNOTATION_READ_FAILED_MESSAGE, failedNull.message)
+
+        val cancellation = CancellationException("annotation-cancel")
+        val cancelling = TransactionAnnotationReader { _, _ -> throw cancellation }
+        assertSame(
+            cancellation,
+            assertFailsWith<CancellationException> {
+                darkTagMerchantAnnotatedEntries(ledgerId, listOf(row), cancelling)
+            },
+        )
+
+        val loaded =
+            assertIs<DarkTagMerchantAnnotatedEntriesResult.Loaded>(
+                darkTagMerchantAnnotatedEntries(
+                    ledgerId = ledgerId,
+                    rows = listOf(row),
+                    reader =
+                        TransactionAnnotationReader { _, transaction ->
+                            TransactionAnnotationSnapshot(
+                                ledgerId = ledgerId,
+                                transactionId = transaction,
+                                currentAnnotationRevision = 1L,
+                                currentVersionId = versionId,
+                                tagIds = listOf(tagA),
+                                merchantId = MerchantId("m-existing"),
+                            )
+                        },
+                ),
+            )
+        assertEquals(listOf(tagA), loaded.entries.single().tagIds)
+        assertEquals(MerchantId("m-existing"), loaded.entries.single().merchantId)
+    }
+
+    @Test
+    fun tagMerchantSearchProjectionMatchesRegularSearchAmounts() {
+        val entry = filterEntry("tx-1", 10_000L, listOf(tagA), "2026-03-10T02:00:00Z")
+        val catalog = ledgerCatalog()
+        val snapshot = projectCatalogSnapshot(CatalogAuthority(ledgerId, catalog, 1L))
+        val result =
+            darkTagMerchantFilterResultFromRead(
+                result =
+                    TagMerchantFilterReadResult.Success(
+                        TagMerchantFilterPage(
+                            catalogItemVersion = 1L,
+                            entries = listOf(entry),
+                            hasMore = false,
+                            nextCursor = null,
+                            catalog = catalog,
+                        ),
+                    ),
+                selectedTagIds = setOf(tagA),
+                ledgerId = ledgerId,
+            ) { item -> darkSearchResultItem(item.row, snapshot, catalog) }
+        val loaded = assertIs<DarkTagMerchantFilterResult.Loaded>(result)
+        val projected = assertNotNull(loaded.page.entries.single().searchItem)
+        val regular = darkSearchResultItem(entry.row, snapshot, catalog)
+        assertEquals(regular.amountLines, projected.amountLines)
+        assertEquals(regular.headerText, projected.headerText)
+        assertEquals(regular.categoryBadges, projected.categoryBadges)
+        assertTrue(projected.amountLines.isNotEmpty())
+
+        val sorted = darkSortTagMerchantFilterEntries(loaded.page.entries)
+        assertEquals(projected, sorted.single().searchItem)
+    }
+
+    @Test
+    fun tagMerchantSearchUiHelpersMaskAmountsWhenEnabled() {
+        val accumulation =
+            DarkMerchantMonthlyAccumulation(
+                merchantId = MerchantId("m-existing"),
+                month = march,
+                netExpenseByCurrency = mapOf(cny to 1_234L),
+                transactionCount = 2,
+            )
+        assertEquals(listOf("12.34 CNY"), darkSearchMerchantAccumulationAmountLines(accumulation))
+        val maskedAccumulation = darkSearchMerchantAccumulationAmountLines(accumulation, masked = true)
+        assertTrue(maskedAccumulation.single().contains(HIG_AMOUNT_MASK_TOKEN))
+        assertFalse(maskedAccumulation.single().contains("12.34"))
+
+        assertEquals("12.34 CNY", darkSearchTagGroupAmountText(mapOf(cny to 1_234L)))
+        val maskedGroup = darkSearchTagGroupAmountText(mapOf(cny to 1_234L), masked = true)
+        assertTrue(maskedGroup.contains(HIG_AMOUNT_MASK_TOKEN))
+        assertFalse(maskedGroup.contains("12.34"))
+
+        val displays =
+            darkSearchTagGroupTotalDisplays(
+                totals = mapOf(tagA to mapOf(cny to 1_234L)),
+                catalog = baseCatalog(),
+                masked = true,
+            )
+        assertTrue(displays.single().amountLines.single().contains(HIG_AMOUNT_MASK_TOKEN))
+        assertFalse(displays.single().amountLines.single().contains("12.34"))
+
+        val line = DarkLedgerAmountLine(accountName = "银行卡", minorUnits = -10_000L, currency = cny)
+        val maskedLine = darkSearchResultAmountLineText(line, masked = true)
+        assertTrue(maskedLine.contains("银行卡"))
+        assertTrue(maskedLine.contains(HIG_AMOUNT_MASK_TOKEN))
+        assertFalse(maskedLine.contains("100.00"))
+        assertEquals(-10_000L, line.minorUnits)
+    }
+
+    @Test
+    fun annotationSubmittingCallbackFiresSynchronouslyAroundSuspension() =
+        runBlocking {
+            val base = FakeDarkTagMerchantGateway(initialCatalog = baseCatalog())
+            seedAnnotation(base)
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val gated =
+                object : DarkTagMerchantGateway by base {
+                    override suspend fun updateTransactionAnnotation(
+                        transactionId: TransactionId,
+                        tagIds: Set<TagId>,
+                        merchantId: MerchantId?,
+                        expectedAnnotationRevision: Long,
+                        expectedCurrentVersionId: TransactionVersionId,
+                        retainedTagIds: Set<TagId>,
+                        retainedMerchantId: MerchantId?,
+                    ): DarkAnnotationUpdateOutcome {
+                        started.complete(Unit)
+                        gate.await()
+                        return base.updateTransactionAnnotation(
+                            transactionId = transactionId,
+                            tagIds = tagIds,
+                            merchantId = merchantId,
+                            expectedAnnotationRevision = expectedAnnotationRevision,
+                            expectedCurrentVersionId = expectedCurrentVersionId,
+                            retainedTagIds = retainedTagIds,
+                            retainedMerchantId = retainedMerchantId,
+                        )
+                    }
+                }
+            val events = mutableListOf<Boolean>()
+            val controller = DarkAnnotationEditController(gated, onSubmittingChanged = { events += it })
+            controller.load(transactionId)
+            controller.toggleTag(TagId("tag-existing"))
+
+            val pending = async(Dispatchers.Unconfined) { controller.submit() }
+            started.await()
+            assertEquals(listOf(true), events)
+            assertTrue(controller.submitting)
+            assertFalse(controller.canDismiss)
+
+            gate.complete(Unit)
+            assertIs<DarkAnnotationUpdateOutcome.Accepted>(pending.await())
+            assertEquals(listOf(true, false), events)
+            assertTrue(controller.canDismiss)
+        }
+
+    @Test
+    fun managerBusyCallbackFiresSynchronouslyAroundSuspension() =
+        runBlocking {
+            val base = FakeDarkTagMerchantGateway(initialCatalog = baseCatalog())
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val gated =
+                object : DarkTagMerchantGateway by base {
+                    override suspend fun createCatalogItem(
+                        kind: CatalogItemKind,
+                        name: String,
+                    ): DarkTagMerchantCommandOutcome {
+                        started.complete(Unit)
+                        gate.await()
+                        return base.createCatalogItem(kind, name)
+                    }
+                }
+            val events = mutableListOf<Boolean>()
+            val controller = DarkTagMerchantManagerController(gated, onBusyChanged = { events += it })
+            controller.load()
+
+            val pending = async(Dispatchers.Unconfined) { controller.createTag("新标签") }
+            started.await()
+            assertEquals(listOf(true), events)
+            assertTrue(controller.busy)
+            assertFalse(controller.canDismiss)
+
+            gate.complete(Unit)
+            assertEquals(DarkTagMerchantCommandOutcome.Accepted, pending.await())
+            assertEquals(listOf(true, false), events)
             assertTrue(controller.canDismiss)
         }
 }

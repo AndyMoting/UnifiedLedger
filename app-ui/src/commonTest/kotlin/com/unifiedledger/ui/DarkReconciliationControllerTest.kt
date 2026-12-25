@@ -35,6 +35,7 @@ import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.ui.shell.DARK_RECONCILIATION_NOT_READY_MESSAGE
+import com.unifiedledger.ui.shell.DARK_RECONCILIATION_NO_CONFIRM_IDENTITY_MESSAGE
 import com.unifiedledger.ui.shell.DarkReconciliationAuditResult
 import com.unifiedledger.ui.shell.DarkReconciliationBindResult
 import com.unifiedledger.ui.shell.DarkReconciliationBindableResult
@@ -44,6 +45,12 @@ import com.unifiedledger.ui.shell.DarkReconciliationGateway
 import com.unifiedledger.ui.shell.DarkReconciliationPageResult
 import com.unifiedledger.ui.shell.DarkReconciliationProposalsResult
 import com.unifiedledger.ui.shell.DarkReconciliationSummaryResult
+import com.unifiedledger.ui.shell.InMemoryDarkReconciliationConfirmIdentityStore
+import com.unifiedledger.ui.shell.darkReconciliationCandidateDisplayText
+import com.unifiedledger.ui.shell.darkReconciliationConfirmDisplayLines
+import com.unifiedledger.ui.shell.darkReconciliationEvidenceDisplayText
+import com.unifiedledger.ui.shell.darkReconciliationQueueRowDisplayText
+import com.unifiedledger.ui.shell.darkReconciliationSummaryAmountDisplayText
 import com.unifiedledger.ui.shell.darkReconciliationSummaryRows
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -865,4 +872,230 @@ class DarkReconciliationControllerTest {
             assertNull(controller.pendingConfirmIdentity)
             assertEquals(1, gateway.identityMints)
         }
+
+    @Test
+    fun bindEvidenceACompletingDoesNotClobberReselectedEvidenceBOnSameLeg() =
+        runBlocking {
+            val gateway = loadedGateway()
+            gateway.bindableHandler = {
+                DarkReconciliationBindableResult.Loaded(listOf(evidence("evidence-1"), evidence("evidence-2")))
+            }
+            val gate = CompletableDeferred<Unit>()
+            gateway.bindHandler = { _, _, _ ->
+                gate.await()
+                DarkReconciliationBindResult.Bound(projection())
+            }
+            val controller = DarkReconciliationController(gateway, accountId)
+            controller.loadQueue()
+            controller.openLeg(queueRow())
+            // B is selected; bind explicitly targets A while B stays the current selection.
+            assertTrue(controller.selectBindEvidence("evidence-2"))
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val job = scope.async { controller.bind(evidenceId = "evidence-1") }
+            assertTrue(controller.binding)
+            // Selection is guarded while the write is in flight on the same leg.
+            assertFalse(controller.selectBindEvidence("evidence-1"))
+            assertFalse(controller.selectBindEvidence("evidence-2"))
+            assertEquals("evidence-2", controller.selectedBindEvidenceId)
+
+            gate.complete(Unit)
+            assertIs<DarkReconciliationBindResult.Bound>(job.await())
+            // The late bind result for A must not clear or overwrite B's selection.
+            assertEquals("evidence-2", controller.selectedBindEvidenceId)
+            assertTrue(assertNotNull(controller.detailNotice).contains("已绑定"))
+            assertTrue(gateway.summaryCalls.size >= 2)
+            scope.cancel()
+        }
+
+    @Test
+    fun unknownConfirmIdentitySurvivesControllerRecreationViaSharedStore() =
+        runBlocking {
+            val gateway = loadedGateway()
+            gateway.confirmHandler = { _, _, _ ->
+                DarkReconciliationConfirmResult.Unavailable("核对结果未确认")
+            }
+            val store = InMemoryDarkReconciliationConfirmIdentityStore()
+            val ledgerProvider: () -> LedgerId? = { ledgerId }
+            val first = DarkReconciliationController(
+                gateway = gateway,
+                accountId = accountId,
+                confirmIdentityStore = store,
+                ledgerIdProvider = ledgerProvider,
+            )
+            first.loadQueue()
+            first.openLeg(queueRow())
+            assertTrue(first.selectCandidate(0, 0))
+            val uncertain = first.confirm()
+            assertIs<DarkReconciliationConfirmResult.Unavailable>(uncertain)
+            assertEquals(listOf(identity()), gateway.confirmIdentities)
+            assertTrue(first.hasUnresolvedConfirm)
+            assertNotNull(store.load(ledgerId, "evidence-1", "posting-1"))
+            first.closeLeg()
+
+            gateway.confirmHandler = { _, _, _ -> DarkReconciliationConfirmResult.Linked(receipt()) }
+            val reopened = DarkReconciliationController(
+                gateway = gateway,
+                accountId = accountId,
+                confirmIdentityStore = store,
+                ledgerIdProvider = ledgerProvider,
+            )
+            reopened.loadQueue()
+            reopened.openLeg(queueRow())
+            assertTrue(reopened.hasUnresolvedConfirm)
+            assertTrue(reopened.selectCandidate(0, 0))
+            assertEquals(identity(), reopened.pendingConfirmIdentity)
+            assertEquals(1, gateway.identityMints)
+
+            val linked = reopened.confirm()
+            assertIs<DarkReconciliationConfirmResult.Linked>(linked)
+            // No second identity minted for the same pair.
+            assertEquals(1, gateway.identityMints)
+            assertEquals(listOf(identity(), identity()), gateway.confirmIdentities)
+            assertFalse(reopened.hasUnresolvedConfirm)
+            assertNull(store.load(ledgerId, "evidence-1", "posting-1"))
+        }
+
+    @Test
+    fun missingConfirmIdentityBlocksDispatchWithExplicitError() =
+        runBlocking {
+            val gateway = loadedGateway(identity = null)
+            val controller = DarkReconciliationController(gateway, accountId)
+            controller.loadQueue()
+            controller.openLeg(queueRow())
+            assertTrue(controller.selectCandidate(0, 0))
+
+            val result = controller.confirm()
+            val unavailable = assertIs<DarkReconciliationConfirmResult.Unavailable>(result)
+            assertEquals(DARK_RECONCILIATION_NO_CONFIRM_IDENTITY_MESSAGE, unavailable.message)
+            assertEquals(DARK_RECONCILIATION_NO_CONFIRM_IDENTITY_MESSAGE, controller.detailNotice)
+            assertTrue(controller.detailNoticeIsError)
+            assertFalse(controller.confirming)
+            assertTrue(gateway.confirmIdentities.isEmpty())
+            assertEquals(1, gateway.identityMints)
+            assertNotNull(controller.selectedPair)
+        }
+
+    @Test
+    fun staleQueueResponseArrivingDuringDetailRefreshAfterConfirmIsDropped() =
+        runBlocking {
+            val gateway = loadedGateway()
+            val initialRow = queueRow("posting-1")
+            val staleRow = queueRow("posting-stale")
+            val freshRow = queueRow("posting-fresh", status = P408ReconciliationStatus.CHECKED)
+            val stalePageGate = CompletableDeferred<Unit>()
+            val detailRefreshGate = CompletableDeferred<Unit>()
+            var pageCalls = 0
+            gateway.pageHandler = { _, _ ->
+                when (pageCalls++) {
+                    0 ->
+                        DarkReconciliationPageResult.Loaded(
+                            P801AccountReconciliationQueuePage(listOf(initialRow), null),
+                        )
+                    1 -> {
+                        stalePageGate.await()
+                        DarkReconciliationPageResult.Loaded(
+                            P801AccountReconciliationQueuePage(listOf(staleRow), cursor("posting-stale")),
+                        )
+                    }
+                    else ->
+                        DarkReconciliationPageResult.Loaded(
+                            P801AccountReconciliationQueuePage(listOf(freshRow), null),
+                        )
+                }
+            }
+            var proposalCalls = 0
+            gateway.proposalsHandler = { _ ->
+                if (proposalCalls++ == 0) {
+                    DarkReconciliationProposalsResult.Loaded(listOf(proposal()))
+                } else {
+                    detailRefreshGate.await()
+                    DarkReconciliationProposalsResult.Loaded(emptyList())
+                }
+            }
+            var auditCalls = 0
+            gateway.auditHandler = { postingId ->
+                val refreshed = auditCalls++ > 0
+                DarkReconciliationAuditResult.Loaded(
+                    audit(
+                        postingId.value,
+                        withLink = refreshed,
+                        status = if (refreshed) P408ReconciliationStatus.CHECKED else P408ReconciliationStatus.PENDING,
+                    ),
+                )
+            }
+            gateway.confirmHandler = { _, _, _ -> DarkReconciliationConfirmResult.Linked(receipt()) }
+            val controller = DarkReconciliationController(gateway, accountId)
+            controller.loadQueue()
+            controller.openLeg(initialRow)
+            assertEquals(P408ReconciliationStatus.PENDING, controller.selectedLeg?.status)
+            assertTrue(controller.selectCandidate(0, 0))
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val staleLoad = scope.async { controller.loadQueue() }
+            assertEquals(2, pageCalls)
+
+            val confirmJob = scope.async { controller.confirm() }
+            // Detail refresh is paused inside proposals; the stale queue response lands now.
+            stalePageGate.complete(Unit)
+            staleLoad.await()
+            assertTrue(controller.rows.none { it.postingId.value == "posting-stale" })
+            assertEquals(listOf("posting-1"), controller.rows.map { it.postingId.value })
+
+            detailRefreshGate.complete(Unit)
+            confirmJob.await()
+            assertEquals(listOf("posting-fresh"), controller.rows.map { it.postingId.value })
+            assertNull(controller.nextCursor)
+            assertEquals(P408ReconciliationStatus.CHECKED, controller.selectedLeg?.status)
+            scope.cancel()
+        }
+
+    @Test
+    fun reconciliationBusyCallbackFiresSynchronouslyAroundConfirmSuspension() =
+        runBlocking {
+            val gateway = loadedGateway()
+            val gate = CompletableDeferred<DarkReconciliationConfirmResult>()
+            gateway.confirmHandler = { _, _, _ -> gate.await() }
+            val events = mutableListOf<Boolean>()
+            val controller = DarkReconciliationController(gateway, accountId, onBusyChanged = { events += it })
+            controller.loadQueue()
+            controller.openLeg(queueRow())
+            assertTrue(controller.selectCandidate(0, 0))
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val job = scope.async { controller.confirm() }
+            assertEquals(listOf(true), events)
+            assertTrue(controller.confirming)
+
+            gate.complete(DarkReconciliationConfirmResult.Linked(receipt()))
+            assertIs<DarkReconciliationConfirmResult.Linked>(job.await())
+            assertEquals(listOf(true, false), events)
+            assertFalse(controller.isBusyForGuards)
+            scope.cancel()
+        }
+
+    @Test
+    fun reconciliationDisplayHelpersMaskAmountsWhenEnabled() {
+        val row = queueRow(amountMinor = -10_000L)
+        val unmaskedQueue = darkReconciliationQueueRowDisplayText(row, masked = false)
+        val maskedQueue = darkReconciliationQueueRowDisplayText(row, masked = true)
+        assertTrue(unmaskedQueue.contains("100.00"))
+        assertTrue(maskedQueue.contains("••••"))
+        assertFalse(maskedQueue.contains("100.00"))
+        assertEquals(-10_000L, row.amountMinor)
+
+        val summaryMasked = darkReconciliationSummaryAmountDisplayText(-10_000L, cny, masked = true)
+        assertTrue(summaryMasked.contains("••••"))
+        assertFalse(summaryMasked.contains("100.00"))
+        assertEquals("—", darkReconciliationSummaryAmountDisplayText(null, cny, masked = true))
+
+        val maskedCandidate = darkReconciliationCandidateDisplayText(candidate(), masked = true)
+        assertTrue(maskedCandidate.contains("••••"))
+        assertFalse(maskedCandidate.contains("100.00"))
+
+        val maskedEvidence = darkReconciliationEvidenceDisplayText(evidence(), masked = true)
+        assertTrue(maskedEvidence.contains("••••"))
+        assertFalse(maskedEvidence.contains("100.00"))
+
+        val maskedConfirm = darkReconciliationConfirmDisplayLines(proposal(), candidate(), masked = true)
+        assertTrue(maskedConfirm.any { it.contains("••••") })
+        assertTrue(maskedConfirm.none { it.contains("100.00") })
+    }
 }

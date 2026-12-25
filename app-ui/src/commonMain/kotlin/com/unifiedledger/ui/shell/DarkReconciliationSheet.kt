@@ -48,13 +48,18 @@ import com.unifiedledger.application.P801AccountReconciliationQueueRow
 import com.unifiedledger.application.P801CandidateProposal
 import com.unifiedledger.application.P801ReconciledLegAudit
 import com.unifiedledger.application.P801ReconciliationCandidateEvidence
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.RECONCILIATION_AUDIT_HEADER
 import com.unifiedledger.ui.RECONCILIATION_BIND_IRREVERSIBLE_WARNING
 import com.unifiedledger.ui.RECONCILIATION_CANDIDATES_HEADER
 import com.unifiedledger.ui.RECONCILIATION_OPEN_LEG_LABEL
 import com.unifiedledger.ui.RECONCILIATION_TITLE
 import com.unifiedledger.ui.UiPresentationProfile
+import com.unifiedledger.ui.cAmountText
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.reconciliationAuditDecisionLines
 import com.unifiedledger.ui.reconciliationAuditEmptyHistoryText
 import com.unifiedledger.ui.reconciliationAuditHeadlineText
@@ -62,14 +67,14 @@ import com.unifiedledger.ui.reconciliationAuditLinkHistoryText
 import com.unifiedledger.ui.reconciliationAuditNoLinkText
 import com.unifiedledger.ui.reconciliationAuditSourceText
 import com.unifiedledger.ui.reconciliationAuditStatusHistoryText
-import com.unifiedledger.ui.reconciliationBindableEvidenceText
 import com.unifiedledger.ui.reconciliationCandidateText
 import com.unifiedledger.ui.reconciliationCheckedPartitionText
 import com.unifiedledger.ui.reconciliationConfirmLines
 import com.unifiedledger.ui.reconciliationDispositionText
+import com.unifiedledger.ui.reconciliationEvidenceText
+import com.unifiedledger.ui.reconciliationFailureText
 import com.unifiedledger.ui.reconciliationNoBindableEvidenceText
 import com.unifiedledger.ui.reconciliationNoCandidateEvidenceText
-import com.unifiedledger.ui.reconciliationProposalEvidenceText
 import com.unifiedledger.ui.reconciliationQueueEmptyText
 import com.unifiedledger.ui.reconciliationQueueRowText
 import com.unifiedledger.ui.reconciliationStatusText
@@ -83,6 +88,101 @@ private const val DARK_RECONCILIATION_BIND_SECTION_TITLE = "绑定导入证据"
 private const val DARK_RECONCILIATION_CONFIRM_ACTION_LABEL = "确认核对"
 private const val DARK_RECONCILIATION_BIND_ACTION_LABEL = "绑定到该账户"
 private val DARK_RECONCILIATION_PROFILE = UiPresentationProfile.ANDROID
+
+private fun darkReconciliationMaskAmountSegment(
+    text: String,
+    amountText: String,
+    masked: Boolean,
+): String {
+    if (!masked) return text
+    if (amountText.isNotEmpty() && text.contains(amountText)) {
+        return text.replace(amountText, maskAmountText(amountText))
+    }
+    return text
+}
+
+/** Queue-row line with the amount segment masked when [masked] is true. */
+internal fun darkReconciliationQueueRowDisplayText(
+    row: P801AccountReconciliationQueueRow,
+    masked: Boolean = false,
+    profile: UiPresentationProfile = DARK_RECONCILIATION_PROFILE,
+): String =
+    darkReconciliationMaskAmountSegment(
+        text = reconciliationQueueRowText(row, profile),
+        amountText = cAmountText(row.amountMinor, row.currency, profile),
+        masked = masked,
+    )
+
+/** Candidate line with the exact amount segment masked when [masked] is true. */
+internal fun darkReconciliationCandidateDisplayText(
+    candidate: P408MatchCandidate,
+    masked: Boolean = false,
+    profile: UiPresentationProfile = DARK_RECONCILIATION_PROFILE,
+): String {
+    val posting = candidate.posting
+    return darkReconciliationMaskAmountSegment(
+        text = reconciliationCandidateText(candidate, profile),
+        amountText =
+            cAmountText(
+                posting.amountMinor,
+                CurrencyUnit(posting.currencyCode, posting.currencyPrecision),
+                profile,
+            ),
+        masked = masked,
+    )
+}
+
+/** Evidence line with the raw amount segment masked when [masked] is true. */
+internal fun darkReconciliationEvidenceDisplayText(
+    evidence: P801ReconciliationCandidateEvidence,
+    masked: Boolean = false,
+): String {
+    val text = reconciliationEvidenceText(evidence)
+    val amountMinor = evidence.rawAmountMinor
+    val precision = evidence.rawCurrencyPrecision
+    val code = evidence.rawCurrencyCode
+    val amountText =
+        if (amountMinor != null && precision != null && code != null) {
+            formatMinorUnits(amountMinor, precision) + " " + code
+        } else {
+            ""
+        }
+    return darkReconciliationMaskAmountSegment(text, amountText, masked)
+}
+
+/** Confirmation line list with its evidence amount segment masked when [masked] is true. */
+internal fun darkReconciliationConfirmDisplayLines(
+    proposal: P801CandidateProposal,
+    candidate: P408MatchCandidate,
+    masked: Boolean = false,
+    profile: UiPresentationProfile = DARK_RECONCILIATION_PROFILE,
+): List<String> {
+    val amountMinor = proposal.evidence.rawAmountMinor
+    val precision = proposal.evidence.rawCurrencyPrecision
+    val code = proposal.evidence.rawCurrencyCode
+    val amountText =
+        if (amountMinor != null && precision != null && code != null) {
+            formatMinorUnits(amountMinor, precision) + " " + code
+        } else {
+            ""
+        }
+    return reconciliationConfirmLines(proposal, candidate, profile).map { line ->
+        darkReconciliationMaskAmountSegment(line, amountText, masked)
+    }
+}
+
+/** Summary amount text with masking applied when [masked] is true. */
+internal fun darkReconciliationSummaryAmountDisplayText(
+    totalMinorUnits: Long?,
+    currency: CurrencyUnit,
+    masked: Boolean = false,
+): String {
+    val amount =
+        totalMinorUnits?.let { total ->
+            formatMinorUnits(total, currency.precision) + " " + currency.code
+        } ?: return "—"
+    return if (masked) maskAmountText(amount) else amount
+}
 
 /**
  * The dark-shell account reconciliation surface: the per-currency × five-state summary, the
@@ -99,31 +199,52 @@ internal fun DarkReconciliationSheet(
     modifier: Modifier = Modifier,
     onChanged: () -> Unit = {},
     onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    confirmIdentityStore: DarkReconciliationConfirmIdentityStore? = null,
+    ledgerIdProvider: (() -> LedgerId?)? = null,
+    onBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val latestOnChanged = rememberUpdatedState(onChanged)
+    val latestOnBusyChanged = rememberUpdatedState(onBusyChanged)
+    val resolvedConfirmIdentityStore =
+        remember(gateway, account.accountId, confirmIdentityStore) {
+            confirmIdentityStore ?: InMemoryDarkReconciliationConfirmIdentityStore()
+        }
     val controller =
-        remember(gateway, account.accountId) {
+        remember(gateway, account.accountId, resolvedConfirmIdentityStore) {
             DarkReconciliationController(
                 gateway = gateway,
                 accountId = account.accountId,
-                onChanged = onChanged,
+                onChanged = { latestOnChanged.value() },
+                confirmIdentityStore = resolvedConfirmIdentityStore,
+                ledgerIdProvider = ledgerIdProvider,
+                onBusyChanged = { busy -> latestOnBusyChanged.value?.invoke(busy) },
             )
         }
     val scope = rememberCoroutineScope()
     val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
-    LaunchedEffect(controller) { controller.loadQueue() }
+    LaunchedEffect(controller) {
+        latestOnBusyChanged.value?.invoke(controller.isBusyForGuards)
+        controller.loadQueue()
+    }
+    DisposableEffect(controller) {
+        onDispose { latestOnBusyChanged.value?.invoke(false) }
+    }
     val leg = controller.selectedLeg
     val backHandler =
-        remember(controller, leg?.postingId, controller.confirming, controller.binding) {
+        remember(
+            controller,
+            leg?.postingId,
+            controller.confirming,
+            controller.binding,
+            controller.hasUnresolvedConfirm,
+        ) {
             {
                 when {
+                    controller.isBusyForGuards -> true
                     controller.selectedLeg != null -> {
-                        if (controller.confirming || controller.binding) {
-                            true
-                        } else {
-                            controller.closeLeg()
-                            true
-                        }
+                        controller.closeLeg()
+                        true
                     }
                     else -> false
                 }
@@ -143,8 +264,9 @@ internal fun DarkReconciliationSheet(
     ) {
         if (leg == null) {
             DarkReconciliationQueueTopBar(
-                onDismiss = onDismiss,
+                onDismiss = { if (!controller.isBusyForGuards) onDismiss() },
                 onRefresh = { scope.launch { controller.loadQueue() } },
+                dismissEnabled = !controller.isBusyForGuards,
             )
             DarkReconciliationQueueBody(
                 controller = controller,
@@ -171,13 +293,14 @@ internal fun DarkReconciliationSheet(
 private fun DarkReconciliationQueueTopBar(
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
+    dismissEnabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DarkBackButton(onClick = onDismiss)
+        DarkBackButton(onClick = onDismiss, enabled = dismissEnabled)
         Spacer(Modifier.width(12.dp))
         Text(
             text = RECONCILIATION_TITLE,
@@ -329,6 +452,7 @@ private fun DarkReconciliationQueueBody(
 @Composable
 private fun DarkReconciliationSummaryCard(controller: DarkReconciliationController) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier =
@@ -365,9 +489,11 @@ private fun DarkReconciliationSummaryCard(controller: DarkReconciliationControll
         }
         rows.forEach { row ->
             val amountText =
-                row.totalMinorUnits?.let { total ->
-                    "${formatMinorUnits(total, row.currency.precision)} ${row.currency.code}"
-                } ?: "—"
+                darkReconciliationSummaryAmountDisplayText(
+                    totalMinorUnits = row.totalMinorUnits,
+                    currency = row.currency,
+                    masked = amountMasked,
+                )
             val countText = row.rowCount?.let { count -> "$count 条" } ?: "—"
             Text(
                 text = "${row.currency.code} · ${reconciliationStatusText(row.status)} · $amountText · $countText",
@@ -384,6 +510,7 @@ private fun DarkReconciliationRow(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier =
@@ -400,7 +527,7 @@ private fun DarkReconciliationRow(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
-            text = reconciliationQueueRowText(row, DARK_RECONCILIATION_PROFILE),
+            text = darkReconciliationQueueRowDisplayText(row, amountMasked),
             color = colors.ink,
             fontSize = 13.sp,
         )
@@ -452,6 +579,7 @@ private fun DarkReconciliationDetailBody(
     onConfirm: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
@@ -459,7 +587,7 @@ private fun DarkReconciliationDetailBody(
     ) {
         item(key = "rec-detail-leg") {
             Text(
-                text = reconciliationQueueRowText(leg, DARK_RECONCILIATION_PROFILE),
+                text = darkReconciliationQueueRowDisplayText(leg, amountMasked),
                 color = colors.ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
@@ -662,9 +790,10 @@ private fun DarkReconciliationProposalBlock(
     onConfirm: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = reconciliationProposalEvidenceText(proposal),
+            text = darkReconciliationEvidenceDisplayText(proposal.evidence, amountMasked),
             color = colors.ink,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
@@ -696,13 +825,16 @@ private fun DarkReconciliationProposalBlock(
                         .background(if (isSelected) colors.accentSoft else colors.surface2)
                         .border(1.dp, if (isSelected) colors.accent else colors.line, rowShape)
                         .semantics { selected = isSelected }
-                        .clickable(role = Role.Button) {
+                        .clickable(
+                            enabled = !controller.selectionLocked,
+                            role = Role.Button,
+                        ) {
                             controller.selectCandidate(proposalIndex, candidateIndex)
                         }.padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = reconciliationCandidateText(candidate, DARK_RECONCILIATION_PROFILE),
+                    text = darkReconciliationCandidateDisplayText(candidate, amountMasked),
                     color = colors.ink,
                     fontSize = 12.sp,
                 )
@@ -727,6 +859,7 @@ private fun DarkReconciliationConfirmBlock(
     onConfirm: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     val blockReason = controller.selectedConfirmBlockReason
     Column(
         modifier =
@@ -738,7 +871,7 @@ private fun DarkReconciliationConfirmBlock(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        reconciliationConfirmLines(proposal, candidate, DARK_RECONCILIATION_PROFILE).forEach { line ->
+        darkReconciliationConfirmDisplayLines(proposal, candidate, amountMasked).forEach { line ->
             Text(
                 text = line,
                 color = colors.ink2,
@@ -822,8 +955,12 @@ private fun DarkReconciliationBindEvidenceRow(
     evidence: P801ReconciliationCandidateEvidence,
 ) {
     val colors = DarkLedgerTheme.colors
+    val amountMasked = LocalAppearancePreferences.current.amountMasked()
     val isSelected = controller.selectedBindEvidenceId == evidence.evidenceId
     val rowShape = RoundedCornerShape(10.dp)
+    val visibleText =
+        darkReconciliationEvidenceDisplayText(evidence, amountMasked) +
+            (evidence.projection?.rejectionCode?.let { code -> " · " + reconciliationFailureText(code) } ?: "")
     Box(
         modifier =
             Modifier
@@ -832,11 +969,14 @@ private fun DarkReconciliationBindEvidenceRow(
                 .background(if (isSelected) colors.accentSoft else colors.surface2)
                 .border(1.dp, if (isSelected) colors.accent else colors.line, rowShape)
                 .semantics { selected = isSelected }
-                .clickable(role = Role.Button) { controller.selectBindEvidence(evidence.evidenceId) }
+                .clickable(
+                    enabled = !controller.selectionLocked,
+                    role = Role.Button,
+                ) { controller.selectBindEvidence(evidence.evidenceId) }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Text(
-            text = reconciliationBindableEvidenceText(evidence),
+            text = visibleText,
             color = colors.ink,
             fontSize = 12.sp,
         )

@@ -61,6 +61,27 @@ private val DARK_INSIGHTS_STRIP_WIDTH = 5.dp
 
 private const val DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE = "洞察数据暂时不可用，请稍后重试"
 
+/**
+ * N8: freezes the month the budget sheet was opened for across report reloads. The sheet stays
+ * mounted (and keeps its submission feedback) even while a data-version reload clears
+ * `reportResult`; only an explicit dismiss clears the frozen month.
+ */
+internal class DarkBudgetSheetLauncher {
+    var editingMonth by mutableStateOf<YearMonth?>(null)
+        private set
+
+    val isOpen: Boolean
+        get() = editingMonth != null
+
+    fun open(month: YearMonth?) {
+        if (editingMonth == null && month != null) editingMonth = month
+    }
+
+    fun dismiss() {
+        editingMonth = null
+    }
+}
+
 internal class DarkInsightsController(
     private val gateway: DarkInsightsGateway?,
 ) {
@@ -251,16 +272,20 @@ internal fun DarkInsightsTabScreen(
     modifier: Modifier = Modifier,
     onBudgetChanged: () -> Unit = {},
     onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val controller = remember(insightsGateway) { DarkInsightsController(insightsGateway) }
-    var showBudgetSheet by remember(controller) { mutableStateOf(false) }
+    val budgetSheetLauncher = remember(controller) { DarkBudgetSheetLauncher() }
     var budgetReloadNonce by remember(controller) { mutableStateOf(0) }
     var budgetBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
     LaunchedEffect(controller, dataVersion, controller.selectedKind, controller.reloadNonce) {
         controller.loadReport()
     }
     val resolvedMonth = controller.resolvedMonth
+    val openBudgetSheet: () -> Unit = {
+        resolvedMonth?.let { month -> budgetSheetLauncher.open(month) }
+    }
     LaunchedEffect(controller, dataVersion, controller.selectedKind, controller.reloadNonce, resolvedMonth, budgetReloadNonce) {
         controller.loadBudget()
     }
@@ -274,7 +299,7 @@ internal fun DarkInsightsTabScreen(
     ) {
         controller.loadTrend()
     }
-    val budgetSheetShown = showBudgetSheet && resolvedMonth != null
+    val budgetSheetShown = budgetSheetLauncher.isOpen
     val latestBudgetBackHandler = rememberUpdatedState(budgetBackHandler)
     val nestedBudgetBackHandler =
         if (budgetSheetShown) {
@@ -285,7 +310,7 @@ internal fun DarkInsightsTabScreen(
                         true
                     } else {
                         budgetBackHandler = null
-                        showBudgetSheet = false
+                        budgetSheetLauncher.dismiss()
                         true
                     }
                 }
@@ -298,13 +323,14 @@ internal fun DarkInsightsTabScreen(
         latestOnBackHandlerChanged.value(nestedBudgetBackHandler)
         onDispose { latestOnBackHandlerChanged.value(null) }
     }
-    if (budgetSheetShown && resolvedMonth != null) {
+    val editingBudgetMonth = budgetSheetLauncher.editingMonth
+    if (budgetSheetShown && editingBudgetMonth != null) {
         DarkBudgetSheet(
             gateway = insightsGateway,
-            month = resolvedMonth,
+            month = editingBudgetMonth,
             onDismiss = {
                 budgetBackHandler = null
-                showBudgetSheet = false
+                budgetSheetLauncher.dismiss()
             },
             modifier = Modifier.fillMaxSize(),
             onBudgetChanged = {
@@ -312,6 +338,7 @@ internal fun DarkInsightsTabScreen(
                 onBudgetChanged()
             },
             onBackHandlerChanged = { budgetBackHandler = it },
+            onBudgetBusyChanged = onBudgetBusyChanged,
         )
         return
     }
@@ -392,14 +419,14 @@ internal fun DarkInsightsTabScreen(
                             controller = controller,
                             data = result.data,
                             showMonthly = resolvedMonth != null,
-                            onManageBudget = { showBudgetSheet = true },
+                            onManageBudget = openBudgetSheet,
                         )
                     is DarkInsightsReportResult.Ready ->
                         darkInsightsReportItems(
                             controller = controller,
                             data = result.data,
                             showMonthly = resolvedMonth != null,
-                            onManageBudget = { showBudgetSheet = true },
+                            onManageBudget = openBudgetSheet,
                         )
                 }
             }

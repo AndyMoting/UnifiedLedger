@@ -26,6 +26,7 @@ import com.unifiedledger.application.P801ReconciledLegAuditResult
 import com.unifiedledger.application.P801ReconciliationCandidateEvidence
 import com.unifiedledger.application.P801ReconciliationIdSource
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.ui.LeaseOutcome
 import com.unifiedledger.ui.LedgerLeaseScope
@@ -155,6 +156,9 @@ sealed interface DarkReconciliationConfirmResult {
 interface DarkReconciliationGateway {
     val available: Boolean get() = false
 
+    /** The active ledger's id when the gateway can resolve it; used to key confirm identities. */
+    val ledgerId: LedgerId? get() = null
+
     /** The ledger clock's current time, when the composition exposes one. */
     fun currentTime(): Instant? = null
 
@@ -194,6 +198,9 @@ class LedgerLeaseDarkReconciliationGateway(
 ) : DarkReconciliationGateway {
     override val available: Boolean
         get() = leaseScope.surfaces.accountReconciliationDetail
+
+    override val ledgerId: LedgerId?
+        get() = runCatching { leaseScope.ledgerId }.getOrNull()
 
     override fun currentTime(): Instant? {
         if (!available) return null
@@ -375,7 +382,7 @@ class LedgerLeaseDarkReconciliationGateway(
     ): T =
         withContext(Dispatchers.IO) {
             try {
-                when (val outcome = leaseScope.leased { facade, _ -> block(facade) }) {
+                when (val outcome = leaseScope.leasedCurrentGraph { facade, _ -> block(facade) }) {
                     LeaseOutcome.NotReady -> notReady()
                     is LeaseOutcome.Completed ->
                         if (leaseScope.isCurrentGeneration(outcome.generation)) {

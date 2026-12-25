@@ -16,6 +16,7 @@ import com.unifiedledger.application.P801ReconciliationCandidateEvidence
 import com.unifiedledger.application.P801ReconciliationIdSource
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.RECONCILIATION_UNKNOWN_RESULT_TEXT
 import com.unifiedledger.ui.reconciliationAuditFailureText
 import com.unifiedledger.ui.reconciliationAuditNotFoundText
@@ -32,6 +33,7 @@ internal const val DARK_RECONCILIATION_NO_SELECTION_MESSAGE = "请选择要确�
 internal const val DARK_RECONCILIATION_NO_BIND_EVIDENCE_MESSAGE = "请选择要绑定的导入证据"
 internal const val DARK_RECONCILIATION_NO_TIME_MESSAGE = "暂时无法确定绑定时间"
 internal const val DARK_RECONCILIATION_BUSY_MESSAGE = "正在处理，请稍候"
+internal const val DARK_RECONCILIATION_NO_CONFIRM_IDENTITY_MESSAGE = "暂时无法生成核对请求标识，请稍后再试"
 
 internal data class DarkReconciliationSummaryRow(
     val currency: CurrencyUnit,
@@ -67,6 +69,120 @@ private data class ConfirmKey(
     val postingId: String,
 )
 
+/**
+ * Shared, observable store for confirm request identities that entered an UNKNOWN outcome. The
+ * identity is keyed by the ledger and the exact `(evidenceId, postingId)` pair so closing and
+ * reopening the reconciliation surface replays the ORIGINAL request identity instead of minting a
+ * second link id for the same pair.
+ */
+internal interface DarkReconciliationConfirmIdentityStore {
+    fun load(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+    ): P801ConfirmRequestIdentity? = get(ledgerId, evidenceId, postingId)
+
+    fun save(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+        identity: P801ConfirmRequestIdentity,
+    ) {
+        put(ledgerId, evidenceId, postingId, identity)
+    }
+
+    fun clear(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+    ) {
+        remove(ledgerId, evidenceId, postingId)
+    }
+
+    fun get(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+    ): P801ConfirmRequestIdentity? = null
+
+    fun put(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+        identity: P801ConfirmRequestIdentity,
+    ) {
+    }
+
+    fun remove(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+    ) {
+    }
+
+    /** Whether any unresolved identity remains for [ledgerId] (any ledger when null). */
+    fun hasUnresolved(ledgerId: LedgerId?): Boolean = false
+}
+
+/** Default in-memory implementation backed by Compose-observable state. */
+internal class InMemoryDarkReconciliationConfirmIdentityStore : DarkReconciliationConfirmIdentityStore {
+    private data class StoreKey(
+        val ledgerId: LedgerId?,
+        val evidenceId: String,
+        val postingId: String,
+    )
+
+    private var entries by mutableStateOf<Map<StoreKey, P801ConfirmRequestIdentity>>(emptyMap())
+
+    override fun load(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+    ): P801ConfirmRequestIdentity? = entries[StoreKey(ledgerId, evidenceId, postingId)]
+
+    override fun save(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+        identity: P801ConfirmRequestIdentity,
+    ) {
+        entries = entries + (StoreKey(ledgerId, evidenceId, postingId) to identity)
+    }
+
+    override fun clear(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+    ) {
+        val key = StoreKey(ledgerId, evidenceId, postingId)
+        if (entries.containsKey(key)) entries = entries - key
+    }
+
+    override fun get(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+    ): P801ConfirmRequestIdentity? = load(ledgerId, evidenceId, postingId)
+
+    override fun put(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+        identity: P801ConfirmRequestIdentity,
+    ) = save(ledgerId, evidenceId, postingId, identity)
+
+    override fun remove(
+        ledgerId: LedgerId?,
+        evidenceId: String,
+        postingId: String,
+    ) = clear(ledgerId, evidenceId, postingId)
+
+    override fun hasUnresolved(ledgerId: LedgerId?): Boolean =
+        entries.keys.any { key -> ledgerId == null || key.ledgerId == null || key.ledgerId == ledgerId }
+}
+
+internal typealias DefaultDarkReconciliationConfirmIdentityStore = InMemoryDarkReconciliationConfirmIdentityStore
+
 private data class DetailPayload(
     val proposals: DarkReconciliationProposalsResult,
     val bindable: DarkReconciliationBindableResult,
@@ -80,6 +196,9 @@ internal class DarkReconciliationController(
     private val newConfirmIdentity: (() -> P801ConfirmRequestIdentity?)? = null,
     private val reconciliationIdSource: P801ReconciliationIdSource? = null,
     private val clock: LedgerClock? = null,
+    private val confirmIdentityStore: DarkReconciliationConfirmIdentityStore? = null,
+    private val ledgerIdProvider: (() -> LedgerId?)? = null,
+    private val onBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     var rows by mutableStateOf<List<P801AccountReconciliationQueueRow>>(emptyList())
         private set
@@ -137,10 +256,26 @@ internal class DarkReconciliationController(
 
     private var currentAccountId: AccountId? = accountId
     private val frozenConfirmIdentities = LinkedHashMap<ConfirmKey, P801ConfirmRequestIdentity>()
+    private val identityStore: DarkReconciliationConfirmIdentityStore =
+        confirmIdentityStore ?: InMemoryDarkReconciliationConfirmIdentityStore()
     private var activeConfirmKey: ConfirmKey? = null
     private var confirmingLegPostingId: String? = null
+    private var bindingLegPostingId: String? = null
     private var queueRequestId = 0L
     private var detailRequestId = 0L
+    private var loadMoreRequestId = 0L
+    private var selectionRevision = 0L
+    private var queueStaleForWrite = false
+    private var lastPublishedBusy: Boolean? = null
+
+    private fun currentLedgerId(): LedgerId? = ledgerIdProvider?.invoke() ?: gateway?.ledgerId
+
+    private fun publishBusy() {
+        val next = isBusyForGuards
+        if (lastPublishedBusy == next) return
+        lastPublishedBusy = next
+        onBusyChanged?.invoke(next)
+    }
 
     val available: Boolean
         get() = gateway?.available == true
@@ -178,7 +313,26 @@ internal class DarkReconciliationController(
                 (currentAccountId ?: selectedLeg?.accountId) != null
 
     val hasUnresolvedConfirm: Boolean
-        get() = confirming || frozenConfirmIdentities.isNotEmpty() || pendingConfirmIdentity != null
+        get() =
+            confirming ||
+                frozenConfirmIdentities.isNotEmpty() ||
+                pendingConfirmIdentity != null ||
+                identityStore.hasUnresolved(currentLedgerId())
+
+    /** A bind or confirm call is currently in flight. */
+    val hasActiveWrite: Boolean
+        get() = binding || confirming
+
+    /** Shell/back guards treat both an active write and an unresolved confirm identity as busy. */
+    val isBusyForGuards: Boolean
+        get() = hasActiveWrite || hasUnresolvedConfirm
+
+    /** Selection on the currently open leg is frozen while that leg's write is in flight. */
+    val selectionLocked: Boolean
+        get() {
+            val legId = selectedLeg?.postingId?.value
+            return (binding && bindingLegPostingId == legId) || (confirming && confirmingLegPostingId == legId)
+        }
 
     /** Back/close is blocked while a reconciliation write is actually in flight. */
     val canDismissLeg: Boolean
@@ -188,6 +342,8 @@ internal class DarkReconciliationController(
         val resolvedAccountId = targetAccountId ?: currentAccountId ?: return
         currentAccountId = resolvedAccountId
         val requestId = ++queueRequestId
+        loadMoreRequestId += 1
+        queueStaleForWrite = false
         loading = true
         loadingMore = false
         rowsError = null
@@ -240,6 +396,7 @@ internal class DarkReconciliationController(
                 rows = pageResult.page.rows
                 nextCursor = pageResult.page.nextCursor
                 rowsError = null
+                syncSelectedLegFromRows(pageResult.page.rows)
             }
             is DarkReconciliationPageResult.Unavailable -> {
                 rows = emptyList()
@@ -252,7 +409,7 @@ internal class DarkReconciliationController(
     suspend fun load(targetAccountId: AccountId? = currentAccountId) = loadQueue(targetAccountId)
 
     suspend fun loadMore() {
-        if (loading || loadingMore) return
+        if (loading || loadingMore || queueStaleForWrite) return
         val cursor = nextCursor ?: return
         val resolvedAccountId = currentAccountId ?: return
         val active = gateway
@@ -261,24 +418,27 @@ internal class DarkReconciliationController(
             return
         }
         val requestId = queueRequestId
+        val moreId = ++loadMoreRequestId
         loadingMore = true
         loadMoreError = null
         val result =
             try {
                 active.loadPage(resolvedAccountId, cursor)
             } catch (cancelled: CancellationException) {
-                if (requestId == queueRequestId) loadingMore = false
+                if (moreId == loadMoreRequestId) loadingMore = false
                 throw cancelled
             } catch (failure: Exception) {
                 DarkReconciliationPageResult.Unavailable(DARK_RECONCILIATION_READ_FAILED_MESSAGE)
             }
-        if (requestId != queueRequestId) return
+        if (requestId != queueRequestId || moreId != loadMoreRequestId) return
         loadingMore = false
         when (result) {
             is DarkReconciliationPageResult.Loaded -> {
                 val existingIds = rows.mapTo(HashSet()) { row -> row.postingId }
-                rows = rows + result.page.rows.filter { row -> row.postingId !in existingIds }
+                val merged = rows + result.page.rows.filter { row -> row.postingId !in existingIds }
+                rows = merged
                 nextCursor = result.page.nextCursor
+                syncSelectedLegFromRows(merged)
             }
             is DarkReconciliationPageResult.Unavailable -> {
                 loadMoreError = result.message
@@ -304,6 +464,7 @@ internal class DarkReconciliationController(
         detailNoticeIsError = false
         activeConfirmKey = null
         pendingConfirmIdentity = null
+        selectionRevision += 1
         val active = gateway
         if (active == null || !active.available) {
             if (requestId == detailRequestId) {
@@ -327,7 +488,9 @@ internal class DarkReconciliationController(
     }
 
     fun closeLeg() {
-        if (confirming && selectedLeg?.postingId?.value == confirmingLegPostingId) return
+        val legId = selectedLeg?.postingId?.value
+        if (confirming && legId == confirmingLegPostingId) return
+        if (binding && legId == bindingLegPostingId) return
         detailRequestId += 1
         selectedLeg = null
         detailLoading = false
@@ -346,16 +509,17 @@ internal class DarkReconciliationController(
         // Frozen identities are retained per pair so returning to this leg cannot mint a fresh id.
         activeConfirmKey = null
         pendingConfirmIdentity = null
+        selectionRevision += 1
     }
 
     fun selectCandidate(
         proposalIndex: Int,
         candidateIndex: Int,
     ): Boolean {
+        if (selectionLocked) return false
         val proposal = proposals.getOrNull(proposalIndex) ?: return false
         val candidate = proposal.match.candidates.getOrNull(candidateIndex) ?: return false
         val key = ConfirmKey(proposal.evidence.evidenceId, candidate.posting.postingId)
-        if (confirming && selectedLeg?.postingId?.value == confirmingLegPostingId) return false
         val activeUnresolvedKey = activeConfirmKey
         if (
             activeUnresolvedKey != null &&
@@ -365,15 +529,24 @@ internal class DarkReconciliationController(
             return false
         }
         activeConfirmKey = key
-        pendingConfirmIdentity = frozenConfirmIdentities[key]
+        val ledgerId = currentLedgerId()
+        val stored =
+            frozenConfirmIdentities[key]
+                ?: identityStore.load(ledgerId, key.evidenceId, key.postingId)?.also { identity ->
+                    frozenConfirmIdentities[key] = identity
+                }
+        pendingConfirmIdentity = stored
         selectedProposalIndex = proposalIndex
         selectedCandidateIndex = candidateIndex
+        selectionRevision += 1
         return true
     }
 
     fun selectBindEvidence(evidenceId: String): Boolean {
+        if (selectionLocked) return false
         if (bindableEvidence.none { row -> row.evidenceId == evidenceId }) return false
         selectedBindEvidenceId = evidenceId
+        selectionRevision += 1
         return true
     }
 
@@ -385,12 +558,16 @@ internal class DarkReconciliationController(
     private data class ReconciliationWriteContext(
         val legPostingId: String?,
         val generation: Long,
+        val evidenceId: String? = null,
+        val selectionRevision: Long = 0L,
     )
 
-    private fun captureWriteContext(): ReconciliationWriteContext =
+    private fun captureWriteContext(evidenceId: String? = null): ReconciliationWriteContext =
         ReconciliationWriteContext(
             legPostingId = selectedLeg?.postingId?.value,
             generation = detailRequestId,
+            evidenceId = evidenceId,
+            selectionRevision = selectionRevision,
         )
 
     private fun contextStillActive(context: ReconciliationWriteContext): Boolean = selectedLeg?.postingId?.value == context.legPostingId && detailRequestId == context.generation
@@ -415,10 +592,12 @@ internal class DarkReconciliationController(
         val resolvedTime =
             materializedAt ?: clock?.now() ?: active.currentTime()
                 ?: return DarkReconciliationBindResult.Unavailable(DARK_RECONCILIATION_NO_TIME_MESSAGE)
-        val context = captureWriteContext()
+        val context = captureWriteContext(selectedEvidenceId)
         binding = true
+        bindingLegPostingId = context.legPostingId
         detailNotice = null
         detailNoticeIsError = false
+        publishBusy()
         val result =
             try {
                 active.bind(
@@ -428,11 +607,14 @@ internal class DarkReconciliationController(
                 )
             } catch (cancelled: CancellationException) {
                 binding = false
+                bindingLegPostingId = null
+                publishBusy()
                 throw cancelled
             } catch (failure: Exception) {
                 DarkReconciliationBindResult.Unavailable(DARK_RECONCILIATION_BIND_FAILED_MESSAGE)
             }
         binding = false
+        bindingLegPostingId = null
         landBindResult(result, context, target)
         return result
     }
@@ -449,17 +631,29 @@ internal class DarkReconciliationController(
         }
         val context = captureWriteContext()
         val key = ConfirmKey(proposal.evidence.evidenceId, candidate.posting.postingId)
-        val frozen = frozenConfirmIdentities[key]
+        val ledgerId = currentLedgerId()
+        val frozen =
+            frozenConfirmIdentities[key]
+                ?: identityStore.load(ledgerId, key.evidenceId, key.postingId)
         val chosenIdentity = frozen ?: identity ?: newConfirmIdentityFor(active)
-        if (chosenIdentity != null) {
-            frozenConfirmIdentities[key] = chosenIdentity
-            activeConfirmKey = key
-            pendingConfirmIdentity = chosenIdentity
+        if (chosenIdentity == null) {
+            // M5-C: never dispatch a confirm without a frozen request identity.
+            val message = DARK_RECONCILIATION_NO_CONFIRM_IDENTITY_MESSAGE
+            if (contextStillActive(context)) {
+                detailNotice = message
+                detailNoticeIsError = true
+            }
+            return DarkReconciliationConfirmResult.Unavailable(message)
         }
+        frozenConfirmIdentities[key] = chosenIdentity
+        identityStore.save(ledgerId, key.evidenceId, key.postingId, chosenIdentity)
+        activeConfirmKey = key
+        pendingConfirmIdentity = chosenIdentity
         confirming = true
         confirmingLegPostingId = context.legPostingId
         detailNotice = null
         detailNoticeIsError = false
+        publishBusy()
         val result =
             try {
                 active.confirm(
@@ -471,13 +665,14 @@ internal class DarkReconciliationController(
                 confirming = false
                 confirmingLegPostingId = null
                 syncActiveConfirmIdentity()
+                publishBusy()
                 throw cancelled
             } catch (failure: Exception) {
                 DarkReconciliationConfirmResult.Unavailable(DARK_RECONCILIATION_CONFIRM_UNKNOWN_MESSAGE)
             }
         confirming = false
         confirmingLegPostingId = null
-        landConfirmResult(result, proposal, key, context)
+        landConfirmResult(result, proposal, key, context, ledgerId)
         return result
     }
 
@@ -560,6 +755,7 @@ internal class DarkReconciliationController(
                 audit = result.audit
                 auditNotFound = false
                 auditError = null
+                syncSelectedLegFromAudit(result.audit)
             }
             DarkReconciliationAuditResult.NotFound -> {
                 audit = null
@@ -596,12 +792,23 @@ internal class DarkReconciliationController(
             detailNoticeIsError = noticeIsError
         }
         if (result is DarkReconciliationBindResult.Bound || result is DarkReconciliationBindResult.NoChange) {
+            // M6: invalidate any in-flight queue page BEFORE the detail refresh starts.
+            invalidateQueueForWrite()
             onChanged()
             if (contextActive) {
-                selectedBindEvidenceId = null
-                refreshDetailPayloadAfterWrite(clearSelection = true, context = context)
+                val selectionStillMatches =
+                    selectedBindEvidenceId == context.evidenceId &&
+                        selectionRevision == context.selectionRevision
+                if (selectionStillMatches) {
+                    selectedBindEvidenceId = null
+                    selectionRevision += 1
+                }
             }
+            publishBusy()
+            if (contextActive) refreshDetailPayloadAfterWrite(context)
             refreshQueueAndSummaryAfterWrite(targetAccountId)
+        } else {
+            publishBusy()
         }
     }
 
@@ -610,6 +817,7 @@ internal class DarkReconciliationController(
         proposal: P801CandidateProposal,
         key: ConfirmKey,
         context: ReconciliationWriteContext,
+        ledgerId: LedgerId?,
     ) {
         val contextActive = contextStillActive(context)
         val notice =
@@ -634,38 +842,37 @@ internal class DarkReconciliationController(
             is DarkReconciliationConfirmResult.Linked,
             is DarkReconciliationConfirmResult.NoChange,
             -> {
-                clearFrozenConfirmIdentity(key)
+                clearFrozenConfirmIdentity(key, ledgerId)
+                // M6: invalidate any in-flight queue page BEFORE the detail refresh starts.
+                invalidateQueueForWrite()
                 onChanged()
-                if (contextActive) {
+                val clearSelection =
+                    contextActive && selectionRevision == context.selectionRevision
+                if (clearSelection) {
                     selectedProposalIndex = null
                     selectedCandidateIndex = null
                     selectedBindEvidenceId = null
-                    refreshDetailPayloadAfterWrite(clearSelection = true, context = context)
+                    selectionRevision += 1
                 }
+                publishBusy()
+                if (contextActive) refreshDetailPayloadAfterWrite(context)
                 refreshQueueAndSummaryAfterWrite(null)
             }
             is DarkReconciliationConfirmResult.Rejected,
             is DarkReconciliationConfirmResult.Refused,
-            -> clearFrozenConfirmIdentity(key)
-            is DarkReconciliationConfirmResult.Unavailable -> Unit
+            -> {
+                clearFrozenConfirmIdentity(key, ledgerId)
+                publishBusy()
+            }
+            is DarkReconciliationConfirmResult.Unavailable -> publishBusy()
         }
     }
 
-    private suspend fun refreshDetailPayloadAfterWrite(
-        clearSelection: Boolean,
-        context: ReconciliationWriteContext? = null,
-    ) {
+    private suspend fun refreshDetailPayloadAfterWrite(context: ReconciliationWriteContext? = null) {
         if (context != null && !contextStillActive(context)) return
         val leg = selectedLeg ?: return
         val active = gateway
-        if (active == null || !active.available) {
-            if (clearSelection) {
-                selectedProposalIndex = null
-                selectedCandidateIndex = null
-                selectedBindEvidenceId = null
-            }
-            return
-        }
+        if (active == null || !active.available) return
         val requestId = ++detailRequestId
         val payload =
             try {
@@ -675,11 +882,21 @@ internal class DarkReconciliationController(
             }
         if (requestId != detailRequestId) return
         applyDetailPayload(payload)
-        if (clearSelection) {
-            selectedProposalIndex = null
-            selectedCandidateIndex = null
-            selectedBindEvidenceId = null
-        }
+    }
+
+    /**
+     * Immediately invalidates every in-flight queue page/load-more response when a write is accepted
+     * and under a new [queueRequestId] generation and clears the pending queue cursor so a stale page
+     * can never land while the detail refresh is running.
+     */
+    private fun invalidateQueueForWrite() {
+        queueRequestId += 1
+        loadMoreRequestId += 1
+        queueStaleForWrite = true
+        loading = false
+        loadingMore = false
+        nextCursor = null
+        loadMoreError = null
     }
 
     /**
@@ -692,14 +909,54 @@ internal class DarkReconciliationController(
         loadQueue(account)
     }
 
-    private fun clearFrozenConfirmIdentity(key: ConfirmKey) {
+    private fun clearFrozenConfirmIdentity(
+        key: ConfirmKey,
+        ledgerId: LedgerId?,
+    ) {
         frozenConfirmIdentities.remove(key)
+        identityStore.clear(ledgerId, key.evidenceId, key.postingId)
         if (activeConfirmKey == key) {
             pendingConfirmIdentity = null
         }
     }
 
     private fun syncActiveConfirmIdentity() {
-        pendingConfirmIdentity = activeConfirmKey?.let { frozenConfirmIdentities[it] }
+        pendingConfirmIdentity =
+            activeConfirmKey?.let { key ->
+                frozenConfirmIdentities[key] ?: currentLedgerId()?.let { identityStore.load(it, key.evidenceId, key.postingId) }
+            }
+    }
+
+    private fun syncSelectedLegFromRows(rows: List<P801AccountReconciliationQueueRow>) {
+        val current = selectedLeg ?: return
+        val row = rows.firstOrNull { candidate -> candidate.postingId == current.postingId } ?: return
+        // The detail audit read-back is the authoritative post-write state when present; the
+        // queue row only carries header updates when no audit status is available.
+        val auditAuthoritative =
+            audit?.postingId == current.postingId && audit?.reconciliation != null
+        val updated =
+            if (auditAuthoritative) {
+                row.copy(
+                    status = current.status,
+                    hasActiveEvidenceLink = current.hasActiveEvidenceLink,
+                )
+            } else {
+                row
+            }
+        if (updated != current) selectedLeg = updated
+    }
+
+    private fun syncSelectedLegFromAudit(audit: P801ReconciledLegAudit) {
+        val current = selectedLeg ?: return
+        if (current.postingId != audit.postingId) return
+        val updatedStatus = audit.reconciliation?.status ?: current.status
+        val updatedHasLink = audit.evidence.isNotEmpty()
+        if (updatedStatus != current.status || updatedHasLink != current.hasActiveEvidenceLink) {
+            selectedLeg =
+                current.copy(
+                    status = updatedStatus,
+                    hasActiveEvidenceLink = updatedHasLink,
+                )
+        }
     }
 }

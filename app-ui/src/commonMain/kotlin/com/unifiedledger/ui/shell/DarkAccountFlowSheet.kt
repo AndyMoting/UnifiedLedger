@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
@@ -169,6 +170,9 @@ internal fun DarkAccountFlowSheet(
     reloadKey: Int = 0,
     reconciliationGateway: DarkReconciliationGateway? = null,
     onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    confirmIdentityStore: DarkReconciliationConfirmIdentityStore? = null,
+    ledgerIdProvider: (() -> LedgerId?)? = null,
+    onBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     var reloadNonce by remember { mutableStateOf(0) }
@@ -178,6 +182,14 @@ internal fun DarkAccountFlowSheet(
     val onLoadMore: () -> Unit = { scope.launch { controller.loadMore() } }
     var reconciliationBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
     val latestReconciliationBackHandler = rememberUpdatedState(reconciliationBackHandler)
+    val resolvedConfirmIdentityStore =
+        remember(gateway, account.accountId, confirmIdentityStore) {
+            confirmIdentityStore ?: InMemoryDarkReconciliationConfirmIdentityStore()
+        }
+    val latestLedgerIdProvider = rememberUpdatedState(ledgerIdProvider)
+    val effectiveLedgerIdProvider: () -> LedgerId? = {
+        latestLedgerIdProvider.value?.invoke() ?: reconciliationGateway?.ledgerId ?: gateway?.ledgerId
+    }
     val reconciliationShown = showReconciliation && reconciliationGateway != null
     val nestedBackHandler =
         if (reconciliationShown) {
@@ -216,6 +228,9 @@ internal fun DarkAccountFlowSheet(
             modifier = modifier.fillMaxSize(),
             onChanged = { reloadNonce += 1 },
             onBackHandlerChanged = { reconciliationBackHandler = it },
+            confirmIdentityStore = resolvedConfirmIdentityStore,
+            ledgerIdProvider = effectiveLedgerIdProvider,
+            onBusyChanged = onBusyChanged,
         )
         return
     }

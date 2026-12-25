@@ -15,13 +15,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,6 +53,7 @@ import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
 
@@ -61,6 +65,33 @@ internal const val DARK_BUDGET_EMPTY_CATEGORY_MESSAGE = "还没设分类预算"
 internal const val DARK_BUDGET_INACTIVE_CATEGORY_SUFFIX = "（已停用）"
 internal const val DARK_BUDGET_INACTIVE_EDIT_NOTICE = "该分类已停用，仅可修改或关闭既有预算。"
 
+/** Variant of the shell back button that supports a disabled state (e.g. while a write runs). */
+@Composable
+internal fun DarkBackButton(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    Box(
+        modifier =
+            modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(colors.surface2)
+                .border(1.dp, colors.line2, CircleShape)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = DarkShellIcons.Back,
+            contentDescription = "返回",
+            tint = if (enabled) colors.ink else colors.faint,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
 @Composable
 internal fun DarkBudgetSheet(
     gateway: DarkInsightsGateway?,
@@ -69,11 +100,22 @@ internal fun DarkBudgetSheet(
     modifier: Modifier = Modifier,
     onBudgetChanged: () -> Unit = {},
     onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preferences = LocalAppearancePreferences.current
     val amountMasked = preferences.amountMasked()
-    val controller = remember(gateway, month) { DarkBudgetController(gateway, month, onBudgetChanged) }
+    val latestOnBudgetChanged = rememberUpdatedState(onBudgetChanged)
+    val latestOnBudgetBusyChanged = rememberUpdatedState(onBudgetBusyChanged)
+    val controller =
+        remember(gateway, month) {
+            DarkBudgetController(
+                gateway = gateway,
+                month = month,
+                onSubmittingChanged = { busy -> latestOnBudgetBusyChanged.value?.invoke(busy) },
+                onBudgetChanged = { latestOnBudgetChanged.value() },
+            )
+        }
     val scope = rememberCoroutineScope()
     var addingCategory by remember(controller) { mutableStateOf(false) }
     val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
@@ -94,6 +136,9 @@ internal fun DarkBudgetSheet(
         latestOnBackHandlerChanged.value(backHandler)
         onDispose { latestOnBackHandlerChanged.value(null) }
     }
+    DisposableEffect(controller) {
+        onDispose { latestOnBudgetBusyChanged.value?.invoke(false) }
+    }
     LaunchedEffect(controller) { controller.load() }
     Column(
         modifier =
@@ -107,7 +152,10 @@ internal fun DarkBudgetSheet(
             modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DarkBackButton(onClick = onDismiss)
+            DarkBackButton(
+                onClick = { if (!controller.submitting) onDismiss() },
+                enabled = !controller.submitting,
+            )
             Spacer(Modifier.width(12.dp))
             Text(
                 text = DARK_BUDGET_SHEET_TITLE,
@@ -124,8 +172,8 @@ internal fun DarkBudgetSheet(
                 currency = controller.currency,
                 amountMasked = amountMasked,
                 onCancel = controller::cancelEditor,
-                onSubmitLimit = { scope.launch { controller.saveLimit() } },
-                onCloseBudget = { scope.launch { controller.closeBudget() } },
+                onSubmitLimit = { scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.saveLimit() } },
+                onCloseBudget = { scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.closeBudget() } },
             )
             return@Column
         }
@@ -148,7 +196,7 @@ internal fun DarkBudgetSheet(
                     onEdit = controller::openEditor,
                     onClose = { entry ->
                         if (controller.openEditor(entry)) {
-                            scope.launch { controller.closeBudget() }
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.closeBudget() }
                         }
                     },
                     onAddCategory = { choice ->
