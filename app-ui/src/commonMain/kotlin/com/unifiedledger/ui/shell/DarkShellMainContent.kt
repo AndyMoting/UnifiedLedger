@@ -252,6 +252,16 @@ internal fun DarkLedgerShellScaffold(
             onCatalogChanged()
         }
 
+        val openMine: () -> Unit = {
+            if (!effectiveShellBusyState.blocksMineEntry) {
+                val next = navigation.openMine()
+                onSelectedTabChange(next.selectedTab)
+                if (!showMine) onMineReadyChange(false)
+                onShowRecycleBinChange(false)
+                onInsightsNestedBackHandlerChange(null)
+                onShowMineChange(next.showMine)
+            }
+        }
         val openQuickEntry: (DarkEntryKind, String?, String?) -> Unit = { kind, originalTransactionId, counterpartyId ->
             remaining6.prepareQuickEntry(originalTransactionId, counterpartyId)
             onSelectedDetailIdChange(null)
@@ -352,16 +362,7 @@ internal fun DarkLedgerShellScaffold(
                     onOpenRecycleBin = if (readGateway?.recycleBinAvailable == true) ({ onShowRecycleBinChange(true) }) else null,
                     onSelectAccount = { account -> onSelectedAccountChange(account) },
                     onOpenLendingPositions = { remaining6.showLendingPositions = true },
-                    onOpenMine = {
-                        if (!effectiveShellBusyState.blocksMineEntry) {
-                            val next = navigation.openMine()
-                            onSelectedTabChange(next.selectedTab)
-                            if (!showMine) onMineReadyChange(false)
-                            onShowRecycleBinChange(false)
-                            onInsightsNestedBackHandlerChange(null)
-                            onShowMineChange(next.showMine)
-                        }
-                    },
+                    onOpenMine = openMine,
                     onInsightsBackHandlerChanged = { handler -> onInsightsNestedBackHandlerChange(handler) },
                     backdrop = backdrop,
                 )
@@ -392,23 +393,9 @@ internal fun DarkLedgerShellScaffold(
                         }
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),
-                    onOpenMine = {
-                        if (!effectiveShellBusyState.blocksMineEntry) {
-                            val next = navigation.openMine()
-                            onSelectedTabChange(next.selectedTab)
-                            if (!showMine) onMineReadyChange(false)
-                            onShowRecycleBinChange(false)
-                            onInsightsNestedBackHandlerChange(null)
-                            onShowMineChange(next.showMine)
-                        }
-                    },
+                    onOpenMine = openMine,
                     mineSelected = showMine,
-                    onOpenSearch =
-                        if (readGateway?.searchAvailable == true) {
-                            { onShowSearchChange(true) }
-                        } else {
-                            null
-                        },
+                    onOpenSearch = if (readGateway?.searchAvailable == true) ({ onShowSearchChange(true) }) else null,
                 )
             }
 
@@ -522,16 +509,7 @@ internal fun DarkLedgerShellScaffold(
                 toastMessage = toastMessage,
                 contentBottomClearance = contentBottomClearance,
                 onDismissShareRejection = { onShareRejectionChange(null) },
-                onOpenMine = {
-                    if (!effectiveShellBusyState.blocksMineEntry) {
-                        val next = navigation.openMine()
-                        onSelectedTabChange(next.selectedTab)
-                        onMineReadyChange(false)
-                        onShowRecycleBinChange(false)
-                        onInsightsNestedBackHandlerChange(null)
-                        onShowMineChange(next.showMine)
-                    }
-                },
+                onOpenMine = openMine,
             )
         }
     }
