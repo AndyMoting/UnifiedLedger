@@ -4,13 +4,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
-import com.unifiedledger.ui.theme.DarkLedgerTheme
 import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiIconButton
 
 private val AVATAR_SIZE = 38.dp
 private val AVATAR_ICON_SIZE = 18.dp
@@ -39,9 +36,6 @@ internal fun darkShellShowMineAvatar(
         !showRecycleBin
 
 @Composable
-private fun chromeCornerRadius(): Dp = if (LocalUiStylePreset.current == UiStylePreset.NOTHING) 10.dp else 19.dp
-
-@Composable
 private fun chromeButtonStyle(): MochiButtonStyle =
     if (LocalUiStylePreset.current == UiStylePreset.NOTHING) {
         MochiButtonStyle.Outlined
@@ -54,18 +48,17 @@ internal fun DarkMineAvatarButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = DarkLedgerTheme.colors
-    MochiIconButton(
+    QuietGlassIconButton(
         onClick = onClick,
+        contentDescription = DARK_MINE_LABEL,
         modifier = modifier,
-        style = chromeButtonStyle(),
         size = AVATAR_SIZE,
-        cornerRadius = chromeCornerRadius(),
-    ) {
+        fallbackStyle = chromeButtonStyle(),
+    ) { tint ->
         Icon(
             imageVector = DarkShellIcons.Mine,
-            contentDescription = DARK_MINE_LABEL,
-            tint = colors.ink,
+            contentDescription = null,
+            tint = tint,
             modifier = Modifier.size(AVATAR_ICON_SIZE),
         )
     }
@@ -77,18 +70,18 @@ internal fun DarkQuickEntryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = DarkLedgerTheme.colors
-    MochiIconButton(
+    QuietGlassIconButton(
         onClick = onClick,
+        contentDescription = QUIET_DOCK_QUICK_ENTRY_LABEL,
         modifier = modifier,
-        style = MochiButtonStyle.Filled,
+        prominent = true,
         size = AVATAR_SIZE,
-        cornerRadius = chromeCornerRadius(),
-    ) {
+        fallbackStyle = MochiButtonStyle.Filled,
+    ) { tint ->
         Icon(
             imageVector = DarkShellIcons.Add,
-            contentDescription = QUIET_DOCK_QUICK_ENTRY_LABEL,
-            tint = colors.accentOn,
+            contentDescription = null,
+            tint = tint,
             modifier = Modifier.size(AVATAR_ICON_SIZE),
         )
     }
@@ -99,18 +92,17 @@ internal fun DarkBackButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = DarkLedgerTheme.colors
-    MochiIconButton(
+    QuietGlassIconButton(
         onClick = onClick,
+        contentDescription = "返回",
         modifier = modifier,
-        style = chromeButtonStyle(),
         size = AVATAR_SIZE,
-        cornerRadius = chromeCornerRadius(),
-    ) {
+        fallbackStyle = chromeButtonStyle(),
+    ) { tint ->
         Icon(
             imageVector = DarkShellIcons.Back,
-            contentDescription = "返回",
-            tint = colors.ink,
+            contentDescription = null,
+            tint = tint,
             modifier = Modifier.size(AVATAR_ICON_SIZE),
         )
     }

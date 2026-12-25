@@ -85,6 +85,31 @@ fun quietStyleTokens(preset: UiStylePreset): QuietStyleTokens =
 
 val LocalQuietStyleTokens = staticCompositionLocalOf { quietStyleTokens(UiStylePreset.IOS) }
 
+/**
+ * Centralized iOS liquid-glass tuning tokens shared by the ambient underlay, glass controls and
+ * scroll-edge blur. They only take effect when the active preset is [UiStylePreset.IOS]; the
+ * `DEFAULT` and `NOTHING` presets never read them.
+ */
+@Immutable
+data class QuietGlassTokens(
+    val ambientAccentAlphaLight: Float = 0.075f,
+    val ambientSecondaryAlphaLight: Float = 0.06f,
+    val ambientAccentAlphaDark: Float = 0.10f,
+    val ambientSecondaryAlphaDark: Float = 0.08f,
+    val ambientTopAnchorX: Float = 0.92f,
+    val ambientTopAnchorY: Float = 0.06f,
+    val ambientTopRadiusFactor: Float = 0.62f,
+    val ambientBottomAnchorX: Float = 0.5f,
+    val ambientBottomAnchorY: Float = 0.96f,
+    val ambientBottomRadiusFactor: Float = 0.72f,
+    val controlShadowElevation: Dp = 4.dp,
+    val iconButtonSize: Dp = 38.dp,
+    val scrollEdgeTop: Dp = 56.dp,
+    val scrollEdgeRampPx: Float = 64f,
+)
+
+internal val QuietGlassDefaults = QuietGlassTokens()
+
 internal expect val platformMochiIconProvider: MochiIconProvider
 
 /**
