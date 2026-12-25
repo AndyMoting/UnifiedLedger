@@ -1,6 +1,7 @@
 package com.unifiedledger.desktop
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -208,9 +209,9 @@ import com.unifiedledger.ui.LedgerStartupResult
 import com.unifiedledger.ui.LedgerStorageFailure
 import com.unifiedledger.ui.LedgerStorageLayout
 import com.unifiedledger.ui.LedgerStorageRejectedException
-import com.unifiedledger.ui.P503App
+import com.unifiedledger.ui.LocalAppearanceMode
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.P503LedgerFacade
-import com.unifiedledger.ui.P503StartupScreen
 import com.unifiedledger.ui.P503StartupState
 import com.unifiedledger.ui.PointerMissingRecoveryProbe
 import com.unifiedledger.ui.PointerMissingRecoveryUseCase
@@ -223,6 +224,7 @@ import com.unifiedledger.ui.RestoreIsolatedDatabasePort
 import com.unifiedledger.ui.RestorePreflightUseCase
 import com.unifiedledger.ui.UuidV7ImportCommitIdSource
 import com.unifiedledger.ui.importCreditRefundOriginalExpenseProvider
+import com.unifiedledger.ui.isDarkAppearance
 import com.unifiedledger.ui.isUsableSqliteMainFile
 import com.unifiedledger.ui.ledgerStorageLayout
 import com.unifiedledger.ui.openExplicitGeneration
@@ -347,7 +349,7 @@ private fun randomUuidText(): String {
 /**
  * Desktop composition root (P5-03 spec sections 8/10.1). Assembles the full object graph
  * (driver, current-schema database, commit tracker, fixed catalog, product ID/clock sources, read
- * adapter and the shared facade) and runs the shared [P503App]. Startup is fail-closed:
+ * adapter and the shared facade) and runs the shared dark shell. Startup is fail-closed:
  * driver/schema/create/open failures expose only Retry and Exit.
  *
  * P7-06 06.1 (D-176; spec section 3.3): the product entry no longer creates a fresh temp directory
@@ -398,48 +400,57 @@ internal fun DesktopRoot(
     openExplicitGeneration: ((Int) -> CloseableLedgerGraph)? = null,
 ) {
     val controller = remember { DesktopStartupController(openDatabase, backupWiring, restoreWiring, openExplicitGeneration).also { it.start() } }
+    val appearancePreferences = remember { DesktopAppearancePreferences.forUser() }
     Window(onCloseRequest = onExit, title = "UnifiedLedger Desktop") {
-        val ledger = controller.ledger
-        when {
-            controller.state == P503StartupState.Ready && ledger != null ->
-                P503App(
-                    ledger,
-                    onExit = onExit,
-                    backHandler = { enabled, onBack ->
-                        DesktopEscBackHandler(enabled, onBack)
-                    },
-                )
-            else ->
-                P503StartupScreen(
-                    state = controller.state,
-                    onRetry = controller::start,
-                    onExit = onExit,
-                    // P7-06 06.D (spec section 5.3): the user-confirmed recovery actions; the
-                    // face decides which affordances exist (a verified candidate, the legacy
-                    // guard - on desktop there is no legacy location, so the discard branch is
-                    // typed-unavailable and renders no affordance).
-                    onAdoptPointer = controller::adoptPointerRecovery,
-                    onDiscardAndReUpgrade = controller::discardPointerRecoveryAndReUpgrade,
-                )
+        val appearanceMode = appearancePreferences.appearance()
+        val darkTheme = isDarkAppearance(appearanceMode)
+        CompositionLocalProvider(
+            LocalAppearancePreferences provides appearancePreferences,
+            LocalAppearanceMode provides appearanceMode,
+        ) {
+            val ledger = controller.ledger
+            when {
+                controller.state == P503StartupState.Ready && ledger != null ->
+                    DesktopDarkLedgerShell(
+                        leaseScope = ledger,
+                        onExit = onExit,
+                        backHandler = { enabled, onBack ->
+                            DesktopEscBackHandler(enabled, onBack)
+                        },
+                    )
+                else ->
+                    DesktopDarkStartupGate(
+                        state = controller.state,
+                        onRetry = controller::start,
+                        onExit = onExit,
+                        // P7-06 06.D (spec section 5.3): the user-confirmed recovery actions; the
+                        // face decides which affordances exist (a verified candidate, the legacy
+                        // guard - on desktop there is no legacy location, so the discard branch is
+                        // typed-unavailable and renders no affordance).
+                        onAdoptPointer = controller::adoptPointerRecovery,
+                        onDiscardAndReUpgrade = controller::discardPointerRecoveryAndReUpgrade,
+                        darkTheme = darkTheme,
+                    )
+            }
         }
     }
 }
 
 /**
  * P5-04.3 desktop back equivalence: consumes Escape while [enabled] and forwards to
- * [onBack] (the shared P503App back channel; Submitting already swallows there). Non-Escape
+ * [onBack] (the shared dark-shell back channel; Submitting already swallows there). Non-Escape
  * events pass through untouched and are never read or recorded. The dispatcher callback
  * runs on the AWT event-dispatch thread, which is also the Compose Desktop UI thread, so
  * [onBack] may touch Compose state directly.
  *
- * D-137: [enabled] is now the sole gate of the back channel. P503App disables it while a
+ * D-137: [enabled] is now the sole gate of the back channel. The dark shell disables it while a
  * picker dialog is open, so Escape reaches only the dialog layer and the edit page stays
  * open. The former AWT window-yield heuristic (yield Escape while any AWT Dialog of this
  * process is showing) is removed: gate evidence E-1 (G07/G08 + gate procedure note) shows
  * that compose picker dialogs do not map to a visible AWT Dialog HWND on the current
  * Compose Multiplatform stack, so the probe could not fire and only masked the defect.
- * Escape dismissal while focus is inside the dialog content is handled by
- * P503EditScreen's `dismissOnEscape`; the composition-root [onBack] channel only receives
+ * Escape dismissal while focus is inside an overlay is handled by that overlay's own Escape
+ * handling; the composition-root [onBack] channel only receives
  * Escape when the editing flow's back is Back-legal. Window closing is unchanged.
  */
 @Composable
@@ -634,10 +645,10 @@ internal class DesktopStartupController(
         }
 
     /**
-     * P7-06 06.1 fix (review REJECT): the product surface handed to [P503App] is the LEASE-SCOPED
-     * accessor, never the raw facade (which is module-private to app-ui). Every `facade.*`
-     * business call in P503App therefore passes through [LedgerLeaseScope], so the operation
-     * lease is non-vacuous by construction.
+     * P7-06 06.1 fix (review REJECT): the product surface handed to the dark shell is the
+     * LEASE-SCOPED accessor, never the raw facade (which is module-private to app-ui). Every
+     * `facade.*` business call in the shell therefore passes through [LedgerLeaseScope], so the
+     * operation lease is non-vacuous by construction.
      */
     val ledger: LedgerLeaseScope?
         get() = if (state == P503StartupState.Ready) leaseScope else null
@@ -822,7 +833,7 @@ internal data class DesktopLedgerGraph(
     // A-PERF (P7-04 read-governance batch, spec section 2.1): the desktop-side controlled
     // statistics-refresh entry over this graph's driver. CloseableLedgerGraph previously
     // exposed no driver-reaching member (the same interface gap the spec names); the graph
-    // method keeps the driver private to this composition root while the shared P503App
+    // method keeps the driver private to this composition root while the shared dark-shell
     // intake-completion trigger can reach it through the facade wiring below.
     val runQueryStatisticsOptimize: () -> Unit,
     // A-PERF rework 3: the intake-completion trigger's controlled entry — the explicit
@@ -1425,7 +1436,7 @@ internal fun buildLedgerGraph(
             importMerchantMemory = importPreviewStore,
             importFallbackCategory = ensureImportFallbackCategory,
             importSessionPrefillRead = importPreviewStore,
-            // D-376 batch 3A: the latest effective imported month for the HIG completion/home.
+            // D-376 batch 3A: the latest effective imported month for the dark-shell completion/home.
             importLatestMonth = importPreviewStore,
             // D-372 batch 5 (seam C1): all three undo entries are real, so the opened session's
             // whole-batch undo is reachable from the product path instead of being hidden.
