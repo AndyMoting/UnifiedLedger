@@ -21,6 +21,21 @@ import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.mochiBackdropSource
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 
+private val MIDNIGHT_DEEP_BACKDROP = Color(0xFF0B0D16)
+private val MIDNIGHT_TOP_GLOW_DARK = Color(0xFF34518B)
+private val MIDNIGHT_TOP_GLOW_LIGHT = Color(0xFF8794D8)
+private val MIDNIGHT_BOTTOM_GLOW_DARK = Color(0xFF2B3A6B)
+private val MIDNIGHT_BOTTOM_GLOW_LIGHT = Color(0xFF8E9BB0)
+private const val MIDNIGHT_TOP_GLOW_ALPHA_DARK = 0.18f
+private const val MIDNIGHT_TOP_GLOW_ALPHA_LIGHT = 0.045f
+private const val MIDNIGHT_BOTTOM_GLOW_ALPHA_DARK = 0.035f
+private const val MIDNIGHT_BOTTOM_GLOW_ALPHA_LIGHT = 0.025f
+private const val MIDNIGHT_TOP_ANCHOR_X = 0.65f
+private const val MIDNIGHT_TOP_RADIUS_FACTOR = 1.1f
+private const val MIDNIGHT_BOTTOM_ANCHOR_X = 0.5f
+private const val MIDNIGHT_BOTTOM_ANCHOR_Y = 0.96f
+private const val MIDNIGHT_BOTTOM_RADIUS_FACTOR = 0.85f
+
 /** True only when the active interface style preset renders the iOS liquid-glass treatment. */
 internal fun isIosLiquidGlassEnabled(preset: UiStylePreset): Boolean = preset == UiStylePreset.IOS
 
@@ -44,30 +59,45 @@ internal fun QuietGlassAmbientBackground(modifier: Modifier = Modifier) {
         return
     }
     val dark = colors.bg.luminance() < 0.5f
-    val tokens = QuietGlassDefaults
-    val accentAlpha = if (dark) tokens.ambientAccentAlphaDark else tokens.ambientAccentAlphaLight
-    val secondaryAlpha = if (dark) tokens.ambientSecondaryAlphaDark else tokens.ambientSecondaryAlphaLight
+    val baseBrush =
+        if (dark) {
+            Brush.verticalGradient(listOf(colors.bg, MIDNIGHT_DEEP_BACKDROP))
+        } else {
+            Brush.verticalGradient(listOf(colors.bg, colors.bg))
+        }
+    val topGlow =
+        if (dark) {
+            MIDNIGHT_TOP_GLOW_DARK.copy(alpha = MIDNIGHT_TOP_GLOW_ALPHA_DARK)
+        } else {
+            MIDNIGHT_TOP_GLOW_LIGHT.copy(alpha = MIDNIGHT_TOP_GLOW_ALPHA_LIGHT)
+        }
+    val bottomGlow =
+        if (dark) {
+            MIDNIGHT_BOTTOM_GLOW_DARK.copy(alpha = MIDNIGHT_BOTTOM_GLOW_ALPHA_DARK)
+        } else {
+            MIDNIGHT_BOTTOM_GLOW_LIGHT.copy(alpha = MIDNIGHT_BOTTOM_GLOW_ALPHA_LIGHT)
+        }
     Box(
         modifier =
             modifier
-                .background(colors.bg)
                 .drawBehind {
                     val width = size.width
                     val height = size.height
+                    drawRect(brush = baseBrush)
                     drawRect(
                         brush =
                             Brush.radialGradient(
-                                colors = listOf(colors.accent.copy(alpha = accentAlpha), Color.Transparent),
-                                center = Offset(width * tokens.ambientTopAnchorX, height * tokens.ambientTopAnchorY),
-                                radius = width * tokens.ambientTopRadiusFactor,
+                                colors = listOf(topGlow, Color.Transparent),
+                                center = Offset(width * MIDNIGHT_TOP_ANCHOR_X, 0f),
+                                radius = width * MIDNIGHT_TOP_RADIUS_FACTOR,
                             ),
                     )
                     drawRect(
                         brush =
                             Brush.radialGradient(
-                                colors = listOf(colors.teal.copy(alpha = secondaryAlpha), Color.Transparent),
-                                center = Offset(width * tokens.ambientBottomAnchorX, height * tokens.ambientBottomAnchorY),
-                                radius = width * tokens.ambientBottomRadiusFactor,
+                                colors = listOf(bottomGlow, Color.Transparent),
+                                center = Offset(width * MIDNIGHT_BOTTOM_ANCHOR_X, height * MIDNIGHT_BOTTOM_ANCHOR_Y),
+                                radius = width * MIDNIGHT_BOTTOM_RADIUS_FACTOR,
                             ),
                     )
                 },

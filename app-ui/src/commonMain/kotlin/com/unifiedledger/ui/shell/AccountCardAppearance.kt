@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.domain.AccountKind
 import kotlin.math.PI
@@ -319,9 +320,61 @@ private fun parseArgbHex(token: String): Long? {
     return value
 }
 
+/** Upper bounds for the metallic sheen bands so bright highlights never wash out card ink. */
+internal const val METALLIC_SHEEN_MAX_WHITE_ALPHA: Float = 0.18f
+internal const val METALLIC_SHEEN_MAX_BLACK_ALPHA: Float = 0.08f
+
+/** Sheen band tilt, measured from vertical, matching the steep wallet card light angle. */
+internal const val SHEEN_ANGLE_FROM_VERTICAL_DEGREES: Double = 18.0
+internal const val SHEEN_BROAD_PEAK_WHITE_ALPHA: Float = 0.16f
+internal const val SHEEN_SHADOW_PEAK_BLACK_ALPHA: Float = 0.065f
+internal const val SHEEN_SPECULAR_PEAK_WHITE_ALPHA: Float = 0.08f
+
+/** Rim highlight alpha curve: bright top centre, softer corners, faint upper sides, clear lower half. */
+internal const val RIM_TOP_CENTER_ALPHA: Float = 0.38f
+internal const val RIM_TOP_CORNER_ALPHA: Float = 0.22f
+internal const val RIM_UPPER_SIDE_ALPHA: Float = 0.10f
+internal const val RIM_LOWER_ALPHA: Float = 0f
+internal const val RIM_STROKE_WIDTH_PX: Float = 1f
+internal val RIM_DEFAULT_CORNER_RADIUS = 22.dp
+
+private const val RIM_CORNER_END_FRACTION: Float = 0.12f
+private const val RIM_UPPER_SIDE_END_FRACTION: Float = 0.28f
+
 /**
- * Cungen-inspired card chrome: a 135-degree primary→secondary gradient plus a soft diagonal
- * (24-degree) metallic sheen band across the face. Visual-only drawing; never touches money.
+ * Pure alpha profile of the inner rim highlight as a function of vertical position on the card
+ * (`0f` = top edge, `1f` = bottom edge). Decays monotonically to transparent in the lower half.
+ */
+internal fun rimHighlightAlphaAt(verticalFraction: Float): Float {
+    val t = verticalFraction.coerceIn(0f, 1f)
+    return when {
+        t <= RIM_CORNER_END_FRACTION ->
+            lerpAlpha(RIM_TOP_CENTER_ALPHA, RIM_TOP_CORNER_ALPHA, t / RIM_CORNER_END_FRACTION)
+        t <= RIM_UPPER_SIDE_END_FRACTION ->
+            lerpAlpha(
+                RIM_TOP_CORNER_ALPHA,
+                RIM_UPPER_SIDE_ALPHA,
+                (t - RIM_CORNER_END_FRACTION) / (RIM_UPPER_SIDE_END_FRACTION - RIM_CORNER_END_FRACTION),
+            )
+        t <= 0.5f ->
+            lerpAlpha(
+                RIM_UPPER_SIDE_ALPHA,
+                RIM_LOWER_ALPHA,
+                (t - RIM_UPPER_SIDE_END_FRACTION) / (0.5f - RIM_UPPER_SIDE_END_FRACTION),
+            )
+        else -> RIM_LOWER_ALPHA
+    }
+}
+
+private fun lerpAlpha(
+    start: Float,
+    end: Float,
+    fraction: Float,
+): Float = start + (end - start) * fraction.coerceIn(0f, 1f)
+
+/**
+ * Multi-band metallic card chrome: saturated primary→secondary gradient, broad diagonal sheen,
+ * adjacent dark metallic shadow band and a narrow crisp specular highlight. Visual-only drawing.
  */
 internal fun DrawScope.drawAccountCardBase(face: AccountCardFace) {
     drawRect(
@@ -332,17 +385,57 @@ internal fun DrawScope.drawAccountCardBase(face: AccountCardFace) {
                 end = Offset(size.width, size.height),
             ),
     )
-    val angle = 24.0 * PI / 180.0
-    val dirX = cos(angle).toFloat()
-    val dirY = sin(angle).toFloat()
+    val angle = SHEEN_ANGLE_FROM_VERTICAL_DEGREES * PI / 180.0
+    val dirX = -sin(angle).toFloat()
+    val dirY = cos(angle).toFloat()
     val perpX = -dirY
     val perpY = dirX
+    val width = size.width
+    drawSheenBand(
+        color = Color.White,
+        peakAlpha = SHEEN_BROAD_PEAK_WHITE_ALPHA,
+        centerPerp = width * 0.10f,
+        halfWidth = width * 0.28f,
+        dirX = dirX,
+        dirY = dirY,
+        perpX = perpX,
+        perpY = perpY,
+    )
+    drawSheenBand(
+        color = Color.Black,
+        peakAlpha = SHEEN_SHADOW_PEAK_BLACK_ALPHA,
+        centerPerp = -width * 0.24f,
+        halfWidth = width * 0.16f,
+        dirX = dirX,
+        dirY = dirY,
+        perpX = perpX,
+        perpY = perpY,
+    )
+    drawSheenBand(
+        color = Color.White,
+        peakAlpha = SHEEN_SPECULAR_PEAK_WHITE_ALPHA,
+        centerPerp = width * 0.40f,
+        halfWidth = width * 0.045f,
+        dirX = dirX,
+        dirY = dirY,
+        perpX = perpX,
+        perpY = perpY,
+    )
+}
+
+private fun DrawScope.drawSheenBand(
+    color: Color,
+    peakAlpha: Float,
+    centerPerp: Float,
+    halfWidth: Float,
+    dirX: Float,
+    dirY: Float,
+    perpX: Float,
+    perpY: Float,
+) {
     val centerX = size.width * 0.5f
     val centerY = size.height * 0.5f
-    val span = (size.width + size.height) * 0.8f
-    val outerPerp = -size.width * 0.34f
-    val innerPerp = -size.width * 0.04f
-
+    val span = (size.width + size.height) * 0.9f
     fun point(
         perp: Float,
         along: Float,
@@ -351,11 +444,13 @@ internal fun DrawScope.drawAccountCardBase(face: AccountCardFace) {
             centerX + perpX * perp + dirX * along,
             centerY + perpY * perp + dirY * along,
         )
+    val outerPerp = centerPerp - halfWidth
+    val innerPerp = centerPerp + halfWidth
     val p0 = point(outerPerp, -span)
     val p1 = point(outerPerp, span)
     val p2 = point(innerPerp, span)
     val p3 = point(innerPerp, -span)
-    val sheen =
+    val band =
         Path().apply {
             moveTo(p0.x, p0.y)
             lineTo(p1.x, p1.y)
@@ -364,37 +459,106 @@ internal fun DrawScope.drawAccountCardBase(face: AccountCardFace) {
             close()
         }
     drawPath(
-        path = sheen,
+        path = band,
         brush =
             Brush.linearGradient(
-                colors = listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0f)),
+                colors =
+                    listOf(
+                        Color.Transparent,
+                        color.copy(alpha = peakAlpha),
+                        Color.Transparent,
+                    ),
                 start = point(outerPerp, 0f),
                 end = point(innerPerp, 0f),
             ),
     )
 }
 
-/** Crisp `1.dp` top-rim inner highlight fading from white 0.32 to 0.04 across the card top edge. */
-internal fun DrawScope.drawAccountCardRimHighlight() {
-    val inset = 14.dp.toPx()
-    val y = 1.dp.toPx()
-    if (size.width <= inset * 2f) return
-    drawLine(
-        brush =
-            Brush.horizontalGradient(
-                colors =
-                    listOf(
-                        Color.White.copy(alpha = 0.32f),
-                        Color.White.copy(alpha = 0.12f),
-                        Color.White.copy(alpha = 0.04f),
-                    ),
-                startX = inset,
-                endX = size.width - inset,
-            ),
-        start = Offset(inset, y),
-        end = Offset(size.width - inset, y),
-        strokeWidth = 1.dp.toPx(),
+/**
+ * True rounded-corner inner rim stroke: a crisp one-pixel highlight that hugs the top edge, curves
+ * down both top corners and fades seamlessly to transparent on the lower half of the card.
+ */
+internal fun DrawScope.drawAccountCardRimHighlight(cornerRadius: Dp = RIM_DEFAULT_CORNER_RADIUS) {
+    val stroke = RIM_STROKE_WIDTH_PX
+    val inset = stroke * 0.5f
+    val width = size.width
+    val height = size.height
+    val radius = cornerRadius.toPx().coerceAtMost(height * 0.5f).coerceAtMost(width * 0.5f)
+    if (width <= inset * 2f || height <= inset * 2f) return
+    val left = inset
+    val top = inset
+    val right = width - inset
+    val cornerEndAlpha = rimHighlightAlphaAt(RIM_CORNER_END_FRACTION)
+    val topEdgeStart = left + radius
+    val topEdgeEnd = right - radius
+    if (topEdgeEnd > topEdgeStart) {
+        drawLine(
+            brush =
+                Brush.horizontalGradient(
+                    colors =
+                        listOf(
+                            Color.White.copy(alpha = RIM_TOP_CORNER_ALPHA),
+                            Color.White.copy(alpha = RIM_TOP_CENTER_ALPHA),
+                            Color.White.copy(alpha = RIM_TOP_CORNER_ALPHA),
+                        ),
+                    startX = topEdgeStart,
+                    endX = topEdgeEnd,
+                ),
+            start = Offset(topEdgeStart, top),
+            end = Offset(topEdgeEnd, top),
+            strokeWidth = stroke,
+        )
+    }
+    val cornerStroke = Stroke(width = stroke)
+    drawArc(
+        color = Color.White.copy(alpha = cornerEndAlpha),
+        startAngle = -90f,
+        sweepAngle = 90f,
+        useCenter = false,
+        topLeft = Offset(right - radius * 2f, top),
+        size = Size(radius * 2f, radius * 2f),
+        style = cornerStroke,
     )
+    drawArc(
+        color = Color.White.copy(alpha = cornerEndAlpha),
+        startAngle = 180f,
+        sweepAngle = 90f,
+        useCenter = false,
+        topLeft = Offset(left, top),
+        size = Size(radius * 2f, radius * 2f),
+        style = cornerStroke,
+    )
+    val sideTop = top + radius
+    val sideBottom = height - inset
+    if (sideBottom > sideTop) {
+        val sideSpan = sideBottom - sideTop
+        val upperStop = ((height * RIM_UPPER_SIDE_END_FRACTION - sideTop) / sideSpan).coerceIn(0f, 1f)
+        val fadeStop = ((height * 0.5f - sideTop) / sideSpan).coerceIn(0f, 1f)
+        val sideBrush =
+            Brush.verticalGradient(
+                colorStops =
+                    arrayOf(
+                        0f to Color.White.copy(alpha = cornerEndAlpha),
+                        upperStop to Color.White.copy(alpha = RIM_UPPER_SIDE_ALPHA),
+                        fadeStop to Color.White.copy(alpha = RIM_LOWER_ALPHA),
+                        1f to Color.White.copy(alpha = RIM_LOWER_ALPHA),
+                    ),
+                startY = sideTop,
+                endY = sideBottom,
+            )
+        drawLine(
+            brush = sideBrush,
+            start = Offset(right, sideTop),
+            end = Offset(right, sideBottom),
+            strokeWidth = stroke,
+        )
+        drawLine(
+            brush = sideBrush,
+            start = Offset(left, sideTop),
+            end = Offset(left, sideBottom),
+            strokeWidth = stroke,
+        )
+    }
 }
 
 /** Low-alpha procedural textures drawn over the card gradient. */
