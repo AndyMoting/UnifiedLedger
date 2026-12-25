@@ -1,0 +1,195 @@
+package com.unifiedledger.ui.shell
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.ShareRejectionReason
+import com.unifiedledger.ui.theme.DarkLedgerTheme
+
+internal const val TOAST_DURATION_MILLIS = 1600L
+
+internal fun darkShellHoistedUnknownState(
+    unknownRequestsEncoded: String,
+    unknownRouteRequestsEncoded: String,
+    batchUnknownItemEncoded: String,
+    batchConfirmedAt: String,
+): DarkMineUnknownState =
+    DarkMineUnknownState(
+        unknownRequests = darkDecodeUnknownRequests(unknownRequestsEncoded),
+        unknownRouteRequests = darkDecodeUnknownRouteRequests(unknownRouteRequestsEncoded),
+        batchUnknownItem = darkDecodeBatchItem(batchUnknownItemEncoded),
+        batchConfirmedAt = batchConfirmedAt.takeIf { it.isNotBlank() },
+    )
+
+internal fun darkShellHoistedUnknownCount(state: DarkMineUnknownState): Int =
+    if (state.batchUnknownItem != null) {
+        1
+    } else {
+        (state.unknownRequests.keys + state.unknownRouteRequests.keys).toSet().size
+    }
+
+@Composable
+internal fun DarkLedgerShellBanners(
+    showMine: Boolean,
+    shareRejection: ShareRejectionReason?,
+    hoistedUnknownCount: Int,
+    toastMessage: String?,
+    contentBottomClearance: Dp,
+    onDismissShareRejection: () -> Unit,
+    onOpenMine: () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        shareRejection?.let { reason ->
+            DarkShareRejectionBanner(
+                message = darkShareRejectionMessage(reason),
+                onDismiss = onDismissShareRejection,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+
+        if (!showMine && hoistedUnknownCount > 0) {
+            DarkShellUnknownIndicator(
+                count = hoistedUnknownCount,
+                onOpen = onOpenMine,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+
+        toastMessage?.let { message ->
+            DarkToast(
+                message = message,
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = contentBottomClearance),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DarkShellUnknownIndicator(
+    count: Int,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val typography = DarkLedgerTheme.typography
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface2)
+                .border(BORDER_STROKE, colors.signal, shape)
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "有 $count 笔提交结果未确认",
+            color = colors.ink,
+            style = typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "去核对",
+            color = colors.signal,
+            style = typography.labelMedium,
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun DarkShareRejectionBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val typography = DarkLedgerTheme.typography
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface2)
+                .border(BORDER_STROKE, colors.signal, shape)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = message,
+            color = colors.ink,
+            style = typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "知道了",
+            color = colors.signal,
+            style = typography.labelMedium,
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = onDismiss)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun DarkToast(
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier =
+            modifier
+                .clip(shape)
+                .background(colors.surface3)
+                .border(BORDER_STROKE, colors.line2, shape)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = message,
+            color = colors.ink,
+            style = DarkLedgerTheme.typography.labelMedium,
+        )
+    }
+}
