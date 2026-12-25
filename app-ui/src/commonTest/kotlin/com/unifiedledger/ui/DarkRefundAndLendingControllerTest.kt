@@ -53,6 +53,7 @@ import com.unifiedledger.ui.shell.darkQuickEntryAvailableKinds
 import com.unifiedledger.ui.shell.darkQuickEntryHasUnsavedInput
 import com.unifiedledger.ui.shell.darkQuickEntryLendingAccounts
 import com.unifiedledger.ui.shell.darkQuickEntryRevalidateSelection
+import com.unifiedledger.ui.shell.toSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers

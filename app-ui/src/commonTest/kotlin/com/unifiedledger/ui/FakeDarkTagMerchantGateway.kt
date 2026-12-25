@@ -13,6 +13,7 @@ import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.ui.tagMerchantFailureMessage
 import kotlinx.datetime.YearMonth
 
 /**
