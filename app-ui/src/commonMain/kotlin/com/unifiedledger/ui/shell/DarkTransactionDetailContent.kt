@@ -70,7 +70,9 @@ internal fun DarkDetailTopBar(
             color = colors.ink,
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
         )
+        PrivacyMaskToggleButton()
     }
 }
 

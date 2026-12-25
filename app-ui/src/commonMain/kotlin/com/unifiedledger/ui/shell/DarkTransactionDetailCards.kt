@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,19 +18,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
 internal fun DarkDetailAmountCard(detail: DarkTransactionDetailData) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val masked = LocalAmountMask.current
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -64,7 +64,7 @@ internal fun DarkDetailAmountCard(detail: DarkTransactionDetailData) {
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = leg.amountText,
+                    text = darkDisplayAmount(leg.amountText, masked),
                     color = if (leg.amount.minorUnits < 0L) colors.red else colors.ink,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
@@ -77,14 +77,13 @@ internal fun DarkDetailAmountCard(detail: DarkTransactionDetailData) {
 @Composable
 internal fun DarkDetailInfoCard(detail: DarkTransactionDetailData) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -101,7 +100,7 @@ internal fun DarkDetailAnnotationCard(
     catalog: DarkTagMerchantCatalog?,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     val tagNames = annotation.tagIds.map { darkSearchTagName(catalog, it) }.sorted()
     val merchantName = annotation.merchantId?.let { darkSearchMerchantName(catalog, it) }
     Column(
@@ -110,7 +109,6 @@ internal fun DarkDetailAnnotationCard(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -142,14 +140,13 @@ internal fun DarkDetailActionsSection(
     onOpenRouteReplacement: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

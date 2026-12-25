@@ -44,6 +44,7 @@ import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -323,6 +324,7 @@ private fun DarkAccountFlowTopBar(
 @Composable
 private fun DarkAccountFlowHeaderCard(account: DarkAssetAccountItem) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier =
@@ -353,7 +355,7 @@ private fun DarkAccountFlowHeaderCard(account: DarkAssetAccountItem) {
             fontSize = 11.sp,
         )
         Text(
-            text = account.balanceText,
+            text = darkDisplayAmount(account.balanceText, masked),
             color = if (account.minorUnits < 0L) colors.red else colors.ink,
             fontSize = 26.sp,
             fontWeight = FontWeight.SemiBold,
@@ -392,6 +394,7 @@ private fun DarkAccountFlowRow(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val shape = RoundedCornerShape(16.dp)
     Row(
         modifier =
@@ -429,7 +432,7 @@ private fun DarkAccountFlowRow(
         }
         Spacer(Modifier.width(10.dp))
         Text(
-            text = item.amountText,
+            text = darkDisplayAmount(item.amountText, masked),
             color = if (item.minorUnits < 0L) colors.red else colors.ink,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,

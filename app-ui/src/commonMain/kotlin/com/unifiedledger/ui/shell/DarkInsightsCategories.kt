@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
@@ -38,6 +39,7 @@ internal fun DarkInsightsCategorySection(
     uncategorized: List<DarkInsightsCategoryAmount>,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     if (categories.isEmpty() && uncategorized.isEmpty()) return
     var expandedIds by remember(categories) { mutableStateOf(darkInsightsCategoryInitialExpansion()) }
     val scale = remember(categories, uncategorized) { darkInsightsSectionScale(categories, uncategorized) }
@@ -48,6 +50,9 @@ internal fun DarkInsightsCategorySection(
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )
+        if (masked) {
+            DarkPrivacyChartPlaceholder(title = "分类占比")
+        }
         categories.forEach { levelOne ->
             val expanded = darkInsightsCategoryIsExpanded(expandedIds, levelOne.categoryId)
             DarkInsightsCategoryRow(
@@ -85,6 +90,7 @@ private fun DarkInsightsCategoryRow(
     onToggle: (() -> Unit)?,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val baseModifier =
         Modifier
             .fillMaxWidth()
@@ -101,7 +107,10 @@ private fun DarkInsightsCategoryRow(
                 } else {
                     Modifier
                 },
-            ).semantics { contentDescription = darkInsightsCategoryAccessibilityText(node, level) }
+            ).semantics {
+                contentDescription =
+                    darkDisplayAmount(darkInsightsCategoryAccessibilityText(node, level), masked)
+            }
             .padding(start = if (level == 2) 16.dp else 0.dp, top = 6.dp, bottom = 6.dp)
     Column(
         modifier = baseModifier,
@@ -127,17 +136,19 @@ private fun DarkInsightsCategoryRow(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = darkInsightsCategoryTotalsText(node.totals),
+                text = darkDisplayAmount(darkInsightsCategoryTotalsText(node.totals), masked),
                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
                 textAlign = TextAlign.End,
             )
         }
-        DarkInsightsCategoryBars(
-            totals = node.totals,
-            scale = scale,
-        )
+        if (!masked) {
+            DarkInsightsCategoryBars(
+                totals = node.totals,
+                scale = scale,
+            )
+        }
     }
 }
 
@@ -147,12 +158,13 @@ private fun DarkInsightsUncategorizedRow(
     scale: DarkInsightsSectionScale,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val rowText = darkInsightsUncategorizedRowText(totals).orEmpty()
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .semantics { contentDescription = rowText }
+                .semantics { contentDescription = darkDisplayAmount(rowText, masked) }
                 .padding(top = 6.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -165,17 +177,19 @@ private fun DarkInsightsUncategorizedRow(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = darkInsightsCategoryTotalsText(totals),
+                text = darkDisplayAmount(darkInsightsCategoryTotalsText(totals), masked),
                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                 color = colors.ink2,
                 fontSize = 12.sp,
                 textAlign = TextAlign.End,
             )
         }
-        DarkInsightsCategoryBars(
-            totals = totals,
-            scale = scale,
-        )
+        if (!masked) {
+            DarkInsightsCategoryBars(
+                totals = totals,
+                scale = scale,
+            )
+        }
     }
 }
 
@@ -185,10 +199,18 @@ private fun DarkInsightsCategoryBars(
     scale: DarkInsightsSectionScale,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     if (totals.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         totals.forEach { total ->
-            val weight = scale.weightFor(total)
+            val weight = if (masked) 0.5f else scale.weightFor(total)
+            val barColor =
+                if (masked) {
+                    colors.muted.copy(alpha = 0.55f)
+                } else {
+                    colors.accent.copy(alpha = darkInsightsAlphaTier(weight))
+                }
+            val trackColor = if (masked) colors.surface3 else colors.accent.copy(alpha = 0.14f)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -202,8 +224,8 @@ private fun DarkInsightsCategoryBars(
                 )
                 DarkInsightsRatioBar(
                     weight = weight,
-                    color = colors.accent.copy(alpha = darkInsightsAlphaTier(weight)),
-                    trackColor = colors.accent.copy(alpha = 0.14f),
+                    color = barColor,
+                    trackColor = trackColor,
                     modifier = Modifier.weight(1f),
                 )
             }
