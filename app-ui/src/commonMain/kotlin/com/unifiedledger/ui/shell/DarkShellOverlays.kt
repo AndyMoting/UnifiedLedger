@@ -176,20 +176,22 @@ internal fun DarkLedgerShellOverlays(
     }
 
     if (showEntrySheet) {
-        DarkQuickEntrySheet(
-            gateway = entryGateway,
-            onDismiss = onDismissEntrySheet,
-            onSaved = onEntrySaved,
-            modifier = Modifier.fillMaxSize().imePadding(),
-            reloadKey = dataVersion,
-            initialKind = entrySheetInitialKind,
-            navigationRequestKey = entrySheetRequestKey,
-            onActivityChange = onEntryActivityChange,
-            prefillOriginalTransactionId = entryPrefillOriginalTransactionId,
-            prefillCounterpartyId = entryPrefillCounterpartyId,
-            frozenSnapshotStore = entryFrozenSnapshotStore,
-            ledgerGenerationKey = entryGenerationKey,
-            onBusyChanged = onEntryBusyChanged,
-        )
+        QuietQuickEntryEntrance(modifier = Modifier.fillMaxSize()) {
+            DarkQuickEntrySheet(
+                gateway = entryGateway,
+                onDismiss = onDismissEntrySheet,
+                onSaved = onEntrySaved,
+                modifier = Modifier.fillMaxSize().imePadding(),
+                reloadKey = dataVersion,
+                initialKind = entrySheetInitialKind,
+                navigationRequestKey = entrySheetRequestKey,
+                onActivityChange = onEntryActivityChange,
+                prefillOriginalTransactionId = entryPrefillOriginalTransactionId,
+                prefillCounterpartyId = entryPrefillCounterpartyId,
+                frozenSnapshotStore = entryFrozenSnapshotStore,
+                ledgerGenerationKey = entryGenerationKey,
+                onBusyChanged = onEntryBusyChanged,
+            )
+        }
     }
 }
