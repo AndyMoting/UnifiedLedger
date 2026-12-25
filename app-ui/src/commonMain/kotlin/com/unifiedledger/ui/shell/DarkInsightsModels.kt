@@ -257,7 +257,41 @@ internal fun darkInsightsCurrencyDailyAverageText(row: DarkInsightsCurrencySumma
     row.dailyAverageMinorUnits?.let { average -> "日均 ${darkInsightsAmountText(average, row.currency)}" }
         ?: "日均 $DARK_INSIGHTS_NOT_AVAILABLE_TEXT"
 
-internal fun darkInsightsPeriodForKind(kind: P806PeriodKind): P806Period = P806Period(kind)
+internal fun darkInsightsPeriodForKind(
+    kind: P806PeriodKind,
+    month: YearMonth? = null,
+    year: Int? = null,
+): P806Period =
+    when (kind) {
+        P806PeriodKind.MONTH -> P806Period(kind, month = month)
+        P806PeriodKind.YEAR -> P806Period(kind, year = year)
+        else -> P806Period(kind)
+    }
+
+internal fun darkInsightsMonthLabel(month: YearMonth): String = "${month.year}年${month.month.ordinal + 1}月"
+
+/** Label for the bare `< 2026年12月 >` / `< 2026年 >` stepper shown above the insights cards. */
+internal fun darkInsightsStepperLabel(
+    kind: P806PeriodKind,
+    selectedMonth: YearMonth?,
+    selectedYear: Int?,
+    resolvedPeriod: P806ResolvedPeriod?,
+    fallbackMonth: YearMonth,
+): String =
+    when (kind) {
+        P806PeriodKind.MONTH -> {
+            val month =
+                selectedMonth
+                    ?: resolvedPeriod?.let { period -> YearMonth(period.startDate.year, period.startDate.month) }
+                    ?: fallbackMonth
+            darkInsightsMonthLabel(month)
+        }
+        P806PeriodKind.YEAR -> {
+            val year = selectedYear ?: resolvedPeriod?.startDate?.year ?: fallbackMonth.year
+            "${year}年"
+        }
+        else -> p806ReportPeriodKindLabel(kind)
+    }
 
 internal fun darkInsightsPeriodLabel(
     kind: P806PeriodKind,

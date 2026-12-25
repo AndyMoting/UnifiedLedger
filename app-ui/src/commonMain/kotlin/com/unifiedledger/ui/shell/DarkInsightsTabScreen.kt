@@ -22,7 +22,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.application.LedgerClock
+import com.unifiedledger.application.MonthlyBuckets
+import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.datetime.Clock
 
 private const val DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE = "洞察数据暂时不可用，请稍后重试"
 
@@ -38,22 +42,23 @@ internal fun DarkInsightsTabScreen(
     val colors = DarkLedgerTheme.colors
     val controller = remember(insightsGateway) { DarkInsightsController(insightsGateway) }
     val budgetSheetLauncher = remember(controller) { DarkBudgetSheetLauncher() }
+    val fallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
     var budgetReloadNonce by remember(controller) { mutableStateOf(0) }
     var budgetBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
-    LaunchedEffect(controller, dataVersion, controller.selectedKind, controller.reloadNonce) {
+    LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce) {
         controller.loadReport()
     }
     val resolvedMonth = controller.resolvedMonth
     val openBudgetSheet: () -> Unit = {
         resolvedMonth?.let { month -> budgetSheetLauncher.open(month) }
     }
-    LaunchedEffect(controller, dataVersion, controller.selectedKind, controller.reloadNonce, resolvedMonth, budgetReloadNonce) {
+    LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce, resolvedMonth, budgetReloadNonce) {
         controller.loadBudget()
     }
     LaunchedEffect(
         controller,
         dataVersion,
-        controller.selectedKind,
+        controller.period,
         controller.reloadNonce,
         controller.trendReloadNonce,
         resolvedMonth,
@@ -105,11 +110,14 @@ internal fun DarkInsightsTabScreen(
     }
     val reportLoading = controller.reportLoading
     val reportResult = controller.reportResult
-    val periodLabel =
-        darkInsightsPeriodLabel(
+    val isYear = controller.selectedKind == P806PeriodKind.YEAR
+    val stepperLabel =
+        darkInsightsStepperLabel(
             kind = controller.selectedKind,
+            selectedMonth = controller.selectedMonth,
+            selectedYear = controller.selectedYear,
             resolvedPeriod = controller.reportData?.resolvedPeriod,
-            loading = reportLoading || reportResult == null,
+            fallbackMonth = fallbackMonth,
         )
     Box(
         modifier =
@@ -119,43 +127,41 @@ internal fun DarkInsightsTabScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "insights-title") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
                         text = "收支洞察",
                         color = colors.ink,
-                        fontSize = 20.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
-                    PrivacyMaskToggleButton()
+                    DarkInsightsPeriodSelector(
+                        selectedKind = controller.selectedKind,
+                        onSelectKind = controller::selectKind,
+                    )
                 }
             }
-            item(key = "insights-period-selector") {
-                DarkInsightsPeriodSelector(
-                    selectedKind = controller.selectedKind,
-                    onSelectKind = controller::selectKind,
-                )
-            }
-            item(key = "insights-period-label") {
-                Text(
-                    text = periodLabel,
-                    color = colors.muted,
-                    fontSize = 12.sp,
+            item(key = "insights-period-stepper") {
+                DarkInsightsPeriodStepper(
+                    label = stepperLabel,
+                    previousLabel = if (isYear) "上一年" else "上一月",
+                    nextLabel = if (isYear) "下一年" else "下一月",
+                    enabled = controller.stepperAvailable,
+                    onPrevious = { controller.stepPeriod(-1) },
+                    onNext = { controller.stepPeriod(1) },
                 )
             }
             if (reportLoading || reportResult == null) {
                 item(key = "insights-loading") {
-                    DarkInsightsMessageCard(
-                        text = "正在读取洞察…",
-                        barColor = colors.accent,
-                    )
+                    DarkInsightsMessageCard(text = "正在读取洞察…")
                 }
             } else {
                 when (val result = reportResult) {
@@ -164,21 +170,16 @@ internal fun DarkInsightsTabScreen(
                             if (controller.reportSurfaceAvailable) {
                                 DarkInsightsFailedCard(
                                     message = DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE,
-                                    barColor = colors.accent,
                                     onRetry = controller::retry,
                                 )
                             } else {
-                                DarkInsightsMessageCard(
-                                    text = DARK_INSIGHTS_REPORT_UNAVAILABLE_MESSAGE,
-                                    barColor = colors.accent,
-                                )
+                                DarkInsightsMessageCard(text = DARK_INSIGHTS_REPORT_UNAVAILABLE_MESSAGE)
                             }
                         }
                     is DarkInsightsReportResult.Failed ->
                         item(key = "insights-failed") {
                             DarkInsightsFailedCard(
                                 message = result.message,
-                                barColor = colors.signal,
                                 onRetry = controller::retry,
                             )
                         }
