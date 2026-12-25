@@ -114,20 +114,16 @@ private fun QuietDockSearchOrb(onClick: () -> Unit) {
     ) {
         MochiGlassSurface(
             modifier = Modifier.fillMaxSize(),
-            shape = CircleShape,
             backdrop = LocalMochiBackdrop.current,
+            cornerRadius = QUIET_DOCK_ORB_SIZE / 2,
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = QuietDockSearchIcon,
-                    contentDescription = QUIET_DOCK_SEARCH_LABEL,
-                    tint = colors.ink,
-                    modifier = Modifier.size(QUIET_DOCK_ACTION_ICON_SIZE),
-                )
-            }
+            Icon(
+                imageVector = QuietDockSearchIcon,
+                contentDescription = QUIET_DOCK_SEARCH_LABEL,
+                tint = colors.ink,
+                modifier = Modifier.size(QUIET_DOCK_ACTION_ICON_SIZE),
+            )
         }
     }
 }

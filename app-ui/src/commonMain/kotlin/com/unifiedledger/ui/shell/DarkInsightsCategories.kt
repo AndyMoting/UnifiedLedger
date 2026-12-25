@@ -38,6 +38,7 @@ internal fun DarkInsightsCategorySection(
     categories: List<DarkInsightsCategoryNode>,
     uncategorized: List<DarkInsightsCategoryAmount>,
 ) {
+    val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
     if (categories.isEmpty() && uncategorized.isEmpty()) return
     var expandedIds by remember(categories) { mutableStateOf(darkInsightsCategoryInitialExpansion()) }

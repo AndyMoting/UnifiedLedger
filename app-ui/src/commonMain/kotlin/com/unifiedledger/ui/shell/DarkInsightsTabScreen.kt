@@ -26,7 +26,7 @@ import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 
 private const val DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE = "洞察数据暂时不可用，请稍后重试"
 

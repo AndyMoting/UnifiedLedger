@@ -348,12 +348,16 @@ internal fun DrawScope.drawAccountCardBase(face: AccountCardFace) {
             centerX + perpX * perp + dirX * along,
             centerY + perpY * perp + dirY * along,
         )
+    val p0 = point(outerPerp, -span)
+    val p1 = point(outerPerp, span)
+    val p2 = point(innerPerp, span)
+    val p3 = point(innerPerp, -span)
     val sheen =
         Path().apply {
-            moveTo(point(outerPerp, -span))
-            lineTo(point(outerPerp, span))
-            lineTo(point(innerPerp, span))
-            lineTo(point(innerPerp, -span))
+            moveTo(p0.x, p0.y)
+            lineTo(p1.x, p1.y)
+            lineTo(p2.x, p2.y)
+            lineTo(p3.x, p3.y)
             close()
         }
     drawPath(
