@@ -119,6 +119,7 @@ internal fun QuietGlassIconButton(
                     modifier =
                         Modifier
                             .fillMaxSize()
+                            .then(rimGlint)
                             .semantics { this.contentDescription = contentDescription }
                             .clickable(
                                 interactionSource = interactionSource,
@@ -127,8 +128,7 @@ internal fun QuietGlassIconButton(
                                 role = Role.Button,
                                 onClickLabel = contentDescription,
                                 onClick = onClick,
-                            )
-                            .then(rimGlint),
+                            ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(

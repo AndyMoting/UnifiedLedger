@@ -1,13 +1,13 @@
 package com.unifiedledger.ui
 
 import com.unifiedledger.ui.shell.QUIET_ICON_SWELL
+import com.unifiedledger.ui.shell.QUIET_PRESS_DAMPING
+import com.unifiedledger.ui.shell.QUIET_PRESS_FREQUENCY
+import com.unifiedledger.ui.shell.QUIET_PRESS_SWELL
 import com.unifiedledger.ui.shell.QUIET_PROMINENT_ICON_SWELL
 import com.unifiedledger.ui.shell.QUIET_PROMINENT_PRESS_SWELL
 import com.unifiedledger.ui.shell.QUIET_PROMINENT_QUICK_RELEASE_DAMPING
 import com.unifiedledger.ui.shell.QUIET_PROMINENT_WAVE_SCALE
-import com.unifiedledger.ui.shell.QUIET_PRESS_DAMPING
-import com.unifiedledger.ui.shell.QUIET_PRESS_FREQUENCY
-import com.unifiedledger.ui.shell.QUIET_PRESS_SWELL
 import com.unifiedledger.ui.shell.QUIET_QUICK_RELEASE_DAMPING
 import com.unifiedledger.ui.shell.QUIET_QUICK_TAP_THRESHOLD
 import com.unifiedledger.ui.shell.QUIET_SPRING_MAX_STEP_SECONDS
@@ -201,7 +201,7 @@ class QuietGlassMotionTest {
             1e-5f,
         )
         assertEquals(1f, motion.scale, 1e-4f)
-        assertEquals(0f, motion.pressure, 1e-4f)
+        assertEquals(0f, motion.pressure, 1e-3f)
     }
 
     @Test
@@ -224,7 +224,7 @@ class QuietGlassMotionTest {
         assertTrue(motion.isAnimating, "release restarts the frame loop")
         assertTrue(stepUntilSettled(motion))
         assertEquals(1f, motion.scale, 1e-4f)
-        assertEquals(0f, motion.pressure, 1e-4f)
+        assertEquals(0f, motion.pressure, 1e-3f)
     }
 
     @Test

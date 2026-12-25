@@ -111,11 +111,13 @@ internal fun darkDonutSharesBasisPoints(values: List<Long>): List<Int> {
     }
     var remaining = DARK_INSIGHTS_FULL_BASIS_POINTS - assigned
     if (remaining > 0) {
+        val comparator =
+            compareByDescending<Int> { index -> remainders[index] }
+                .thenBy { index -> index }
         val order =
             positives.indices
                 .filter { index -> positives[index] > 0L }
-                .sortedWith(compareByDescending<Int> { index -> remainders[index] })
-                .thenBy { index -> index }
+                .sortedWith(comparator)
         for (index in order) {
             if (remaining <= 0) break
             shares[index] = shares[index] + 1

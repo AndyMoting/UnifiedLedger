@@ -8,8 +8,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.LocalMotionDurationScale
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -61,9 +61,9 @@ internal fun QuietQuickEntryEntrance(
 ) {
     val started = rememberSaveable { mutableStateOf(false) }
     val progress = remember { Animatable(if (started.value) 1f else 0f) }
-    val animationScale = LocalMotionDurationScale.current.scaleFactor
-    val reducedMotion = animationScale <= 0f || !animationScale.isFinite()
-    LaunchedEffect(reducedMotion) {
+    LaunchedEffect(Unit) {
+        val animationScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        val reducedMotion = animationScale <= 0f || !animationScale.isFinite()
         if (started.value || reducedMotion) {
             started.value = true
             progress.snapTo(1f)

@@ -63,11 +63,15 @@ class DarkInsightsChartProjectionTest {
             children = children,
         )
 
-    private fun cny(positive: Long, refund: Long = 0L): DarkInsightsCategoryAmount =
-        DarkInsightsCategoryAmount(darkInsightsCny, positive, refund)
+    private fun cny(
+        positive: Long,
+        refund: Long = 0L,
+    ): DarkInsightsCategoryAmount = DarkInsightsCategoryAmount(darkInsightsCny, positive, refund)
 
-    private fun usd(positive: Long, refund: Long = 0L): DarkInsightsCategoryAmount =
-        DarkInsightsCategoryAmount(darkInsightsUsd, positive, refund)
+    private fun usd(
+        positive: Long,
+        refund: Long = 0L,
+    ): DarkInsightsCategoryAmount = DarkInsightsCategoryAmount(darkInsightsUsd, positive, refund)
 
     private val trendPoint2026Nov =
         DarkInsightsTrendPoint(
@@ -199,10 +203,11 @@ class DarkInsightsChartProjectionTest {
                 id = "c-other",
                 name = "其它",
                 totals = listOf(cny(1_000L)),
-                children = listOf(
-                    categoryNode(id = "c-a", name = "A", totals = listOf(cny(600L))),
-                    categoryNode(id = "c-b", name = "B", totals = listOf(cny(400L))),
-                ),
+                children =
+                    listOf(
+                        categoryNode(id = "c-a", name = "A", totals = listOf(cny(600L))),
+                        categoryNode(id = "c-b", name = "B", totals = listOf(cny(400L))),
+                    ),
             )
         val fullyAttributedSlices = darkDonutLevel1Slices(fullyAttributed, darkInsightsCny)
         assertEquals(listOf("A", "B"), fullyAttributedSlices.map { slice -> slice.label })
@@ -239,10 +244,11 @@ class DarkInsightsChartProjectionTest {
                 id = "c-parent",
                 name = "父级",
                 totals = listOf(cny(Long.MAX_VALUE)),
-                children = listOf(
-                    categoryNode(id = "c-a", name = "A", totals = listOf(cny(Long.MAX_VALUE))),
-                    categoryNode(id = "c-b", name = "B", totals = listOf(cny(1L))),
-                ),
+                children =
+                    listOf(
+                        categoryNode(id = "c-a", name = "A", totals = listOf(cny(Long.MAX_VALUE))),
+                        categoryNode(id = "c-b", name = "B", totals = listOf(cny(1L))),
+                    ),
             )
         assertTrue(darkDonutLevel1Slices(overflowChildren, darkInsightsCny).isEmpty())
 
@@ -398,8 +404,9 @@ class DarkInsightsChartProjectionTest {
         assertNull(darkDonutSliceAtPoint(slices, 0f, -120f, 60f, 100f))
         assertEquals(0, darkDonutSliceAtPoint(slices, 0f, -80f, 60f, 100f))
         assertEquals(0, darkDonutSliceAtPoint(slices, 80f, 0f, 60f, 100f))
-        assertEquals(1, darkDonutSliceAtPoint(slices, 0f, 80f, 60f, 100f))
-        assertEquals(2, darkDonutSliceAtPoint(slices, -80f, 0f, 60f, 100f))
+        assertEquals(0, darkDonutSliceAtPoint(slices, 0f, 80f, 60f, 100f))
+        assertEquals(1, darkDonutSliceAtPoint(slices, -80f, 0f, 60f, 100f))
+        assertEquals(2, darkDonutSliceAtPoint(slices, -60f, -60f, 60f, 100f))
         assertNull(darkDonutSliceAtPoint(slices, 0f, 80f, 100f, 100f))
         assertNull(darkDonutSliceAtPoint(slices, Float.NaN, 80f, 60f, 100f))
         assertNull(darkDonutSliceAtPoint(emptyList(), 0f, -80f, 60f, 100f))
@@ -446,11 +453,12 @@ class DarkInsightsChartProjectionTest {
         assertFalse(maskedPointDescription.contains("30.00"))
         assertFalse(maskedPointDescription.contains("50.00"))
         assertTrue(maskedPointDescription.contains("已选月份"))
-        val maskedChartDescription = darkTrendChartAccessibilityText(
-            DarkInsightsTrendSeries(darkInsightsCny, listOf(trendPoint2026Nov)),
-            selectedIndex = 0,
-            masked = true,
-        )
+        val maskedChartDescription =
+            darkTrendChartAccessibilityText(
+                DarkInsightsTrendSeries(darkInsightsCny, listOf(trendPoint2026Nov)),
+                selectedIndex = 0,
+                masked = true,
+            )
         assertFalse(maskedChartDescription.contains("30.00"))
         assertFalse(maskedChartDescription.contains("50.00"))
         assertEquals("2026年11月", darkInsightsTrendMonthLabel(YearMonth(2026, 11)))

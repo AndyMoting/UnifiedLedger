@@ -25,7 +25,7 @@ class DarkBudgetScrubMathTest {
     @Test
     fun exactIntegerStepsAddAndSubtractMinorUnits() {
         assertEquals(13350L, scrubBudgetMinor(12850L, 5L))
-        assertEquals(12850L, scrubBudgetMinor(12850L, -5L))
+        assertEquals(12850L, scrubBudgetMinor(13350L, -5L))
         assertEquals(12350L, scrubBudgetMinor(12850L, -5L, 100L))
         assertEquals(12850L, scrubBudgetMinor(12850L, 0L))
         assertEquals(100L, scrubBudgetMinor(0L, 1L))

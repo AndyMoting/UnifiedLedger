@@ -6,8 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.LocalMotionDurationScale
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -31,7 +32,8 @@ internal fun QuietFeedbackCheckmark(
     strokeWidth: Dp = 2.dp,
     animate: Boolean = true,
 ) {
-    val animationScale = LocalMotionDurationScale.current.scaleFactor
+    val scope = rememberCoroutineScope()
+    val animationScale = scope.coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
     val immediate = !animate || animationScale <= 0f || !animationScale.isFinite()
     val progress by
         animateFloatAsState(

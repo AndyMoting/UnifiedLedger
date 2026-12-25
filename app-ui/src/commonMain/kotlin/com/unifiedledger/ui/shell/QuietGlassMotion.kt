@@ -10,16 +10,18 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.sqrt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.sqrt
 
 /** Standard glass circular buttons swell 7% at full press. */
 internal const val QUIET_PRESS_SWELL = 0.07f
@@ -125,7 +127,10 @@ internal class QuietGlassSpring(
     private var stiffness: Double = stiffness
     private var dampingRatio: Double = dampingRatio
 
-    fun configure(stiffness: Double, dampingRatio: Double) {
+    fun configure(
+        stiffness: Double,
+        dampingRatio: Double,
+    ) {
         this.stiffness = stiffness
         this.dampingRatio = dampingRatio
     }
