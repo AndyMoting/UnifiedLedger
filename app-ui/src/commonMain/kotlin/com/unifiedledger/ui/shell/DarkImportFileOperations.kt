@@ -18,10 +18,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 
+private inline fun <T> importCapabilityOrNull(read: () -> T): T? =
+    try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
 internal fun darkImportAvailableFormats(leaseScope: LedgerLeaseScope): List<DarkImportFormatOption> {
     val platform = leaseScope.importPlatformKind ?: return emptyList()
     return ImportFormatCapabilities.ALL.mapNotNull { descriptor ->
-        val availability = runCatching { descriptor.availabilityOn(platform) }.getOrNull()
+        val availability = importCapabilityOrNull { descriptor.availabilityOn(platform) }
         if (availability == ImportFormatAvailability.AVAILABLE) {
             DarkImportFormatOption(
                 formatId = descriptor.identifier,
@@ -72,8 +81,8 @@ internal fun darkImportLaunchFilePick(
 ): Boolean {
     val port = leaseScope.importFilePickPort ?: return false
     val platform = leaseScope.importPlatformKind ?: return false
-    val descriptor = runCatching { ImportFormatCapabilities.byIdentifier(format) }.getOrNull() ?: return false
-    if (runCatching { descriptor.availabilityOn(platform) }.getOrNull() != ImportFormatAvailability.AVAILABLE) {
+    val descriptor = importCapabilityOrNull { ImportFormatCapabilities.byIdentifier(format) } ?: return false
+    if (importCapabilityOrNull { descriptor.availabilityOn(platform) } != ImportFormatAvailability.AVAILABLE) {
         return false
     }
     return try {
@@ -197,7 +206,9 @@ private suspend fun darkImportIntakeBytesInLease(
         }
     // Parsing produced the rows; the accepted intake has already recorded duplicate/status facts.
     // The outcome now exposes the truthful row count for the remaining stages.
-    val recordCount = darkImportOutcomeRecordCount(outcome)
+    val recordCount =
+        darkImportOutcomeRecordCount(outcome)
+            ?: return DarkImportIntakeResult.Intaken(outcome = outcome, sessionInputRef = session.inputRef)
     yield()
     onProgress(DarkImportProgress(DarkImportParseStage.MATCHING_DUPLICATES, totalCount = recordCount))
     try {

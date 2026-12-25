@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.ui.LocalAmountMask
-import com.unifiedledger.ui.importCandidateReadableTitle
 import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -56,7 +55,7 @@ internal fun DarkPreviewSelectableCard(
     onUpdateCreditLegAmount: (String) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     val ready = darkPendingCandidateReady(item, decision, accounts)
     val mixedTargetPrecision = darkMixedTargetPrecision(accounts, decision)
     var expanded by rememberSaveable(item.candidateId.value) { mutableStateOf(!ready) }
@@ -106,7 +105,7 @@ internal fun DarkPreviewSelectableCard(
             DarkPreviewSelectionBadge(selected = selected, enabled = editable, onClick = onToggleSelected)
             Spacer(Modifier.width(8.dp))
             Text(
-                text = item.summaryText?.takeIf { it.isNotBlank() } ?: importCandidateReadableTitle(item.row),
+                text = item.summaryText?.takeIf { it.isNotBlank() } ?: item.candidateKindLabel,
                 color = colors.ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
@@ -139,7 +138,7 @@ internal fun DarkPreviewSelectableCard(
                         DarkPreviewChipTone.NEUTRAL -> colors.muted
                         DarkPreviewChipTone.ACCENT -> colors.teal
                         DarkPreviewChipTone.WARNING -> colors.amber
-                        DarkPreviewChipTone.ALERT -> colors.signal
+                        DarkPreviewChipTone.ALERT -> colors.signalText
                     }
                 DarkBadge(text = chip.text, color = chipColor)
             }
@@ -207,7 +206,7 @@ internal fun DarkPreviewSelectableCard(
             if (!ready) {
                 Text(
                     text = "还有必填项没补齐，选好后才能入账",
-                    color = colors.signal,
+                    color = colors.signalText,
                     fontSize = 11.sp,
                 )
             }

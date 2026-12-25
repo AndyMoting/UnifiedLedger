@@ -184,7 +184,7 @@ internal fun DarkImportAccountLinkPanel(
                 unmapped > 0 ->
                     Text(
                         text = "还有 $unmapped 个支付方式未关联账户",
-                        color = colors.signal,
+                        color = colors.signalText,
                         fontSize = 12.sp,
                     )
                 unlinkedHint != null ->
@@ -266,7 +266,7 @@ private fun DarkAccountLinkCard(
             when (effectiveStatus) {
                 DarkImportAccountLinkStatus.LINKED -> colors.green
                 DarkImportAccountLinkStatus.INACTIVE -> colors.amber
-                DarkImportAccountLinkStatus.MISSING -> colors.signal
+                DarkImportAccountLinkStatus.MISSING -> colors.signalText
             }
         val badgeText =
             when (effectiveStatus) {
@@ -279,7 +279,7 @@ private fun DarkAccountLinkCard(
                 if (mapped != null) {
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                         .clickable(enabled = !busy, role = Role.Button) { expanded = !expanded }
                 } else {
                     Modifier.fillMaxWidth()
@@ -357,7 +357,7 @@ private fun DarkAccountLinkCard(
             fontWeight = FontWeight.Medium,
             modifier =
                 Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                     .clickable(enabled = !busy, role = Role.Button) {
                         if (creating) onClearCreateError()
                         creating = !creating
@@ -374,7 +374,7 @@ private fun DarkAccountLinkCard(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                             .background(colors.accentSoft)
                             .clickable(enabled = !busy, role = Role.Button) {
                                 if (!busy) {

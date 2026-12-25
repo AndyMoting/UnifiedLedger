@@ -25,7 +25,6 @@ import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportReviewRow
 import com.unifiedledger.ui.LocalAmountMask
-import com.unifiedledger.ui.importCandidateReadableTitle
 import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -60,9 +59,10 @@ internal fun DarkNonSelectableHeader(
 @Composable
 internal fun DarkPreviewNonSelectableCard(item: DarkImportCandidateItem) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     val masked = LocalAmountMask.current
-    val amountDisplay = if (masked) maskAmountText(item.amountText) else item.amountText
+    val signed = formatDarkPreviewSignedAmount(item.amountText, item.row.directionToken, item.usesIncomeCategory)
+    val amountDisplay = if (masked) maskAmountText(signed) else signed
     Column(
         modifier =
             Modifier
@@ -75,7 +75,7 @@ internal fun DarkPreviewNonSelectableCard(item: DarkImportCandidateItem) {
         Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = item.summaryText?.takeIf { it.isNotBlank() } ?: importCandidateReadableTitle(item.row),
+                    text = item.summaryText?.takeIf { it.isNotBlank() } ?: item.candidateKindLabel,
                     color = colors.ink2,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,

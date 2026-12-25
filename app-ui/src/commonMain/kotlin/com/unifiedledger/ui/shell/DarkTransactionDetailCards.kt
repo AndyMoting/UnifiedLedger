@@ -187,7 +187,7 @@ private fun DarkDetailAnnotationRow(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                 .clickable(enabled = editable, role = Role.Button, onClick = onClick)
                 .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -236,7 +236,7 @@ private fun DarkDetailAnnotationRow(
 @Composable
 private fun DarkDetailTagPill(text: String) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
     Text(
         text = text,
         color = colors.accentText,
@@ -306,7 +306,7 @@ internal fun DarkDetailRouteReplacementRow(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

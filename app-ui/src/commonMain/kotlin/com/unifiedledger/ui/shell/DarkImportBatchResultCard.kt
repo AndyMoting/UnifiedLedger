@@ -15,7 +15,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.ImportBatchItemOutcome
 import com.unifiedledger.ui.importBatchOutcomeReasonText
-import com.unifiedledger.ui.importCandidateReadableTitle
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.datetime.YearMonth
 
@@ -29,7 +28,7 @@ internal fun DarkImportBatchResultCard(
     onOpenLedgerMonth: (YearMonth) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     Column(
         modifier =
             Modifier
@@ -65,7 +64,7 @@ internal fun DarkImportBatchResultCard(
                 val title =
                     entry.item.candidateId.let { id ->
                         controller.pendingItems.firstOrNull { it.candidateId == id }?.let { item ->
-                            item.summaryText?.takeIf { it.isNotBlank() } ?: importCandidateReadableTitle(item.row)
+                            item.summaryText?.takeIf { it.isNotBlank() } ?: item.candidateKindLabel
                         } ?: "一笔明细"
                     }
                 Text(

@@ -18,9 +18,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -30,8 +35,10 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ENTRY_NOTE_MAX_CODE_POINTS
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.TRANSACTION_EDIT_CONFIRM_STATEMENT
 import com.unifiedledger.ui.TransactionEditOrigin
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -152,7 +159,7 @@ internal fun DarkEditSection(
             if (displayMessage != null) {
                 Text(
                     text = displayMessage,
-                    color = if (stale) colors.amber else colors.signal,
+                    color = if (stale) colors.amber else colors.signalText,
                     fontSize = 12.sp,
                 )
             }
@@ -244,17 +251,20 @@ internal fun DarkEditSingleLineField(
     placeholder: String,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
+    var focused by remember { mutableStateOf(false) }
+    val hideAmount = LocalAmountMask.current && !focused
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = if (hideAmount) maskAmountText(value) else value,
+        onValueChange = { if (!hideAmount) onValueChange(it) },
         singleLine = true,
         textStyle = TextStyle(color = colors.ink, fontSize = 13.sp),
         cursorBrush = SolidColor(colors.accent),
         modifier =
             Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .onFocusChanged { focused = it.isFocused }
+                .heightIn(min = 48.dp)
                 .clip(shape)
                 .background(colors.surface2)
                 .border(1.dp, colors.line2, shape),
@@ -278,7 +288,7 @@ internal fun DarkEditNoteField(
     onNoteChange: (String) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
     BasicTextField(
         value = note,
         onValueChange = onNoteChange,
@@ -325,7 +335,7 @@ internal fun DarkDetailActionButton(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
     val background =
         when {
             primary && enabled -> colors.accent

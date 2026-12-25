@@ -205,7 +205,7 @@ private fun DarkLedgerLoadedContent(
     val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 112.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = LocalDockClearance.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "month-bar") {
@@ -309,7 +309,7 @@ private fun DarkLedgerMonthBar(
                 Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                     .clickable(
                         enabled = canPickMonth,
                         role = Role.Button,
@@ -718,7 +718,7 @@ private fun DarkLedgerLoadMoreFooter(
         if (errorMessage != null) {
             Text(
                 text = errorMessage,
-                color = colors.signal,
+                color = colors.signalText,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
             )

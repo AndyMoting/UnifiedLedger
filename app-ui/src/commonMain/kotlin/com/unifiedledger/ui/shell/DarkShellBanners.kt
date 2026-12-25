@@ -95,7 +95,9 @@ internal fun DarkLedgerShellBanners(
             modifier =
                 Modifier
                     .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars),
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = contentBottomClearance),
         )
     }
 }
@@ -132,7 +134,7 @@ private fun DarkShellUnknownIndicator(
             )
             Text(
                 text = "去核对",
-                color = colors.signal,
+                color = colors.signalText,
                 style = typography.labelMedium,
                 modifier =
                     Modifier
@@ -174,7 +176,7 @@ private fun DarkShareRejectionBanner(
             )
             Text(
                 text = "知道了",
-                color = colors.signal,
+                color = colors.signalText,
                 style = typography.labelMedium,
                 modifier =
                     Modifier

@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -10,6 +11,7 @@ internal val DOCK_HEIGHT = 62.dp
 
 /** Bottom inset reserved for content beneath the floating dock (above the navigation bar inset). */
 internal val DOCK_CONTENT_CLEARANCE = 92.dp
+internal val LocalDockClearance = staticCompositionLocalOf { 112.dp }
 
 internal fun darkShellDockVisible(
     showMine: Boolean,

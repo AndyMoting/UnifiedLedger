@@ -354,7 +354,7 @@ internal fun DarkDetailAnnotationPickerDialog(
             feedback?.let { message ->
                 Text(
                     text = message,
-                    color = if (feedbackIsError) colors.signal else colors.ink2,
+                    color = if (feedbackIsError) colors.signalText else colors.ink2,
                     style = DarkLedgerTheme.textStyles.bodySmall,
                 )
             }

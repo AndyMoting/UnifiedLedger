@@ -115,7 +115,7 @@ private fun DarkInsightsBudgetCard(
         Text(
             text = darkDisplayAmount(darkInsightsBudgetUsedText(budget), masked),
             style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
-            color = if (overspent) colors.signal else colors.ink2,
+            color = if (overspent) colors.signalText else colors.ink2,
             fontSize = 13.sp,
         )
         DarkInsightsRatioBar(
@@ -127,7 +127,7 @@ private fun DarkInsightsBudgetCard(
             Text(
                 text = darkDisplayAmount(status, masked),
                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
-                color = if (overspent) colors.signal else colors.muted,
+                color = if (overspent) colors.signalText else colors.muted,
                 fontSize = 12.sp,
             )
         }
@@ -143,12 +143,12 @@ private fun DarkInsightsBudgetManageButton(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .height(42.dp)
+                .height(48.dp)
                 .clip(shape)
                 .background(colors.surface2)
                 .border(1.dp, colors.line2, shape)

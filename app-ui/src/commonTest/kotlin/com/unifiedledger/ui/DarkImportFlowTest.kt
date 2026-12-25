@@ -12,6 +12,7 @@ import com.unifiedledger.ui.shell.DarkPreviewAmountTone
 import com.unifiedledger.ui.shell.FakeDarkImportGateway
 import com.unifiedledger.ui.shell.MAX_DARK_PREVIEW_CHIPS
 import com.unifiedledger.ui.shell.darkPreviewSemanticChips
+import com.unifiedledger.ui.shell.darkRefundOptionLabel
 import com.unifiedledger.ui.shell.formatDarkImportPreviewSubtitle
 import com.unifiedledger.ui.shell.formatDarkImportProgressText
 import com.unifiedledger.ui.shell.formatDarkPreviewSignedAmount
@@ -28,6 +29,14 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DarkImportFlowTest : DarkMineTestFixtures() {
+    @Test
+    fun refundMaskKeepsCategoryAndTimeButHidesRemainingAmount() {
+        val label = "分类 2 · 子类 · 123.45 · 08:30"
+        assertEquals(label, darkRefundOptionLabel(label, false))
+        assertEquals("分类 2 · 子类 · •••• · 08:30", darkRefundOptionLabel(label, true))
+        assertEquals("••••", darkRefundOptionLabel("123.45", true))
+    }
+
     @Test
     fun parseStagesExposeFourChineseLabelsAndOneBasedSteps() {
         assertEquals(

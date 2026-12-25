@@ -98,7 +98,7 @@ private fun DarkInsightsStepperArrow(
     Box(
         modifier =
             Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .clickable(
                     enabled = enabled,

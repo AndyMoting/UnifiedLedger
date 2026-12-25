@@ -23,15 +23,14 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.p806ReportFutureMarkerText
-import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import com.unifiedledger.ui.theme.tabularNumbers
 
 @Composable
 internal fun DarkInsightsSummaryCard(
@@ -92,10 +91,8 @@ private fun DarkInsightsNoPeriodSummaryBlock() {
         }
         Text(
             text = DARK_INSIGHTS_NOT_AVAILABLE_TEXT,
-            style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+            style = DarkLedgerTheme.textStyles.displaySmall.tabularNumbers(),
             color = colors.ink,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.SemiBold,
         )
         DarkInsightsSummaryStatRow(
             income = DARK_INSIGHTS_NOT_AVAILABLE_TEXT,
@@ -132,10 +129,8 @@ private fun DarkInsightsCurrencySummaryBlock(row: DarkInsightsCurrencySummary) {
         }
         Text(
             text = netExpenseText,
-            style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+            style = DarkLedgerTheme.textStyles.displaySmall.tabularNumbers(),
             color = colors.ink,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.SemiBold,
         )
         DarkInsightsSummaryStatRow(
             income = incomeText,
@@ -162,7 +157,7 @@ private fun DarkInsightsSummaryStatRow(
         DarkInsightsSummaryStat(
             label = "结余",
             value = balance,
-            valueColor = if (balanceIsNegative) colors.signal else colors.ink2,
+            valueColor = if (balanceIsNegative) colors.red else colors.ink2,
             modifier = Modifier.weight(1f),
         )
         DarkInsightsSummaryStat(label = "日均", value = dailyAverage, valueColor = colors.ink2, modifier = Modifier.weight(1f))
@@ -188,7 +183,7 @@ private fun DarkInsightsSummaryStat(
         )
         Text(
             text = value,
-            style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+            style = DarkLedgerTheme.textStyles.labelMedium.tabularNumbers(),
             color = valueColor,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,

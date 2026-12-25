@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearanceMode
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.UiStylePreset
@@ -113,11 +114,8 @@ private fun mochiLedgerColors(
     darkTheme: Boolean,
 ): DarkLedgerColors {
     val scheme = mochiColorSchemeFor(preset, darkTheme)
-    return if (darkTheme) {
-        mochiDarkLedgerColors(preset, scheme)
-    } else {
-        mochiLightLedgerColors(preset, scheme)
-    }
+    val colors = if (darkTheme) mochiDarkLedgerColors(preset, scheme) else mochiLightLedgerColors(preset, scheme)
+    return colors.withReadableText()
 }
 
 private fun mochiLightLedgerColors(
@@ -425,11 +423,7 @@ fun DarkLedgerTheme(
 ) {
     val resolvedColors =
         colors
-            ?: if (darkTheme) {
-                darkLedgerColors(stylePreset)
-            } else {
-                lightLedgerColors(stylePreset)
-            }
+            ?: remember(darkTheme, stylePreset) { mochiLedgerColors(stylePreset, darkTheme) }
     val colorScheme =
         if (darkTheme) {
             darkLedgerColorScheme(resolvedColors)
@@ -437,6 +431,7 @@ fun DarkLedgerTheme(
             lightLedgerColorScheme(resolvedColors)
         }
     CompositionLocalProvider(
+        LocalAmountMask provides (LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()),
         LocalDarkLedgerColors provides resolvedColors,
     ) {
         QuietLedgerTheme(darkTheme = darkTheme, stylePreset = stylePreset) {

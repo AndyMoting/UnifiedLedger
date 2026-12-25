@@ -58,7 +58,7 @@ internal fun DarkAssetAccountRow(
     scope: CoroutineScope? = null,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     val controller = manageController
     val coroutineScope = scope
     val balanceDisplay = if (LocalAmountMask.current) maskAmountText(account.balanceText) else account.balanceText
@@ -225,7 +225,7 @@ internal fun DarkAssetAccountRow(
                         controller.feedbackMessage?.let { message ->
                             Text(
                                 text = message,
-                                color = if (controller.feedbackIsError) colors.signal else colors.ink2,
+                                color = if (controller.feedbackIsError) colors.signalText else colors.ink2,
                                 fontSize = 12.sp,
                             )
                         }

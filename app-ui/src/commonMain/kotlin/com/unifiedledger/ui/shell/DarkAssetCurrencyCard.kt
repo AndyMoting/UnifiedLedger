@@ -36,7 +36,7 @@ internal fun DarkAssetCurrencyCard(
     accountCount: Int? = null,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     val masked = LocalAmountMask.current
     val assetDisplay = if (masked) maskAmountText(block.assetText) else block.assetText
     val liabilityDisplay = if (masked) maskAmountText(block.liabilityText) else block.liabilityText

@@ -211,7 +211,7 @@ private fun DarkAssetsLoaded(
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "wallet-header") {
@@ -345,8 +345,8 @@ private fun WalletHeader(onAdd: () -> Unit) {
                 modifier = Modifier.size(18.dp),
             )
         }
-        // Shell renders the Mine/settings avatar top-end (36.dp + 16.dp margin); reserve room beside it.
-        Spacer(Modifier.width(44.dp))
+        // Shell renders the Mine/settings avatar top-end (38.dp + 8.dp gap); reserve room beside it.
+        Spacer(Modifier.width(46.dp))
     }
 }
 

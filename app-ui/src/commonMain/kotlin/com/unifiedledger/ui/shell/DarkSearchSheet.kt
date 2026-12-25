@@ -331,7 +331,7 @@ internal fun DarkSearchSheet(
                     item(key = "search-custom-invalid") {
                         Text(
                             text = P8_SEARCH_CUSTOM_INVALID_TEXT,
-                            color = colors.signal,
+                            color = colors.signalText,
                             fontSize = 12.sp,
                         )
                     }
@@ -375,7 +375,7 @@ internal fun DarkSearchSheet(
                         fontWeight = FontWeight.Medium,
                         modifier =
                             Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                                 .clickable(enabled = !activeBusy, role = Role.Button) { editing = true }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
@@ -429,7 +429,7 @@ internal fun DarkSearchSheet(
                         item(key = "search-load-more-error") {
                             Text(
                                 text = message,
-                                color = colors.signal,
+                                color = colors.signalText,
                                 fontSize = 12.sp,
                             )
                         }
@@ -470,7 +470,7 @@ internal fun DarkSearchFailureCard(message: String) {
     ) {
         Text(
             text = message,
-            color = colors.signal,
+            color = colors.signalText,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )

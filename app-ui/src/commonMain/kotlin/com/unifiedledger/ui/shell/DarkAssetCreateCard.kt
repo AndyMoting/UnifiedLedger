@@ -174,7 +174,7 @@ internal fun DarkAssetCreateCard(
                     )
                 }
                 Text(
-                    text = "货币",
+                    text = "预览货币",
                     color = colors.muted,
                     fontSize = 12.sp,
                 )
@@ -190,7 +190,7 @@ internal fun DarkAssetCreateCard(
                 Text(
                     text = "新建账户默认使用账本本位币，货币选择仅用于卡面预览。",
                     color = colors.faint,
-                    fontSize = 11.sp,
+                    style = DarkLedgerTheme.textStyles.bodySmall,
                 )
                 message?.let { text ->
                     Text(
@@ -220,7 +220,8 @@ private fun LiveCardPreview(
     currency: CreateCurrencyOption,
     masked: Boolean,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
+    val scrim = remember(face) { walletCardScrim(face) }
     Box(
         modifier =
             Modifier
@@ -232,6 +233,7 @@ private fun LiveCardPreview(
         Canvas(modifier = Modifier.matchParentSize()) {
             drawAccountCardBase(face)
             drawAccountCardTexture(face.texture, ink)
+            drawRect(scrim)
             drawAccountCardRimHighlight()
         }
         Column(
@@ -258,8 +260,8 @@ private fun LiveCardPreview(
                     )
                     Text(
                         text = kindLabel,
-                        color = ink.copy(alpha = 0.78f),
-                        fontSize = 11.sp,
+                        color = ink,
+                        style = DarkLedgerTheme.textStyles.bodySmall,
                         maxLines = 1,
                     )
                 }
@@ -267,8 +269,8 @@ private fun LiveCardPreview(
             Spacer(Modifier.weight(1f))
             Text(
                 text = "余额",
-                color = ink.copy(alpha = 0.74f),
-                fontSize = 11.sp,
+                color = ink,
+                style = DarkLedgerTheme.textStyles.bodySmall,
             )
             QuietAmountText(
                 minorUnits = 0L,
@@ -295,7 +297,7 @@ internal fun AccountCardFaceDialog(
     val accountId = target.account.accountId.value
     val stored = preferences.accountCardFace(accountId)
     val current = resolveAccountCardFace(target.account.name, target.kind, stored)
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier =
@@ -310,8 +312,7 @@ internal fun AccountCardFaceDialog(
             Text(
                 text = "自定义卡面",
                 color = colors.ink,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = DarkLedgerTheme.textStyles.titleMedium,
             )
             Text(
                 text = target.account.name,

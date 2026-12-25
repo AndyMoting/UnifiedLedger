@@ -31,7 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,6 +48,7 @@ import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import com.unifiedledger.ui.theme.readableInk
 
 /** One deck entry: the asset-tab account plus its ledger kind for card-face auto-matching. */
 internal data class WalletCardAccount(
@@ -56,7 +59,6 @@ internal data class WalletCardAccount(
 private const val MAX_VISIBLE_CARDS: Int = 7
 private val CARD_HEIGHT = 178.dp
 private val CARD_HEADER_PEEK = 64.dp
-private val CARD_SHAPE = RoundedCornerShape(22.dp)
 private val BADGE_SIZE = 34.dp
 
 /**
@@ -162,12 +164,12 @@ internal fun AccountCardBadge(
             modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.92f)),
+                .background(Color.White),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = monogram,
-            color = ink,
+            color = remember(ink) { readableInk(ink, Color.Black, listOf(Color.White)) },
             fontSize = if (size >= 34.dp) 15.sp else 13.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -186,6 +188,8 @@ private fun WalletDeckCard(
     onCustomize: () -> Unit,
 ) {
     val face = resolveAccountCardFace(item.account.name, item.kind, storedEncoded)
+    val scrim = remember(face) { walletCardScrim(face) }
+    val cardShape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     val ink = chooseCardInk(face.primaryArgb)
     val badgeInk = chooseCardBadgeInk(face)
     val typeLabel = walletCardTypeLabel(item)
@@ -220,10 +224,10 @@ private fun WalletDeckCard(
                 .zIndex(stackIndex.toFloat())
                 .graphicsLayer {
                     shadowElevation = elevation.toPx()
-                    shape = CARD_SHAPE
+                    shape = cardShape
                     clip = true
                 }
-                .clip(CARD_SHAPE)
+                .clip(cardShape)
                 .background(Color(face.primaryArgb))
                 .clickable(
                     role = Role.Button,
@@ -235,6 +239,7 @@ private fun WalletDeckCard(
         Canvas(modifier = Modifier.matchParentSize()) {
             drawAccountCardBase(face)
             drawAccountCardTexture(face.texture, ink)
+            drawRect(scrim)
             drawAccountCardRimHighlight()
         }
         if (active) {
@@ -289,7 +294,7 @@ private fun CardHeaderStrip(
         Spacer(Modifier.width(8.dp))
         Text(
             text = typeLabel,
-            color = ink.copy(alpha = 0.80f),
+            color = ink,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -335,7 +340,7 @@ private fun ActiveCardContent(
                 )
                 Text(
                     text = typeLabel,
-                    color = ink.copy(alpha = 0.80f),
+                    color = ink,
                     fontSize = 11.sp,
                     maxLines = 1,
                 )
@@ -343,13 +348,13 @@ private fun ActiveCardContent(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = "自定义卡面",
-                color = ink.copy(alpha = 0.92f),
+                color = ink,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 modifier =
                     Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ink.copy(alpha = 0.16f))
+                        .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
+                        .background(if (ink == Color.White) Color.Black.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.4f))
                         .clickable(role = Role.Button, onClickLabel = "自定义卡面", onClick = onCustomize)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
             )
@@ -366,7 +371,7 @@ private fun ActiveCardContent(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "余额",
-                        color = ink.copy(alpha = 0.74f),
+                        color = ink,
                         fontSize = 12.sp,
                         maxLines = 1,
                     )
@@ -383,7 +388,7 @@ private fun ActiveCardContent(
                 }
                 Text(
                     text = "查看流水 >",
-                    color = ink.copy(alpha = 0.86f),
+                    color = ink,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -392,4 +397,19 @@ private fun ActiveCardContent(
             }
         }
     }
+}
+
+/** Protect white lettering over the gradient, including the sheen and crossing texture lines. */
+internal fun walletCardScrim(face: AccountCardFace): Color {
+    if (chooseCardInk(face.primaryArgb) != Color.White) return Color.Transparent
+    val highlights = Color.White.copy(alpha = if (face.texture == AccountCardTexture.NONE) 0.18f else 0.34f)
+    val start = highlights.compositeOver(Color(face.primaryArgb))
+    val end = highlights.compositeOver(Color(face.secondaryArgb))
+    for (step in 0..12) {
+        val shade = Color.Black.copy(alpha = step * 0.05f)
+        if (shade.compositeOver(start).luminance() <= 0.18f && shade.compositeOver(end).luminance() <= 0.18f) {
+            return shade
+        }
+    }
+    return Color.Black
 }

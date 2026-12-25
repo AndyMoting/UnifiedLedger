@@ -64,7 +64,7 @@ internal fun QuietFloatingDock(
     val selectedIndex = DarkShellTab.entries.indexOf(selectedTab).coerceAtLeast(0)
     val tabColors =
         MochiTabBarDefaults.colors(
-            selectedContent = colors.accent,
+            selectedContent = colors.accentText,
             content = colors.muted,
         )
     Row(

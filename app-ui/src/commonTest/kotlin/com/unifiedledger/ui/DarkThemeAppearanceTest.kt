@@ -1,13 +1,19 @@
 package com.unifiedledger.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.ui.shell.ACCOUNT_CARD_PRESETS
 import com.unifiedledger.ui.shell.DARK_APPEARANCE_LABELS
 import com.unifiedledger.ui.shell.DARK_APPEARANCE_MODES
+import com.unifiedledger.ui.shell.accountCardFaceFromPreset
 import com.unifiedledger.ui.shell.applyDarkAppearanceSelection
 import com.unifiedledger.ui.shell.darkAppearanceLabel
 import com.unifiedledger.ui.shell.darkAppearanceModeIndex
+import com.unifiedledger.ui.shell.walletCardScrim
 import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.darkLedgerColorScheme
+import com.unifiedledger.ui.theme.darkLedgerColors
 import com.unifiedledger.ui.theme.lightLedgerColorScheme
 import com.unifiedledger.ui.theme.lightLedgerColors
 import kotlin.math.pow
@@ -51,6 +57,35 @@ class DarkThemeAppearanceTest {
                     ratio >= 4.5,
                     "$foregroundName on $backgroundName contrast $ratio is below WCAG AA 4.5:1",
                 )
+            }
+        }
+    }
+
+    @Test
+    fun allPresetTextRolesMeetContrastOnTonalSurfaces() {
+        for (preset in UiStylePreset.entries) {
+            for (colors in listOf(lightLedgerColors(preset), darkLedgerColors(preset))) {
+                with(colors) {
+                    for (base in listOf(bg, surface, surface2, surface3)) {
+                        for (text in listOf(ink, ink2, muted, faint, green, red, amber, accentText, signalText)) {
+                            assertTrue(contrastRatio(text, base) >= 4.5, "$preset $text on $base")
+                        }
+                        assertTrue(contrastRatio(accentText, accentSoft.compositeOver(base)) >= 4.5, "$preset badge")
+                        assertTrue(contrastRatio(signalText, signalSoft.compositeOver(base)) >= 4.5, "$preset warning")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun walletWhiteInkRemainsReadableAcrossPresetGradients() {
+        for (preset in ACCOUNT_CARD_PRESETS) {
+            val face = requireNotNull(accountCardFaceFromPreset(preset.id, "", AccountKind.ASSET))
+            val shade = walletCardScrim(face)
+            for (endpoint in listOf(face.primaryArgb, face.secondaryArgb)) {
+                val background = shade.compositeOver(Color(endpoint))
+                assertTrue(contrastRatio(Color.White, background) >= 4.5, preset.id)
             }
         }
     }

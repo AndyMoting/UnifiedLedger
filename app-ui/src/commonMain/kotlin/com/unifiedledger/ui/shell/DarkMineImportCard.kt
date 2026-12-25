@@ -103,14 +103,14 @@ internal fun DarkImportCard(
         controller.templateDownloadMessage?.let { message ->
             Text(
                 text = message,
-                color = if (controller.templateDownloadIsError) colors.signal else colors.ink2,
+                color = if (controller.templateDownloadIsError) colors.signalText else colors.ink2,
                 fontSize = 12.sp,
             )
         }
         controller.importMessage?.let { message ->
             Text(
                 text = message,
-                color = colors.signal,
+                color = colors.signalText,
                 fontSize = 12.sp,
             )
         }
@@ -152,7 +152,7 @@ internal fun DarkUnknownRecoveryCard(
     ) {
         Text(
             text = "有 $unknownCount 笔提交结果未确认，请先核对状态后再继续操作。",
-            color = colors.signal,
+            color = colors.signalText,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
@@ -189,7 +189,7 @@ internal fun DarkInlineAccountCreateForm(
         errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
             Text(
                 text = message,
-                color = colors.signal,
+                color = colors.signalText,
                 fontSize = 12.sp,
             )
         }
@@ -313,7 +313,7 @@ internal fun DarkUnlinkedDefaultAccountCard(
                 if (selected != null) {
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                         .clickable(enabled = !busy, role = Role.Button) { expanded = !expanded }
                 } else {
                     Modifier.fillMaxWidth()
@@ -349,7 +349,7 @@ internal fun DarkUnlinkedDefaultAccountCard(
         if (accounts.isEmpty()) {
             Text(
                 text = "还没有可用的资产账户，请先关联或新建一个资产账户。",
-                color = colors.signal,
+                color = colors.signalText,
                 fontSize = 12.sp,
             )
         } else {
@@ -377,7 +377,7 @@ internal fun DarkUnlinkedDefaultAccountCard(
             fontWeight = FontWeight.Medium,
             modifier =
                 Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                     .clickable(enabled = !busy, role = Role.Button) {
                         if (creating) onClearCreateError()
                         creating = !creating

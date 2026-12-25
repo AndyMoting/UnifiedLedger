@@ -65,7 +65,6 @@ internal fun dispatchDarkMineSystemBack(
     isTagMerchantBusy: () -> Boolean = { tagMerchantBusy },
     closeHubPage: (() -> Boolean)? = null,
 ) {
-    if (controller.step == DarkMineStep.ENTRY && closeHubPage?.invoke() == true) return
     if (backupRestoreController?.isTerminal == true) return
     if (exportController.running) return
     if (backupRestoreController?.isBusy == true) return
@@ -73,6 +72,7 @@ internal fun dispatchDarkMineSystemBack(
     if (importSessionController?.isNavigationLocked == true) return
     if (isTagMerchantBusy()) return
     if (controller.templateDownloadRunning) return
+    if (controller.step == DarkMineStep.ENTRY && closeHubPage?.invoke() == true) return
     when {
         controller.step == DarkMineStep.READABLE_EXPORT -> {
             if (!exportController.goBack()) controller.closeReadableExport()

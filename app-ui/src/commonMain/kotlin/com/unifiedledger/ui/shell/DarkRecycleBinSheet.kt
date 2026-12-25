@@ -615,7 +615,7 @@ private fun DarkRecycleBinRow(
             if (item.amountText.isNotEmpty()) {
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = item.amountText,
+                    text = darkDisplayAmount(item.amountText, com.unifiedledger.ui.LocalAmountMask.current),
                     color = colors.ink,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,

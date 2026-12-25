@@ -10,17 +10,14 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
@@ -549,38 +546,40 @@ internal fun DarkLedgerShellMainContent(
                 .mochiBackdropSource(backdrop)
                 .windowInsetsPadding(WindowInsets.statusBars),
     ) {
-        if (tabContent != null) {
-            tabContent(selectedTab)
-        } else {
-            when (selectedTab) {
-                DarkShellTab.LEDGER ->
-                    DarkLedgerTabScreen(
-                        readGateway = readGateway,
-                        dataVersion = dataVersion,
-                        requestedMonth = ledgerRequestedMonth,
-                        onRequestedMonthChange = onRequestedMonthChange,
-                        onOpenTransaction = onOpenTransaction,
-                        onOpenRecycleBin = onOpenRecycleBin,
-                    )
-                DarkShellTab.ASSETS ->
-                    DarkAssetsTabScreen(
-                        readGateway = readGateway,
-                        dataVersion = dataVersion,
-                        onDataChanged = onDataVersionIncrement,
-                        onSelectAccount = onSelectAccount,
-                        catalogGateway = catalogGateway,
-                        onCatalogChanged = onDataVersionIncrement,
-                        lendingAvailable = lendingGateway?.available == true,
-                        onOpenLendingPositions = if (lendingGateway?.available == true) onOpenLendingPositions else null,
-                    )
-                DarkShellTab.INSIGHTS ->
-                    DarkInsightsTabScreen(
-                        insightsGateway = insightsGateway,
-                        dataVersion = dataVersion,
-                        onBudgetChanged = onBudgetChanged,
-                        onBackHandlerChanged = onInsightsBackHandlerChanged,
-                        onBudgetBusyChanged = onBudgetBusyChanged,
-                    )
+        CompositionLocalProvider(LocalDockClearance provides contentBottomClearance) {
+            if (tabContent != null) {
+                tabContent(selectedTab)
+            } else {
+                when (selectedTab) {
+                    DarkShellTab.LEDGER ->
+                        DarkLedgerTabScreen(
+                            readGateway = readGateway,
+                            dataVersion = dataVersion,
+                            requestedMonth = ledgerRequestedMonth,
+                            onRequestedMonthChange = onRequestedMonthChange,
+                            onOpenTransaction = onOpenTransaction,
+                            onOpenRecycleBin = onOpenRecycleBin,
+                        )
+                    DarkShellTab.ASSETS ->
+                        DarkAssetsTabScreen(
+                            readGateway = readGateway,
+                            dataVersion = dataVersion,
+                            onDataChanged = onDataVersionIncrement,
+                            onSelectAccount = onSelectAccount,
+                            catalogGateway = catalogGateway,
+                            onCatalogChanged = onDataVersionIncrement,
+                            lendingAvailable = lendingGateway?.available == true,
+                            onOpenLendingPositions = if (lendingGateway?.available == true) onOpenLendingPositions else null,
+                        )
+                    DarkShellTab.INSIGHTS ->
+                        DarkInsightsTabScreen(
+                            insightsGateway = insightsGateway,
+                            dataVersion = dataVersion,
+                            onBudgetChanged = onBudgetChanged,
+                            onBackHandlerChanged = onInsightsBackHandlerChanged,
+                            onBudgetBusyChanged = onBudgetBusyChanged,
+                        )
+                }
             }
         }
         if (selectedTab in darkShellMineAvatarTabs && showMineAvatar) {
@@ -595,21 +594,5 @@ internal fun DarkLedgerShellMainContent(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DarkTabPlaceholder(tab: DarkShellTab) {
-    val colors = DarkLedgerTheme.colors
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = tab.placeholderText,
-            color = colors.ink,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-        )
     }
 }

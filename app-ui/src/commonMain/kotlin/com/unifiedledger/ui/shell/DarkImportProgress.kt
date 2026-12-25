@@ -110,7 +110,11 @@ internal fun DarkImportProgressCard(progress: DarkImportProgress) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = progress.stage.label,
+                text =
+                    when (progress.stage) {
+                        DarkImportParseStage.MATCHING_DUPLICATES -> "刷新导入统计"
+                        else -> progress.stage.label
+                    },
                 color = colors.ink,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
@@ -143,7 +147,7 @@ internal fun DarkImportProgressCard(progress: DarkImportProgress) {
             Text(
                 text = detail,
                 color = colors.muted,
-                fontSize = 11.sp,
+                style = DarkLedgerTheme.textStyles.bodySmall,
             )
         }
     }

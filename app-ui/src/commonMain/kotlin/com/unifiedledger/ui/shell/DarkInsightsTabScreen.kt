@@ -125,7 +125,7 @@ internal fun DarkInsightsTabScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = LocalDockClearance.current),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "insights-title") {

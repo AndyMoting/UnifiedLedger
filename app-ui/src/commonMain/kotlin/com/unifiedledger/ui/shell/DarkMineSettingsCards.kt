@@ -21,7 +21,7 @@ internal fun DarkReadableExportEntryCard(
     onOpen: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     Column(
         modifier =
             Modifier
@@ -56,7 +56,7 @@ internal fun DarkImportSessionEntryCard(
     enabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     Column(
         modifier =
             Modifier
@@ -91,7 +91,7 @@ internal fun DarkTagMerchantEntryCard(
     enabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     Column(
         modifier =
             Modifier
@@ -126,7 +126,7 @@ internal fun DarkCatalogBootstrapCard(
     onBootstrap: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     Column(
         modifier =
             Modifier
