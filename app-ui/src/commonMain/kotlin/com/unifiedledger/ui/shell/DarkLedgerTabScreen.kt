@@ -1,8 +1,18 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -365,12 +375,25 @@ private fun DarkLedgerMonthBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = darkMonthPickerLabel(month),
-                    color = if (canPickMonth) colors.ink else colors.muted,
-                    style = DarkLedgerTheme.textStyles.headlineMedium,
-                    textAlign = TextAlign.Center,
-                )
+                AnimatedContent(
+                    targetState = month,
+                    transitionSpec = {
+                        val enter = fadeIn(animationSpec = tween(durationMillis = 180))
+                        val exit = fadeOut(animationSpec = tween(durationMillis = 180))
+                        (enter togetherWith exit).using(
+                            SizeTransform(clip = false) { _, _ -> tween(durationMillis = 180) },
+                        )
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "dark-ledger-month-bar-title",
+                ) { targetMonth ->
+                    Text(
+                        text = darkMonthPickerLabel(targetMonth),
+                        color = if (canPickMonth) colors.ink else colors.muted,
+                        style = DarkLedgerTheme.textStyles.headlineMedium,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 if (darkMonthPickerShowsDropdownAffordance(canPickMonth)) {
                     Icon(
                         imageVector = DarkShellIcons.ChevronDown,
@@ -519,6 +542,13 @@ private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
             style = tabularStyle,
             fontSize = 13.sp,
         )
+        val budgetBasisPoints =
+            if (budget.netExpenseMinorUnits <= 0L || budget.limitMinorUnits <= 0L) {
+                0
+            } else {
+                darkInsightsRatioBasisPoints(budget.netExpenseMinorUnits, budget.limitMinorUnits)
+            }
+        QuietBudgetBar(basisPoints = budgetBasisPoints)
         val overspentText = budget.overspentText
         if (overspentText != null) {
             Text(
@@ -579,20 +609,33 @@ internal fun DarkLedgerEntryRow(
     val shape = RoundedCornerShape(style.cardCornerRadius)
     val subtitle = darkEntrySubtitleLine(item)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val rowBackground by
+        animateColorAsState(
+            targetValue = if (pressed) colors.surface2 else colors.surface,
+            animationSpec = tween(durationMillis = 100),
+            label = "dark-ledger-entry-row-press",
+        )
     MochiSurface(
-        onClick = onClick,
         modifier =
             Modifier
                 .fillMaxWidth()
+                .clip(shape)
                 .then(
                     if (style.cardBorderWidth > 0.dp) {
                         Modifier.border(style.cardBorderWidth, colors.line2, shape)
                     } else {
                         Modifier
                     },
+                ).clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onClick,
                 ),
         shape = shape,
-        color = colors.surface,
+        color = rowBackground,
         contentColor = colors.ink,
     ) {
         Column(

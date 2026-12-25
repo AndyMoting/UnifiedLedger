@@ -1,29 +1,44 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 private val DARK_INSIGHTS_SEGMENT_WIDTH = 128.dp
+private val DARK_INSIGHTS_SEGMENT_HEIGHT = 34.dp
+private val DARK_INSIGHTS_SEGMENT_PADDING = 3.dp
 private val DARK_INSIGHTS_STEPPER_LABEL_MIN_WIDTH = 132.dp
 
 /** Clean `月 | 年` sliding segmented pill; replaces the old four-box period row. */
@@ -32,17 +47,66 @@ internal fun DarkInsightsPeriodSelector(
     selectedKind: P806PeriodKind,
     onSelectKind: (P806PeriodKind) -> Unit,
 ) {
+    val colors = DarkLedgerTheme.colors
+    val items = listOf("月", "年")
     val selectedIndex = if (selectedKind == P806PeriodKind.YEAR) 1 else 0
-    QuietSegmentedSelector(
-        items = listOf("月", "年"),
-        selectedIndex = selectedIndex,
-        onSelect = { index ->
-            if (index != selectedIndex) {
-                onSelectKind(if (index == 0) P806PeriodKind.MONTH else P806PeriodKind.YEAR)
+    val pillPosition by
+        animateFloatAsState(
+            targetValue = selectedIndex.toFloat(),
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+            label = "dark-insights-period-pill",
+        )
+    BoxWithConstraints(
+        modifier =
+            Modifier
+                .width(DARK_INSIGHTS_SEGMENT_WIDTH)
+                .height(DARK_INSIGHTS_SEGMENT_HEIGHT)
+                .clip(CircleShape)
+                .background(colors.surface2)
+                .border(1.dp, colors.line2, CircleShape)
+                .padding(DARK_INSIGHTS_SEGMENT_PADDING),
+    ) {
+        val segmentWidth = maxWidth / items.size.toFloat()
+        Box(
+            modifier =
+                Modifier
+                    .offset(x = segmentWidth * pillPosition)
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(colors.accentSoft),
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            items.forEachIndexed { index, label ->
+                val selected = index == selectedIndex
+                Box(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .selectable(
+                                selected = selected,
+                                role = Role.Tab,
+                                onClick = {
+                                    if (!selected) {
+                                        onSelectKind(if (index == 0) P806PeriodKind.MONTH else P806PeriodKind.YEAR)
+                                    }
+                                },
+                            ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) colors.accentText else colors.muted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
-        },
-        modifier = Modifier.width(DARK_INSIGHTS_SEGMENT_WIDTH),
-    )
+        }
+    }
 }
 
 /** Centered bare-chevron period stepper: `< 2026年12月 >` (月) or `< 2026年 >` (年). */

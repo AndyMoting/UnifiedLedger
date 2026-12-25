@@ -1,6 +1,11 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,6 +39,9 @@ import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+
+/** Subtle press scale for expandable category rows. */
+private const val QUIET_CATEGORY_ROW_PRESS_SCALE = 0.94f
 
 @Composable
 internal fun DarkInsightsCategorySection(
@@ -199,15 +208,29 @@ private fun DarkInsightsCategoryRow(
 ) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (pressed) QUIET_CATEGORY_ROW_PRESS_SCALE else 1f,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+            label = "dark-insights-category-press",
+        )
     val baseModifier =
         Modifier
             .fillMaxWidth()
-            .then(if (level == 1) Modifier.heightIn(min = 44.dp) else Modifier)
+            .graphicsLayer {
+                val scale = if (onToggle != null) pressScale else 1f
+                scaleX = scale
+                scaleY = scale
+            }.then(if (level == 1) Modifier.heightIn(min = 44.dp) else Modifier)
             .then(
                 if (onToggle != null) {
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(
+                            interactionSource = interactionSource,
+                            indication = LocalIndication.current,
                             role = Role.Button,
                             onClickLabel = darkInsightsCategoryExpandActionLabel(node.name),
                             onClick = onToggle,
