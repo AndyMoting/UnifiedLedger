@@ -19,10 +19,16 @@ import com.unifiedledger.application.ImportSessionUnprovenRow
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.shell.DARK_IMPORT_GENERATION_CHANGED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_IMPORT_LEDGER_CHANGED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_IMPORT_SESSION_UNDO_CANCELLED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_IMPORT_SESSION_UNDO_REQUEST_ID_UNAVAILABLE_MESSAGE
 import com.unifiedledger.ui.shell.DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE
+import com.unifiedledger.ui.shell.DARK_IMPORT_STALE_PREVIEW_MESSAGE
+import com.unifiedledger.ui.shell.DARK_IMPORT_UNKNOWN_SAFETY_WARNING
 import com.unifiedledger.ui.shell.DarkImportSessionController
 import com.unifiedledger.ui.shell.DarkImportSessionDetailResult
 import com.unifiedledger.ui.shell.DarkImportSessionUndoExecutionResult
+import com.unifiedledger.ui.shell.DarkImportSessionUndoOperationSnapshot
 import com.unifiedledger.ui.shell.DarkImportSessionUndoOperationStore
 import com.unifiedledger.ui.shell.DarkImportSessionUndoPhase
 import com.unifiedledger.ui.shell.DarkImportSessionUndoPreviewResult
@@ -145,6 +151,7 @@ class DarkImportSessionUndoTest {
         val requestIds = ArrayDeque(listOf("undo-req-1", "undo-req-2", "undo-req-3"))
         var requestIdCalls = 0
         var currentGeneration: Int? = null
+        var preDispatchHook: (suspend () -> Unit)? = null
         var executeHandler: suspend (ImportSessionUndoRequest) -> DarkImportSessionUndoExecutionResult = { request ->
             DarkImportSessionUndoExecutionResult.Completed(
                 ImportSessionUndoResult.Rejected(ImportSessionUndoRejectionCode.NOTHING_TO_UNDO),
@@ -158,15 +165,30 @@ class DarkImportSessionUndoTest {
         override suspend fun executeImportSessionUndoAt(
             request: ImportSessionUndoRequest,
             expectedGeneration: Int?,
+        ): DarkImportSessionUndoExecutionResult = executeImportSessionUndoAt(request, expectedGeneration) {}
+
+        override suspend fun executeImportSessionUndoAt(
+            request: ImportSessionUndoRequest,
+            expectedGeneration: Int?,
+            onDispatched: () -> Unit,
         ): DarkImportSessionUndoExecutionResult {
             if (expectedGeneration != null && currentGeneration != null && expectedGeneration != currentGeneration) {
                 generationRejections += expectedGeneration
-                return DarkImportSessionUndoExecutionResult.UnknownCommit(
-                    request,
-                    DARK_IMPORT_GENERATION_CHANGED_MESSAGE,
-                )
+                return DarkImportSessionUndoExecutionResult.StalePreview(DARK_IMPORT_STALE_PREVIEW_MESSAGE)
             }
-            return executeImportSessionUndo(request)
+            val currentLedger = ledgerId
+            if (currentLedger != null && request.ledgerId != currentLedger) {
+                return DarkImportSessionUndoExecutionResult.NotSent(DARK_IMPORT_LEDGER_CHANGED_MESSAGE)
+            }
+            preDispatchHook?.invoke()
+            onDispatched()
+            val dispatchedGeneration = currentGeneration
+            val result = executeImportSessionUndo(request)
+            return if (result is DarkImportSessionUndoExecutionResult.Completed) {
+                result.copy(executionGeneration = result.executionGeneration ?: dispatchedGeneration)
+            } else {
+                result
+            }
         }
 
         init {
@@ -486,11 +508,13 @@ class DarkImportSessionUndoTest {
             assertEquals(DarkImportSessionUndoPhase.UNKNOWN, controller.undoPhase)
 
             // NotSent on recheck is still unresolved: keep the pending marker, never swap ids.
+            // The fixed safety warning stays primary; the diagnostic renders separately.
             gateway.executeHandler = { DarkImportSessionUndoExecutionResult.NotSent("账本尚未就绪") }
             controller.recheckUndo()
             assertEquals(DarkImportSessionUndoPhase.UNKNOWN, controller.undoPhase)
             assertSame(frozen, controller.frozenUndoRequest)
-            assertEquals("账本尚未就绪", controller.undoMessage)
+            assertEquals(DARK_IMPORT_UNKNOWN_SAFETY_WARNING, controller.undoMessage)
+            assertEquals("账本尚未就绪", controller.undoDiagnostic)
             assertEquals(1, gateway.requestIdCalls)
             assertEquals(3, gateway.executeCalls.size)
 
@@ -635,7 +659,7 @@ class DarkImportSessionUndoTest {
         }
 
     @Test
-    fun stalePreviewGenerationBlocksLandingAndCommitRejectsStaleExecution() =
+    fun stalePreviewGenerationBlocksLandingAndPreDispatchMismatchIsStaleNotSent() =
         runBlocking<Unit> {
             val gateway = ScriptedSessionGateway()
             gateway.currentGeneration = 2
@@ -648,7 +672,8 @@ class DarkImportSessionUndoTest {
 
             val current = ScriptedSessionGateway()
             current.currentGeneration = 1
-            val live = readyController(current, previewGeneration = 1)
+            val store = DarkImportSessionUndoOperationStore()
+            val live = readyController(current, previewGeneration = 1, operationStore = store)
             assertEquals(DarkImportSessionUndoPhase.READY, live.undoPhase)
             current.currentGeneration = 2
             current.executeHandler = { request ->
@@ -657,21 +682,219 @@ class DarkImportSessionUndoTest {
                 )
             }
             live.confirmUndo()
-            assertEquals(DarkImportSessionUndoPhase.UNKNOWN, live.undoPhase)
-            assertNotNull(live.frozenUndoRequest)
-            assertEquals(RequestId("undo-req-1"), live.frozenUndoRequest?.requestId)
+            // Pre-dispatch generation mismatch is proven zero-write: NOT permanent Unknown.
+            assertEquals(DarkImportSessionUndoPhase.BLOCKED, live.undoPhase)
+            assertNull(live.frozenUndoRequest)
+            assertFalse(live.canConfirmUndo)
+            assertTrue(live.canRepreviewUndo)
+            assertTrue(live.canDismiss)
+            assertFalse(live.canRecheckUndo)
+            assertEquals(DARK_IMPORT_STALE_PREVIEW_MESSAGE, live.undoMessage)
+            assertNull(live.undoDiagnostic)
+            assertNull(store.snapshot)
             assertEquals(1, current.requestIdCalls)
             assertTrue(current.executeCalls.isEmpty())
             assertEquals(listOf<Int?>(1), current.generationRejections)
-            assertEquals(DARK_IMPORT_GENERATION_CHANGED_MESSAGE, live.undoMessage)
-            assertTrue(live.canRecheckUndo)
 
-            live.recheckUndo()
-            assertEquals(DarkImportSessionUndoPhase.UNKNOWN, live.undoPhase)
-            assertEquals(RequestId("undo-req-1"), live.frozenUndoRequest?.requestId)
-            assertEquals(listOf<Int?>(1, 1), current.generationRejections)
-            assertEquals(1, current.requestIdCalls)
-            assertTrue(current.executeCalls.isEmpty())
+            // A fresh preview on the current generation reloads cleanly and allows a new submit.
+            current.previewResult =
+                DarkImportSessionUndoPreviewResult.Loaded(
+                    availablePreview("session-a", listOf(member("cand-1", "tx-1"), member("cand-2", "tx-2"))),
+                    previewGeneration = 2,
+                )
+            live.repreviewUndo()
+            assertEquals(DarkImportSessionUndoPhase.READY, live.undoPhase)
+            assertTrue(live.canConfirmUndo)
+            live.confirmUndo()
+            assertEquals(DarkImportSessionUndoPhase.SUCCEEDED, live.undoPhase)
+            assertEquals(2, current.requestIdCalls)
+            assertEquals(1, current.executeCalls.size)
+            assertEquals(RequestId("undo-req-2"), current.executeCalls.single().requestId)
+        }
+
+    @Test
+    fun postDispatchGenerationChangePreservesFrozenRequestAndRecheckUsesLedgerIdentity() =
+        runBlocking<Unit> {
+            val gateway = ScriptedSessionGateway()
+            val succeeded = mutableListOf<Int>()
+            val store = DarkImportSessionUndoOperationStore()
+            gateway.currentGeneration = 1
+            val controller = readyController(gateway, previewGeneration = 1, succeeded = succeeded, operationStore = store)
+            gateway.executeHandler = { request ->
+                // Dispatch already ran; the graph swaps before the result lands.
+                gateway.currentGeneration = 2
+                DarkImportSessionUndoExecutionResult.Completed(
+                    ImportSessionUndoResult.Created(receipt(request.requestId.value)),
+                )
+            }
+            controller.confirmUndo()
+
+            assertEquals(DarkImportSessionUndoPhase.UNKNOWN, controller.undoPhase)
+            val frozen = controller.frozenUndoRequest
+            assertNotNull(frozen)
+            assertEquals(RequestId("undo-req-1"), frozen.requestId)
+            assertFalse(controller.canDismiss)
+            assertTrue(controller.canRecheckUndo)
+            assertEquals(DARK_IMPORT_UNKNOWN_SAFETY_WARNING, controller.undoMessage)
+            assertEquals(DARK_IMPORT_GENERATION_CHANGED_MESSAGE, controller.undoDiagnostic)
+            assertTrue(succeeded.isEmpty())
+            assertEquals(1, gateway.requestIdCalls)
+            assertEquals(1, gateway.executeCalls.size)
+            assertNotNull(store.snapshot)
+
+            // Recheck after the post-dispatch graph swap must succeed on the SAME ledger identity
+            // rather than permanently failing on the old previewGeneration.
+            gateway.executeHandler = { request ->
+                DarkImportSessionUndoExecutionResult.Completed(
+                    ImportSessionUndoResult.NoChange(receipt(request.requestId.value)),
+                )
+            }
+            controller.recheckUndo()
+            assertEquals(DarkImportSessionUndoPhase.SUCCEEDED, controller.undoPhase)
+            assertEquals(2, gateway.executeCalls.size)
+            assertSame(frozen, gateway.executeCalls[1])
+            assertEquals(1, gateway.requestIdCalls)
+            assertEquals(listOf(1), succeeded)
+            assertNull(store.snapshot)
+        }
+
+    @Test
+    fun recheckOnDifferentLedgerKeepsFrozenRequestWithoutMutatingNewLedger() =
+        runBlocking<Unit> {
+            val gateway = ScriptedSessionGateway()
+            gateway.currentGeneration = 1
+            val controller = readyController(gateway, previewGeneration = 1)
+            gateway.executeHandler = { request ->
+                DarkImportSessionUndoExecutionResult.UnknownCommit(request, "结果未知")
+            }
+            controller.confirmUndo()
+            val frozen = controller.frozenUndoRequest
+            assertNotNull(frozen)
+            val callsBefore = gateway.executeCalls.size
+
+            gateway.ledgerId = LedgerId("ledger-other")
+            gateway.executeHandler = { request ->
+                DarkImportSessionUndoExecutionResult.Completed(
+                    ImportSessionUndoResult.NoChange(receipt(request.requestId.value)),
+                )
+            }
+            controller.recheckUndo()
+
+            assertEquals(DarkImportSessionUndoPhase.UNKNOWN, controller.undoPhase)
+            assertSame(frozen, controller.frozenUndoRequest)
+            assertFalse(controller.canDismiss)
+            assertTrue(controller.canRecheckUndo)
+            assertEquals(DARK_IMPORT_UNKNOWN_SAFETY_WARNING, controller.undoMessage)
+            assertEquals(DARK_IMPORT_LEDGER_CHANGED_MESSAGE, controller.undoDiagnostic)
+            assertEquals(callsBefore, gateway.executeCalls.size)
+
+            // Returning to the original ledger lets the same frozen request resolve.
+            gateway.ledgerId = ledgerId
+            controller.recheckUndo()
+            assertEquals(DarkImportSessionUndoPhase.SUCCEEDED, controller.undoPhase)
+            assertEquals(1, gateway.requestIdCalls)
+        }
+
+    @Test
+    fun undoCancellationBeforeDispatchReleasesTemporaryFreezeAndAllowsRetry() =
+        runBlocking<Unit> {
+            val gateway = ScriptedSessionGateway()
+            val store = DarkImportSessionUndoOperationStore()
+            val controller = readyController(gateway, operationStore = store)
+            gateway.preDispatchHook = { throw CancellationException("cancelled before dispatch") }
+
+            assertFailsWith<CancellationException> { controller.confirmUndo() }
+
+            assertEquals(DarkImportSessionUndoPhase.READY, controller.undoPhase)
+            assertNull(controller.frozenUndoRequest)
+            assertFalse(controller.undoing)
+            assertFalse(controller.canRecheckUndo)
+            assertTrue(controller.canConfirmUndo)
+            assertTrue(controller.canDismiss)
+            assertEquals(DARK_IMPORT_SESSION_UNDO_CANCELLED_MESSAGE, controller.undoMessage)
+            assertNull(store.snapshot)
+            assertEquals(1, gateway.requestIdCalls)
+            assertTrue(gateway.executeCalls.isEmpty())
+
+            gateway.preDispatchHook = null
+            gateway.executeHandler = { request ->
+                DarkImportSessionUndoExecutionResult.Completed(
+                    ImportSessionUndoResult.Created(receipt(request.requestId.value)),
+                )
+            }
+            controller.confirmUndo()
+            assertEquals(DarkImportSessionUndoPhase.SUCCEEDED, controller.undoPhase)
+            assertEquals(2, gateway.requestIdCalls)
+            assertEquals(1, gateway.executeCalls.size)
+        }
+
+    @Test
+    fun readyPhaseSurfacesRequestIdUnavailableMessageForPanelDisplay() =
+        runBlocking<Unit> {
+            val gateway = ScriptedSessionGateway()
+            val controller = readyController(gateway)
+            gateway.requestIds.clear()
+            controller.confirmUndo()
+            assertEquals(DarkImportSessionUndoPhase.READY, controller.undoPhase)
+            assertEquals(DARK_IMPORT_SESSION_UNDO_REQUEST_ID_UNAVAILABLE_MESSAGE, controller.undoMessage)
+            assertNull(controller.undoDiagnostic)
+            assertNull(controller.frozenUndoRequest)
+            assertEquals(0, gateway.executeCalls.size)
+        }
+
+    @Test
+    fun undoRecoveryStateIsReachableWhenDetailIsAbsentOrAggregated() =
+        runBlocking<Unit> {
+            val request =
+                ImportSessionUndoRequest(
+                    ledgerId = ledgerId,
+                    requestId = RequestId("undo-req-restored"),
+                    inputRef = "session-a",
+                    members = listOf(member("cand-1", "tx-1")),
+                    confirmation = ExplicitManualSave,
+                )
+            val absentStore =
+                DarkImportSessionUndoOperationStore(
+                    DarkImportSessionUndoOperationSnapshot(
+                        request = request,
+                        selectedInputRef = "session-a",
+                        detail = null,
+                    ),
+                )
+            val absentGateway = ScriptedSessionGateway()
+            val absentController = DarkImportSessionController(absentGateway, operationStore = absentStore)
+            assertTrue(absentController.undoRecoveryVisible)
+            assertTrue(absentController.canRecheckUndo)
+            assertFalse(absentController.canDismiss)
+            assertNull(absentController.detail)
+            absentGateway.executeHandler = { req ->
+                DarkImportSessionUndoExecutionResult.Completed(
+                    ImportSessionUndoResult.NoChange(receipt(req.requestId.value)),
+                )
+            }
+            absentController.recheckUndo()
+            assertEquals(DarkImportSessionUndoPhase.SUCCEEDED, absentController.undoPhase)
+
+            val aggregatedStore =
+                DarkImportSessionUndoOperationStore(
+                    DarkImportSessionUndoOperationSnapshot(
+                        request = request.copy(requestId = RequestId("undo-req-aggregated")),
+                        selectedInputRef = "session-agg",
+                        detail = aggregatedDetail("session-agg"),
+                    ),
+                )
+            val aggregatedGateway = ScriptedSessionGateway()
+            val aggregatedController = DarkImportSessionController(aggregatedGateway, operationStore = aggregatedStore)
+            assertTrue(aggregatedController.detail is ImportSessionDetail.Aggregated)
+            assertTrue(aggregatedController.undoRecoveryVisible)
+            assertTrue(aggregatedController.canRecheckUndo)
+            aggregatedGateway.executeHandler = { req ->
+                DarkImportSessionUndoExecutionResult.Completed(
+                    ImportSessionUndoResult.NoChange(receipt(req.requestId.value)),
+                )
+            }
+            aggregatedController.recheckUndo()
+            assertEquals(DarkImportSessionUndoPhase.SUCCEEDED, aggregatedController.undoPhase)
         }
 
     @Test

@@ -261,6 +261,8 @@ internal fun DarkMineScreen(
     onCatalogBootstrapChanged: () -> Unit = {},
     tagMerchantGateway: DarkTagMerchantGateway? = null,
     onDataChanged: () -> Unit = {},
+    routeReplacementBusy: Boolean = false,
+    routeReplacementUnresolved: Boolean = false,
 ) {
     val colors = DarkLedgerTheme.colors
     val initialHoistedUnknownState = remember(gateway, readGateway, ledgerGenerationKey) { hoistedUnknownState }
@@ -377,6 +379,8 @@ internal fun DarkMineScreen(
     SideEffect {
         controller.updateSessionUndoGuard(busy = importSessionBusy, unknown = importSessionUnknown)
         controller.updateTagMerchantBusy(tagMerchantBusy)
+        controller.updateBackupRestoreGuard(backupRestoreController.isBusy, backupRestoreController.confirmRunning, backupRestoreController.isTerminal)
+        controller.updateRouteReplacementGuard(routeReplacementBusy, routeReplacementUnresolved)
     }
     val draftPersistJobs = remember { mutableMapOf<ImportCandidateId, Job>() }
 
@@ -478,17 +482,8 @@ internal fun DarkMineScreen(
             onBack = leaveMine,
         )
     }
-    backHandler(backHandlerEnabled) {
-        dispatchDarkMineSystemBack(
-            controller = controller,
-            exportController = exportController,
-            backupRestoreController = backupRestoreController,
-            categoryManagementController = categoryManagementController,
-            importSessionController = importSessionController,
-            tagMerchantBusy = tagMerchantBusy,
-            onBack = leaveMine,
-        )
-    }
+    backHandler(backHandlerEnabled) { handleBack() }
+    DarkMinePendingImportEffect(controller, importSessionBusy, importSessionUnknown, tagMerchantBusy, backupRestoreController.isBusy, backupRestoreController.confirmRunning, routeReplacementBusy, routeReplacementUnresolved)
 
     Column(
         modifier =
@@ -718,6 +713,35 @@ internal fun DarkMineScreen(
 }
 
 @Composable
+private fun DarkMinePendingImportEffect(
+    controller: DarkMineController,
+    importSessionBusy: Boolean,
+    importSessionUnknown: Boolean,
+    tagMerchantBusy: Boolean,
+    backupRestoreBusy: Boolean,
+    backupRestoreConfirming: Boolean,
+    routeReplacementBusy: Boolean,
+    routeReplacementUnresolved: Boolean,
+) {
+    LaunchedEffect(
+        controller.step,
+        controller.pendingCompletedImport,
+        controller.intakeRunning,
+        importSessionBusy,
+        importSessionUnknown,
+        tagMerchantBusy,
+        backupRestoreBusy,
+        backupRestoreConfirming,
+        routeReplacementBusy,
+        routeReplacementUnresolved,
+    ) {
+        if (controller.canApplyPendingCompletedImport()) {
+            controller.consumePendingCompletedImportIfReady()
+        }
+    }
+}
+
+@Composable
 private fun DarkMineTopBar(onBack: () -> Unit) {
     val colors = DarkLedgerTheme.colors
     Row(
@@ -794,7 +818,10 @@ private fun DarkMineContent(
         }
         if (sessionManagementAvailable) {
             item(key = DARK_MINE_IMPORT_SESSION_CARD_KEY) {
-                DarkImportSessionEntryCard(onOpen = onOpenImportSessionManagement)
+                DarkImportSessionEntryCard(
+                    onOpen = onOpenImportSessionManagement,
+                    enabled = controller.importSessionEntryEnabled,
+                )
             }
         }
         if (controller.hasUnknownCommitState) {
@@ -829,7 +856,10 @@ private fun DarkMineContent(
         }
         if (tagMerchantManagementAvailable) {
             item(key = DARK_MINE_TAG_MERCHANT_CARD_KEY) {
-                DarkTagMerchantEntryCard(onOpen = onOpenTagMerchantManager)
+                DarkTagMerchantEntryCard(
+                    onOpen = onOpenTagMerchantManager,
+                    enabled = controller.tagMerchantEntryEnabled,
+                )
             }
         }
         item(key = DARK_MINE_CATALOG_BOOTSTRAP_CARD_KEY) {
@@ -1069,7 +1099,10 @@ private fun DarkReadableExportEntryCard(
 }
 
 @Composable
-private fun DarkImportSessionEntryCard(onOpen: () -> Unit) {
+private fun DarkImportSessionEntryCard(
+    onOpen: () -> Unit,
+    enabled: Boolean = true,
+) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(18.dp)
     Column(
@@ -1095,14 +1128,17 @@ private fun DarkImportSessionEntryCard(onOpen: () -> Unit) {
         )
         DarkSecondaryButton(
             text = "查看导入批次",
-            enabled = true,
+            enabled = enabled,
             onClick = onOpen,
         )
     }
 }
 
 @Composable
-private fun DarkTagMerchantEntryCard(onOpen: () -> Unit) {
+private fun DarkTagMerchantEntryCard(
+    onOpen: () -> Unit,
+    enabled: Boolean = true,
+) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(18.dp)
     Column(
@@ -1128,7 +1164,7 @@ private fun DarkTagMerchantEntryCard(onOpen: () -> Unit) {
         )
         DarkSecondaryButton(
             text = "管理标签与往来对象",
-            enabled = true,
+            enabled = enabled,
             onClick = onOpen,
         )
     }
@@ -2401,6 +2437,17 @@ internal fun darkPendingCandidateReady(
 
 internal fun darkImportFormatsEmptyHint(formatsLoaded: Boolean): String = if (formatsLoaded) "当前没有可用的账单格式。" else "正在加载账单格式…"
 
+internal const val DARK_MINE_MANAGEMENT_BLOCKED_MESSAGE = "正在处理其他操作，请稍候再切换"
+
+/** Late intake completion stashed while a protected sub-panel/operation is still active. */
+internal data class DarkPendingCompletedImport(
+    val sessionInputRef: String,
+    val formatId: String,
+    val selfEntryPrefills: Map<ImportCandidateId, SelfEntryPrefill>,
+    val rejectedLines: List<String>,
+    val rejectedCount: Int,
+)
+
 internal data class DarkPreviewSelectionChange(
     val candidateIds: Set<ImportCandidateId>,
     val selected: Boolean,
@@ -2586,6 +2633,13 @@ internal class DarkMineController(
     private var sessionUndoBusy by mutableStateOf(false)
     private var sessionUndoUnknown by mutableStateOf(false)
     private var tagMerchantBusy by mutableStateOf(false)
+    private var backupRestoreBusy by mutableStateOf(false)
+    private var backupRestoreConfirming by mutableStateOf(false)
+    private var backupRestoreTerminal by mutableStateOf(false)
+    private var routeReplacementBusy by mutableStateOf(false)
+    private var routeReplacementUnresolved by mutableStateOf(false)
+    var pendingCompletedImport by mutableStateOf<DarkPendingCompletedImport?>(null)
+        private set
 
     fun updateSessionUndoGuard(
         busy: Boolean,
@@ -2598,6 +2652,41 @@ internal class DarkMineController(
     fun updateTagMerchantBusy(busy: Boolean) {
         if (tagMerchantBusy != busy) tagMerchantBusy = busy
     }
+
+    fun updateBackupRestoreGuard(
+        busy: Boolean,
+        confirming: Boolean = false,
+        terminal: Boolean = false,
+    ) {
+        if (backupRestoreBusy != busy) backupRestoreBusy = busy
+        if (backupRestoreConfirming != confirming) backupRestoreConfirming = confirming
+        if (backupRestoreTerminal != terminal) backupRestoreTerminal = terminal
+    }
+
+    fun updateRouteReplacementGuard(
+        busy: Boolean,
+        unresolved: Boolean = false,
+    ) {
+        if (routeReplacementBusy != busy) routeReplacementBusy = busy
+        if (routeReplacementUnresolved != unresolved) routeReplacementUnresolved = unresolved
+    }
+
+    /** True when any protected operation would conflict with management-panel navigation. */
+    val hasActiveProtectedOperation: Boolean
+        get() =
+            isFormalCommitHandoffActive ||
+                sessionSwitchPending ||
+                sessionUndoBusy ||
+                sessionUndoUnknown ||
+                tagMerchantBusy ||
+                backupRestoreBusy ||
+                backupRestoreConfirming ||
+                backupRestoreTerminal ||
+                routeReplacementBusy ||
+                routeReplacementUnresolved
+
+    val importSessionEntryEnabled: Boolean get() = !hasActiveProtectedOperation
+    val tagMerchantEntryEnabled: Boolean get() = !hasActiveProtectedOperation
 
     val hasPendingShareDelivery: Boolean get() = pendingShareDeliveryId != null
     val pendingShareIdForUi: String? get() = pendingShareDeliveryId
@@ -3308,7 +3397,15 @@ internal class DarkMineController(
 
     fun restoreEntryBlockMessage(): String? =
         when {
-            isFormalCommitHandoffActive || sessionSwitchPending || tagMerchantBusy -> DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
+            isFormalCommitHandoffActive ||
+                sessionSwitchPending ||
+                tagMerchantBusy ||
+                backupRestoreBusy ||
+                backupRestoreConfirming ||
+                backupRestoreTerminal ||
+                routeReplacementBusy ||
+                routeReplacementUnresolved ->
+                DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
             sessionUndoUnknown -> DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
             sessionUndoBusy -> DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
             hasUnknownCommitState -> DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
@@ -3354,24 +3451,54 @@ internal class DarkMineController(
         resetToEntry()
     }
 
+    private fun rejectManagementTransition(): Boolean {
+        if (!hasActiveProtectedOperation) return false
+        importMessage = DARK_MINE_MANAGEMENT_BLOCKED_MESSAGE
+        return true
+    }
+
     fun openTagMerchantManager() {
+        if (rejectManagementTransition()) return
         invalidateRestore()
         step = DarkMineStep.TAG_MERCHANT_MANAGER
     }
 
     fun closeTagMerchantManager() {
+        if (rejectManagementTransition()) return
         invalidateRestore()
         resetToEntry()
     }
 
     fun openImportSessionManagement() {
+        if (rejectManagementTransition()) return
         invalidateRestore()
         step = DarkMineStep.IMPORT_SESSION_MANAGEMENT
     }
 
     fun closeImportSessionManagement() {
+        if (rejectManagementTransition()) return
         invalidateRestore()
         resetToEntry()
+    }
+
+    /** True only when a stashed late intake can now switch safely without destroying a panel. */
+    fun canApplyPendingCompletedImport(): Boolean {
+        if (pendingCompletedImport == null) return false
+        val onMainImportStep =
+            step == DarkMineStep.ENTRY || step == DarkMineStep.ACCOUNT_LINK || step == DarkMineStep.PREVIEW
+        return onMainImportStep && !hasActiveProtectedOperation
+    }
+
+    /** Applies a stashed late intake completion once the panel closed and protected work finished. */
+    suspend fun consumePendingCompletedImportIfReady(): Boolean {
+        val pending = pendingCompletedImport ?: return false
+        if (!canApplyPendingCompletedImport()) return false
+        pendingCompletedImport = null
+        intakeSelfEntryPrefills = pending.selfEntryPrefills
+        intakeRejectedLines = pending.rejectedLines
+        intakeRejectedCount = pending.rejectedCount
+        changeImportSession(pending.sessionInputRef, pending.formatId)
+        return true
     }
 
     private fun resetToEntry() {
@@ -3448,6 +3575,7 @@ internal class DarkMineController(
         refundOriginalOptionsError = null
         activeSessionInputRef = null
         activeSessionFormatId = null
+        pendingCompletedImport = null
     }
 
     suspend fun beginImportSession(
@@ -3468,6 +3596,7 @@ internal class DarkMineController(
         formatId: String,
     ) {
         if (sessionSwitchPending) return
+        pendingCompletedImport = null
         sessionSwitchPending = true
         try {
             val sessionChanged =
@@ -4989,6 +5118,7 @@ internal class DarkMineController(
     ) {
         val currentGateway = gateway ?: return
         importing = true
+        pendingCompletedImport = null
         importMessage = null
         intakeSummaryLines = emptyList()
         intakeRejectedLines = emptyList()
@@ -5029,10 +5159,43 @@ internal class DarkMineController(
                         result.outcome is ImportFileIntakeOutcome.Accepted ||
                             result.outcome is ImportFileIntakeOutcome.NoChangeAll
                     if (accepted && sessionRef != null) {
-                        intakeSelfEntryPrefills = darkSelfEntryPrefillsFromOutcome(result.outcome)
-                        // runIntake owns `importing`; switch the session directly so the intake
-                        // completion is not rejected by the public session-switch guard.
-                        changeImportSession(sessionRef, format.value)
+                        val prefills = darkSelfEntryPrefillsFromOutcome(result.outcome)
+                        val protectedPanelActive =
+                            step != DarkMineStep.ENTRY &&
+                                step != DarkMineStep.ACCOUNT_LINK &&
+                                step != DarkMineStep.PREVIEW
+                        val protectedOperationActive =
+                            sessionUndoBusy ||
+                                sessionUndoUnknown ||
+                                tagMerchantBusy ||
+                                backupRestoreBusy ||
+                                backupRestoreConfirming ||
+                                backupRestoreTerminal ||
+                                routeReplacementBusy ||
+                                routeReplacementUnresolved ||
+                                sessionSwitchPending ||
+                                confirmBusyIds.isNotEmpty() ||
+                                batchRunning ||
+                                recheckBusyIds.isNotEmpty() ||
+                                recheckingUnknown
+                        if (protectedPanelActive || protectedOperationActive) {
+                            // A protected sub-panel is still active: never destroy it / overwrite
+                            // step = ACCOUNT_LINK. Stash the completion and apply it safely later.
+                            pendingCompletedImport =
+                                DarkPendingCompletedImport(
+                                    sessionInputRef = sessionRef,
+                                    formatId = format.value,
+                                    selfEntryPrefills = prefills,
+                                    rejectedLines = rejectedLines,
+                                    rejectedCount = rejectedCount,
+                                )
+                            importMessage = null
+                        } else {
+                            intakeSelfEntryPrefills = prefills
+                            // runIntake owns `importing`; switch the session directly so the intake
+                            // completion is not rejected by the public session-switch guard.
+                            changeImportSession(sessionRef, format.value)
+                        }
                     } else {
                         if (!accepted) importMessage = intakeSummaryLines.lastOrNull()
                         loadPending()
