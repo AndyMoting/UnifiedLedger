@@ -79,7 +79,7 @@ internal object P807Q2Flow3Facts {
 
     // ---------------------------------------------------------------- entry surface (app-ui mirrors)
 
-    /** The dock's record-plus carries only this description — `P503TabShell.kt:131`. */
+    /** The dock's record-plus carries only this description. */
     const val NEW_ENTRY_DESCRIPTION = "新增支出"
 
     /** The expense draft's title — `P503EditScreen.kt:232`. */
@@ -97,14 +97,13 @@ internal object P807Q2Flow3Facts {
     const val LABEL_OCCURRED_AT = "发生时间"
 
     /**
-     * The amount label in its two states: on HIG it omits the currency parentheses until an
-     * arrival account is chosen, then names that account's currency
-     * (`higEntryAmountLabel`, `HigEntrySheet.kt`).
+     * The amount label in its two states: on the dark shell it omits the currency parentheses
+     * until an arrival account is chosen, then names that account's currency.
      */
     const val LABEL_AMOUNT_UNSELECTED = "退款金额"
     const val LABEL_AMOUNT_CNY = "退款金额（CNY）"
 
-    /** The HIG entry sheet's cancel action — `HigSheet`'s default `cancelLabel` (`HigSheet.kt:216`). */
+    /** The entry sheet's cancel action — the shell sheet's default `cancelLabel`. */
     const val CLOSE = "取消"
 
     /** The continue action — `P503EditScreen.kt:702-718`. */
@@ -143,14 +142,14 @@ internal object P807Q2Flow3Facts {
     const val RESULT_CREATED = "支出已创建"
 
     /**
-     * The confirmation page's original-transaction row: the reducer's `date · category` label
-     * (`P503Reducer.kt:4964-4971`) over the same candidate.
+     * The confirmation page's original-transaction row: the shell's `date · category` label over
+     * the same candidate.
      */
     const val CONFIRM_ORIGINAL_ROW = "原交易：2026-10-15 · 早餐"
 
     /**
-     * The inherited-category row: the reducer resolves the category from the candidate page
-     * (`P503Reducer.kt:4955`), and the page prints it read-only (`P503ConfirmationPresentation.kt:124`).
+     * The inherited-category row: the confirmation page resolves the category from the candidate
+     * page and prints it read-only (`P503ConfirmationPresentation.kt:124`).
      */
     const val CONFIRM_CATEGORY_ROW = "继承分类：早餐"
 
@@ -231,14 +230,13 @@ internal object P807Q2Flow3Facts {
     const val BACK = "返回"
 
     /**
-     * The HIG transaction detail's large title — `HIG_DETAIL_TITLE`
-     * (`HigTransactionDetailScreen.kt:74`).
+     * The transaction detail's large title.
      */
     const val DETAIL_TITLE = "详情"
 
     // ---------------------------------------------------------------- navigation
 
-    /** The dock tabs — `P503TabShell.kt:111-113`. */
+    /** The dark shell's dock tabs. */
     const val TAB_HOME = "首页"
     const val TAB_ANALYSIS = "分析"
 
@@ -261,7 +259,7 @@ internal object P807Q2Flow3Facts {
 /** The reporting zone every product date on these surfaces is read in (`MonthlyBuckets.REPORT_TIME_ZONE`). */
 private val REPORT_TIME_ZONE: TimeZone = TimeZone.of("Asia/Shanghai")
 
-/** The page size the edit surface itself reads the refund candidates with (`P503App.kt:6184`). */
+/** The page size the edit surface itself reads the refund candidates with. */
 private const val REFUND_CANDIDATE_PAGE_SIZE = 50
 
 /**
@@ -697,7 +695,7 @@ internal class P807Q2Flow3Ui(
         check(awaitHome()) { "the HOME tab must land on the overview with its search capsule" }
     }
 
-    /** The dock's record-plus opens the expense draft (`P503TabShell.kt:122-131`). */
+    /** The dock's record-plus opens the expense draft. */
     fun openExpenseEntry() {
         flow.clickApp(P807Q2Flow3Facts.NEW_ENTRY_DESCRIPTION)
         flow.awaitAppText(P807Q2Flow3Facts.ENTRY_TITLE_EXPENSE)
@@ -742,7 +740,7 @@ internal class P807Q2Flow3Ui(
      * was still loading: `‹` is `TextButton(enabled = onPrevious != null)` (`P8HomeFlow.kt:268`) and
      * `onPrevious` comes from `monthStepEdges(selectedMonth, resolvedCurrentMonth, selectableMonths)`
      * (`P503OverviewScreen.kt:172-175`), whose `selectableMonths` is the ASYNC monthly read's
-     * answer (default `emptyList()`, `P503AppState.kt:144`). A disabled TextButton accepts the
+     * answer (default `emptyList()`). A disabled TextButton accepts the
      * coordinate fallback and does nothing at all, so the action was "sent" and the month never moved
      * — 30 s of waiting then failed with no reading. [awaitMonthPreviousReady] therefore waits for a
      * resolved `YYYY-MM` label AND an ENABLED `‹`, and the click itself is the verified one.
@@ -813,8 +811,8 @@ internal class P807Q2Flow3Ui(
      * ([activateAndAwait]) and waits up to [ONE_WAY_WAIT_MILLIS] for the calendar's own face there:
      * `收支日历` plus the `YYYY年M月` header of the month it opens on — [P807Q2Flow3CalendarMonthTitle]
      * of [expectedMonthLabel], today `2026年10月` — NOT [P807Q2Flow3Facts.CALENDAR_MONTH_ARRIVAL],
-     * because the calendar opens on the HOME cursor's month (`p806CalendarInitialMonth`,
-     * `P503App.kt:1709`), which this leg has just pinned to `2026-10`; the arrival month is one `›`
+     * because the calendar opens on the HOME cursor's month (`p806CalendarInitialMonth`), which
+     * this leg has just pinned to `2026-10`; the arrival month is one `›`
      * later. The header is derived from the caller's month rather than named by a second literal, so
      * the month the gate reads and the month the effect reads cannot drift apart.
      */
@@ -1009,8 +1007,8 @@ internal class P807Q2Flow3Ui(
      *
      * TWO GUARDS, AND BOTH STAY. `alreadyOnTarget` is the reverse pre-check: a surface that already
      * shows [P807Q2Flow3Facts.CONFIRM_TITLE] needs no second 继续. [refundEditActionReady] is the
-     * POSITIVE one, and it is there because 继续 is restored by the reducer after a field edit
-     * (`P503Reducer.kt:5755-5767`): a face still re-rendering it would answer [activateOnce]'s three
+     * POSITIVE one, and it is there because 继续 is restored by the shell after a field edit:
+     * a face still re-rendering it would answer [activateOnce]'s three
      * lookups with `sent=[false]`. The face half uses the refund-only amount label
      * (`P503EditScreen.kt:530-533`) instead of the surface title, because the title sits in the
      * scrolling column header (`P503EditScreen.kt:203,230-241`) and is gone once the action row
@@ -1047,9 +1045,9 @@ internal class P807Q2Flow3Ui(
     }
 
     /**
-     * Selects the refund type segment. Six types now render in a fixed 2×3 segment grid
-     * (`higEntryTypeSegmentRows`, `HigEntrySheet.kt`), each item a selectable radio carrying its
-     * label in text and contentDescription, so the segment itself is the click target; the
+     * Selects the refund type segment. Six types now render in a fixed 2×3 segment grid, each
+     * item a selectable radio carrying its label in text and contentDescription, so the segment
+     * itself is the click target; the
      * accepted effect is the sheet's retitled header.
      */
     fun selectRefundType(): Boolean =
