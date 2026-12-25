@@ -2,18 +2,18 @@ package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiHorizontalDivider
 
 internal const val DARK_APPEARANCE_SECTION_TITLE: String = "外观"
 internal const val DARK_APPEARANCE_FOLLOW_SYSTEM: String = "跟随系统"
@@ -23,6 +23,8 @@ internal const val DARK_STYLE_SECTION_TITLE: String = "界面风格"
 internal const val DARK_STYLE_IOS: String = "iOS"
 internal const val DARK_STYLE_DEFAULT: String = "默认"
 internal const val DARK_STYLE_NOTHING: String = "Nothing"
+internal const val DARK_PRIVACY_SECTION_TITLE: String = "金额隐私遮罩"
+internal const val DARK_PRIVACY_SECTION_SUBTITLE: String = "隐藏所有金额数字，仅保留符号与币种"
 
 /** The three appearance choices in the spec's frozen order (FollowSystem first). */
 internal val DARK_APPEARANCE_MODES: List<AppearanceMode> =
@@ -76,8 +78,9 @@ internal fun applyDarkStylePresetSelection(
 /**
  * The dark-shell appearance card: a borderless tonal card with two three-way segmented choices
  * backed by [LocalAppearancePreferences] — the Quiet Ledger 2.0 interface style preset and the
- * light/dark appearance mode. The port owns the truth (a snapshot read triggers recomposition);
- * the card never keeps a second copy of the selection, and clicking writes through the port.
+ * light/dark appearance mode, plus the amount privacy switch. The port owns the truth (a snapshot
+ * read triggers recomposition); the card never keeps a second copy of the selection, and every
+ * interaction writes through the port.
  */
 @Composable
 internal fun DarkAppearanceSection(
@@ -85,15 +88,16 @@ internal fun DarkAppearanceSection(
     preferences: AppearancePreferences = LocalAppearancePreferences.current,
 ) {
     val colors = DarkLedgerTheme.colors
+    val textStyles = DarkLedgerTheme.textStyles
     val selectedMode = preferences.appearance()
     val selectedPreset = preferences.stylePreset()
+    val masked = preferences.amountMasked()
     QuietTonalCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = DARK_APPEARANCE_SECTION_TITLE,
                 color = colors.muted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+                style = textStyles.titleSmall,
             )
             QuietSegmentedSelector(
                 items = DARK_APPEARANCE_LABELS,
@@ -105,12 +109,12 @@ internal fun DarkAppearanceSection(
                 },
             )
         }
+        MochiHorizontalDivider(color = colors.line)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = DARK_STYLE_SECTION_TITLE,
                 color = colors.muted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+                style = textStyles.titleSmall,
             )
             QuietSegmentedSelector(
                 items = DARK_STYLE_LABELS,
@@ -120,6 +124,31 @@ internal fun DarkAppearanceSection(
                         applyDarkStylePresetSelection(preferences, preset)
                     }
                 },
+            )
+        }
+        MochiHorizontalDivider(color = colors.line)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = DARK_PRIVACY_SECTION_TITLE,
+                    color = colors.ink,
+                    style = textStyles.titleMedium,
+                )
+                Text(
+                    text = DARK_PRIVACY_SECTION_SUBTITLE,
+                    color = colors.muted,
+                    style = textStyles.bodySmall,
+                )
+            }
+            QuietSwitch(
+                checked = masked,
+                onCheckedChange = { preferences.setAmountMasked(it) },
             )
         }
     }

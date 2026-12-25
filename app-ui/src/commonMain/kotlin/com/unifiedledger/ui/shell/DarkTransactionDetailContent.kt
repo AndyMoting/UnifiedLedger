@@ -28,9 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
@@ -72,8 +70,7 @@ internal fun DarkDetailTopBar(
         Text(
             text = "交易详情",
             color = colors.ink,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = DarkLedgerTheme.textStyles.titleLarge,
             modifier = Modifier.weight(1f),
         )
     }

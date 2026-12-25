@@ -1,18 +1,10 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,18 +16,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.unifiedledger.application.AnnotationFailureCode
 import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipGroup
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiTextField
 
 internal enum class DarkDetailAnnotationField {
     TAGS,
@@ -236,23 +231,34 @@ internal fun DarkDetailAnnotationPickerDialog(
         }
     }
 
-    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
-        val shape = RoundedCornerShape(20.dp)
+    MochiDialog(
+        visible = true,
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = title,
+        actions =
+            persistentListOf(
+                MochiDialogAction(
+                    label = "取消",
+                    role = MochiDialogActionRole.Cancel,
+                    enabled = !submitting && !creating,
+                    onClick = { if (!busy) onDismiss() },
+                ),
+                MochiDialogAction(
+                    label = if (submitting) "保存中…" else "保存",
+                    role = MochiDialogActionRole.Primary,
+                    enabled = !submitting && !creating,
+                    onClick = { save() },
+                ),
+            ),
+    ) {
         Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.line2, shape)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = title,
-                color = colors.ink,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = if (isTags) "标签（可多选）" else "商家（单选）",
+                color = colors.muted,
+                style = DarkLedgerTheme.textStyles.titleSmall,
             )
             Column(
                 modifier =
@@ -262,17 +268,12 @@ internal fun DarkDetailAnnotationPickerDialog(
                         .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = if (isTags) "标签（可多选）" else "商家（单选）",
-                    color = colors.muted,
-                    fontSize = 12.sp,
-                )
                 val currentCatalog = localCatalog
                 if (currentCatalog == null) {
                     Text(
                         text = if (catalogLoading) "正在读取目录…" else "暂时读不到标签与商家目录",
                         color = colors.muted,
-                        fontSize = 12.sp,
+                        style = DarkLedgerTheme.textStyles.bodySmall,
                     )
                 } else if (isTags) {
                     val visibleTags = darkAnnotationVisibleTags(currentCatalog, annotation.retainedTagIds)
@@ -280,20 +281,20 @@ internal fun DarkDetailAnnotationPickerDialog(
                         Text(
                             text = "还没有可选标签，输入名称新建一个吧。",
                             color = colors.muted,
-                            fontSize = 12.sp,
+                            style = DarkLedgerTheme.textStyles.bodySmall,
                         )
                     } else {
-                        FlowRow(
+                        MochiChipGroup(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            wrap = true,
                         ) {
                             visibleTags.forEach { item ->
                                 val id = TagId(item.id)
-                                DarkChip(
-                                    text = darkAnnotationTagLabel(item),
+                                MochiChip(
+                                    label = darkAnnotationTagLabel(item),
                                     selected = id in selectedTagIds,
                                     enabled = !busy,
+                                    showCheck = true,
                                     onClick = {
                                         selectedTagIds =
                                             if (id in selectedTagIds) selectedTagIds - id else selectedTagIds + id
@@ -305,15 +306,15 @@ internal fun DarkDetailAnnotationPickerDialog(
                     }
                 } else {
                     val visibleMerchants = darkAnnotationVisibleMerchants(currentCatalog, annotation.retainedMerchantId)
-                    FlowRow(
+                    MochiChipGroup(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        wrap = true,
                     ) {
-                        DarkChip(
-                            text = "不关联",
+                        MochiChip(
+                            label = "不关联",
                             selected = selectedMerchantId == null,
                             enabled = !busy,
+                            showCheck = true,
                             onClick = {
                                 selectedMerchantId = null
                                 feedback = null
@@ -321,10 +322,11 @@ internal fun DarkDetailAnnotationPickerDialog(
                         )
                         visibleMerchants.forEach { item ->
                             val id = MerchantId(item.id)
-                            DarkChip(
-                                text = darkAnnotationMerchantLabel(item),
+                            MochiChip(
+                                label = darkAnnotationMerchantLabel(item),
                                 selected = selectedMerchantId == id,
                                 enabled = !busy,
+                                showCheck = true,
                                 onClick = {
                                     selectedMerchantId = id
                                     feedback = null
@@ -334,51 +336,27 @@ internal fun DarkDetailAnnotationPickerDialog(
                     }
                 }
             }
-            Row(
+            MochiTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                DarkManagerTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it },
-                    placeholder = inputPlaceholder,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(modifier = Modifier.width(104.dp)) {
-                    DarkPrimaryButton(
-                        text = if (creating) "添加中…" else addLabel,
-                        enabled = !busy && nameInput.isNotBlank(),
-                        onClick = { createAndSelect() },
-                    )
-                }
-            }
+                placeholder = inputPlaceholder,
+                enabled = !busy,
+                singleLine = true,
+                clearButton = true,
+            )
+            QuietPrimaryButton(
+                text = if (creating) "添加中…" else addLabel,
+                enabled = !busy && nameInput.isNotBlank(),
+                onClick = { createAndSelect() },
+                modifier = Modifier.fillMaxWidth(),
+            )
             feedback?.let { message ->
                 Text(
                     text = message,
                     color = if (feedbackIsError) colors.signal else colors.ink2,
-                    fontSize = 12.sp,
+                    style = DarkLedgerTheme.textStyles.bodySmall,
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    DarkSecondaryButton(
-                        text = "取消",
-                        enabled = !submitting,
-                        onClick = { if (!busy) onDismiss() },
-                    )
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    DarkPrimaryButton(
-                        text = if (submitting) "保存中…" else "保存",
-                        enabled = !busy,
-                        onClick = { save() },
-                    )
-                }
             }
         }
     }

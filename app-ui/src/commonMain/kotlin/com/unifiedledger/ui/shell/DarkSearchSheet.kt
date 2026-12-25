@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,9 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -21,7 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,11 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +64,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipGroup
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiTextField
 
 private const val DARK_SEARCH_SUBMIT_DESCRIPTION = "提交搜索"
 private const val DARK_SEARCH_LOAD_MORE_LABEL = "加载更多"
@@ -292,9 +294,7 @@ internal fun DarkSearchSheet(
                 Spacer(Modifier.width(12.dp))
                 Text(
                     text = P8_SEARCH_TITLE,
-                    color = colors.ink,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = DarkLedgerTheme.textStyles.titleLarge.copy(color = colors.ink),
                 )
             }
         }
@@ -412,10 +412,10 @@ internal fun DarkSearchSheet(
                     }
                     if (controller.results.isEmpty()) {
                         item(key = "search-empty") {
-                            Text(
-                                text = P8_SEARCH_EMPTY_TEXT,
-                                color = colors.muted,
-                                fontSize = 13.sp,
+                            MochiEmptyState(
+                                title = "暂无搜索结果",
+                                modifier = Modifier.fillMaxWidth(),
+                                message = P8_SEARCH_EMPTY_TEXT,
                             )
                         }
                     }
@@ -463,16 +463,10 @@ private fun applySearchResult(
 @Composable
 internal fun DarkSearchFailureCard(message: String) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surface,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Text(
             text = message,
@@ -495,13 +489,13 @@ private fun DarkSearchWindowPicker(
             color = colors.muted,
             fontSize = 12.sp,
         )
-        Row(
+        MochiChipGroup(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            wrap = true,
         ) {
             SearchWindowChoice.entries.forEach { choice ->
-                DarkChip(
-                    text = searchWindowLabel(choice),
+                MochiChip(
+                    label = searchWindowLabel(choice),
                     selected = selected == choice,
                     onClick = { onSelect(choice) },
                 )
@@ -517,7 +511,6 @@ private fun DarkSearchField(
     onValueChange: (String) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -527,21 +520,24 @@ private fun DarkSearchField(
             color = colors.muted,
             fontSize = 12.sp,
         )
-        BasicTextField(
+        MochiTextField(
             value = value,
             onValueChange = onValueChange,
-            singleLine = true,
-            textStyle = TextStyle(color = colors.ink, fontSize = 13.sp),
-            cursorBrush = SolidColor(colors.accent),
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clip(shape)
-                    .background(colors.surface2)
-                    .border(1.dp, colors.line2, shape)
-                    .semantics { contentDescription = label }
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .semantics { contentDescription = label },
+            placeholder = label,
+            singleLine = true,
+            clearButton = true,
+            leading = {
+                Icon(
+                    imageVector = DarkShellIcons.Search,
+                    contentDescription = null,
+                    tint = colors.muted,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
         )
     }
 }
@@ -561,52 +557,52 @@ internal fun DarkSearchResultRow(
 ) {
     val colors = DarkLedgerTheme.colors
     val amountMasked = LocalAppearancePreferences.current.amountMasked()
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line, shape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    MochiSurface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius),
+        color = colors.surface,
+        contentColor = colors.ink,
     ) {
-        Text(
-            text = item.headerText,
-            color = colors.ink,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val badgeLine = darkSearchBadgeLine(item)
-        if (badgeLine != null) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(
-                text = badgeLine,
-                color = colors.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
+                text = item.headerText,
+                color = colors.ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        if (item.amountLines.isEmpty()) {
-            item.amountAbsenceText?.let { absence ->
+            val badgeLine = darkSearchBadgeLine(item)
+            if (badgeLine != null) {
                 Text(
-                    text = absence,
-                    color = colors.faint,
+                    text = badgeLine,
+                    color = colors.muted,
                     fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        } else {
-            item.amountLines.forEach { line ->
-                Text(
-                    text = darkSearchResultAmountLineText(line, amountMasked),
-                    color = if (line.minorUnits < 0L) colors.red else colors.ink,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+            if (item.amountLines.isEmpty()) {
+                item.amountAbsenceText?.let { absence ->
+                    Text(
+                        text = absence,
+                        color = colors.faint,
+                        fontSize = 12.sp,
+                    )
+                }
+            } else {
+                item.amountLines.forEach { line ->
+                    Text(
+                        text = darkSearchResultAmountLineText(line, amountMasked),
+                        color = if (line.minorUnits < 0L) colors.red else colors.ink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
         }
     }
