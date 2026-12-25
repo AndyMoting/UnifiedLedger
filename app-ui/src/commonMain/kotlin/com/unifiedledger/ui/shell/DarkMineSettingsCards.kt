@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,16 +21,15 @@ internal fun DarkReadableExportEntryCard(
     onOpen: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = "数据导出",
@@ -58,16 +56,15 @@ internal fun DarkImportSessionEntryCard(
     enabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = "导入批次与撤销",
@@ -94,16 +91,15 @@ internal fun DarkTagMerchantEntryCard(
     enabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = "标签、商家与往来对象",
@@ -130,16 +126,15 @@ internal fun DarkCatalogBootstrapCard(
     onBootstrap: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = "常用分类与账户",

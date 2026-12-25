@@ -624,8 +624,6 @@ private fun DarkLedgerEntryRow(
                 }
             }
         }
-
-
     }
 }
 
