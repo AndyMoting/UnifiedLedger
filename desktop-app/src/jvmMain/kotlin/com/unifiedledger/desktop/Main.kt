@@ -1222,7 +1222,7 @@ internal fun buildLedgerGraph(
                 ConfirmImportCandidate(
                     importSpineStore,
                     twoPostingIds,
-                    TransferFlowFormalFactory(currentCatalog, AccountId(DEFAULT_MANAGEABLE_ACCOUNT_ID)),
+                    TransferFlowFormalFactory.dynamic(currentCatalog),
                     currentCatalog,
                 ),
             creditExpense = ConfirmImportCandidate(importSpineStore, twoPostingIds, creditFormalFactory, currentCatalog),
