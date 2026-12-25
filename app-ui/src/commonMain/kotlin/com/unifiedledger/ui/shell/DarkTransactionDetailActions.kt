@@ -3,12 +3,18 @@ package com.unifiedledger.ui.shell
 import com.unifiedledger.application.ENTRY_NOTE_MAX_CODE_POINTS
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.TagId
+import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.VOID_REASON_NOTE_MAX_LENGTH
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.domain.VoidReasonCode
 import com.unifiedledger.ui.VoidReasonDraft
 import com.unifiedledger.ui.voidReasonDraftRejection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 
 internal fun darkConfirmVoidAction(
@@ -125,3 +131,44 @@ internal fun darkRefreshEditDetailAction(
     editController.clearForReload()
     onReload()
 }
+
+/** Inline detail-sheet annotation save; reuses the same gateway write contract as the full editor. */
+internal suspend fun darkSubmitAnnotationEditAction(
+    gateway: DarkTagMerchantGateway,
+    transactionId: TransactionId,
+    tagIds: Set<TagId>,
+    merchantId: MerchantId?,
+    expectedAnnotationRevision: Long,
+    expectedCurrentVersionId: TransactionVersionId,
+    retainedTagIds: Set<TagId>,
+    retainedMerchantId: MerchantId?,
+): DarkAnnotationUpdateOutcome =
+    try {
+        gateway.updateTransactionAnnotation(
+            transactionId = transactionId,
+            tagIds = tagIds,
+            merchantId = merchantId,
+            expectedAnnotationRevision = expectedAnnotationRevision,
+            expectedCurrentVersionId = expectedCurrentVersionId,
+            retainedTagIds = retainedTagIds,
+            retainedMerchantId = retainedMerchantId,
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        DarkAnnotationUpdateOutcome.Unavailable("保存标签与商家失败，请稍后再试")
+    }
+
+/** Creates one tag or merchant from the inline detail picker before linking it to the transaction. */
+internal suspend fun darkCreateCatalogItemAction(
+    gateway: DarkTagMerchantGateway,
+    kind: CatalogItemKind,
+    name: String,
+): DarkTagMerchantCommandOutcome =
+    try {
+        gateway.createCatalogItem(kind, name)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        DarkTagMerchantCommandOutcome.Unavailable("操作未生效，请稍后再试")
+    }

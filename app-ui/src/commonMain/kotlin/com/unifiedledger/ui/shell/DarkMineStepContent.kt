@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.unifiedledger.application.ImportCandidateId
+import com.unifiedledger.application.ImportFormatId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
@@ -14,6 +15,9 @@ internal fun DarkMineStepContent(
     controller: DarkMineController,
     scope: CoroutineScope,
     handleBack: () -> Unit,
+    hubPage: DarkMineHubPage,
+    onHubPageChange: (DarkMineHubPage) -> Unit,
+    onOpenRecycleBin: (() -> Unit)?,
     shareDeliveryId: String?,
     onShareDeliverySettled: (String?) -> Unit,
     onUnknownStateChange: (DarkMineUnknownState) -> Unit,
@@ -41,6 +45,9 @@ internal fun DarkMineStepContent(
                 DarkMineEntryStep(
                     controller = controller,
                     scope = scope,
+                    hubPage = hubPage,
+                    onHubPageChange = onHubPageChange,
+                    onOpenRecycleBin = onOpenRecycleBin,
                     shareDeliveryId = shareDeliveryId,
                     onShareDeliverySettled = onShareDeliverySettled,
                     exportAvailable = exportAvailable,
@@ -116,6 +123,9 @@ internal fun DarkMineStepContent(
 private fun DarkMineEntryStep(
     controller: DarkMineController,
     scope: CoroutineScope,
+    hubPage: DarkMineHubPage,
+    onHubPageChange: (DarkMineHubPage) -> Unit,
+    onOpenRecycleBin: (() -> Unit)?,
     shareDeliveryId: String?,
     onShareDeliverySettled: (String?) -> Unit,
     exportAvailable: Boolean,
@@ -126,76 +136,96 @@ private fun DarkMineEntryStep(
     onSavedTemplateDownloadRunningChange: (Boolean) -> Unit,
     scheduleDraftPersist: (ImportCandidateId) -> Unit,
 ) {
-    DarkMineContent(
-        controller = controller,
-        exportAvailable = exportAvailable,
-        onLaunchPick = { format ->
-            val pendingShareId = controller.pendingShareIdForUi ?: shareDeliveryId
-            if (controller.hasPendingShareDelivery) {
-                if (controller.beginShareImportConsumption()) {
-                    scope.launch {
-                        controller.consumeShareImport(format)
-                        if (pendingShareId != null) onShareDeliverySettled(pendingShareId)
-                    }
+    val onLaunchPick: (ImportFormatId) -> Unit = { format ->
+        val pendingShareId = controller.pendingShareIdForUi ?: shareDeliveryId
+        if (controller.hasPendingShareDelivery) {
+            if (controller.beginShareImportConsumption()) {
+                scope.launch {
+                    controller.consumeShareImport(format)
+                    if (pendingShareId != null) onShareDeliverySettled(pendingShareId)
                 }
-            } else if (shareDeliveryId != null) {
-                controller.acceptShareDelivery(shareDeliveryId)
-                if (controller.beginShareImportConsumption()) {
-                    scope.launch {
-                        controller.consumeShareImport(format)
-                        onShareDeliverySettled(shareDeliveryId)
-                    }
-                }
-            } else {
-                controller.beginPick(format)
             }
-        },
-        onRefresh = { scope.launch { controller.loadPending() } },
-        onLoadMore = { scope.launch { controller.loadMore() } },
-        onConfirm = { item -> scope.launch { controller.confirmCandidate(item) } },
-        onRecheck = { item -> scope.launch { controller.recheckUnknown(item) } },
-        onIgnore = { item -> scope.launch { controller.ignoreCandidate(item) } },
-        onConfirmAll = { scope.launch { controller.confirmAllReadyPending() } },
-        onRecheckAllUnknown = { scope.launch { controller.recheckAllUnknown() } },
-        onBootstrapCatalog = { scope.launch { controller.bootstrapCatalog() } },
-        onOpenReadableExport = controller::openReadableExport,
-        backupAvailable = backupRestoreController.backupAvailable,
-        restoreAvailable = backupRestoreController.restoreAvailable,
-        onOpenBackupRestore = { controller.openBackupRestore() },
-        categoryManagementAvailable = categoryManagementController.available,
-        onOpenCategoryManagement = controller::openCategoryManagement,
-        sessionManagementAvailable = gateway?.sessionManagementAvailable == true,
-        onOpenImportSessionManagement = controller::openImportSessionManagement,
-        tagMerchantManagementAvailable =
-            tagMerchantGateway?.catalogAvailable == true ||
-                tagMerchantGateway?.counterpartyAvailable == true,
-        onOpenTagMerchantManager = controller::openTagMerchantManager,
-        onLaunchTemplateDownload = {
-            controller.launchTemplateDownload()
-            onSavedTemplateDownloadRunningChange(controller.templateDownloadRunning)
-        },
-        onSelectCategory = { candidateId, categoryId ->
-            controller.selectCategory(candidateId, categoryId)
-            scheduleDraftPersist(candidateId)
-        },
-        onSelectAccount = { candidateId, slot, accountId ->
-            controller.selectAccount(candidateId, slot, accountId)
-            scheduleDraftPersist(candidateId)
-        },
-        onSelectOriginalTransaction = { candidateId, text ->
-            controller.selectOriginalTransaction(candidateId, text)
-            scheduleDraftPersist(candidateId)
-        },
-        onUpdateAssetLegAmount = { candidateId, text ->
-            controller.updateAssetLegAmount(candidateId, text)
-            scheduleDraftPersist(candidateId)
-        },
-        onUpdateCreditLegAmount = { candidateId, text ->
-            controller.updateCreditLegAmount(candidateId, text)
-            scheduleDraftPersist(candidateId)
-        },
-        onRetryRefundOriginalOptions = { scope.launch { controller.retryRefundOriginalOptions() } },
-    )
+        } else if (shareDeliveryId != null) {
+            controller.acceptShareDelivery(shareDeliveryId)
+            if (controller.beginShareImportConsumption()) {
+                scope.launch {
+                    controller.consumeShareImport(format)
+                    onShareDeliverySettled(shareDeliveryId)
+                }
+            }
+        } else {
+            controller.beginPick(format)
+        }
+    }
+    when (hubPage) {
+        DarkMineHubPage.HUB ->
+            DarkMineHubScreen(
+                controller = controller,
+                sessionManagementAvailable = gateway?.sessionManagementAvailable == true,
+                tagMerchantManagementAvailable =
+                    tagMerchantGateway?.catalogAvailable == true ||
+                        tagMerchantGateway?.counterpartyAvailable == true,
+                onOpenImport = { onHubPageChange(DarkMineHubPage.IMPORT) },
+                onOpenBatches = controller::openImportSessionManagement,
+                onOpenData = { onHubPageChange(DarkMineHubPage.DATA) },
+                onOpenTagMerchant = controller::openTagMerchantManager,
+                onOpenAppearance = { onHubPageChange(DarkMineHubPage.APPEARANCE) },
+                onOpenRecycleBin = onOpenRecycleBin,
+            )
+
+        DarkMineHubPage.IMPORT ->
+            DarkMineImportSubPage(
+                controller = controller,
+                onLaunchPick = onLaunchPick,
+                onRefresh = { scope.launch { controller.loadPending() } },
+                onLoadMore = { scope.launch { controller.loadMore() } },
+                onConfirm = { item -> scope.launch { controller.confirmCandidate(item) } },
+                onRecheck = { item -> scope.launch { controller.recheckUnknown(item) } },
+                onIgnore = { item -> scope.launch { controller.ignoreCandidate(item) } },
+                onConfirmAll = { scope.launch { controller.confirmAllReadyPending() } },
+                onRecheckAllUnknown = { scope.launch { controller.recheckAllUnknown() } },
+                onLaunchTemplateDownload = {
+                    controller.launchTemplateDownload()
+                    onSavedTemplateDownloadRunningChange(controller.templateDownloadRunning)
+                },
+                onSelectCategory = { candidateId, categoryId ->
+                    controller.selectCategory(candidateId, categoryId)
+                    scheduleDraftPersist(candidateId)
+                },
+                onSelectAccount = { candidateId, slot, accountId ->
+                    controller.selectAccount(candidateId, slot, accountId)
+                    scheduleDraftPersist(candidateId)
+                },
+                onSelectOriginalTransaction = { candidateId, text ->
+                    controller.selectOriginalTransaction(candidateId, text)
+                    scheduleDraftPersist(candidateId)
+                },
+                onUpdateAssetLegAmount = { candidateId, text ->
+                    controller.updateAssetLegAmount(candidateId, text)
+                    scheduleDraftPersist(candidateId)
+                },
+                onUpdateCreditLegAmount = { candidateId, text ->
+                    controller.updateCreditLegAmount(candidateId, text)
+                    scheduleDraftPersist(candidateId)
+                },
+                onRetryRefundOriginalOptions = { scope.launch { controller.retryRefundOriginalOptions() } },
+            )
+
+        DarkMineHubPage.DATA ->
+            DarkMineDataSubPage(
+                controller = controller,
+                exportAvailable = exportAvailable,
+                backupAvailable = backupRestoreController.backupAvailable,
+                restoreAvailable = backupRestoreController.restoreAvailable,
+                categoryManagementAvailable = categoryManagementController.available,
+                onOpenReadableExport = controller::openReadableExport,
+                onOpenBackupRestore = { controller.openBackupRestore() },
+                onOpenCategoryManagement = controller::openCategoryManagement,
+                onBootstrapCatalog = { scope.launch { controller.bootstrapCatalog() } },
+            )
+
+        DarkMineHubPage.APPEARANCE -> DarkMineAppearanceSubPage()
+    }
 }
 
 @Composable

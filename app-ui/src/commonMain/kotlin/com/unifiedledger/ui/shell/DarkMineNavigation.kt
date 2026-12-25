@@ -17,6 +17,7 @@ internal fun darkMineSystemBackHandler(
     onShareDeliverySettled: (String?) -> Unit,
     onUnknownStateChange: (DarkMineUnknownState) -> Unit,
     onBack: () -> Unit,
+    onHubPageBack: (() -> Boolean)? = null,
 ): () -> Unit =
     {
         val leaveMine: () -> Unit = {
@@ -43,6 +44,7 @@ internal fun darkMineSystemBackHandler(
             importSessionController = importSessionController,
             isTagMerchantBusy = isTagMerchantBusy,
             onBack = leaveMine,
+            closeHubPage = onHubPageBack,
         )
     }
 
@@ -61,7 +63,9 @@ internal fun dispatchDarkMineSystemBack(
     importSessionController: DarkImportSessionController? = null,
     tagMerchantBusy: Boolean = false,
     isTagMerchantBusy: () -> Boolean = { tagMerchantBusy },
+    closeHubPage: (() -> Boolean)? = null,
 ) {
+    if (controller.step == DarkMineStep.ENTRY && closeHubPage?.invoke() == true) return
     if (backupRestoreController?.isTerminal == true) return
     if (exportController.running) return
     if (backupRestoreController?.isBusy == true) return

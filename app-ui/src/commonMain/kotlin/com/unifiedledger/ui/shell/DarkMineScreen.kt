@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ internal fun DarkMineScreen(
     routeReplacementUnresolved: Boolean = false,
     pendingOperationsHost: DarkPendingOperationsHost? = null,
     shellBusyState: DarkShellBusyState = DarkShellBusyState(),
+    onOpenRecycleBin: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val initialHoistedUnknownState = remember(gateway, readGateway, ledgerGenerationKey) { hoistedUnknownState }
@@ -177,6 +179,12 @@ internal fun DarkMineScreen(
     DarkMineGatewaySubscriptionEffects(gateway = gateway, scope = scope, controller = controller) {
         savedTemplateDownloadRunning = false
     }
+    var hubPageKey by rememberSaveable(gateway, readGateway, ledgerGenerationKey) {
+        mutableStateOf(DarkMineHubPage.HUB.name)
+    }
+    LaunchedEffect(controller.step) {
+        if (controller.step != DarkMineStep.ENTRY) hubPageKey = DarkMineHubPage.HUB.name
+    }
     val handleBack =
         darkMineSystemBackHandler(
             controller = controller,
@@ -191,6 +199,14 @@ internal fun DarkMineScreen(
             onShareDeliverySettled = onShareDeliverySettled,
             onUnknownStateChange = onUnknownStateChange,
             onBack = onBack,
+            onHubPageBack = {
+                if (hubPageKey != DarkMineHubPage.HUB.name) {
+                    hubPageKey = DarkMineHubPage.HUB.name
+                    true
+                } else {
+                    false
+                }
+            },
         )
     backHandler(backHandlerEnabled) { handleBack() }
     DarkMinePendingImportEffect(controller, importSessionBusy, importSessionUnknown, tagMerchantBusy, backupRestoreController.isBusy, backupRestoreController.confirmRunning, effectiveRouteReplacementBusy, effectiveRouteReplacementUnresolved, shellBusyState)
@@ -204,13 +220,19 @@ internal fun DarkMineScreen(
                 .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
         if (controller.step == DarkMineStep.ENTRY) {
-            DarkMineTopBar(onBack = handleBack)
+            DarkMineHubTopBar(
+                title = DarkMineHubPage.fromKey(hubPageKey).title,
+                onBack = handleBack,
+            )
         }
         DarkMineStepContent(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             controller = controller,
             scope = scope,
             handleBack = handleBack,
+            hubPage = DarkMineHubPage.fromKey(hubPageKey),
+            onHubPageChange = { page -> hubPageKey = page.name },
+            onOpenRecycleBin = onOpenRecycleBin,
             shareDeliveryId = shareDeliveryId,
             onShareDeliverySettled = onShareDeliverySettled,
             onUnknownStateChange = onUnknownStateChange,
