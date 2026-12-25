@@ -2,10 +2,14 @@ package com.unifiedledger.ui.shell
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +64,11 @@ private const val MAX_VISIBLE_CARDS: Int = 7
 private val CARD_HEIGHT = 178.dp
 private val CARD_HEADER_PEEK = 64.dp
 private val BADGE_SIZE = 34.dp
+private const val CARD_PRESS_SCALE: Float = 0.985f
+
+/** Combined highlight strength the scrim must defend against, including the metallic sheen bands. */
+internal const val SCRIM_HIGHLIGHT_ALPHA_PLAIN: Float = 0.24f
+internal const val SCRIM_HIGHLIGHT_ALPHA_TEXTURED: Float = 0.40f
 
 /**
  * True top-down Apple Wallet / Cungen style card stack for the Assets tab.
@@ -192,10 +201,13 @@ private fun WalletDeckCard(
 ) {
     val face = resolveAccountCardFace(item.account.name, item.kind, storedEncoded)
     val scrim = remember(face) { walletCardScrim(face) }
-    val cardShape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
+    val cardCornerRadius = DarkLedgerTheme.style.cardCornerRadius
+    val cardShape = RoundedCornerShape(cardCornerRadius)
     val ink = chooseCardInk(face.primaryArgb)
     val badgeInk = chooseCardBadgeInk(face)
     val typeLabel = walletCardTypeLabel(item)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     val offset by
         animateDpAsState(
             targetValue = CARD_HEADER_PEEK * stackIndex.toFloat(),
@@ -207,6 +219,12 @@ private fun WalletDeckCard(
             targetValue = if (active) 10.dp else 2.dp,
             animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
             label = "wallet-card-elevation",
+        )
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (pressed) CARD_PRESS_SCALE else 1f,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+            label = "wallet-card-press-scale",
         )
     val balanceDescription = if (masked) "金额已隐藏" else item.account.balanceText
     val description =
@@ -229,9 +247,13 @@ private fun WalletDeckCard(
                     shadowElevation = elevation.toPx()
                     shape = cardShape
                     clip = true
+                    scaleX = pressScale
+                    scaleY = pressScale
                 }.clip(cardShape)
                 .background(Color(face.primaryArgb))
                 .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
                     role = Role.Button,
                     onClickLabel = if (active) "查看账户流水" else "切换到最前",
                     onClick = onTap,
@@ -241,7 +263,7 @@ private fun WalletDeckCard(
             drawAccountCardBase(face)
             drawAccountCardTexture(face.texture, ink)
             drawRect(scrim)
-            drawAccountCardRimHighlight()
+            drawAccountCardRimHighlight(cornerRadius = cardCornerRadius)
         }
         if (active) {
             ActiveCardContent(
@@ -403,7 +425,15 @@ private fun ActiveCardContent(
 /** Protect white lettering over the gradient, including the sheen and crossing texture lines. */
 internal fun walletCardScrim(face: AccountCardFace): Color {
     if (chooseCardInk(face.primaryArgb) != Color.White) return Color.Transparent
-    val highlights = Color.White.copy(alpha = if (face.texture == AccountCardTexture.NONE) 0.18f else 0.34f)
+    val highlights =
+        Color.White.copy(
+            alpha =
+                if (face.texture == AccountCardTexture.NONE) {
+                    SCRIM_HIGHLIGHT_ALPHA_PLAIN
+                } else {
+                    SCRIM_HIGHLIGHT_ALPHA_TEXTURED
+                },
+        )
     val start = highlights.compositeOver(Color(face.primaryArgb))
     val end = highlights.compositeOver(Color(face.secondaryArgb))
     for (step in 0..12) {
