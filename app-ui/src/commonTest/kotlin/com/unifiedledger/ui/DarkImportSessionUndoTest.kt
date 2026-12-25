@@ -330,7 +330,7 @@ class DarkImportSessionUndoTest {
             assertTrue(controller.detail is ImportSessionDetail.Aggregated)
             assertFalse(controller.undoOffered)
             assertNotNull(controller.withheldNotice)
-            assertTrue(controller.withheldNotice!!.contains("暂不支持整批撤销"))
+            assertTrue(controller.withheldNotice!!.contains("暂时不能整批撤销"))
             assertFalse(controller.canConfirmUndo)
         }
 

@@ -605,6 +605,7 @@ class DarkRouteReplacementControllerTest {
             // While the very first query is suspended, the result is still loading/unloaded,
             // never a completed empty result.
             val slowGateway = ScriptedRouteGateway()
+            slowGateway.previewResult = refundPreviewResult()
             slowGateway.refundPages += DarkRouteReplacementRefundCandidatesResult.Loaded(emptyList(), false)
             slowGateway.refundGate = CompletableDeferred()
             val scope = CoroutineScope(Dispatchers.Unconfined)
