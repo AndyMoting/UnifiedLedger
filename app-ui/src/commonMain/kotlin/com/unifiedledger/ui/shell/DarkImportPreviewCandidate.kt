@@ -88,7 +88,7 @@ internal fun DarkPreviewSelectableCard(
     val amountColor =
         when (amountTone) {
             DarkPreviewAmountTone.INCOME -> colors.green
-            DarkPreviewAmountTone.EXPENSE -> colors.red
+            DarkPreviewAmountTone.EXPENSE -> colors.ink
             DarkPreviewAmountTone.NEUTRAL -> colors.ink
         }
     Column(

@@ -76,11 +76,11 @@ internal fun applyDarkStylePresetSelection(
 }
 
 /**
- * The dark-shell appearance card: a borderless tonal card with two three-way segmented choices
- * backed by [LocalAppearancePreferences] — the Quiet Ledger 2.0 interface style preset and the
- * light/dark appearance mode, plus the amount privacy switch. The port owns the truth (a snapshot
- * read triggers recomposition); the card never keeps a second copy of the selection, and every
- * interaction writes through the port.
+ * The dark-shell appearance card: a borderless tonal card with one focused three-way appearance
+ * selector (follow system / light / dark) backed by [LocalAppearancePreferences], plus the amount
+ * privacy switch. The unified Midnight Glass theme has no style picker. The port owns the truth
+ * (a snapshot read triggers recomposition); the card never keeps a second copy of the selection,
+ * and every interaction writes through the port.
  */
 @Composable
 internal fun DarkAppearanceSection(
@@ -90,7 +90,6 @@ internal fun DarkAppearanceSection(
     val colors = DarkLedgerTheme.colors
     val textStyles = DarkLedgerTheme.textStyles
     val selectedMode = preferences.appearance()
-    val selectedPreset = preferences.stylePreset()
     val masked = preferences.amountMasked()
     QuietTonalCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -105,23 +104,6 @@ internal fun DarkAppearanceSection(
                 onSelect = { index ->
                     DARK_APPEARANCE_MODES.getOrNull(index)?.let { mode ->
                         applyDarkAppearanceSelection(preferences, mode)
-                    }
-                },
-            )
-        }
-        MochiHorizontalDivider(color = colors.line)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = DARK_STYLE_SECTION_TITLE,
-                color = colors.muted,
-                style = textStyles.titleSmall,
-            )
-            QuietSegmentedSelector(
-                items = DARK_STYLE_LABELS,
-                selectedIndex = darkStylePresetIndex(selectedPreset),
-                onSelect = { index ->
-                    DARK_STYLE_PRESETS.getOrNull(index)?.let { preset ->
-                        applyDarkStylePresetSelection(preferences, preset)
                     }
                 },
             )

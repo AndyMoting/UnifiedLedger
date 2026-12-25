@@ -15,11 +15,12 @@ import com.unifiedledger.ui.theme.lightLedgerColors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
- * Wave 1A1: the iOS liquid-glass activation policy, scroll-edge blur ramp and adaptive glass
- * contrast helpers.
+ * iOS liquid-glass activation policy, scroll-edge blur ramp and adaptive Midnight Glass contrast
+ * helpers.
  */
 class QuietGlassPolicyTest {
     @Test
@@ -53,6 +54,12 @@ class QuietGlassPolicyTest {
     }
 
     @Test
+    fun glassSurfaceTonesMatchMidnightGlassPalette() {
+        assertEquals(Color(0xFFF8F8F6), quietGlassSurfaceTone(false))
+        assertEquals(Color(0xFF191E2E), quietGlassSurfaceTone(true))
+    }
+
+    @Test
     fun adaptiveGlassTintsMeetWcagAaOnLightAndDarkGlass() {
         val light = lightLedgerColors(UiStylePreset.IOS)
         val dark = darkLedgerColors(UiStylePreset.IOS)
@@ -68,9 +75,24 @@ class QuietGlassPolicyTest {
         assertAtLeastAa(quietGlassSecondaryTint(dark = true, ink2 = dark.ink2, surface = darkSurface), darkSurface)
         assertAtLeastAa(quietGlassAccentTint(dark.accent, dark = true, ink = dark.ink, surface = darkSurface), darkSurface)
         assertAtLeastAa(quietGlassIconTint(dark = true, prominent = false, ink = dark.ink, surface = darkSurface), darkSurface)
+    }
 
-        assertEquals(Color.White, quietGlassIconTint(dark = false, prominent = true, ink = light.ink))
-        assertEquals(Color.White, quietGlassIconTint(dark = true, prominent = true, ink = dark.ink))
+    @Test
+    fun prominentGlassIconTintIsAdaptiveAndNeverWhiteOnLightGlass() {
+        val light = lightLedgerColors()
+        val dark = darkLedgerColors()
+        val lightSurface = quietGlassSurfaceTone(false)
+        val darkSurface = quietGlassSurfaceTone(true)
+
+        val lightProminent = quietGlassIconTint(dark = false, prominent = true, ink = light.ink, surface = lightSurface)
+        val darkProminent = quietGlassIconTint(dark = true, prominent = true, ink = dark.ink, surface = darkSurface)
+
+        assertNotEquals(Color.White, lightProminent)
+        assertEquals(light.ink, lightProminent)
+        assertAtLeastAa(lightProminent, lightSurface)
+        assertAtLeastAa(darkProminent, darkSurface)
+        assertTrue(contrastRatio(lightProminent, lightSurface) >= 4.5f)
+        assertTrue(contrastRatio(darkProminent, darkSurface) >= 4.5f)
     }
 
     private fun assertAtLeastAa(

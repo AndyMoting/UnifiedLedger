@@ -12,8 +12,6 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -22,15 +20,13 @@ import com.unifiedledger.ui.LocalAppearanceMode
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.isDarkAppearance
+import com.unifiedledger.ui.resolveUnifiedTheme
 import com.unifiedledger.ui.shell.LocalQuietStyleTokens
 import com.unifiedledger.ui.shell.QuietLedgerTheme
 import com.unifiedledger.ui.shell.QuietStyleTokens
 import ui.feice.mochi.ios.iosColorScheme
-import ui.feice.mochi.nothing.nothingColorScheme
 import ui.feice.mochi.theme.MochiColorScheme
 import ui.feice.mochi.theme.MochiTheme
-import ui.feice.mochi.theme.darkColorScheme as mochiDarkColorScheme
-import ui.feice.mochi.theme.lightColorScheme as mochiLightColorScheme
 
 const val DARK_LEDGER_TABULAR_NUM_FEATURE = "tnum"
 
@@ -85,145 +81,146 @@ data class DarkLedgerColors(
 
 val LocalDarkLedgerColors = staticCompositionLocalOf { DarkLedgerColors() }
 
-/**
- * Light appearance palette derived directly from the active Mochi theme module (`mochi-ios`,
- * `mochi-compose`, `mochi-nothing`) while guaranteeing WCAG AA (>= 4.5:1) text contrast.
- */
-fun lightLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors = mochiLedgerColors(preset = preset, darkTheme = false)
-
-/**
- * Dark appearance palette derived directly from the active Mochi theme module; the zero-arg
- * [DarkLedgerColors] constructor defaults remain frozen for legacy prototype contract tests.
- */
-fun darkLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors = mochiLedgerColors(preset = preset, darkTheme = true)
-
-private fun mochiColorSchemeFor(
-    preset: UiStylePreset,
-    darkTheme: Boolean,
-): MochiColorScheme =
-    when (preset) {
-        UiStylePreset.IOS -> iosColorScheme(darkTheme, false)
-        UiStylePreset.DEFAULT -> if (darkTheme) mochiDarkColorScheme() else mochiLightColorScheme()
-        UiStylePreset.NOTHING -> nothingColorScheme(darkTheme, false)
-    }
-
-private fun mochiLedgerColors(
-    preset: UiStylePreset,
-    darkTheme: Boolean,
-): DarkLedgerColors {
-    val scheme = mochiColorSchemeFor(preset, darkTheme)
-    val colors = if (darkTheme) mochiDarkLedgerColors(preset, scheme) else mochiLightLedgerColors(preset, scheme)
+/** Light Mode Option C · Midnight Glass: Soft Warm Alabaster + Slate Ink + Deep Indigo. */
+fun lightLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors {
+    resolveUnifiedTheme(preset)
+    val bg = Color(0xFFF8F8F6)
+    val bgDeep = Color(0xFFF0F0ED)
+    val surface = Color(0xFFFFFFFF)
+    val surface2 = Color(0xFFF2F3F5)
+    val surface3 = Color(0xFFEBEDF1)
+    val ink = Color(0xFF222936)
+    val muted = Color(0xFF596272)
+    val accent = Color(0xFF414BA8)
+    val accentSoft = Color(0xFF414BA8).copy(alpha = 0.09f)
+    val income = Color(0xFF146648)
+    val expense = Color(0xFF414B60)
+    val warning = Color(0xFF855000)
+    val destructive = Color(0xFFB4233C)
+    val colors =
+        DarkLedgerColors(
+            bg = bg,
+            bgDeep = bgDeep,
+            surface = surface,
+            surface2 = surface2,
+            surface3 = surface3,
+            surfaceGlass = surface.copy(alpha = 0.92f),
+            ink = ink,
+            ink2 = muted,
+            muted = muted,
+            faint = muted,
+            line = Color(0xFF222936).copy(alpha = 0.08f),
+            line2 = Color(0xFF222936).copy(alpha = 0.16f),
+            accent = accent,
+            accentStrong = accent,
+            accentSoft = accentSoft,
+            accentOn = Color(0xFFFFFFFF),
+            accentText = accent,
+            signal = destructive,
+            signalSoft = Color(0xFFB4233C).copy(alpha = 0.10f),
+            signalText = destructive,
+            green = income,
+            red = expense,
+            redSolid = destructive,
+            amber = warning,
+            teal = accent,
+            violet = accent,
+            rose = destructive,
+            heroBg = surface,
+            inkOn = Color(0xFFFFFFFF),
+            heroInk = ink,
+            heroMuted = muted,
+        )
     return colors.withReadableText()
 }
 
-private fun mochiLightLedgerColors(
-    preset: UiStylePreset,
-    scheme: MochiColorScheme,
-): DarkLedgerColors {
-    val bg = scheme.background
-    val surface = scheme.surfaceContainerLowest
-    val surface2 =
-        when (preset) {
-            UiStylePreset.IOS -> lerp(bg, scheme.surfaceContainerHighest, 0.45f)
-            UiStylePreset.DEFAULT -> scheme.surfaceContainer
-            UiStylePreset.NOTHING -> scheme.surfaceContainerHigh
-        }
-    val surface3 = scheme.surfaceContainerHighest
-    val ink = scheme.onBackground
-    val faintBase =
-        if (scheme.onSurfaceVariant.alpha < 0.99f) {
-            lerp(scheme.onSurfaceVariant.copy(alpha = 1f), bg, 0.16f)
-        } else {
-            scheme.onSurfaceVariant
-        }
-    val muted = lerp(ink, faintBase, 0.85f)
-    val ink2 = lerp(ink, muted, 0.45f)
-    val isIos = preset == UiStylePreset.IOS
-    return DarkLedgerColors(
-        bg = bg,
-        bgDeep = surface3,
-        surface = surface,
-        surface2 = surface2,
-        surface3 = surface3,
-        surfaceGlass = surface.copy(alpha = 0.92f),
-        ink = ink,
-        ink2 = ink2,
-        muted = muted,
-        faint = faintBase,
-        line = if (scheme.outlineVariant.alpha < 0.99f) scheme.outlineVariant else scheme.outlineVariant.copy(alpha = 0.35f),
-        line2 = if (scheme.outline.alpha < 0.99f) scheme.outline else scheme.outline.copy(alpha = 0.40f),
-        accent = scheme.primary,
-        accentStrong = lerp(scheme.primary, ink, 0.14f),
-        accentSoft = if (isIos) scheme.primary.copy(alpha = 0.12f) else scheme.primaryContainer,
-        accentOn = scheme.onPrimary,
-        accentText = if (isIos) scheme.primary else scheme.onPrimaryContainer,
-        signal = scheme.error,
-        signalSoft = if (isIos) scheme.error.copy(alpha = 0.12f) else scheme.errorContainer.copy(alpha = 0.24f),
-        signalText = if (isIos) Color(0xFFD70015) else scheme.onErrorContainer,
-        green = if (isIos) Color(0xFF248A3D) else Color(0xFF1E7A4C),
-        red = if (isIos) Color(0xFFD70015) else Color(0xFFB33426),
-        redSolid = scheme.error,
-        amber = Color(0xFF9A5B00),
-        teal = scheme.tertiary,
-        violet = Color(0xFF5E5CE6),
-        rose = Color(0xFFD12F56),
-        heroBg = surface,
-        inkOn = Color.White,
-        heroInk = ink,
-        heroMuted = muted,
-    )
+/** Dark Mode Option C · Midnight Glass: Midnight Navy + Moonlight Ink + Periwinkle Indigo. */
+fun darkLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors {
+    resolveUnifiedTheme(preset)
+    val bg = Color(0xFF101320)
+    val bgDeep = Color(0xFF0B0D16)
+    val surface = Color(0xFF191E2E)
+    val surface2 = Color(0xFF22283A)
+    val surface3 = Color(0xFF2D3448)
+    val ink = Color(0xFFF5F6FA)
+    val muted = Color(0xFFA5ADBF)
+    val accent = Color(0xFF92A8FF)
+    val accentSoft = Color(0xFF92A8FF).copy(alpha = 0.14f)
+    val income = Color(0xFF71DBAD)
+    val expense = Color(0xFFCDD4E1)
+    val warning = Color(0xFFFFA477)
+    val destructive = Color(0xFFFF8998)
+    val colors =
+        DarkLedgerColors(
+            bg = bg,
+            bgDeep = bgDeep,
+            surface = surface,
+            surface2 = surface2,
+            surface3 = surface3,
+            surfaceGlass = surface.copy(alpha = 0.88f),
+            ink = ink,
+            ink2 = muted,
+            muted = muted,
+            faint = muted,
+            line = Color(0xFFFFFFFF).copy(alpha = 0.10f),
+            line2 = Color(0xFFFFFFFF).copy(alpha = 0.18f),
+            accent = accent,
+            accentStrong = accent,
+            accentSoft = accentSoft,
+            accentOn = Color(0xFF101320),
+            accentText = accent,
+            signal = destructive,
+            signalSoft = Color(0xFFFF8998).copy(alpha = 0.16f),
+            signalText = destructive,
+            green = income,
+            red = expense,
+            redSolid = destructive,
+            amber = warning,
+            teal = accent,
+            violet = accent,
+            rose = destructive,
+            heroBg = surface,
+            inkOn = bg,
+            heroInk = ink,
+            heroMuted = muted,
+        )
+    return colors.withReadableText()
 }
 
-private fun mochiDarkLedgerColors(
-    preset: UiStylePreset,
-    scheme: MochiColorScheme,
-): DarkLedgerColors {
-    val bg = scheme.background
-    val surface = scheme.surfaceContainerLow
-    val surface2 = scheme.surfaceContainerHigh
-    val surface3 = scheme.surfaceContainerHighest
-    val ink = scheme.onBackground
-    val muted =
-        if (scheme.onSurfaceVariant.alpha < 0.99f) {
-            scheme.onSurfaceVariant.compositeOver(surface)
-        } else {
-            scheme.onSurfaceVariant
-        }
-    val ink2 = lerp(ink, muted, 0.45f)
-    val faint = lerp(muted, surface, 0.12f)
-    val isIos = preset == UiStylePreset.IOS
-    return DarkLedgerColors(
-        bg = bg,
-        bgDeep = scheme.surfaceContainerLowest,
-        surface = surface,
-        surface2 = surface2,
-        surface3 = surface3,
-        surfaceGlass = surface.copy(alpha = 0.88f),
-        ink = ink,
-        ink2 = ink2,
-        muted = muted,
-        faint = faint,
-        line = if (scheme.outlineVariant.alpha < 0.99f) scheme.outlineVariant else scheme.outlineVariant.copy(alpha = 0.45f),
-        line2 = if (scheme.outline.alpha < 0.99f) scheme.outline else scheme.outline.copy(alpha = 0.45f),
-        accent = scheme.primary,
-        accentStrong = lerp(scheme.primary, Color.White, 0.14f),
-        accentSoft = if (isIos) scheme.primary.copy(alpha = 0.22f) else scheme.primaryContainer,
-        accentOn = scheme.onPrimary,
-        accentText = if (isIos) Color(0xFF40A9FF) else scheme.onPrimaryContainer,
-        signal = scheme.error,
-        signalSoft = scheme.error.copy(alpha = 0.20f),
-        signalText = scheme.onErrorContainer,
-        green = if (isIos) Color(0xFF30D158) else Color(0xFF58C497),
-        red = if (isIos) Color(0xFFFF453A) else Color(0xFFFF7C6D),
-        redSolid = scheme.error,
-        amber = Color(0xFFFFD60A),
-        teal = scheme.tertiary,
-        violet = Color(0xFFBF5AF2),
-        rose = Color(0xFFFF375F),
-        heroBg = surface,
-        inkOn = bg,
-        heroInk = ink,
-        heroMuted = muted,
+private fun midnightLedgerColors(darkTheme: Boolean): DarkLedgerColors = if (darkTheme) darkLedgerColors() else lightLedgerColors()
+
+/**
+ * Bridges the Option C Midnight Glass palette into the Mochi component color scheme so Mochi
+ * controls share the same semantic tones as [DarkLedgerColors].
+ */
+internal fun midnightMochiColorScheme(darkTheme: Boolean): MochiColorScheme {
+    val colors = midnightLedgerColors(darkTheme)
+    return iosColorScheme(darkTheme, false).copy(
+        primary = colors.accent,
+        onPrimary = colors.accentOn,
+        primaryContainer = colors.accentSoft,
+        onPrimaryContainer = colors.accentText,
+        secondary = colors.teal,
+        onSecondary = colors.bgDeep,
+        tertiary = colors.amber,
+        onTertiary = colors.bgDeep,
+        background = colors.bg,
+        onBackground = colors.ink,
+        surface = colors.surface,
+        onSurface = colors.ink,
+        surfaceVariant = colors.surface2,
+        onSurfaceVariant = colors.ink2,
+        surfaceContainerLowest = colors.bgDeep,
+        surfaceContainerLow = colors.surface,
+        surfaceContainer = colors.surface2,
+        surfaceContainerHigh = colors.surface2,
+        surfaceContainerHighest = colors.surface3,
+        outline = colors.line2,
+        outlineVariant = colors.line,
+        error = colors.signal,
+        onError = colors.bgDeep,
+        errorContainer = colors.signalSoft,
+        onErrorContainer = colors.signalText,
     )
 }
 
@@ -419,9 +416,10 @@ fun DarkLedgerTheme(
     stylePreset: UiStylePreset = LocalAppearancePreferences.current.stylePreset(),
     content: @Composable () -> Unit,
 ) {
+    val unifiedPreset = resolveUnifiedTheme(stylePreset)
     val resolvedColors =
         colors
-            ?: remember(darkTheme, stylePreset) { mochiLedgerColors(stylePreset, darkTheme) }
+            ?: remember(darkTheme, unifiedPreset) { midnightLedgerColors(darkTheme) }
     val colorScheme =
         if (darkTheme) {
             darkLedgerColorScheme(resolvedColors)
@@ -432,7 +430,7 @@ fun DarkLedgerTheme(
         LocalAmountMask provides (LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()),
         LocalDarkLedgerColors provides resolvedColors,
     ) {
-        QuietLedgerTheme(darkTheme = darkTheme, stylePreset = stylePreset) {
+        QuietLedgerTheme(darkTheme = darkTheme, stylePreset = unifiedPreset) {
             val bridgedTextStyles = rememberBridgedTextStyles(textStyles)
             val bridgedTypography =
                 remember(typography, textStyles, bridgedTextStyles) {

@@ -25,7 +25,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
+import com.unifiedledger.ui.resolveUnifiedTheme
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import com.unifiedledger.ui.theme.midnightMochiColorScheme
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -33,12 +35,9 @@ import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.ios.MochiIosTheme
-import ui.feice.mochi.nothing.MochiNothingTheme
 import ui.feice.mochi.theme.MochiIconProvider
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ProvideMochiIcons
-import ui.feice.mochi.theme.darkColorScheme as mochiDarkColorScheme
-import ui.feice.mochi.theme.lightColorScheme as mochiLightColorScheme
 
 /** Quiet Ledger 2.0 tonal card corner radius shared by cards and settings sections. */
 val QUIET_CARD_RADIUS = 20.dp
@@ -58,29 +57,17 @@ data class QuietStyleTokens(
     val glassDock: Boolean,
 )
 
+private val UnifiedQuietStyleTokens =
+    QuietStyleTokens(
+        cardCornerRadius = 22.dp,
+        controlCornerRadius = 16.dp,
+        cardBorderWidth = 0.dp,
+        glassDock = true,
+    )
+
 fun quietStyleTokens(preset: UiStylePreset): QuietStyleTokens =
-    when (preset) {
-        UiStylePreset.IOS ->
-            QuietStyleTokens(
-                cardCornerRadius = 22.dp,
-                controlCornerRadius = 16.dp,
-                cardBorderWidth = 0.dp,
-                glassDock = true,
-            )
-        UiStylePreset.DEFAULT ->
-            QuietStyleTokens(
-                cardCornerRadius = 16.dp,
-                controlCornerRadius = 12.dp,
-                cardBorderWidth = 0.75.dp,
-                glassDock = false,
-            )
-        UiStylePreset.NOTHING ->
-            QuietStyleTokens(
-                cardCornerRadius = 10.dp,
-                controlCornerRadius = 8.dp,
-                cardBorderWidth = 1.2.dp,
-                glassDock = false,
-            )
+    when (resolveUnifiedTheme(preset)) {
+        UiStylePreset.IOS, UiStylePreset.DEFAULT, UiStylePreset.NOTHING -> UnifiedQuietStyleTokens
     }
 
 val LocalQuietStyleTokens = staticCompositionLocalOf { quietStyleTokens(UiStylePreset.IOS) }
@@ -92,13 +79,13 @@ val LocalQuietStyleTokens = staticCompositionLocalOf { quietStyleTokens(UiStyleP
  */
 @Immutable
 data class QuietGlassTokens(
-    val ambientAccentAlphaLight: Float = 0.075f,
-    val ambientSecondaryAlphaLight: Float = 0.06f,
-    val ambientAccentAlphaDark: Float = 0.10f,
-    val ambientSecondaryAlphaDark: Float = 0.08f,
-    val ambientTopAnchorX: Float = 0.92f,
-    val ambientTopAnchorY: Float = 0.06f,
-    val ambientTopRadiusFactor: Float = 0.62f,
+    val ambientAccentAlphaLight: Float = 0.045f,
+    val ambientSecondaryAlphaLight: Float = 0.025f,
+    val ambientAccentAlphaDark: Float = 0.18f,
+    val ambientSecondaryAlphaDark: Float = 0.035f,
+    val ambientTopAnchorX: Float = 0.65f,
+    val ambientTopAnchorY: Float = 0f,
+    val ambientTopRadiusFactor: Float = 1.1f,
     val ambientBottomAnchorX: Float = 0.5f,
     val ambientBottomAnchorY: Float = 0.96f,
     val ambientBottomRadiusFactor: Float = 0.72f,
@@ -113,17 +100,13 @@ internal val QuietGlassDefaults = QuietGlassTokens()
 internal expect val platformMochiIconProvider: MochiIconProvider
 
 /**
- * Wave 2 Lane 2A: the Quiet Ledger 2.0 theme bridge over `mochi-compose` 0.7.0.
+ * The Quiet Ledger Midnight Glass theme bridge over `mochi-compose` 0.7.0.
  *
- * The selected [UiStylePreset] picks the Mochi host theme while the Quiet Ledger 2.0 color tokens
- * stay the single source of truth for every screen's `DarkLedgerTheme.colors`:
- * - [UiStylePreset.IOS]: `MochiIosTheme` (glass, blur, no pure-black dark override);
- * - [UiStylePreset.DEFAULT]: `MochiTheme` (neutral Mochi solid theme);
- * - [UiStylePreset.NOTHING]: `MochiNothingTheme` (Nothing-style monochrome).
- *
- * The resolved preset is provided through [LocalUiStylePreset] so shell composables never need to
- * reach back into the preference port. Native Lucide icons are supplied to every Mochi component
- * through [ProvideMochiIcons].
+ * Every legacy [UiStylePreset] resolves to the single unified theme: `MochiIosTheme` with glass
+ * and blur enabled. The Option C Midnight Glass palette is bridged into both the Quiet Ledger
+ * color tokens (`DarkLedgerTheme.colors`) and the Mochi component color scheme, and the resolved
+ * preset is provided through [LocalUiStylePreset] so all glass chrome stays uniformly active.
+ * Native Lucide icons are supplied to every Mochi component through [ProvideMochiIcons].
  */
 @Composable
 fun QuietLedgerTheme(
@@ -134,34 +117,22 @@ fun QuietLedgerTheme(
     val latestContent by rememberUpdatedState(content)
     // Preserve navigation/sheet state across style-preset switches instead of tearing down the subtree.
     val movableContent = remember { movableContentOf { latestContent() } }
+    val unifiedPreset = resolveUnifiedTheme(stylePreset)
     ProvideMochiIcons(platformMochiIconProvider) {
         CompositionLocalProvider(
-            LocalUiStylePreset provides stylePreset,
-            LocalQuietStyleTokens provides quietStyleTokens(stylePreset),
+            LocalUiStylePreset provides unifiedPreset,
+            LocalQuietStyleTokens provides quietStyleTokens(unifiedPreset),
         ) {
-            when (stylePreset) {
-                UiStylePreset.IOS -> {
-                    MochiIosTheme(
-                        isDark = darkTheme,
-                        pureBlackDark = false,
-                        glass = true,
-                        blur = true,
-                        content = movableContent,
-                    )
-                }
-                UiStylePreset.DEFAULT -> {
-                    MochiTheme(
-                        colors = if (darkTheme) mochiDarkColorScheme() else mochiLightColorScheme(),
-                        content = movableContent,
-                    )
-                }
-                UiStylePreset.NOTHING -> {
-                    MochiNothingTheme(
-                        isDark = darkTheme,
-                        pureBlackDark = false,
-                        content = movableContent,
-                    )
-                }
+            MochiIosTheme(
+                isDark = darkTheme,
+                pureBlackDark = false,
+                glass = true,
+                blur = true,
+            ) {
+                MochiTheme(
+                    colors = midnightMochiColorScheme(darkTheme),
+                    content = movableContent,
+                )
             }
         }
     }

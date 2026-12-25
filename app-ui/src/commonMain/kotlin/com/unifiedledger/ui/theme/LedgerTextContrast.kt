@@ -5,7 +5,10 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 
-/** Keep native fills intact and move only low-contrast text toward the scheme's body ink. */
+/**
+ * Keeps the Option C Midnight Glass semantic tokens intact when they already meet WCAG AA and
+ * moves only low-contrast text roles toward the scheme's body ink on tonal surfaces.
+ */
 internal fun DarkLedgerColors.withReadableText(): DarkLedgerColors {
     val surfaces = listOf(bg, surface, surface2, surface3)
     val mutedText = readableInk(muted, ink, surfaces)
