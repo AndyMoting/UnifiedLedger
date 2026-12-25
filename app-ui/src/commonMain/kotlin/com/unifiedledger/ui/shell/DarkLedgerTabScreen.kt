@@ -45,17 +45,13 @@ import androidx.compose.ui.window.Dialog
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
-import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.MonthStepEdges
-import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
-import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
-import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiSurface
 
 @Composable
@@ -205,7 +201,7 @@ private fun DarkLedgerLoadedContent(
     val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = LocalDockClearance.current),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 62.dp, bottom = LocalDockClearance.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "month-bar") {
@@ -217,7 +213,6 @@ private fun DarkLedgerLoadedContent(
                 onPreviousMonth = onPreviousMonth,
                 onNextMonth = onNextMonth,
                 onOpenMonthPicker = { showMonthPicker = true },
-                onOpenRecycleBin = onOpenRecycleBin,
             )
         }
         item(key = "summary") {
@@ -291,7 +286,6 @@ private fun DarkLedgerMonthBar(
     onPreviousMonth: (YearMonth) -> Unit,
     onNextMonth: (YearMonth) -> Unit,
     onOpenMonthPicker: () -> Unit,
-    onOpenRecycleBin: (() -> Unit)?,
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
@@ -344,10 +338,6 @@ private fun DarkLedgerMonthBar(
             enabled = next != null,
             onClick = { next?.let(onNextMonth) },
         )
-        if (onOpenRecycleBin != null) {
-            Spacer(Modifier.size(4.dp))
-            DarkLedgerRecycleBinButton(onClick = onOpenRecycleBin)
-        }
     }
 }
 
@@ -376,25 +366,6 @@ private fun DarkMonthArrow(
             contentDescription = null,
             tint = if (enabled) colors.ink else colors.faint,
             modifier = Modifier.size(22.dp),
-        )
-    }
-}
-
-@Composable
-private fun DarkLedgerRecycleBinButton(onClick: () -> Unit) {
-    val colors = DarkLedgerTheme.colors
-    val nothing = LocalUiStylePreset.current == UiStylePreset.NOTHING
-    MochiIconButton(
-        onClick = onClick,
-        style = if (nothing) MochiButtonStyle.Outlined else MochiButtonStyle.Tonal,
-        size = 36.dp,
-        cornerRadius = if (nothing) 10.dp else 18.dp,
-    ) {
-        Icon(
-            imageVector = DarkShellIcons.Trash,
-            contentDescription = "回收站",
-            tint = colors.muted,
-            modifier = Modifier.size(18.dp),
         )
     }
 }
