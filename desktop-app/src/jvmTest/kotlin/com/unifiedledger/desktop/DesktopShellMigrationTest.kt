@@ -96,7 +96,7 @@ class DesktopShellMigrationTest {
 
 /** Minimal in-memory Preferences node so tests never touch the user's real preference store. */
 private class InMemoryPreferences(
-    parent: Preferences? = null,
+    parent: AbstractPreferences? = null,
     name: String = "",
 ) : AbstractPreferences(parent, name) {
     private val values = mutableMapOf<String, String>()
@@ -119,7 +119,7 @@ private class InMemoryPreferences(
 
     override fun keysSpi(): Array<String> = values.keys.toTypedArray()
 
-    override fun childSpi(name: String): Preferences = childNodes.getOrPut(name) { InMemoryPreferences(this, name) }
+    override fun childSpi(name: String): AbstractPreferences = childNodes.getOrPut(name) { InMemoryPreferences(this, name) }
 
     override fun childrenNamesSpi(): Array<String> = childNodes.keys.toTypedArray()
 
