@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,6 +56,7 @@ fun DarkAssetsTabScreen(
     onOpenLendingPositions: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val preset = LocalUiStylePreset.current
     var assets by remember { mutableStateOf<DarkAssetsData?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -143,7 +145,13 @@ fun DarkAssetsTabScreen(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(colors.bg),
+                .then(
+                    if (!isIosLiquidGlassEnabled(preset)) {
+                        Modifier.background(colors.bg)
+                    } else {
+                        Modifier
+                    },
+                ),
     ) {
         when {
             loading && assets == null -> DarkAssetsMessage(text = "正在读取资产…")
@@ -208,9 +216,23 @@ private fun DarkAssetsLoaded(
         data.assetAccounts.map { WalletCardAccount(it, AccountKind.ASSET) } +
             data.liabilityAccounts.map { WalletCardAccount(it, AccountKind.LIABILITY) }
     var showAccountManager by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .quietScrollEdge(
+                        enabled = true,
+                        top = QuietGlassDefaults.scrollEdgeTop,
+                        alpha = {
+                            quietScrollEdgeAlpha(
+                                listState.firstVisibleItemIndex,
+                                listState.firstVisibleItemScrollOffset,
+                            )
+                        },
+                    ),
+            state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

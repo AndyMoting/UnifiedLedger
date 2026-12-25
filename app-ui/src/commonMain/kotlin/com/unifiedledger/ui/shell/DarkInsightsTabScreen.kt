@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806PeriodKind
+import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlin.time.Clock
 
@@ -38,6 +40,8 @@ internal fun DarkInsightsTabScreen(
     onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val preset = LocalUiStylePreset.current
+    val listState = rememberLazyListState()
     val controller = remember(insightsGateway) { DarkInsightsController(insightsGateway) }
     val budgetSheetLauncher = remember(controller) { DarkBudgetSheetLauncher() }
     val fallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
@@ -121,10 +125,29 @@ internal fun DarkInsightsTabScreen(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(colors.bg),
+                .then(
+                    if (!isIosLiquidGlassEnabled(preset)) {
+                        Modifier.background(colors.bg)
+                    } else {
+                        Modifier
+                    },
+                ),
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .quietScrollEdge(
+                        enabled = true,
+                        top = QuietGlassDefaults.scrollEdgeTop,
+                        alpha = {
+                            quietScrollEdgeAlpha(
+                                listState.firstVisibleItemIndex,
+                                listState.firstVisibleItemScrollOffset,
+                            )
+                        },
+                    ),
+            state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = LocalDockClearance.current),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

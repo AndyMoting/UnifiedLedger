@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -45,6 +46,7 @@ import androidx.compose.ui.window.Dialog
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.MonthStepEdges
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -66,6 +68,7 @@ fun DarkLedgerTabScreen(
     onOpenRecycleBin: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val preset = LocalUiStylePreset.current
     var reloadNonce by remember { mutableStateOf(0) }
     var monthData by remember { mutableStateOf<DarkLedgerMonthData?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -149,7 +152,13 @@ fun DarkLedgerTabScreen(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(colors.bg),
+                .then(
+                    if (!isIosLiquidGlassEnabled(preset)) {
+                        Modifier.background(colors.bg)
+                    } else {
+                        Modifier
+                    },
+                ),
     ) {
         when {
             loading -> DarkLedgerLoadingState()
@@ -198,9 +207,23 @@ private fun DarkLedgerLoadedContent(
     onOpenRecycleBin: (() -> Unit)?,
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
     val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .quietScrollEdge(
+                    enabled = true,
+                    top = QuietGlassDefaults.scrollEdgeTop,
+                    alpha = {
+                        quietScrollEdgeAlpha(
+                            listState.firstVisibleItemIndex,
+                            listState.firstVisibleItemScrollOffset,
+                        )
+                    },
+                ),
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 62.dp, bottom = LocalDockClearance.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
