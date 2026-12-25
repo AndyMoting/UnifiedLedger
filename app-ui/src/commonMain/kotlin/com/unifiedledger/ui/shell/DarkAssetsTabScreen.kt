@@ -1,11 +1,8 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,8 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,17 +27,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.ui.LocalUiStylePreset
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.list.MochiListCard
+import ui.feice.mochi.list.MochiListRow
 
 @Composable
 fun DarkAssetsTabScreen(
@@ -323,26 +321,22 @@ private fun DarkAssetsLoaded(
 @Composable
 private fun WalletHeader(onAdd: () -> Unit) {
     val colors = DarkLedgerTheme.colors
+    val nothing = LocalUiStylePreset.current == UiStylePreset.NOTHING
     Row(
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(38.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = "钱包",
             color = colors.ink,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
+            style = DarkLedgerTheme.textStyles.headlineMedium,
             modifier = Modifier.weight(1f),
         )
-        Box(
-            modifier =
-                Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface2)
-                    .border(1.dp, colors.line2, CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "新建账户", onClick = onAdd),
-            contentAlignment = Alignment.Center,
+        MochiIconButton(
+            onClick = onAdd,
+            style = if (nothing) MochiButtonStyle.Outlined else MochiButtonStyle.Tonal,
+            size = 38.dp,
+            cornerRadius = if (nothing) 10.dp else 19.dp,
         ) {
             Icon(
                 imageVector = DarkShellIcons.Add,
@@ -364,36 +358,28 @@ private fun AccountManagerToggle(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .clickable(role = Role.Button, onClickLabel = "全部账户管理", onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = "全部账户管理",
-                color = colors.ink,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                text = "$accountCount 个账户 · 重命名、停用或启用",
-                color = colors.muted,
-                fontSize = 12.sp,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Icon(
-            imageVector = if (expanded) DarkShellIcons.ChevronDown else DarkShellIcons.ChevronRight,
-            contentDescription = null,
-            tint = colors.faint,
-            modifier = Modifier.size(18.dp),
+    MochiListCard(modifier = Modifier.fillMaxWidth()) {
+        MochiListRow(
+            title = "全部账户管理",
+            subtitle = "$accountCount 个账户 · 重命名、停用或启用",
+            leading = {
+                Icon(
+                    imageVector = DarkShellIcons.Sliders,
+                    contentDescription = null,
+                    tint = colors.muted,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            trailing = {
+                Icon(
+                    imageVector = if (expanded) DarkShellIcons.ChevronDown else DarkShellIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.faint,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            chevron = false,
+            onClick = onClick,
         )
     }
 }

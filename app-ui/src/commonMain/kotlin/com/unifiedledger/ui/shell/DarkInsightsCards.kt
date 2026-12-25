@@ -1,36 +1,30 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiEmptyState
 
-/** Quiet Ledger 2.0 insights card: a calm, borderless, 22dp tonal surface with no color stripe. */
+private const val DARK_INSIGHTS_EMPTY_PERIOD_TEXT = "该期间暂无普通收支记录。"
+private const val DARK_INSIGHTS_NO_RECORDS_TEXT = "还没有可统计的账目记录，暂无法展示金额与日均。"
+
+/** Quiet Ledger 2.0 insights card backed by the preset-aware Mochi surface. */
 @Composable
 internal fun DarkInsightsCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(22.dp)
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    QuietTonalCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
         content = content,
     )
 }
@@ -39,11 +33,25 @@ internal fun DarkInsightsCard(
 internal fun DarkInsightsMessageCard(text: String) {
     val colors = DarkLedgerTheme.colors
     DarkInsightsCard {
-        Text(
-            text = text,
-            color = colors.ink2,
-            fontSize = 14.sp,
-        )
+        if (text == DARK_INSIGHTS_EMPTY_PERIOD_TEXT || text == DARK_INSIGHTS_NO_RECORDS_TEXT) {
+            MochiEmptyState(
+                title = text,
+                icon = {
+                    Icon(
+                        imageVector = DarkShellIcons.Insights,
+                        contentDescription = null,
+                        tint = colors.faint,
+                        modifier = Modifier.size(28.dp),
+                    )
+                },
+            )
+        } else {
+            Text(
+                text = text,
+                color = colors.ink2,
+                fontSize = 14.sp,
+            )
+        }
     }
 }
 

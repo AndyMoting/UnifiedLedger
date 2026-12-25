@@ -20,8 +20,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,13 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -48,14 +44,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.LocalAmountMask
-import com.unifiedledger.ui.LocalAppearanceMode
+import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.MonthStepEdges
-import com.unifiedledger.ui.isDarkAppearance
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiSurface
 
 @Composable
 fun DarkLedgerTabScreen(
@@ -324,8 +325,7 @@ private fun DarkLedgerMonthBar(
                 Text(
                     text = darkMonthPickerLabel(month),
                     color = if (canPickMonth) colors.ink else colors.muted,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = DarkLedgerTheme.textStyles.headlineMedium,
                     textAlign = TextAlign.Center,
                 )
                 if (darkMonthPickerShowsDropdownAffordance(canPickMonth)) {
@@ -383,21 +383,15 @@ private fun DarkMonthArrow(
 @Composable
 private fun DarkLedgerRecycleBinButton(onClick: () -> Unit) {
     val colors = DarkLedgerTheme.colors
-    Box(
-        modifier =
-            Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(colors.surface2)
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "回收站",
-                    onClick = onClick,
-                ),
-        contentAlignment = Alignment.Center,
+    val nothing = LocalUiStylePreset.current == UiStylePreset.NOTHING
+    MochiIconButton(
+        onClick = onClick,
+        style = if (nothing) MochiButtonStyle.Outlined else MochiButtonStyle.Tonal,
+        size = 36.dp,
+        cornerRadius = if (nothing) 10.dp else 18.dp,
     ) {
         Icon(
-            imageVector = DarkLedgerTrashIcon,
+            imageVector = DarkShellIcons.Trash,
             contentDescription = "回收站",
             tint = colors.muted,
             modifier = Modifier.size(18.dp),
@@ -405,59 +399,13 @@ private fun DarkLedgerRecycleBinButton(onClick: () -> Unit) {
     }
 }
 
-private val DarkLedgerTrashIcon: ImageVector by lazy {
-    ImageVector
-        .Builder(
-            name = "DarkLedger.Trash",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = addPathNodes("M5 7h14M10 4.5h4M7 7l1 12.5h8L17 7M10 11v5M14 11v5"),
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.9f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
-}
-
 @Composable
 private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
     val colors = DarkLedgerTheme.colors
-    val style = DarkLedgerTheme.style
-    val shape = RoundedCornerShape(style.cardCornerRadius)
-    val dark = isDarkAppearance(LocalAppearanceMode.current)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .then(
-                    if (dark) {
-                        Modifier
-                    } else {
-                        Modifier.shadow(
-                            elevation = 6.dp,
-                            shape = shape,
-                            clip = false,
-                            ambientColor = Color(0x1F3A2E1E),
-                            spotColor = Color(0x1F3A2E1E),
-                        )
-                    },
-                )
-                .clip(shape)
-                .background(colors.heroBg)
-                .then(
-                    when {
-                        style.cardBorderWidth > 0.dp -> Modifier.border(style.cardBorderWidth, colors.line2, shape)
-                        dark -> Modifier.border(1.dp, colors.line, shape)
-                        else -> Modifier
-                    },
-                )
-                .padding(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.heroBg,
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -468,7 +416,7 @@ private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
                 color = colors.heroMuted,
                 fontSize = 12.sp,
             )
-            PrivacyEyeInlineIcon()
+            DarkLedgerPrivacyEyeIcon()
         }
         if (data.summaries.isEmpty()) {
             Text(
@@ -494,6 +442,7 @@ private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
 private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
+    val heroStyle = DarkLedgerTheme.textStyles.displaySmall
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
@@ -501,16 +450,19 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
             color = colors.heroMuted,
             fontSize = 12.sp,
         )
-        QuietAmountText(
-            minorUnits = summary.balanceMinorUnits,
-            precision = summary.currency.precision,
-            currencyCode = summary.currency.code,
-            masked = masked,
-            integerFontSize = 34.sp,
-            decimalFontSize = 23.sp,
-            color = colors.heroInk,
-            decimalColor = colors.heroMuted,
-        )
+        CompositionLocalProvider(LocalTextStyle provides heroStyle) {
+            QuietAmountText(
+                minorUnits = summary.balanceMinorUnits,
+                precision = summary.currency.precision,
+                currencyCode = summary.currency.code,
+                masked = masked,
+                integerFontSize = heroStyle.fontSize,
+                decimalFontSize = 23.sp,
+                color = colors.heroInk,
+                decimalColor = colors.heroMuted,
+                fontWeight = heroStyle.fontWeight ?: FontWeight.SemiBold,
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Text(
                 text = "收入 ${darkDisplayAmount(summary.incomeText, masked)}",
@@ -570,6 +522,33 @@ private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
 }
 
 @Composable
+private fun DarkLedgerPrivacyEyeIcon() {
+    val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
+    val preferences = LocalAppearancePreferences.current
+    val label = if (masked) DARK_PRIVACY_TOGGLE_SHOW_LABEL else DARK_PRIVACY_TOGGLE_HIDE_LABEL
+    Box(
+        modifier =
+            Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = label,
+                    onClick = { preferences.setAmountMasked(!masked) },
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (masked) DarkShellIcons.EyeOff else DarkShellIcons.Eye,
+            contentDescription = label,
+            tint = if (masked) colors.accentText else colors.muted,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
 private fun DarkLedgerEntryRow(
     item: DarkLedgerEntryItem,
     onClick: () -> Unit,
@@ -580,72 +559,77 @@ private fun DarkLedgerEntryRow(
     val shape = RoundedCornerShape(style.cardCornerRadius)
     val subtitle = darkEntrySubtitleLine(item)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
-    Column(
+    MochiSurface(
+        onClick = onClick,
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
                 .then(
                     if (style.cardBorderWidth > 0.dp) {
                         Modifier.border(style.cardBorderWidth, colors.line2, shape)
                     } else {
                         Modifier
                     },
-                ).clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+                ),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.ink,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = item.title,
-                    color = colors.ink,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (subtitle != null) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
-                        text = subtitle,
-                        color = colors.muted,
-                        fontSize = 12.sp,
+                        text = item.title,
+                        color = colors.ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-            }
-            Spacer(Modifier.size(10.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                if (item.amountLines.isEmpty()) {
-                    val absence = item.amountAbsenceText
-                    if (absence != null) {
+                    if (subtitle != null) {
                         Text(
-                            text = absence,
-                            color = colors.faint,
+                            text = subtitle,
+                            color = colors.muted,
                             fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
-                    item.amountLines.forEach { line ->
-                        Text(
-                            text = darkLedgerSignedRowAmount(line.minorUnits, line.text, masked),
-                            style = tabularStyle,
-                            textAlign = TextAlign.End,
-                            color =
-                                when {
-                                    line.minorUnits > 0L -> colors.green
-                                    line.minorUnits < 0L -> colors.red
-                                    else -> colors.ink
-                                },
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
+                }
+                Spacer(Modifier.size(10.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    if (item.amountLines.isEmpty()) {
+                        val absence = item.amountAbsenceText
+                        if (absence != null) {
+                            Text(
+                                text = absence,
+                                color = colors.faint,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    } else {
+                        item.amountLines.forEach { line ->
+                            Text(
+                                text = darkLedgerSignedRowAmount(line.minorUnits, line.text, masked),
+                                style = tabularStyle,
+                                textAlign = TextAlign.End,
+                                color =
+                                    when {
+                                        line.minorUnits > 0L -> colors.green
+                                        line.minorUnits < 0L -> colors.red
+                                        else -> colors.ink
+                                    },
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -762,25 +746,7 @@ private fun DarkLedgerPillButton(
     text: String,
     onClick: () -> Unit,
 ) {
-    val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
-    Box(
-        modifier =
-            Modifier
-                .clip(shape)
-                .background(colors.surface2)
-                .border(1.dp, colors.line2, shape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 18.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = colors.accentText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
+    QuietSurfaceButton(text = text, onClick = onClick)
 }
 
 internal fun darkAdjacentMonthEdges(
@@ -830,8 +796,7 @@ private fun DarkMonthPickerDialog(
             Text(
                 text = "选择月份",
                 color = colors.ink,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = DarkLedgerTheme.textStyles.titleLarge,
             )
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
@@ -860,8 +825,10 @@ private fun DarkMonthPickerDialog(
                         Text(
                             text = darkMonthPickerLabel(month),
                             color = if (selected) colors.accentText else colors.ink,
-                            fontSize = 14.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            style =
+                                DarkLedgerTheme.textStyles.titleLarge.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
                             modifier = Modifier.weight(1f),
                         )
                         if (selected) {
@@ -888,34 +855,29 @@ private fun DarkLedgerEmptyCard(
     onAction: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(20.dp)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .padding(horizontal = 20.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = text,
-            color = colors.muted,
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center,
-        )
-        if (latestMonthText != null) {
-            Text(
-                text = latestMonthText,
-                color = colors.ink2,
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-            )
-        }
+    val action: (@Composable () -> Unit)? =
         if (actionText != null && onAction != null) {
-            DarkLedgerPillButton(text = actionText, onClick = onAction)
+            { QuietSurfaceButton(text = actionText, onClick = onAction) }
+        } else {
+            null
         }
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+    ) {
+        MochiEmptyState(
+            title = text,
+            message = latestMonthText,
+            icon = {
+                Icon(
+                    imageVector = DarkShellIcons.Ledger,
+                    contentDescription = null,
+                    tint = colors.faint,
+                    modifier = Modifier.size(28.dp),
+                )
+            },
+            action = action,
+        )
     }
 }
 
@@ -940,18 +902,26 @@ private fun DarkLedgerErrorState(
     onRetry: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    Column(
+    Box(
         modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = message,
-            color = colors.ink2,
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(12.dp))
-        DarkLedgerPillButton(text = "重试", onClick = onRetry)
+        QuietTonalCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
+        ) {
+            Text(
+                text = message,
+                color = colors.ink2,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            QuietSurfaceButton(
+                text = "重试",
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }

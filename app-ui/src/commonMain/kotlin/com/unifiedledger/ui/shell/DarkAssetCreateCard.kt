@@ -8,7 +8,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -33,11 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,7 +42,15 @@ import androidx.compose.ui.window.Dialog
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.LocalUiStylePreset
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipGroup
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiTextField
 
 private data class CreateCurrencyOption(
     val code: String,
@@ -85,6 +89,7 @@ internal fun DarkAssetCreateCard(
 ) {
     if (!expanded) return
     val colors = DarkLedgerTheme.colors
+    val nothing = LocalUiStylePreset.current == UiStylePreset.NOTHING
     var currencyCode by remember { mutableStateOf(CREATE_CURRENCIES.first().code) }
     val selectedCurrency = CREATE_CURRENCIES.firstOrNull { it.code == currencyCode } ?: CREATE_CURRENCIES.first()
     val previewName = name.ifBlank { "账户名称" }
@@ -94,137 +99,112 @@ internal fun DarkAssetCreateCard(
     val previewKindLabel = if (kind == AccountKind.LIABILITY) "负债" else "资产"
     val masked = LocalAmountMask.current
     Dialog(onDismissRequest = { if (!creating) onToggle() }) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(colors.surface)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        MochiSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius),
+            color = colors.surface,
+            contentColor = colors.ink,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "新建账户",
-                    color = colors.ink,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier =
-                        Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(colors.surface2)
-                            .clickable(enabled = !creating, role = Role.Button, onClickLabel = "关闭", onClick = onToggle),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = DarkShellIcons.Close,
-                        contentDescription = "关闭",
-                        tint = colors.ink2,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-            LiveCardPreview(
-                face = previewFace,
-                ink = previewInk,
-                badgeInk = previewBadgeInk,
-                name = previewName,
-                monogram = accountCardMonogram(name.ifBlank { "新账户" }),
-                kindLabel = previewKindLabel,
-                currency = selectedCurrency,
-                masked = masked,
-            )
-            BasicTextField(
-                value = name,
-                onValueChange = onChangeName,
-                singleLine = true,
-                textStyle = TextStyle(color = colors.ink, fontSize = 15.sp),
-                cursorBrush = SolidColor(colors.accent),
+            Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.surface2)
-                        .padding(horizontal = 14.dp, vertical = 13.dp),
-                decorationBox = { inner ->
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        if (name.isEmpty()) {
-                            Text(
-                                text = "名称，比如「招商银行」「微信零钱」",
-                                color = colors.faint,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        inner()
-                    }
-                },
-            )
-            Text(
-                text = "账户类型",
-                color = colors.muted,
-                fontSize = 12.sp,
-            )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                DarkChip(
-                    text = "资产",
-                    selected = kind == AccountKind.ASSET,
-                    onClick = { onSelectKind(AccountKind.ASSET) },
-                )
-                DarkChip(
-                    text = "负债",
-                    selected = kind == AccountKind.LIABILITY,
-                    onClick = { onSelectKind(AccountKind.LIABILITY) },
-                )
-            }
-            Text(
-                text = "货币",
-                color = colors.muted,
-                fontSize = 12.sp,
-            )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CREATE_CURRENCIES.forEach { option ->
-                    DarkChip(
-                        text = option.label,
-                        selected = option.code == currencyCode,
-                        onClick = { currencyCode = option.code },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "新建账户",
+                        color = colors.ink,
+                        style = DarkLedgerTheme.textStyles.titleLarge,
+                        modifier = Modifier.weight(1f),
                     )
+                    MochiIconButton(
+                        onClick = onToggle,
+                        enabled = !creating,
+                        style = if (nothing) MochiButtonStyle.Outlined else MochiButtonStyle.Tonal,
+                        size = 32.dp,
+                        cornerRadius = DarkLedgerTheme.style.controlCornerRadius,
+                    ) {
+                        Icon(
+                            imageVector = DarkShellIcons.Close,
+                            contentDescription = "关闭",
+                            tint = colors.ink2,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
-            }
-            Text(
-                text = "新建账户默认使用账本本位币，货币选择仅用于卡面预览。",
-                color = colors.faint,
-                fontSize = 11.sp,
-            )
-            message?.let { text ->
+                LiveCardPreview(
+                    face = previewFace,
+                    ink = previewInk,
+                    badgeInk = previewBadgeInk,
+                    name = previewName,
+                    monogram = accountCardMonogram(name.ifBlank { "新账户" }),
+                    kindLabel = previewKindLabel,
+                    currency = selectedCurrency,
+                    masked = masked,
+                )
+                MochiTextField(
+                    value = name,
+                    onValueChange = onChangeName,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "名称，比如「招商银行」「微信零钱」",
+                    singleLine = true,
+                    clearButton = true,
+                )
                 Text(
-                    text = text,
-                    color = colors.ink2,
+                    text = "账户类型",
+                    color = colors.muted,
                     fontSize = 12.sp,
                 )
+                MochiChipGroup(wrap = true) {
+                    MochiChip(
+                        label = "资产",
+                        selected = kind == AccountKind.ASSET,
+                        onClick = { onSelectKind(AccountKind.ASSET) },
+                    )
+                    MochiChip(
+                        label = "负债",
+                        selected = kind == AccountKind.LIABILITY,
+                        onClick = { onSelectKind(AccountKind.LIABILITY) },
+                    )
+                }
+                Text(
+                    text = "货币",
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                )
+                MochiChipGroup(wrap = true) {
+                    CREATE_CURRENCIES.forEach { option ->
+                        MochiChip(
+                            label = option.label,
+                            selected = option.code == currencyCode,
+                            onClick = { currencyCode = option.code },
+                        )
+                    }
+                }
+                Text(
+                    text = "新建账户默认使用账本本位币，货币选择仅用于卡面预览。",
+                    color = colors.faint,
+                    fontSize = 11.sp,
+                )
+                message?.let { text ->
+                    Text(
+                        text = text,
+                        color = colors.ink2,
+                        fontSize = 12.sp,
+                    )
+                }
+                DarkPrimaryButton(
+                    text = if (creating) "正在创建…" else "创建账户",
+                    enabled = !creating && name.isNotBlank(),
+                    onClick = onSubmit,
+                )
             }
-            DarkPrimaryButton(
-                text = if (creating) "正在创建…" else "创建账户",
-                enabled = !creating && name.isNotBlank(),
-                onClick = onSubmit,
-            )
         }
     }
 }

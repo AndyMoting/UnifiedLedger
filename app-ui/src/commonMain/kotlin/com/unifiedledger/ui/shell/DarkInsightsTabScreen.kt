@@ -19,9 +19,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806PeriodKind
@@ -139,8 +137,7 @@ internal fun DarkInsightsTabScreen(
                     Text(
                         text = "收支洞察",
                         color = colors.ink,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = DarkLedgerTheme.textStyles.headlineMedium,
                         modifier = Modifier.weight(1f),
                     )
                     DarkInsightsPeriodSelector(
