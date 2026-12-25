@@ -2,7 +2,9 @@ package com.unifiedledger.ui.shell
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
@@ -129,14 +131,48 @@ fun relativeLuminance(argb: Long): Double {
 }
 
 /**
- * Automatic high-contrast ink for a card surface: whichever of white or deep ink `#101828`
- * yields the higher WCAG contrast ratio against [primaryArgb].
+ * Luminance threshold below which a card face counts as a rich, saturated brand surface.
+ * All 17 bank/payment presets sit well below it (the brightest is WeChat green at ~0.39), while
+ * genuinely pale/pastel custom faces sit above it.
  */
-fun chooseCardInk(primaryArgb: Long): Color {
-    val luminance = relativeLuminance(primaryArgb)
-    val whiteContrast = (relativeLuminance(WHITE_ARGB) + 0.05) / (luminance + 0.05)
-    val inkContrast = (luminance + 0.05) / (relativeLuminance(DEEP_INK_ARGB) + 0.05)
-    return if (whiteContrast >= inkContrast) Color(WHITE_ARGB) else Color(DEEP_INK_ARGB)
+internal const val WHITE_INK_LUMINANCE_THRESHOLD: Double = 0.56
+
+/**
+ * Automatic high-contrast ink for a card surface, white-preferred for rich saturated brand colours.
+ *
+ * A pure WCAG contrast-ratio maximiser flips to black ink above luminance ~0.199, which puts dark
+ * text on Alipay blue (`#1677FF`, L=0.206) and WeChat green (`#07C160`, L=0.390). Those cards are
+ * designed to carry pure white ink, so every face darker than [WHITE_INK_LUMINANCE_THRESHOLD]
+ * renders white; only genuinely pale/pastel faces get the deep ink `#101828`.
+ */
+fun chooseCardInk(primaryArgb: Long): Color =
+    if (relativeLuminance(primaryArgb) < WHITE_INK_LUMINANCE_THRESHOLD) {
+        Color(WHITE_ARGB)
+    } else {
+        Color(DEEP_INK_ARGB)
+    }
+
+/**
+ * Ink for the circular white brand badge on top of a card face: a deepened version of the card's
+ * own hue on saturated faces, or the deep ink itself on pale faces where darkening stays light.
+ */
+fun chooseCardBadgeInk(face: AccountCardFace): Color =
+    if (relativeLuminance(face.primaryArgb) >= WHITE_INK_LUMINANCE_THRESHOLD) {
+        Color(DEEP_INK_ARGB)
+    } else {
+        Color(darkenArgb(face.primaryArgb, 0.30f))
+    }
+
+/**
+ * Single-character brand monogram for the circular badge: the first character of the matched
+ * preset's display name, or of the account name itself when no preset matched.
+ */
+fun accountCardMonogram(accountName: String): String {
+    val preset = matchAccountCardPreset(accountName)
+    val source = (preset?.displayName ?: accountName).trim()
+    if (source.isEmpty()) return "账"
+    val first = source.first()
+    return if (first in 'a'..'z') first.uppercaseChar().toString() else first.toString()
 }
 
 /** Resolves the card face for one account, preferring an explicit stored face over auto-match. */
@@ -282,6 +318,76 @@ private fun parseArgbHex(token: String): Long? {
     val alpha = (value ushr 24) and 0xFFL
     if (alpha == 0L) return null
     return value
+}
+
+/**
+ * Cungen-inspired card chrome: a 135-degree primary→secondary gradient plus a soft diagonal
+ * (24-degree) metallic sheen band across the face. Visual-only drawing; never touches money.
+ */
+internal fun DrawScope.drawAccountCardBase(face: AccountCardFace) {
+    drawRect(
+        brush =
+            Brush.linearGradient(
+                colors = listOf(Color(face.primaryArgb), Color(face.secondaryArgb)),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
+            ),
+    )
+    val angle = 24.0 * PI / 180.0
+    val dirX = cos(angle).toFloat()
+    val dirY = sin(angle).toFloat()
+    val perpX = -dirY
+    val perpY = dirX
+    val centerX = size.width * 0.5f
+    val centerY = size.height * 0.5f
+    val span = (size.width + size.height) * 0.8f
+    val outerPerp = -size.width * 0.34f
+    val innerPerp = -size.width * 0.04f
+    fun point(perp: Float, along: Float): Offset =
+        Offset(
+            centerX + perpX * perp + dirX * along,
+            centerY + perpY * perp + dirY * along,
+        )
+    val sheen =
+        Path().apply {
+            moveTo(point(outerPerp, -span))
+            lineTo(point(outerPerp, span))
+            lineTo(point(innerPerp, span))
+            lineTo(point(innerPerp, -span))
+            close()
+        }
+    drawPath(
+        path = sheen,
+        brush =
+            Brush.linearGradient(
+                colors = listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0f)),
+                start = point(outerPerp, 0f),
+                end = point(innerPerp, 0f),
+            ),
+    )
+}
+
+/** Crisp `1.dp` top-rim inner highlight fading from white 0.32 to 0.04 across the card top edge. */
+internal fun DrawScope.drawAccountCardRimHighlight() {
+    val inset = 14.dp.toPx()
+    val y = 1.dp.toPx()
+    if (size.width <= inset * 2f) return
+    drawLine(
+        brush =
+            Brush.horizontalGradient(
+                colors =
+                    listOf(
+                        Color.White.copy(alpha = 0.32f),
+                        Color.White.copy(alpha = 0.12f),
+                        Color.White.copy(alpha = 0.04f),
+                    ),
+                startX = inset,
+                endX = size.width - inset,
+            ),
+        start = Offset(inset, y),
+        end = Offset(size.width - inset, y),
+        strokeWidth = 1.dp.toPx(),
+    )
 }
 
 /** Low-alpha procedural textures drawn over the card gradient. */

@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -23,47 +25,68 @@ import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
+/**
+ * Net-worth hero block: compact `净资产` label with an inline privacy-eye toggle, the large
+ * tabular net amount, one concise summary line and the exact composition bar. In privacy mode the
+ * bar collapses to one uniform neutral track so no asset/liability ratio leaks.
+ */
 @Composable
-internal fun DarkAssetCurrencyCard(block: DarkAssetCurrencyBlock) {
+internal fun DarkAssetCurrencyCard(
+    block: DarkAssetCurrencyBlock,
+    accountCount: Int? = null,
+) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(20.dp)
     val masked = LocalAmountMask.current
-    val netDisplay = if (masked) maskAmountText(block.netText) else block.netText
     val assetDisplay = if (masked) maskAmountText(block.assetText) else block.assetText
     val liabilityDisplay = if (masked) maskAmountText(block.liabilityText) else block.liabilityText
     val assetPermille = darkAssetPermille(block.assetMinorUnits, block.liabilityMinorUnits)
+    val summary =
+        buildString {
+            if (accountCount != null) {
+                append(accountCount)
+                append(" 个账户 · ")
+            }
+            append("总资产 ")
+            append(assetDisplay)
+            append(" · 总负债 ")
+            append(liabilityDisplay)
+        }
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = "净资产 · ${block.currency.code}",
-            color = colors.muted,
-            fontSize = 12.sp,
-        )
-        Text(
-            text = netDisplay,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "净资产 · ${block.currency.code}",
+                color = colors.muted,
+                fontSize = 12.sp,
+            )
+            PrivacyMaskToggleButton(modifier = Modifier.size(26.dp))
+        }
+        QuietAmountText(
+            minorUnits = block.netMinorUnits,
+            precision = block.currency.precision,
+            currencyCode = block.currency.code,
+            masked = masked,
+            integerFontSize = 32.sp,
+            decimalFontSize = 22.sp,
             color = if (block.netMinorUnits < 0L) colors.red else colors.ink,
-            fontSize = 26.sp,
             fontWeight = FontWeight.SemiBold,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(
-                text = "总资产 $assetDisplay",
-                color = colors.ink2,
-                fontSize = 12.sp,
-            )
-            Text(
-                text = "总负债 $liabilityDisplay",
-                color = colors.ink2,
-                fontSize = 12.sp,
-            )
-        }
+        Text(
+            text = summary,
+            color = colors.ink2,
+            fontSize = 12.sp,
+        )
         DarkAssetCompositionBar(masked = masked, assetPermille = assetPermille)
     }
 }

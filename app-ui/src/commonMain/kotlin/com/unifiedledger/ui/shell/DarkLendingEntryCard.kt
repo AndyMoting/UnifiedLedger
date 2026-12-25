@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,7 +31,6 @@ internal fun DarkLendingEntryCard(onClick: () -> Unit) {
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
                 .clickable(role = Role.Button, onClickLabel = DARK_LENDING_POSITIONS_TITLE, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,

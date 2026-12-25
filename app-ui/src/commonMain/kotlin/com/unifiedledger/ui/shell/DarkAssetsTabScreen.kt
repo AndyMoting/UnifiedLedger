@@ -1,14 +1,26 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,7 +30,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -193,84 +209,191 @@ private fun DarkAssetsLoaded(
     val walletAccounts =
         data.assetAccounts.map { WalletCardAccount(it, AccountKind.ASSET) } +
             data.liabilityAccounts.map { WalletCardAccount(it, AccountKind.LIABILITY) }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    var showAccountManager by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "wallet-header") {
+                WalletHeader(onAdd = onToggleCreate)
+            }
+            if (!createExpanded && createMessage != null) {
+                item(key = "create-message") {
+                    Text(
+                        text = createMessage,
+                        color = colors.ink2,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
+            itemsIndexed(
+                items = data.currencyBlocks,
+                key = { _, block -> "${block.currency.code}-${block.currency.precision}" },
+            ) { index, block ->
+                DarkAssetCurrencyCard(
+                    block = block,
+                    accountCount = if (index == 0) walletAccounts.size else null,
+                )
+            }
+            if (walletAccounts.isNotEmpty()) {
+                item(key = "wallet-deck") {
+                    WalletCardDeck(
+                        accounts = walletAccounts,
+                        onOpenAccountFlow = { accountId ->
+                            val target =
+                                data.assetAccounts.firstOrNull { it.accountId == accountId }
+                                    ?: data.liabilityAccounts.firstOrNull { it.accountId == accountId }
+                            if (target != null) darkOpenAssetAccountFlow(target, onSelectAccount)
+                        },
+                    )
+                }
+            }
+            if (data.isEmpty) {
+                item(key = "asset-empty") {
+                    Text(
+                        text = "还没有可管理的资产或负债账户，先新建一个吧。",
+                        color = colors.muted,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    )
+                }
+            }
+            if (lendingAvailable && onOpenLendingPositions != null) {
+                item(key = "asset-lending") {
+                    DarkLendingEntryCard(onClick = onOpenLendingPositions)
+                }
+            }
+            if (walletAccounts.isNotEmpty()) {
+                item(key = "account-manager-toggle") {
+                    AccountManagerToggle(
+                        expanded = showAccountManager,
+                        accountCount = walletAccounts.size,
+                        onClick = { showAccountManager = !showAccountManager },
+                    )
+                }
+                if (showAccountManager) {
+                    if (data.assetAccounts.isNotEmpty()) {
+                        item(key = "asset-section") {
+                            DarkAssetSectionHeader(text = data.assetSectionTitle)
+                        }
+                        items(data.assetAccounts, key = { "manage-a-${it.accountId.value}" }) { account ->
+                            DarkAssetAccountRow(
+                                account = account,
+                                onClick = { darkOpenAssetAccountFlow(account, onSelectAccount) },
+                                manageController = manageController,
+                                scope = scope,
+                            )
+                        }
+                    }
+                    if (data.liabilityAccounts.isNotEmpty()) {
+                        item(key = "liability-section") {
+                            DarkAssetSectionHeader(text = data.liabilitySectionTitle)
+                        }
+                        items(data.liabilityAccounts, key = { "manage-l-${it.accountId.value}" }) { account ->
+                            DarkAssetAccountRow(
+                                account = account,
+                                onClick = { darkOpenAssetAccountFlow(account, onSelectAccount) },
+                                manageController = manageController,
+                                scope = scope,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        DarkAssetCreateCard(
+            expanded = createExpanded,
+            name = createName,
+            kind = createKind,
+            creating = creating,
+            message = createMessage,
+            onToggle = onToggleCreate,
+            onChangeName = onChangeName,
+            onSelectKind = onSelectKind,
+            onSubmit = onSubmitCreate,
+        )
+    }
+}
+
+/** Wallet header: bold title on the left, circular `+` action leaving room for the shell avatar. */
+@Composable
+private fun WalletHeader(onAdd: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        item(key = "asset-create") {
-            DarkAssetCreateCard(
-                expanded = createExpanded,
-                name = createName,
-                kind = createKind,
-                creating = creating,
-                message = createMessage,
-                onToggle = onToggleCreate,
-                onChangeName = onChangeName,
-                onSelectKind = onSelectKind,
-                onSubmit = onSubmitCreate,
+        Text(
+            text = "钱包",
+            color = colors.ink,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier =
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface2)
+                    .border(1.dp, colors.line2, CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "新建账户", onClick = onAdd),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = DarkShellIcons.Add,
+                contentDescription = "新建账户",
+                tint = colors.ink,
+                modifier = Modifier.size(18.dp),
             )
         }
-        if (lendingAvailable && onOpenLendingPositions != null) {
-            item(key = "asset-lending") {
-                DarkLendingEntryCard(onClick = onOpenLendingPositions)
-            }
+        // Shell renders the Mine/settings avatar top-end (36.dp + 16.dp margin); reserve room beside it.
+        Spacer(Modifier.width(44.dp))
+    }
+}
+
+/** Collapsible archive of every account with rename/enable/disable management actions. */
+@Composable
+private fun AccountManagerToggle(
+    expanded: Boolean,
+    accountCount: Int,
+    onClick: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surface)
+                .clickable(role = Role.Button, onClickLabel = "全部账户管理", onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = "全部账户管理",
+                color = colors.ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "$accountCount 个账户 · 重命名、停用或启用",
+                color = colors.muted,
+                fontSize = 12.sp,
+            )
         }
-        if (walletAccounts.isNotEmpty()) {
-            item(key = "wallet-deck") {
-                WalletCardDeck(
-                    accounts = walletAccounts,
-                    onOpenAccountFlow = { accountId ->
-                        val target =
-                            data.assetAccounts.firstOrNull { it.accountId == accountId }
-                                ?: data.liabilityAccounts.firstOrNull { it.accountId == accountId }
-                        if (target != null) darkOpenAssetAccountFlow(target, onSelectAccount)
-                    },
-                )
-            }
-        }
-        if (data.isEmpty) {
-            item(key = "asset-empty") {
-                Text(
-                    text = "还没有可管理的资产或负债账户，先新建一个吧。",
-                    color = colors.muted,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                )
-            }
-        }
-        items(
-            items = data.currencyBlocks,
-            key = { block -> "${block.currency.code}-${block.currency.precision}" },
-        ) { block ->
-            DarkAssetCurrencyCard(block = block)
-        }
-        if (data.assetAccounts.isNotEmpty()) {
-            item(key = "asset-section") {
-                DarkAssetSectionHeader(text = data.assetSectionTitle)
-            }
-            items(data.assetAccounts, key = { it.accountId.value }) { account ->
-                DarkAssetAccountRow(
-                    account = account,
-                    onClick = { darkOpenAssetAccountFlow(account, onSelectAccount) },
-                    manageController = manageController,
-                    scope = scope,
-                )
-            }
-        }
-        if (data.liabilityAccounts.isNotEmpty()) {
-            item(key = "liability-section") {
-                DarkAssetSectionHeader(text = data.liabilitySectionTitle)
-            }
-            items(data.liabilityAccounts, key = { it.accountId.value }) { account ->
-                DarkAssetAccountRow(
-                    account = account,
-                    onClick = { darkOpenAssetAccountFlow(account, onSelectAccount) },
-                    manageController = manageController,
-                    scope = scope,
-                )
-            }
-        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = if (expanded) DarkShellIcons.ChevronDown else DarkShellIcons.ChevronRight,
+            contentDescription = null,
+            tint = colors.faint,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
