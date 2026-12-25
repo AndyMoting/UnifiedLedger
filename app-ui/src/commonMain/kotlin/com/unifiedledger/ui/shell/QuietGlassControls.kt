@@ -10,7 +10,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
@@ -53,12 +57,38 @@ internal fun QuietGlassIconButton(
     if (shouldUseGlassSurface(preset, backdrop != null)) {
         val darkTheme = colors.bg.luminance() < 0.5f
         val interactionSource = remember { MutableInteractionSource() }
+        val motion = rememberQuietGlassButtonMotion(interactionSource)
+        val rimGlint =
+            Modifier.drawWithContent {
+                drawContent()
+                val pressure = motion.pressure
+                if (pressure <= 0f) return@drawWithContent
+                val strokeWidth = 1.dp.toPx()
+                val radius = (this.size.minDimension - strokeWidth) / 2f
+                val rimBrush =
+                    Brush.linearGradient(
+                        colors =
+                            listOf(
+                                Color.White.copy(alpha = 0.28f * pressure),
+                                Color.White.copy(alpha = 0.10f * pressure),
+                            ),
+                        start = Offset.Zero,
+                        end = Offset(this.size.width, this.size.height),
+                    )
+                drawCircle(
+                    brush = rimBrush,
+                    radius = radius,
+                    style = Stroke(width = strokeWidth),
+                )
+            }
         Box(
             modifier =
                 modifier
                     .size(size)
                     .graphicsLayer {
                         shadowElevation = QuietGlassDefaults.controlShadowElevation.toPx()
+                        scaleX = motion.scale
+                        scaleY = motion.scale
                         shape = CircleShape
                         clip = false
                     },
@@ -98,10 +128,20 @@ internal fun QuietGlassIconButton(
                                 role = Role.Button,
                                 onClickLabel = contentDescription,
                                 onClick = onClick,
-                            ),
+                            )
+                            .then(rimGlint),
                     contentAlignment = Alignment.Center,
                 ) {
-                    icon(if (enabled) iconColor else iconColor.copy(alpha = 0.5f))
+                    Box(
+                        modifier =
+                            Modifier.graphicsLayer {
+                                scaleX = motion.iconScale
+                                scaleY = motion.iconScale
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        icon(if (enabled) iconColor else iconColor.copy(alpha = 0.5f))
+                    }
                 }
             }
         }
