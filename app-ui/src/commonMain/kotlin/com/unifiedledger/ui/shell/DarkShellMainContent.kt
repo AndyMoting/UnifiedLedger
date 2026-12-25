@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +27,10 @@ import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.delay
 import kotlinx.datetime.YearMonth
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 
 @Composable
 internal fun DarkLedgerShellScaffold(
@@ -198,7 +203,8 @@ internal fun DarkLedgerShellScaffold(
         val density = LocalDensity.current
         val navBarBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val dockBottomPadding = maxOf(DOCK_MIN_BOTTOM_MARGIN, navBarBottom)
-        val contentBottomClearance = dockBottomPadding + DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN
+        val contentBottomClearance = dockBottomPadding + maxOf(DOCK_CONTENT_CLEARANCE, DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN)
+        val backdrop = rememberMochiBackdrop(background = colors.bg)
 
         val topOverlay =
             DarkShellOverlayBackHandler(
@@ -246,6 +252,16 @@ internal fun DarkLedgerShellScaffold(
             onCatalogChanged()
         }
 
+        val openMine: () -> Unit = {
+            if (!effectiveShellBusyState.blocksMineEntry) {
+                val next = navigation.openMine()
+                onSelectedTabChange(next.selectedTab)
+                if (!showMine) onMineReadyChange(false)
+                onShowRecycleBinChange(false)
+                onInsightsNestedBackHandlerChange(null)
+                onShowMineChange(next.showMine)
+            }
+        }
         val openQuickEntry: (DarkEntryKind, String?, String?) -> Unit = { kind, originalTransactionId, counterpartyId ->
             remaining6.prepareQuickEntry(originalTransactionId, counterpartyId)
             onSelectedDetailIdChange(null)
@@ -346,45 +362,42 @@ internal fun DarkLedgerShellScaffold(
                     onOpenRecycleBin = if (readGateway?.recycleBinAvailable == true) ({ onShowRecycleBinChange(true) }) else null,
                     onSelectAccount = { account -> onSelectedAccountChange(account) },
                     onOpenLendingPositions = { remaining6.showLendingPositions = true },
-                    onOpenMine = {
-                        if (!effectiveShellBusyState.blocksMineEntry) {
-                            val next = navigation.openMine()
-                            onSelectedTabChange(next.selectedTab)
-                            if (!showMine) onMineReadyChange(false)
-                            onShowRecycleBinChange(false)
-                            onInsightsNestedBackHandlerChange(null)
-                            onShowMineChange(next.showMine)
-                        }
-                    },
+                    onOpenMine = openMine,
                     onInsightsBackHandlerChanged = { handler -> onInsightsNestedBackHandlerChange(handler) },
+                    backdrop = backdrop,
                 )
             }
 
-            DarkShellDockOverlay(
-                visible = darkShellDockVisible(showMine, showSearch, showRecycleBin, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, selectedDetailTransactionId != null, selectedAccount != null),
-                selectedTab = selectedTab,
-                bottomPadding = dockBottomPadding,
-                onSelectTab = { tab ->
-                    if (!effectiveShellBusyState.blocksDock) {
-                        val next = navigation.selectTab(tab)
-                        onSelectedTabChange(next.selectedTab)
-                        if (showMine && !next.showMine) onMineReadyChange(false)
-                        if (tab != DarkShellTab.INSIGHTS) onInsightsNestedBackHandlerChange(null)
-                        onShowMineChange(next.showMine)
-                    }
-                },
-                onAddClick = {
-                    if (!effectiveShellBusyState.blocksDock) {
-                        remaining6.clearQuickEntryPrefill()
-                        onEntrySheetInitialKindNameChange(DarkEntryKind.EXPENSE.name)
-                        onIncrementEntrySheetRequestKey()
-                        onQuickEntryReadyChange(false)
-                        onAddClick()
-                        onShowEntrySheetChange(true)
-                    }
-                },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            CompositionLocalProvider(LocalMochiBackdrop provides backdrop) {
+                DarkShellDockOverlay(
+                    visible = darkShellDockVisible(showMine, showSearch, showRecycleBin, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, selectedDetailTransactionId != null, selectedAccount != null),
+                    selectedTab = selectedTab,
+                    bottomPadding = dockBottomPadding,
+                    onSelectTab = { tab ->
+                        if (!effectiveShellBusyState.blocksDock) {
+                            val next = navigation.selectTab(tab)
+                            onSelectedTabChange(next.selectedTab)
+                            if (showMine && !next.showMine) onMineReadyChange(false)
+                            if (tab != DarkShellTab.INSIGHTS) onInsightsNestedBackHandlerChange(null)
+                            onShowMineChange(next.showMine)
+                        }
+                    },
+                    onAddClick = {
+                        if (!effectiveShellBusyState.blocksDock) {
+                            remaining6.clearQuickEntryPrefill()
+                            onEntrySheetInitialKindNameChange(DarkEntryKind.EXPENSE.name)
+                            onIncrementEntrySheetRequestKey()
+                            onQuickEntryReadyChange(false)
+                            onAddClick()
+                            onShowEntrySheetChange(true)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onOpenMine = openMine,
+                    mineSelected = showMine,
+                    onOpenSearch = if (readGateway?.searchAvailable == true) ({ onShowSearchChange(true) }) else null,
+                )
+            }
 
             DarkLedgerShellOverlays(
                 showMine = showMine,
@@ -496,16 +509,7 @@ internal fun DarkLedgerShellScaffold(
                 toastMessage = toastMessage,
                 contentBottomClearance = contentBottomClearance,
                 onDismissShareRejection = { onShareRejectionChange(null) },
-                onOpenMine = {
-                    if (!effectiveShellBusyState.blocksMineEntry) {
-                        val next = navigation.openMine()
-                        onSelectedTabChange(next.selectedTab)
-                        onMineReadyChange(false)
-                        onShowRecycleBinChange(false)
-                        onInsightsNestedBackHandlerChange(null)
-                        onShowMineChange(next.showMine)
-                    }
-                },
+                onOpenMine = openMine,
             )
         }
     }
@@ -534,11 +538,13 @@ internal fun DarkLedgerShellMainContent(
     onOpenLendingPositions: () -> Unit,
     onOpenMine: () -> Unit,
     onInsightsBackHandlerChanged: ((() -> Boolean)?) -> Unit,
+    backdrop: MochiBackdrop? = null,
 ) {
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
+                .mochiBackdropSource(backdrop)
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(bottom = contentBottomClearance),
     ) {
