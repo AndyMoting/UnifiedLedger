@@ -216,6 +216,13 @@ class ImportReviewPagingInstrumentedTest {
         var steps = 0
         while (SystemClock.elapsedRealtime() < deadline) {
             if (ui.has(header)) return
+            if (ui.has("账单导入")) {
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining > 0) {
+                    awaitInitialPendingCount(ui, expected, timeoutMillis = remaining)
+                    return
+                }
+            }
             steps++
             val semanticMoved = semanticScrollBatch(ui, forward = false)
             runCatching { ui.resetAutomationCache() }
