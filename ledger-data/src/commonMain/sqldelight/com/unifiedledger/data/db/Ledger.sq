@@ -14986,33 +14986,7 @@ WITH parsed AS (
     posting.amount_minor AS amount_minor,
     posting.currency_code AS currency_code,
     posting.currency_precision AS currency_precision,
-    (
-      SELECT COALESCE(
-        (
-          SELECT name_history.name
-          FROM catalog_name_history AS name_history
-          WHERE name_history.ledger_id = category.ledger_id
-            AND name_history.owner_kind = 'category'
-            AND name_history.owner_id = category.category_id
-            AND name_history.status = 'CURRENT'
-          ORDER BY name_history.version_number DESC
-          LIMIT 1
-        ),
-        NULLIF(category_account.name, '')
-      )
-      FROM posting AS category_posting
-      JOIN catalog_account AS category_account
-        ON category_account.ledger_id = category_posting.ledger_id
-       AND category_account.account_id = category_posting.account_id
-      JOIN catalog_category AS category
-        ON category.ledger_id = category_posting.ledger_id
-       AND category.posting_account_id = category_posting.account_id
-      WHERE category_posting.ledger_id = posting.ledger_id
-        AND category_posting.posting_set_id = posting.posting_set_id
-        AND category_account.kind IN ('EXPENSE', 'INCOME')
-      ORDER BY category_posting.posting_id ASC
-      LIMIT 1
-    ) AS category_name,
+    COALESCE(category_name_history.name, category_account.name) AS category_name,
       CASE
         WHEN strftime('%s', version.occurred_at) IS NULL THEN NULL
         WHEN substr(version.occurred_at, length(version.occurred_at), 1) NOT IN ('Z', 'z')
@@ -15059,6 +15033,43 @@ WITH parsed AS (
   JOIN catalog_account AS account
     ON account.ledger_id = posting.ledger_id
    AND account.account_id = posting.account_id
+  LEFT JOIN posting AS category_posting
+    ON category_posting.ledger_id = posting.ledger_id
+   AND category_posting.posting_set_id = posting.posting_set_id
+   AND category_posting.posting_id = (
+     SELECT cp.posting_id
+     FROM posting AS cp
+     JOIN catalog_account AS ca
+       ON ca.ledger_id = cp.ledger_id
+      AND ca.account_id = cp.account_id
+     JOIN catalog_category AS cc
+       ON cc.ledger_id = cp.ledger_id
+      AND cc.posting_account_id = cp.account_id
+     WHERE cp.ledger_id = posting.ledger_id
+       AND cp.posting_set_id = posting.posting_set_id
+       AND ca.kind IN ('EXPENSE', 'INCOME')
+     ORDER BY cp.posting_id ASC
+     LIMIT 1
+   )
+  LEFT JOIN catalog_account AS category_account
+    ON category_account.ledger_id = category_posting.ledger_id
+   AND category_account.account_id = category_posting.account_id
+  LEFT JOIN catalog_category AS category
+    ON category.ledger_id = category_posting.ledger_id
+   AND category.posting_account_id = category_posting.account_id
+  LEFT JOIN catalog_name_history AS category_name_history
+    ON category_name_history.ledger_id = category.ledger_id
+   AND category_name_history.owner_kind = 'category'
+   AND category_name_history.owner_id = category.category_id
+   AND category_name_history.status = 'CURRENT'
+   AND category_name_history.version_number = (
+     SELECT MAX(nh.version_number)
+     FROM catalog_name_history AS nh
+     WHERE nh.ledger_id = category.ledger_id
+       AND nh.owner_kind = 'category'
+       AND nh.owner_id = category.category_id
+       AND nh.status = 'CURRENT'
+   )
   WHERE posting.ledger_id = :ledger_id
     AND posting.account_id = :account_id
     AND account.owned_by_user = 1
