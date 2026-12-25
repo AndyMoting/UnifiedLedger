@@ -51,10 +51,10 @@ kotlin {
             // occurred-at picker and the confirmation display (spec 3.1; the only new
             // direct dependency of this batch).
             implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
-            implementation("io.github.feice11:mochi-compose:0.7.1")
-            implementation("io.github.feice11:mochi-ios:0.7.1")
-            implementation("io.github.feice11:mochi-nothing:0.7.1")
-            implementation("io.github.feice11:mochi-icons:0.7.1")
+            implementation("io.github.feice11:mochi-compose:0.7.0")
+            implementation("io.github.feice11:mochi-ios:0.7.0")
+            implementation("io.github.feice11:mochi-nothing:0.7.0")
+            implementation("io.github.feice11:mochi-icons:0.7.0")
         }
 
         commonTest.dependencies {
