@@ -396,18 +396,15 @@ internal fun darkInsightsAbsMinorUnits(minorUnits: Long): Long =
 /**
  * A presentation-only ratio in 0f..1f for one bar. It never touches amount arithmetic: the
  * caller only uses the result to size a visual bar. Zero/negative denominators yield 0f and any
- * magnitude at or beyond [maxValue] yields 1f.
+ * magnitude at or beyond [maxValue] yields 1f. The conversion goes through bounded integer basis
+ * points so no raw `Long.toFloat()` money ratio is ever formed.
  */
 internal fun darkInsightsRatioWeight(
     valueMinorUnits: Long,
     maxValueMinorUnits: Long,
-): Float {
-    if (maxValueMinorUnits <= 0L) return 0f
-    val magnitude = darkInsightsAbsMinorUnits(valueMinorUnits)
-    if (magnitude <= 0L) return 0f
-    if (magnitude >= maxValueMinorUnits) return 1f
-    return (magnitude.toFloat() / maxValueMinorUnits.toFloat()).coerceIn(0f, 1f)
-}
+): Float =
+    darkInsightsRatioBasisPoints(valueMinorUnits, maxValueMinorUnits) /
+        DARK_INSIGHTS_FULL_BASIS_POINTS.toFloat()
 
 /** Monochrome accent alpha tiers: 1f / 0.7f / 0.45f / 0.25f / 0.12f. */
 internal fun darkInsightsAlphaTier(weight: Float): Float =
@@ -425,7 +422,8 @@ internal fun darkInsightsBudgetUsedWeight(
 ): Float {
     if (limitMinorUnits <= 0L || netExpenseMinorUnits <= 0L) return 0f
     if (netExpenseMinorUnits >= limitMinorUnits) return 1f
-    return (netExpenseMinorUnits.toFloat() / limitMinorUnits.toFloat()).coerceIn(0f, 1f)
+    return darkInsightsRatioBasisPoints(netExpenseMinorUnits, limitMinorUnits) /
+        DARK_INSIGHTS_FULL_BASIS_POINTS.toFloat()
 }
 
 /** Per-currency maximum magnitude used to scale a category section's bars, never cross-currency. */

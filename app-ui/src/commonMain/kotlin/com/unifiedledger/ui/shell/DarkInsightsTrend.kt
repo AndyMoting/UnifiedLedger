@@ -1,13 +1,26 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -78,37 +91,51 @@ private fun DarkInsightsTrendCard(data: DarkInsightsTrendData) {
 private fun DarkInsightsTrendSeriesBlock(series: DarkInsightsTrendSeries) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
-    val maxMagnitude = series.maxNetExpenseMagnitude
+    var selectedIndex by remember(series) { mutableStateOf<Int?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = "${series.currency.code} 净支出趋势",
             color = colors.muted,
             fontSize = 12.sp,
         )
-        series.points.forEach { point ->
-            val weight = darkInsightsRatioWeight(point.netExpenseMinorUnits, maxMagnitude)
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = darkInsightsTrendMonthLabel(point.month),
-                        color = colors.ink2,
-                        fontSize = 11.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = darkDisplayAmount(point.netExpenseText, masked),
-                        style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
-                        color = colors.ink2,
-                        fontSize = 11.sp,
-                    )
-                }
-                DarkInsightsRatioBar(
-                    weight = weight,
-                    color = colors.accent.copy(alpha = darkInsightsAlphaTier(weight)),
-                    trackColor = colors.accent.copy(alpha = 0.14f),
+        DarkInsightsTrendCrosshairChart(
+            series = series,
+            selectedIndex = selectedIndex,
+            onSelectIndex = { index -> selectedIndex = index },
+        )
+        series.points.forEachIndexed { index, point ->
+            val selected = selectedIndex == index
+            val rowShape = RoundedCornerShape(8.dp)
+            val rowModifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(rowShape)
+                    .background(if (selected) colors.surface3 else Color.Transparent)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "选择${darkInsightsTrendMonthLabel(point.month)}",
+                    ) {
+                        selectedIndex = index
+                    }.padding(horizontal = 6.dp, vertical = 4.dp)
+                    .semantics {
+                        contentDescription = darkTrendPointAccessibilityText(point, selected, masked)
+                    }
+            Row(
+                modifier = rowModifier,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = darkInsightsTrendMonthLabel(point.month),
+                    color = if (selected) colors.ink else colors.ink2,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = darkDisplayAmount(point.netExpenseText, masked),
+                    style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+                    color = colors.ink2,
+                    fontSize = 11.sp,
                 )
             }
         }

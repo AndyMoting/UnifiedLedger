@@ -28,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -43,6 +45,7 @@ internal fun DarkInsightsCategorySection(
     if (categories.isEmpty() && uncategorized.isEmpty()) return
     var expandedIds by remember(categories) { mutableStateOf(darkInsightsCategoryInitialExpansion()) }
     val scale = remember(categories, uncategorized) { darkInsightsSectionScale(categories, uncategorized) }
+    val currencies = remember(categories, uncategorized) { darkInsightsSectionCurrencies(categories, uncategorized) }
     DarkInsightsCard {
         Text(
             text = title,
@@ -50,8 +53,27 @@ internal fun DarkInsightsCategorySection(
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )
-        if (masked) {
+        if (!darkShouldRenderChartData(masked)) {
             DarkPrivacyChartPlaceholder(title = "分类占比")
+        } else {
+            currencies.forEach { currency ->
+                val level0Slices = darkDonutLevel0Slices(categories, uncategorized, currency)
+                if (level0Slices.isEmpty()) {
+                    Text(
+                        text = darkDonutFallbackText(currency),
+                        color = colors.muted,
+                        fontSize = 11.sp,
+                    )
+                } else {
+                    DarkInsightsCategoryDonutBlock(
+                        currency = currency,
+                        categories = categories,
+                        level0Slices = level0Slices,
+                        masked = masked,
+                        onParentFocused = { categoryId -> expandedIds = expandedIds + categoryId },
+                    )
+                }
+            }
         }
         categories.forEach { levelOne ->
             val expanded = darkInsightsCategoryIsExpanded(expandedIds, levelOne.categoryId)
@@ -77,6 +99,92 @@ internal fun DarkInsightsCategorySection(
                 totals = uncategorized,
                 scale = scale,
             )
+        }
+    }
+}
+
+@Composable
+private fun DarkInsightsCategoryDonutBlock(
+    currency: CurrencyUnit,
+    categories: List<DarkInsightsCategoryNode>,
+    level0Slices: List<DarkDonutSlice>,
+    masked: Boolean,
+    onParentFocused: (CategoryId) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    var drilledCategoryId by remember(level0Slices) { mutableStateOf<CategoryId?>(null) }
+    var selectedSliceIndex by remember(level0Slices, drilledCategoryId) { mutableStateOf<Int?>(null) }
+    val drilledParent = drilledCategoryId?.let { id -> categories.firstOrNull { node -> node.categoryId == id } }
+    val level1Slices = drilledParent?.let { parent -> darkDonutLevel1Slices(parent, currency) }.orEmpty()
+    val activeParent = if (drilledParent != null && level1Slices.isNotEmpty()) drilledParent else null
+    val activeSlices = if (activeParent != null) level1Slices else level0Slices
+    val centerTitle: String
+    val centerHint: String
+    if (activeParent != null) {
+        centerTitle = activeParent.name
+        centerHint = DARK_DONUT_RETURN_HINT
+    } else {
+        val total = darkDonutTotalMinorUnits(level0Slices)
+        centerTitle =
+            if (total != null) {
+                darkDisplayAmount(darkInsightsAmountText(total, currency), masked)
+            } else {
+                "分类占比"
+            }
+        centerHint = currency.code
+    }
+    val centerClick: (() -> Unit)? =
+        if (activeParent != null) {
+            {
+                drilledCategoryId = null
+                selectedSliceIndex = null
+            }
+        } else {
+            null
+        }
+    val sliceClick: (Int) -> Unit = { index ->
+        val slice = activeSlices.getOrNull(index)
+        if (slice != null) {
+            selectedSliceIndex = index
+            if (activeParent == null) {
+                val node = slice.categoryId?.let { id -> categories.firstOrNull { item -> item.categoryId == id } }
+                if (
+                    node != null &&
+                    node.children.isNotEmpty() &&
+                    darkDonutLevel1Slices(node, currency).isNotEmpty()
+                ) {
+                    drilledCategoryId = node.categoryId
+                    selectedSliceIndex = null
+                    onParentFocused(node.categoryId)
+                }
+            }
+        }
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DarkInsightsDonutChart(
+            slices = activeSlices,
+            selectedSliceIndex = selectedSliceIndex,
+            centerTitle = centerTitle,
+            centerHint = centerHint,
+            description = darkDonutAccessibilityText(activeSlices, currency, masked, activeParent?.name),
+            onSliceClick = sliceClick,
+            onCenterClick = centerClick,
+        )
+        if (activeParent != null) {
+            val parentShare =
+                level0Slices.firstOrNull { slice -> slice.categoryId == activeParent.categoryId }?.shareBasisPoints
+            if (parentShare != null) {
+                val percentText = darkDisplayPercent(darkDonutSharePercentText(parentShare), masked)
+                Text(
+                    text = "$percentText · ${currency.code}",
+                    color = colors.muted,
+                    fontSize = 10.sp,
+                )
+            }
         }
     }
 }
