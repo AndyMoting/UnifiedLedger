@@ -1,0 +1,205 @@
+package com.unifiedledger.ui.shell
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.theme.DarkLedgerTheme
+
+@Composable
+internal fun DarkInsightsCategorySection(
+    title: String,
+    categories: List<DarkInsightsCategoryNode>,
+    uncategorized: List<DarkInsightsCategoryAmount>,
+) {
+    val colors = DarkLedgerTheme.colors
+    if (categories.isEmpty() && uncategorized.isEmpty()) return
+    var expandedIds by remember(categories) { mutableStateOf(darkInsightsCategoryInitialExpansion()) }
+    val scale = remember(categories, uncategorized) { darkInsightsSectionScale(categories, uncategorized) }
+    DarkInsightsStripedCard(barColor = colors.accent) {
+        Text(
+            text = title,
+            color = colors.muted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        categories.forEach { levelOne ->
+            val expanded = darkInsightsCategoryIsExpanded(expandedIds, levelOne.categoryId)
+            DarkInsightsCategoryRow(
+                node = levelOne,
+                level = 1,
+                expanded = expanded,
+                scale = scale,
+                onToggle = { expandedIds = darkInsightsCategoryToggled(expandedIds, levelOne.categoryId) },
+            )
+            darkInsightsCategoryVisibleChildren(levelOne, expanded).forEach { child ->
+                DarkInsightsCategoryRow(
+                    node = child,
+                    level = 2,
+                    expanded = false,
+                    scale = scale,
+                    onToggle = null,
+                )
+            }
+        }
+        if (uncategorized.isNotEmpty()) {
+            DarkInsightsUncategorizedRow(
+                totals = uncategorized,
+                scale = scale,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DarkInsightsCategoryRow(
+    node: DarkInsightsCategoryNode,
+    level: Int,
+    expanded: Boolean,
+    scale: DarkInsightsSectionScale,
+    onToggle: (() -> Unit)?,
+) {
+    val colors = DarkLedgerTheme.colors
+    val baseModifier =
+        Modifier
+            .fillMaxWidth()
+            .then(if (level == 1) Modifier.heightIn(min = 44.dp) else Modifier)
+            .then(
+                if (onToggle != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = darkInsightsCategoryExpandActionLabel(node.name),
+                            onClick = onToggle,
+                        )
+                } else {
+                    Modifier
+                },
+            ).semantics { contentDescription = darkInsightsCategoryAccessibilityText(node, level) }
+            .padding(start = if (level == 2) 16.dp else 0.dp, top = 6.dp, bottom = 6.dp)
+    Column(
+        modifier = baseModifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (level == 1) {
+                Text(
+                    text = darkInsightsCategoryExpansionMarker(expanded),
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                )
+            }
+            Text(
+                text = node.name,
+                color = colors.ink,
+                fontSize = 14.sp,
+                fontWeight = if (level == 1) FontWeight.Medium else FontWeight.Normal,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = darkInsightsCategoryTotalsText(node.totals),
+                color = colors.ink2,
+                fontSize = 12.sp,
+                textAlign = TextAlign.End,
+            )
+        }
+        DarkInsightsCategoryBars(
+            totals = node.totals,
+            scale = scale,
+        )
+    }
+}
+
+@Composable
+private fun DarkInsightsUncategorizedRow(
+    totals: List<DarkInsightsCategoryAmount>,
+    scale: DarkInsightsSectionScale,
+) {
+    val colors = DarkLedgerTheme.colors
+    val rowText = darkInsightsUncategorizedRowText(totals).orEmpty()
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = rowText }
+                .padding(top = 6.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = darkInsightsUncategorizedLabel(),
+                color = colors.ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = darkInsightsCategoryTotalsText(totals),
+                color = colors.ink2,
+                fontSize = 12.sp,
+                textAlign = TextAlign.End,
+            )
+        }
+        DarkInsightsCategoryBars(
+            totals = totals,
+            scale = scale,
+        )
+    }
+}
+
+@Composable
+private fun DarkInsightsCategoryBars(
+    totals: List<DarkInsightsCategoryAmount>,
+    scale: DarkInsightsSectionScale,
+) {
+    val colors = DarkLedgerTheme.colors
+    if (totals.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        totals.forEach { total ->
+            val weight = scale.weightFor(total)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = total.currency.code,
+                    color = colors.faint,
+                    fontSize = 10.sp,
+                    modifier = Modifier.width(36.dp),
+                )
+                DarkInsightsRatioBar(
+                    weight = weight,
+                    color = colors.accent.copy(alpha = darkInsightsAlphaTier(weight)),
+                    trackColor = colors.accent.copy(alpha = 0.12f),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}

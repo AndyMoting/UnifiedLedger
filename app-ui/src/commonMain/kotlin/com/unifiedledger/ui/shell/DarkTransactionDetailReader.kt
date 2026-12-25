@@ -1,0 +1,91 @@
+package com.unifiedledger.ui.shell
+
+import com.unifiedledger.application.TransactionDetailResult
+import com.unifiedledger.application.TransactionVersionHistoryResult
+import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.P503LedgerFacade
+import com.unifiedledger.ui.TransactionEditEntrance
+import com.unifiedledger.ui.correctionAccountOptions
+import com.unifiedledger.ui.correctionCategoryOptions
+import com.unifiedledger.ui.detailCorrectionAffordancesVisible
+import com.unifiedledger.ui.transactionEditEntrance
+import com.unifiedledger.ui.transactionVersionHistoryFailureText
+
+internal fun loadTransactionDetailInLease(
+    facade: P503LedgerFacade,
+    transactionId: TransactionId,
+): DarkTransactionDetailResult {
+    val query =
+        facade.queryTransactionDetail
+            ?: return DarkTransactionDetailResult.Unavailable(DARK_DETAIL_UNWIRED_MESSAGE)
+    return when (val result = query.query(transactionId)) {
+        is TransactionDetailResult.Success -> {
+            val detail = result.detail
+            val snapshot = runCatching { facade.catalogSnapshot() }.getOrNull()
+            val canVoid =
+                detailCorrectionAffordancesVisible(
+                    kind = detail.kind,
+                    creationEntry = detail.creationEntry,
+                    isEffective = true,
+                    hasCorrectionOrigin = false,
+                    hasVoidTarget = facade.voidTransaction != null,
+                    importFieldCorrectionEligible = detail.importFieldCorrectionEligible,
+                ).void
+            val ordinaryOrigin =
+                snapshot
+                    ?.let { transactionEditEntrance(detail, it) }
+                    .let { it as? TransactionEditEntrance.Ordinary }
+                    ?.origin
+            val correctionWired =
+                facade.correctTransactionVersion != null && facade.resolveCorrectionCommitStatus != null
+            val editVisible =
+                ordinaryOrigin != null &&
+                    detailCorrectionAffordancesVisible(
+                        kind = detail.kind,
+                        creationEntry = detail.creationEntry,
+                        isEffective = true,
+                        hasCorrectionOrigin = true,
+                        hasVoidTarget = facade.voidTransaction != null,
+                        importFieldCorrectionEligible = detail.importFieldCorrectionEligible,
+                    ).edit
+            val canEdit = correctionWired && editVisible
+            val editOrigin = if (canEdit) ordinaryOrigin else null
+            val editCategoryOptions =
+                if (canEdit && snapshot != null) {
+                    correctionCategoryOptions(snapshot, ordinaryOrigin?.categoryId)
+                } else {
+                    emptyList()
+                }
+            val editAccountOptions =
+                if (canEdit && snapshot != null) correctionAccountOptions(snapshot) else emptyList()
+            val historyResult = facade.queryTransactionVersionHistory?.query(transactionId)
+            val versionHistory =
+                (historyResult as? TransactionVersionHistoryResult.Success)
+                    ?.history
+                    ?.let(::darkVersionHistoryItems)
+                    .orEmpty()
+            val versionHistoryError =
+                historyResult
+                    ?.let(::transactionVersionHistoryFailureText)
+                    ?.takeIf { it.isNotEmpty() }
+            DarkTransactionDetailResult.Loaded(
+                darkTransactionDetailData(
+                    detail = detail,
+                    canVoid = canVoid,
+                    canEdit = canEdit,
+                    editOrigin = editOrigin,
+                    editCategoryOptions = editCategoryOptions,
+                    editAccountOptions = editAccountOptions,
+                    versionHistory = versionHistory,
+                    versionHistoryError = versionHistoryError,
+                ),
+            )
+        }
+        TransactionDetailResult.NotFound ->
+            DarkTransactionDetailResult.Unavailable(DARK_DETAIL_NOT_FOUND_MESSAGE)
+        TransactionDetailResult.InvalidState ->
+            DarkTransactionDetailResult.Unavailable(DARK_DETAIL_INVALID_MESSAGE)
+        TransactionDetailResult.Unavailable ->
+            DarkTransactionDetailResult.Unavailable(DARK_DETAIL_READ_FAILED_MESSAGE)
+    }
+}
