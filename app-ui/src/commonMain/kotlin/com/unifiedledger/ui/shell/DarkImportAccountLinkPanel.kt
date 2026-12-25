@@ -1,11 +1,9 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +36,8 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipGroup
 
 internal fun darkUnlinkedDefaultSelectedLabel(
     selectedAccountId: AccountId?,
@@ -216,7 +216,6 @@ private fun DarkAccountLinkCard(
     onCreateAndLink: (String, String, AccountKind) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
     val mapped = accounts.firstOrNull { it.accountId == selectedAccountId }
     // A linked channel starts collapsed to one sleek row; an unlinked one starts expanded so the
     // account chips are immediately reachable. Selecting an account auto-collapses the card.
@@ -256,15 +255,10 @@ private fun DarkAccountLinkCard(
         )
         return
     }
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surface,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
         val effectiveStatus =
             if (mapped != null) DarkImportAccountLinkStatus.LINKED else link.status
@@ -339,14 +333,13 @@ private fun DarkAccountLinkCard(
                 fontSize = 12.sp,
             )
         } else {
-            FlowRow(
+            MochiChipGroup(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                wrap = true,
             ) {
                 accounts.forEach { account ->
-                    DarkChip(
-                        text = account.label,
+                    MochiChip(
+                        label = account.label,
                         selected = account.accountId == selectedAccountId,
                         enabled = !busy,
                         onClick = {
