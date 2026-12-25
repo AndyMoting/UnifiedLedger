@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
+import com.unifiedledger.ui.UiStylePreset
 
 /**
  * The Android implementation of the settings port (D-374 决定 11): its OWN `SharedPreferences` file, so
@@ -28,6 +29,9 @@ class AndroidAppearancePreferences(
         context.applicationContext.getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
     private var appearanceMode: AppearanceMode by mutableStateOf(readAppearanceMode(store.getString(KEY_APPEARANCE, null)))
     private var masked: Boolean by mutableStateOf(store.getBoolean(KEY_AMOUNT_MASKED, false))
+    private var stylePresetValue: UiStylePreset by mutableStateOf(
+        UiStylePreset.fromStored(store.getString(KEY_STYLE_PRESET, null)),
+    )
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -43,6 +47,13 @@ class AndroidAppearancePreferences(
         store.edit().putBoolean(KEY_AMOUNT_MASKED, masked).apply()
     }
 
+    override fun stylePreset(): UiStylePreset = stylePresetValue
+
+    override fun setStylePreset(preset: UiStylePreset) {
+        stylePresetValue = preset
+        store.edit().putString(KEY_STYLE_PRESET, preset.name).apply()
+    }
+
     private fun readAppearanceMode(stored: String?): AppearanceMode = AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
 
     private companion object {
@@ -50,5 +61,6 @@ class AndroidAppearancePreferences(
         const val STORE_NAME: String = "unifiedledger.appearance"
         const val KEY_APPEARANCE: String = "appearance.mode"
         const val KEY_AMOUNT_MASKED: String = "appearance.amountMasked"
+        const val KEY_STYLE_PRESET: String = "appearance.stylePreset"
     }
 }

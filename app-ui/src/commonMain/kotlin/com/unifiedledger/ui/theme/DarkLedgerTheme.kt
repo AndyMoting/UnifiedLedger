@@ -15,7 +15,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.LocalAppearanceMode
+import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.isDarkAppearance
+import com.unifiedledger.ui.shell.QuietLedgerTheme
 
 const val DARK_LEDGER_TABULAR_NUM_FEATURE = "tnum"
 
@@ -47,15 +50,22 @@ data class DarkLedgerColors(
     /** System alert, validation error, destructive action, and rejection banner accent. */
     val signal: Color = Color(0xFFFF7C63),
     val signalSoft: Color = Color(0x26FF7C63),
+    /** Signal accent that stays readable as text on the tonal surfaces. */
+    val signalText: Color = Color(0xFFFFA28E),
     /** Positive financial inflow / income semantic accent. */
     val green: Color = Color(0xFF58C497),
     /** Financial outflow / expense / negative delta semantic accent (distinct from system [signal]). */
     val red: Color = Color(0xFFFF7C6D),
+    /** Solid destructive fill for the quiet palette's inverted danger actions. */
+    val redSolid: Color = Color(0xFFC83628),
     val amber: Color = Color(0xFFD9AD65),
     val teal: Color = Color(0xFF62B9A8),
     val violet: Color = Color(0xFFB2A0E5),
     val rose: Color = Color(0xFFE58A9F),
     val heroBg: Color = Color(0xFF1E2220),
+    /** Text color on the inverted [heroBg] / [ink] surfaces. */
+    val inkOn: Color = Color(0xFF0D100E),
+    /** Hero-panel text color kept for the existing hero surfaces. */
     val heroInk: Color = Color(0xFFF6F3EA),
 )
 
@@ -69,32 +79,35 @@ val LocalDarkLedgerColors = staticCompositionLocalOf { DarkLedgerColors() }
  */
 fun lightLedgerColors(): DarkLedgerColors =
     DarkLedgerColors(
-        bg = Color(0xFFF5F4EF),
+        bg = Color(0xFFF2F1EC),
         bgDeep = Color(0xFFECEAE3),
-        surface = Color(0xFFFFFFFF),
-        surface2 = Color(0xFFF1F0EA),
-        surface3 = Color(0xFFE5E4DC),
+        surface = Color(0xFFFCFBF8),
+        surface2 = Color(0xFFEBEBE4),
+        surface3 = Color(0xFFDFDFD7),
         surfaceGlass = Color(0xEDFFFFFF),
-        ink = Color(0xFF141714),
-        ink2 = Color(0xFF3A4039),
-        muted = Color(0xFF4F574E),
-        faint = Color(0xFF646C62),
-        line = Color(0x17141714),
-        line2 = Color(0x2B141714),
-        accent = Color(0xFF3E57C2),
-        accentStrong = Color(0xFF2F48B0),
-        accentSoft = Color(0x263E57C2),
+        ink = Color(0xFF131513),
+        ink2 = Color(0xFF30342F),
+        muted = Color(0xFF595F58),
+        faint = Color(0xFF636960),
+        line = Color(0x17131513),
+        line2 = Color(0x2B131513),
+        accent = Color(0xFF1E3FD9),
+        accentStrong = Color(0xFF1734BE),
+        accentSoft = Color(0xFFE4E8FA),
         accentOn = Color(0xFFFFFFFF),
-        accentText = Color(0xFF2E489F),
-        signal = Color(0xFFB3261E),
-        signalSoft = Color(0x1FB3261E),
+        accentText = Color(0xFF1935B5),
+        signal = Color(0xFFD34A31),
+        signalSoft = Color(0xFFF7E3DD),
+        signalText = Color(0xFFA03620),
         green = Color(0xFF1E7A4C),
-        red = Color(0xFFB23A2E),
+        red = Color(0xFFB33426),
+        redSolid = Color(0xFFBE3B2D),
         amber = Color(0xFF8A5A00),
         teal = Color(0xFF146F66),
         violet = Color(0xFF6449A8),
         rose = Color(0xFFA63D5B),
-        heroBg = Color(0xFF1F2421),
+        heroBg = Color(0xFF151715),
+        inkOn = Color(0xFFFCFBF8),
         heroInk = Color(0xFFF6F3EA),
     )
 
@@ -281,6 +294,7 @@ fun DarkLedgerTheme(
     textStyles: DarkLedgerTextStyles = DarkLedgerTextStyles(),
     typography: Typography = darkLedgerTypography(textStyles),
     darkTheme: Boolean = isDarkAppearance(LocalAppearanceMode.current),
+    stylePreset: UiStylePreset = LocalAppearancePreferences.current.stylePreset(),
     content: @Composable () -> Unit,
 ) {
     val resolvedColors =
@@ -300,10 +314,12 @@ fun DarkLedgerTheme(
         LocalDarkLedgerColors provides resolvedColors,
         LocalDarkLedgerTextStyles provides textStyles,
     ) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            typography = typography,
-            content = content,
-        )
+        QuietLedgerTheme(darkTheme = darkTheme, stylePreset = stylePreset) {
+            MaterialTheme(
+                colorScheme = colorScheme,
+                typography = typography,
+                content = content,
+            )
+        }
     }
 }

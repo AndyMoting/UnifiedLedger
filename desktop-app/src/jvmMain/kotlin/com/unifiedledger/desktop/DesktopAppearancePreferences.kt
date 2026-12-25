@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
+import com.unifiedledger.ui.UiStylePreset
 import java.util.prefs.Preferences
 
 /**
@@ -29,6 +30,9 @@ class DesktopAppearancePreferences(
     private var masked: Boolean by mutableStateOf(
         runCatching { store.getBoolean(KEY_AMOUNT_MASKED, false) }.getOrDefault(false),
     )
+    private var stylePresetValue: UiStylePreset by mutableStateOf(
+        UiStylePreset.fromStored(runCatching { store.get(KEY_STYLE_PRESET, null) }.getOrNull()),
+    )
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -44,6 +48,13 @@ class DesktopAppearancePreferences(
         persist { store.putBoolean(KEY_AMOUNT_MASKED, masked) }
     }
 
+    override fun stylePreset(): UiStylePreset = stylePresetValue
+
+    override fun setStylePreset(preset: UiStylePreset) {
+        stylePresetValue = preset
+        persist { store.put(KEY_STYLE_PRESET, preset.name) }
+    }
+
     private fun persist(write: () -> Unit) {
         runCatching {
             write()
@@ -56,11 +67,15 @@ class DesktopAppearancePreferences(
         const val NODE_PATH: String = "com/unifiedledger/desktop/appearance"
         const val KEY_APPEARANCE: String = "appearance.mode"
         const val KEY_AMOUNT_MASKED: String = "appearance.amountMasked"
+        const val KEY_STYLE_PRESET: String = "appearance.stylePreset"
 
         /** The product root: one user-scoped Preferences node per OS user. */
         fun forUser(): DesktopAppearancePreferences = DesktopAppearancePreferences(Preferences.userRoot().node(NODE_PATH))
 
         /** Maps a stored token to a mode, falling back fail-closed to [AppearanceMode.FollowSystem]. */
         internal fun readAppearanceMode(stored: String?): AppearanceMode = AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
+
+        /** Maps a stored token to a style preset, falling back fail-closed to [UiStylePreset.IOS]. */
+        internal fun readStylePreset(stored: String?): UiStylePreset = UiStylePreset.fromStored(stored)
     }
 }
