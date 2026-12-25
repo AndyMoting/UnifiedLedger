@@ -27,6 +27,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineScope
 
@@ -56,16 +58,16 @@ internal fun DarkAssetAccountRow(
     scope: CoroutineScope? = null,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(18.dp)
     val controller = manageController
     val coroutineScope = scope
+    val balanceDisplay = if (LocalAmountMask.current) maskAmountText(account.balanceText) else account.balanceText
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line, shape),
+                .background(colors.surface),
     ) {
         Row(
             modifier =
@@ -96,7 +98,7 @@ internal fun DarkAssetAccountRow(
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = account.balanceText,
+                text = balanceDisplay,
                 color = if (account.minorUnits < 0L) colors.red else colors.ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,

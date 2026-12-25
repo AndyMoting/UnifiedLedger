@@ -44,7 +44,6 @@ internal fun DarkAssetCreateCard(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

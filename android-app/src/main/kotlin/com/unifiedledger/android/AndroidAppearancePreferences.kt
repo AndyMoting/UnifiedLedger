@@ -3,6 +3,7 @@ package com.unifiedledger.android
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
@@ -32,6 +33,13 @@ class AndroidAppearancePreferences(
     private var stylePresetValue: UiStylePreset by mutableStateOf(
         UiStylePreset.fromStored(store.getString(KEY_STYLE_PRESET, null)),
     )
+    private val cardFaces = mutableStateMapOf<String, String>().apply {
+        store.all.forEach { (key, value) ->
+            if (key.startsWith(CARD_FACE_KEY_PREFIX) && value is String) {
+                put(key.removePrefix(CARD_FACE_KEY_PREFIX), value)
+            }
+        }
+    }
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -54,6 +62,19 @@ class AndroidAppearancePreferences(
         store.edit().putString(KEY_STYLE_PRESET, preset.name).apply()
     }
 
+    override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
+
+    override fun setAccountCardFace(accountId: String, encoded: String?) {
+        val key = CARD_FACE_KEY_PREFIX + accountId
+        if (encoded == null) {
+            cardFaces.remove(accountId)
+            store.edit().remove(key).apply()
+        } else {
+            cardFaces[accountId] = encoded
+            store.edit().putString(key, encoded).apply()
+        }
+    }
+
     private fun readAppearanceMode(stored: String?): AppearanceMode = AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
 
     private companion object {
@@ -62,5 +83,6 @@ class AndroidAppearancePreferences(
         const val KEY_APPEARANCE: String = "appearance.mode"
         const val KEY_AMOUNT_MASKED: String = "appearance.amountMasked"
         const val KEY_STYLE_PRESET: String = "appearance.stylePreset"
+        const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
     }
 }

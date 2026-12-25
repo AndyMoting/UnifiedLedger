@@ -1,6 +1,7 @@
 package com.unifiedledger.desktop
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
@@ -33,6 +34,20 @@ class DesktopAppearancePreferences(
     private var stylePresetValue: UiStylePreset by mutableStateOf(
         UiStylePreset.fromStored(runCatching { store.get(KEY_STYLE_PRESET, null) }.getOrNull()),
     )
+    private val cardFaces = mutableStateMapOf<String, String>()
+
+    init {
+        runCatching {
+            store.keys().forEach { key ->
+                if (key.startsWith(CARD_FACE_KEY_PREFIX)) {
+                    val value = store.get(key, null)
+                    if (value != null) {
+                        cardFaces[key.removePrefix(CARD_FACE_KEY_PREFIX)] = value
+                    }
+                }
+            }
+        }
+    }
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -55,6 +70,19 @@ class DesktopAppearancePreferences(
         persist { store.put(KEY_STYLE_PRESET, preset.name) }
     }
 
+    override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
+
+    override fun setAccountCardFace(accountId: String, encoded: String?) {
+        val key = CARD_FACE_KEY_PREFIX + accountId
+        if (encoded == null) {
+            cardFaces.remove(accountId)
+            persist { store.remove(key) }
+        } else {
+            cardFaces[accountId] = encoded
+            persist { store.put(key, encoded) }
+        }
+    }
+
     private fun persist(write: () -> Unit) {
         runCatching {
             write()
@@ -68,6 +96,7 @@ class DesktopAppearancePreferences(
         const val KEY_APPEARANCE: String = "appearance.mode"
         const val KEY_AMOUNT_MASKED: String = "appearance.amountMasked"
         const val KEY_STYLE_PRESET: String = "appearance.stylePreset"
+        const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
 
         /** The product root: one user-scoped Preferences node per OS user. */
         fun forUser(): DesktopAppearancePreferences = DesktopAppearancePreferences(Preferences.userRoot().node(NODE_PATH))
