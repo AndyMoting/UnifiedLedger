@@ -50,6 +50,31 @@ internal fun darkTagMerchantAnnotatedEntries(
     return DarkTagMerchantAnnotatedEntriesResult.Loaded(entries)
 }
 
+/**
+ * Reads the authoritative total count of the combined tag/merchant condition through the same
+ * combined read path, asking for a single entry (`pageSize = 1`) so the count comes from the query
+ * result rather than from an accumulated page. Returns `null` when unavailable or failed.
+ */
+internal suspend fun darkLoadCombinedSearchTotalCount(
+    gateway: DarkTagMerchantGateway?,
+    condition: SearchCondition,
+): Long? {
+    val active = gateway ?: return null
+    if (!active.filterAvailable) return null
+    val result =
+        try {
+            active.filterBySearchCondition(condition, pageSize = 1, cursor = null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return null
+        }
+    return when (result) {
+        is DarkTagMerchantFilterResult.Loaded -> result.page.totalCount
+        is DarkTagMerchantFilterResult.Failed -> null
+    }
+}
+
 internal fun filterBySearchConditionInLease(
     leaseScope: LedgerLeaseScope,
     facade: P503LedgerFacade,
@@ -116,5 +141,6 @@ internal fun filterBySearchConditionInLease(
         TagMerchantFilterReadResult.Success(readPage),
         condition.tagIds,
         facade.ledgerId,
+        totalCount = page.totalCount,
     ) { entry -> darkSearchResultItem(entry.row, snapshot, catalog) }
 }

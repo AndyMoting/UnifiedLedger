@@ -191,3 +191,13 @@ internal fun CatalogDialog.withAccountKind(kind: AccountKind): CatalogDialog =
         is CatalogDialog.CreateAccount -> if (lockKind) this else copy(kind = kind)
         else -> this
     }
+
+/** The frozen display label of one account kind. */
+internal fun accountKindText(kind: AccountKind): String =
+    when (kind) {
+        AccountKind.ASSET -> "资产"
+        AccountKind.LIABILITY -> "负债"
+        AccountKind.EQUITY -> "权益"
+        AccountKind.INCOME -> "收入"
+        AccountKind.EXPENSE -> "支出"
+    }

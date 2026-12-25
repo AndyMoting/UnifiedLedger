@@ -789,21 +789,6 @@ internal data class ImportBatchProgressSummary(
         get() = if (total == 0) 0f else processed.toFloat() / total.toFloat()
 }
 
-internal fun importBatchProgressSummary(state: P503AppState.ImportBatchSubmitting): ImportBatchProgressSummary {
-    val items = state.items
-    val pending = items.count { it.outcome == null }
-    val unknown = items.count { it.outcome is ImportBatchItemOutcome.Unknown }
-    return ImportBatchProgressSummary(
-        total = items.size,
-        processed = items.count { it.outcome != null },
-        confirmed = items.count { it.outcome is ImportBatchItemOutcome.Confirmed },
-        skipped = items.count { it.outcome is ImportBatchItemOutcome.Skipped },
-        failed = items.count { it.outcome is ImportBatchItemOutcome.Rejected || it.outcome is ImportBatchItemOutcome.CheckConflict },
-        unknown = unknown,
-        pending = pending,
-    )
-}
-
 internal fun importBatchProgressText(summary: ImportBatchProgressSummary): String =
     buildString {
         append("正在入账 ${summary.processed} / ${summary.total} · 已入账 ${summary.confirmed} · 跳过 ${summary.skipped} · 待处理 ${summary.pending}")
@@ -811,57 +796,8 @@ internal fun importBatchProgressText(summary: ImportBatchProgressSummary): Strin
         if (summary.unknown > 0) append(" · 需核对 ${summary.unknown}")
     }
 
-internal fun importBatchSubmittingCurrentItem(state: P503AppState.ImportBatchSubmitting): ImportBatchSubmittingItem? = if (state.dispatchPaused) null else state.items.firstOrNull { it.outcome == null }
-
-internal fun importBatchSubmittingPendingItems(state: P503AppState.ImportBatchSubmitting): List<ImportBatchSubmittingItem> = state.items.filter { it.outcome == null }
-
-internal fun importBatchSubmittingAttentionItems(state: P503AppState.ImportBatchSubmitting): List<ImportBatchSubmittingItem> =
-    state.items.filter {
-        it.outcome is ImportBatchItemOutcome.Unknown ||
-            it.outcome is ImportBatchItemOutcome.Skipped ||
-            it.outcome is ImportBatchItemOutcome.Rejected ||
-            it.outcome is ImportBatchItemOutcome.CheckConflict
-    }
-
-internal fun importBatchSubmittingConfirmedItems(state: P503AppState.ImportBatchSubmitting): List<ImportBatchSubmittingItem> = state.items.filter { it.outcome is ImportBatchItemOutcome.Confirmed }
-
 /** A terminal per-item outcome: everything except `null` (awaiting dispatch) and [ImportBatchItemOutcome.Unknown]. */
 internal fun isImportBatchOutcomeTerminal(outcome: ImportBatchItemOutcome?): Boolean = outcome != null && outcome !is ImportBatchItemOutcome.Unknown
-
-/** Whether any snapshot item is still awaiting dispatch (null outcome). */
-internal fun importBatchHasUndispatchedItems(state: P503AppState.ImportBatchSubmitting): Boolean = state.items.any { it.outcome == null }
-
-/** Whether any snapshot item still carries an in-session Unknown outcome (Q10.2). */
-internal fun importBatchHasUnknownItems(state: P503AppState.ImportBatchSubmitting): Boolean = state.items.any { it.outcome is ImportBatchItemOutcome.Unknown }
-
-/**
- * P704D-SPEC-01: whether the dispatch screen must render the explicit Resume/Abandon exits.
- * Both render while the loop is paused (Unknown landed); they ALSO render in the residual
- * stopped sub-state — the loop finished a resumed run cleanly (no undispatched item) but an
- * earlier Unknown item remains (its check came back 仍未知)： the reducer cannot auto-leave (an
- * Unknown item is not terminal), so without these affordances the state would have no
- * in-session exit (system back is intercepted; a persistently failing check would deadlock the
- * UI until restart). An active run (undispatched items, not paused) renders no exits, and a
- * fully terminal state never persists (the reducer auto-leaves on the last terminal outcome).
- */
-internal fun importBatchExitAvailable(state: P503AppState.ImportBatchSubmitting): Boolean =
-    state.dispatchPaused ||
-        (!importBatchHasUndispatchedItems(state) && importBatchHasUnknownItems(state))
-
-/**
- * P704D-SPEC-01: the Resume affordance's copy follows its reducer effect — continuing the
- * remaining items while any exist, or ending the batch (leaving to the overview with the
- * still-Unknown items carried in the retained result summary, their check entries intact).
- */
-internal fun importBatchResumeActionText(state: P503AppState.ImportBatchSubmitting): String = if (importBatchHasUndispatchedItems(state)) "继续派发剩余各项" else "结束本次批量并查看结果"
-
-/** P704D-SPEC-01: the paused/residual banner copy (both render the explicit exits). */
-internal fun importBatchExitBannerText(state: P503AppState.ImportBatchSubmitting): String =
-    if (state.dispatchPaused) {
-        "某项结果未知，已暂停后续各项；可核对该项后再继续，或放弃本次批量。"
-    } else {
-        "本次批量已派发完毕，仍有结果未知的项；可核对，或结束本次批量（未知项保留核对入口）。"
-    }
 
 /**
  * The per-kind confirm use case of one row (pure; the credit kinds share the credit use case —
@@ -1334,30 +1270,6 @@ internal fun runImportUnknownItemCheck(
         } catch (failure: Exception) {
             ImportUnknownCheckOutcome.StillUnknown
         }
-    }
-
-/**
- * Resolves the check target for one candidate id from the current state: an Unknown item inside
- * the submitting snapshot, or an Unknown item inside the retained overview result summary
- * (table 6.2a: 核对入口在 IMPORT 结果摘要内)， paired with the authorization clock sample it must
- * replay with. `null` when no Unknown item matches.
- */
-internal fun resolveImportUnknownCheckTarget(
-    state: P503AppState,
-    candidateId: ImportCandidateId,
-): Pair<ImportBatchItem, String>? =
-    when (state) {
-        is P503AppState.ImportBatchSubmitting ->
-            state.items
-                .firstOrNull { it.item.candidateId == candidateId && it.outcome is ImportBatchItemOutcome.Unknown }
-                ?.let { it.item to state.confirmedAt }
-        is P503AppState.OverviewEmpty ->
-            state.importReview
-                ?.batchResult
-                ?.items
-                ?.firstOrNull { it.item.candidateId == candidateId && it.outcome is ImportBatchItemOutcome.Unknown }
-                ?.let { summaryItem -> summaryItem.item to state.importReview!!.batchResult!!.confirmedAt }
-        else -> null
     }
 
 // ------------------------------------------------------------------ per-run pre-phase guard (P704D-QUAL-01/SPEC-02)

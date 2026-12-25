@@ -7,17 +7,30 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.ui.LedgerLeaseScope
 import com.unifiedledger.ui.P503LedgerFacade
 import com.unifiedledger.ui.occurredAtLocalDateText
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
-internal fun readOptions(
+internal suspend fun readOptions(
     leaseScope: LedgerLeaseScope,
     facade: P503LedgerFacade,
     generation: Int,
 ): DarkEntryOptionsResult {
     if (!leaseScope.isCurrentGeneration(generation)) return DarkEntryOptionsResult.Unavailable(NOT_READY_MESSAGE)
-    val expenseOptions = facade.optionsProvider.queryOptions()
-    val incomeOptions = facade.incomeOptionsProvider.queryOptions()
-    val transferOptions = facade.transferOptionsProvider.queryOptions()
-    val lendingOptions = facade.lendingOptionsProvider.queryOptions()
+    val (expenseOptions, incomeOptions, transferOptions, lendingOptions, selectionOptions) =
+        coroutineScope {
+            val expenseDeferred = async { facade.optionsProvider.queryOptions() }
+            val incomeDeferred = async { facade.incomeOptionsProvider.queryOptions() }
+            val transferDeferred = async { facade.transferOptionsProvider.queryOptions() }
+            val lendingDeferred = async { facade.lendingOptionsProvider.queryOptions() }
+            val selectionDeferred = async { facade.tagMerchantSelectionOptions() }
+            ParallelEntryCatalogQueries(
+                expenseOptions = expenseDeferred.await(),
+                incomeOptions = incomeDeferred.await(),
+                transferOptions = transferDeferred.await(),
+                lendingOptions = lendingDeferred.await(),
+                selectionOptions = selectionDeferred.await(),
+            )
+        }
     val accounts = LinkedHashMap<AccountId, DarkEntryAccountOption>()
 
     fun addAccount(option: PaymentAccountOption) {
@@ -41,7 +54,6 @@ internal fun readOptions(
         lendingOptions.counterparties
             .filter { it.active }
             .map { DarkEntryCounterpartyOption(it.counterpartyId, it.name) }
-    val selectionOptions = facade.tagMerchantSelectionOptions()
     val activeTags =
         selectionOptions?.tags.orEmpty().map { DarkEntryTagOption(TagId(it.id), it.name) }
     val activeMerchants =
@@ -78,3 +90,11 @@ internal fun readOptions(
         ),
     )
 }
+
+private data class ParallelEntryCatalogQueries<A, B, C, D, E>(
+    val expenseOptions: A,
+    val incomeOptions: B,
+    val transferOptions: C,
+    val lendingOptions: D,
+    val selectionOptions: E,
+)

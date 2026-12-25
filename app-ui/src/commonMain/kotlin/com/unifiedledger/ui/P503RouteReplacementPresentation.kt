@@ -91,28 +91,6 @@ internal class RouteReplacementFrozenRequest(
 )
 
 /**
- * D-372 batch 4: the retained frozen request after one landed transition.
- *
- * The reviewer's rulings: the FULL request is retained after the receipt AND after a read-back
- * failure (the user must still be able to check/re-read by hand), and it is released ONLY when the
- * replacement surface is left — replaced by a different surface instance (token mismatch) — or when
- * a typed outcome proves nothing can still need it (a no-write refusal / stale / rejection clears the
- * request id, and no receipt exists). A receipt therefore keeps it for the read-back retry; an
- * UNKNOWN submit keeps it for the manual status re-check.
- */
-internal fun retainedRouteReplacementRequestAfterLanding(
-    current: RouteReplacementFrozenRequest?,
-    landed: P503AppState,
-): RouteReplacementFrozenRequest? {
-    if (current == null) return null
-    val surface = landed as? P503AppState.RouteReplacement ?: return null
-    if (surface.surfaceToken != current.surfaceToken) return null
-    // Still useful while the submit is pending/unknown (re-check) or a receipt waits for its
-    // read-back / read-back retry. A proven no-write or a cleared request id releases it.
-    return if (surface.submitting || surface.receipt != null) current else null
-}
-
-/**
  * D-372 batch 4: how one commit attempt ended, BEFORE any state lands. The distinction the reviewer
  * asked for: [GenerationChanged] means the captured graph is gone and nothing was submitted;
  * [Unresolved] means the command may have committed and its outcome is still unknown (the manual
@@ -129,21 +107,6 @@ internal sealed interface RouteReplacementCommitOutcome {
     /** The ledger generation captured at confirm is no longer the leased one: nothing was sent. */
     data object GenerationChanged : RouteReplacementCommitOutcome
 }
-
-/**
- * The detail's replacement entry gate: `detailSubSurfaceEntriesVisible(returnTo).edit` (HOME-only —
- * no secondary read-only detail ever offers it, and the frozen triple is not extended), the five
- * composition-wiring probes, an AVAILABLE preview, and a CAPTURED ledger generation (a preview whose
- * generation is unknown can never be confirmed, so it must not offer an entry either). A
- * failed/unproven preview never renders the entry, and it is never presented as "no eligible target
- * account".
- */
-internal fun routeReplacementEntryVisible(
-    returnTo: TransactionDetailReturnTo?,
-    wired: Boolean,
-    preview: ImportRouteReplacementPreview?,
-    graphGeneration: Generation?,
-): Boolean = detailSubSurfaceEntriesVisible(returnTo).edit && wired && preview != null && graphGeneration != null
 
 /** The observed owned/real ASSET leg of the preview (the fixed side of both approved shapes). */
 internal fun ImportRouteReplacementPreview.observedAssetLeg() = legs.firstOrNull { leg -> leg.role == com.unifiedledger.application.ImportRouteReplacementPreviewLegRole.OWNED_REAL_ASSET }
@@ -204,21 +167,6 @@ internal fun <T> routeReplacementReadAttempt(block: () -> T): T? =
     }
 
 /**
- * D-372 batch 4: whether the surface may offer an explicit READ-BACK retry.
- *
- * Why a read-back retry and NOT a commit-status re-check after a read-back failure:
- * - the receipt is already authoritative — the command DID land. The standalone resolver can only
- *   answer "matching receipt" (the same one) or a conflict, never re-read the detail, so it cannot
- *   repair a failed read-back;
- * - the reducer absorbs a repeated determinate result anyway (first-receipt dedupe), so a resolver
- *   check after a landed receipt would change nothing but would look like a control that works;
- * - the honest recovery is the SAME completeness-verified read (detail + histories + effective
- *   version) run again explicitly. This predicate is that retry's gate; the frozen request stays
- *   retained so its captured generation can bind the retry.
- */
-internal fun routeReplacementReadbackRetryAllowed(state: P503AppState.RouteReplacement): Boolean = state.readbackFailed && state.receipt != null && !state.submitting && !state.submitUnknown
-
-/**
  * D-372 batch 4: the monotonic READ-EPOCH mint for the asynchronous reads of ONE replacement
  * surface. Every options/candidate/refresh read stamps its landing with a strictly newer epoch, and
  * the reducer applies a landing only when it is not OLDER than the latest one already applied. That
@@ -256,45 +204,6 @@ internal fun routeReplacementEligibleOriginalIds(
     preview: ImportRouteReplacementPreview,
     rows: List<ManualRefundCandidate>,
 ): Set<TransactionId> = routeReplacementRefundCandidates(preview, rows).map { it.transactionId }.toSet()
-
-/**
- * Whether the TRANSFER picker shows its "re-read the preview" escape: only when the eligible-account
- * projection read FAILED ([RouteReplacementTargetOptions.Unavailable]) and the surface is neither in
- * flight nor finished. The linked-refund shape has its own retry on the candidate footer, so this
- * must never be shown for it (and never as an account error for a refund).
- */
-internal fun routeReplacementOptionsRefreshVisible(state: P503AppState.RouteReplacement): Boolean =
-    state.preview?.offer is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer &&
-        state.targetOptions == RouteReplacementTargetOptions.Unavailable &&
-        !state.submitting &&
-        !state.submitUnknown &&
-        state.receipt == null
-
-/**
- * Whether the surface may start a commit right now. Besides the state guards, the chosen target must
- * be a MEMBER of the set the user was actually shown: a transfer account from the loaded projection,
- * or an original expense from the loaded + capacity-filtered candidate rows. Membership is the ONE
- * authorization rule for both the confirm gate and the request builder, so a forged/stale draft can
- * never reach the commit port.
- */
-internal fun routeReplacementCanConfirm(state: P503AppState.RouteReplacement): Boolean {
-    val preview = state.preview ?: return false
-    // A preview without a captured generation can never be submitted safely (fail-closed): the
-    // confirm path has no active-generation fallback.
-    if (state.graphGeneration == null) return false
-    if (state.submitting || state.submitUnknown || state.stale || state.readbackFailed || state.receipt != null) return false
-    return when (preview.offer) {
-        is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer -> {
-            if (state.targetOptions !is RouteReplacementTargetOptions.Loaded) return false
-            val draft = state.target as? RouteReplacementTargetDraft.Transfer ?: return false
-            draft.destinationAccountId in routeReplacementEligibleTransferAccountIds(preview, state.targetOptions)
-        }
-        is ImportRouteReplacementPreviewOffer.LinkedRefund -> {
-            val draft = state.target as? RouteReplacementTargetDraft.LinkedRefund ?: return false
-            draft.originalTransactionId in routeReplacementEligibleOriginalIds(preview, state.refundCandidates.rows)
-        }
-    }
-}
 
 /**
  * D-372 batch 4: the target-options READ seam — the reviewer's availability distinction.
@@ -464,54 +373,6 @@ internal fun routeReplacementResultFromResolution(
         ImportRouteReplacementCommitResolution.Unavailable,
         -> null
     }
-
-/**
- * The landing event of one manual lost-commit re-check, resolved against the RETAINED request the
- * host froze at confirm time. A determinate hit lands as the existing result event (stamped with the
- * surface's transaction id + token); the resolver's `Absent`/`Unavailable` map to the still-unknown
- * marker on THIS surface's own enum. The request id is never re-minted here.
- */
-internal fun routeReplacementRecheckEvent(
-    transactionId: TransactionId,
-    surfaceToken: Long,
-    retained: ImportRouteReplacementRequest,
-    resolve: (ImportRouteReplacementRequest) -> ImportRouteReplacementCommitResolution,
-): P503UiEvent {
-    val resolution = resolve(retained)
-    return when (resolution) {
-        is ImportRouteReplacementCommitResolution.MatchingReceipt ->
-            P503UiEvent.RouteReplacementResult(
-                transactionId = transactionId,
-                surfaceToken = surfaceToken,
-                result =
-                    ImportRouteReplacementResult.NoChange(
-                        receipt = resolution.receipt,
-                        reasonCode = com.unifiedledger.application.IMPORT_ROUTE_REPLACEMENT_NO_CHANGE_REASON_CODE,
-                    ),
-            )
-        ImportRouteReplacementCommitResolution.SnapshotConflict ->
-            P503UiEvent.RouteReplacementResult(
-                transactionId = transactionId,
-                surfaceToken = surfaceToken,
-                result = ImportRouteReplacementResult.Rejected(SpineDiagnostics.requestIdentityConflict(retained.identity.requestId)),
-            )
-        ImportRouteReplacementCommitResolution.Absent ->
-            P503UiEvent.RetryRouteReplacementStatusCheck(transactionId, surfaceToken, RouteReplacementCheckOutcome.ABSENT)
-        ImportRouteReplacementCommitResolution.Unavailable ->
-            P503UiEvent.RetryRouteReplacementStatusCheck(transactionId, surfaceToken, RouteReplacementCheckOutcome.UNAVAILABLE)
-    }
-}
-
-/**
- * D-372 batch 4: the re-check landing when the check itself cannot run (resolver unwired, the
- * captured graph superseded, the store unreadable). It is deliberately NOT a "graph changed"/no-write
- * claim: the prior write MAY have landed, so this must stay the still-UNKNOWN marker — the request
- * is preserved and the surface remains re-checkable.
- */
-internal fun routeReplacementUncheckableEvent(
-    transactionId: TransactionId,
-    surfaceToken: Long,
-): P503UiEvent = P503UiEvent.RetryRouteReplacementStatusCheck(transactionId, surfaceToken, RouteReplacementCheckOutcome.UNAVAILABLE)
 
 /**
  * The receipt of a determinate landing, `null` for every non-landing result. A helper so the host's

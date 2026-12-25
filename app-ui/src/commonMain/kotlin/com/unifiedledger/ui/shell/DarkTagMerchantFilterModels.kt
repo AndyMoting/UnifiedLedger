@@ -28,6 +28,11 @@ data class DarkTagMerchantFilterPage(
     val nextCursor: TagMerchantFilterCursor?,
     /** Per-tag ordinary net expense groups; groups overlap and are never additive. */
     val tagGroupTotals: Map<TagId, Map<CurrencyUnit, Long>>,
+    /**
+     * The authoritative count of the whole filtered population reported by the read query, never
+     * the size of this paginated page. `null` when the read path could not supply it.
+     */
+    val totalCount: Long? = null,
 )
 
 sealed interface DarkTagMerchantFilterResult {

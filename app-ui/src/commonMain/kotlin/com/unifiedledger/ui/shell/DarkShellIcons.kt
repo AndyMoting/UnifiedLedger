@@ -1,97 +1,126 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
+import ui.feice.mochi.icons.rememberMochiLucideIcon
 
+/**
+ * Quiet Ledger shell icons backed by the `mochi-icons` Lucide set through
+ * [rememberMochiLucideIcon], which auto-initializes on both Android and Desktop JVM.
+ */
 internal object DarkShellIcons {
-    val Ledger: ImageVector by lazy {
-        shellVectorIcon(
-            name = "DarkShell.Ledger",
-            pathData = "M5 4.5h11a2 2 0 0 1 2 2v13a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2v-12a2 2 0 0 1 1-2ZM8 9h7M8 13h5",
-            strokeWidth = 1.9f,
-        )
-    }
+    val ChevronDown: ImageVector
+        @Composable
+        get() = lucideIcon("chevron-down")
 
-    val Assets: ImageVector by lazy {
-        shellVectorIcon(
-            name = "DarkShell.Assets",
-            pathData = "M3.5 7.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9ZM15.5 12h4.5",
-            strokeWidth = 1.9f,
-        )
-    }
+    val ChevronRight: ImageVector
+        @Composable
+        get() = lucideIcon("chevron-right")
 
-    val Mine: ImageVector by lazy {
-        shellVectorIcon(
-            name = "DarkShell.Mine",
-            pathData = "M12 12a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5ZM5 19.5a7 7 0 0 1 14 0",
-            strokeWidth = 1.9f,
-        )
-    }
+    val Ledger: ImageVector
+        @Composable
+        get() = lucideIcon("receipt-text")
 
-    val Insights: ImageVector by lazy {
-        shellVectorIcon(
-            name = "DarkShell.Insights",
-            pathData = "M4.5 19.5h15M7.5 16.5v-5M12 16.5v-9M16.5 16.5v-6.5",
-            strokeWidth = 1.9f,
-        )
-    }
+    val Assets: ImageVector
+        @Composable
+        get() = lucideIcon("wallet")
 
-    val Add: ImageVector by lazy {
-        shellVectorIcon(
-            name = "DarkShell.Add",
-            pathData = "M12 5.5v13M5.5 12h13",
-            strokeWidth = 2.2f,
-        )
-    }
+    val Mine: ImageVector
+        @Composable
+        get() = lucideIcon("settings")
 
-    val Back: ImageVector by lazy {
-        shellVectorIcon(
-            name = "DarkShell.Back",
-            pathData = "M14.5 5.5 8 12l6.5 6.5",
-            strokeWidth = 2.1f,
-        )
-    }
+    val Insights: ImageVector
+        @Composable
+        get() = lucideIcon("chart-column")
 
-    val Close: ImageVector by lazy {
-        shellVectorIcon(
-            name = "DarkShell.Close",
-            pathData = "M6.5 6.5l11 11M17.5 6.5l-11 11",
-            strokeWidth = 2.1f,
-        )
-    }
+    val Add: ImageVector
+        @Composable
+        get() = lucideIcon("plus")
 
-    val Swap: ImageVector by lazy {
-        shellVectorIcon(
-            name = "DarkShell.Swap",
-            pathData = "M6.5 9.5h11l-3-3M17.5 14.5h-11l3 3",
-            strokeWidth = 1.9f,
-        )
-    }
+    val Back: ImageVector
+        @Composable
+        get() = lucideIcon("chevron-left")
+
+    val Close: ImageVector
+        @Composable
+        get() = lucideIcon("x")
+
+    val Swap: ImageVector
+        @Composable
+        get() = lucideIcon("arrow-left-right")
+
+    val Search: ImageVector
+        @Composable
+        get() = lucideIcon("search")
+
+    val Trash: ImageVector
+        @Composable
+        get() = lucideIcon("trash")
+
+    val Eye: ImageVector
+        @Composable
+        get() = lucideIcon("eye")
+
+    val EyeOff: ImageVector
+        @Composable
+        get() = lucideIcon("eye-off")
+
+    val Tag: ImageVector
+        @Composable
+        get() = lucideIcon("tag")
+
+    val Store: ImageVector
+        @Composable
+        get() = lucideIcon("store")
+
+    val Download: ImageVector
+        @Composable
+        get() = lucideIcon("download")
+
+    val Upload: ImageVector
+        @Composable
+        get() = lucideIcon("upload")
+
+    val Palette: ImageVector
+        @Composable
+        get() = lucideIcon("palette")
+
+    val Clock: ImageVector
+        @Composable
+        get() = lucideIcon("clock")
+
+    val Database: ImageVector
+        @Composable
+        get() = lucideIcon("database")
+
+    val Landmark: ImageVector
+        @Composable
+        get() = lucideIcon("landmark")
+
+    val Sliders: ImageVector
+        @Composable
+        get() = lucideIcon("sliders-horizontal")
+
+    val Check: ImageVector
+        @Composable
+        get() = lucideIcon("check")
+
+    val CreditCard: ImageVector
+        @Composable
+        get() = lucideIcon("credit-card")
 }
 
-private fun shellVectorIcon(
-    name: String,
-    pathData: String,
-    strokeWidth: Float,
-): ImageVector =
+private val EmptyFallbackIcon: ImageVector by lazy {
     ImageVector
         .Builder(
-            name = name,
+            name = "DarkShell.EmptyFallback",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = addPathNodes(pathData),
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = strokeWidth,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
+        ).build()
+}
+
+@Composable
+private fun lucideIcon(name: String): ImageVector = rememberMochiLucideIcon(name) ?: EmptyFallbackIcon

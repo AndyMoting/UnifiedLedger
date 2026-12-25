@@ -1,8 +1,5 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,22 +10,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalUiStylePreset
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiButtonStyle
 
 internal val SHEET_CONTROL_SIZE = 36.dp
+internal val QUICK_ENTRY_TOP_BAR_HEIGHT = 52.dp
 
 @Composable
 internal fun DarkQuickEntryTopBar(
@@ -40,7 +38,7 @@ internal fun DarkQuickEntryTopBar(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(QUICK_ENTRY_TOP_BAR_HEIGHT)
                 .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -68,21 +66,23 @@ internal fun DarkSheetIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val colors = DarkLedgerTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(SHEET_CONTROL_SIZE)
-                .clip(CircleShape)
-                .background(colors.surface2)
-                .border(1.dp, colors.line2, CircleShape)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
+    QuietGlassIconButton(
+        onClick = onClick,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        enabled = enabled,
+        size = SHEET_CONTROL_SIZE,
+        fallbackStyle =
+            if (LocalUiStylePreset.current == UiStylePreset.NOTHING) {
+                MochiButtonStyle.Outlined
+            } else {
+                MochiButtonStyle.Tonal
+            },
+    ) { tint ->
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (enabled) colors.ink else colors.faint,
+            contentDescription = null,
+            tint = tint,
             modifier = Modifier.size(18.dp),
         )
     }

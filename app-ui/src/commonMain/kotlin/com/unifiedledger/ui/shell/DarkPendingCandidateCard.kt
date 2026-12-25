@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -52,7 +53,7 @@ internal fun DarkCandidateCard(
     onIgnore: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     Column(
         modifier =
             Modifier
@@ -75,7 +76,7 @@ internal fun DarkCandidateCard(
         item.statusHint?.let { hint ->
             Text(
                 text = hint,
-                color = if (item.canConfirm) colors.muted else colors.signal,
+                color = if (item.canConfirm) colors.muted else colors.signalText,
                 fontSize = 12.sp,
             )
         }
@@ -108,7 +109,7 @@ internal fun DarkCandidateCard(
         message?.let { text ->
             Text(
                 text = text,
-                color = colors.signal,
+                color = colors.signalText,
                 fontSize = 12.sp,
             )
         }
@@ -128,6 +129,7 @@ internal fun DarkCandidateCard(
 @Composable
 private fun DarkCandidateHeader(item: DarkImportCandidateItem) {
     val colors = DarkLedgerTheme.colors
+    val signed = formatDarkPreviewSignedAmount(item.amountText, item.row.directionToken, item.usesIncomeCategory)
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
@@ -152,7 +154,7 @@ private fun DarkCandidateHeader(item: DarkImportCandidateItem) {
         }
         Spacer(Modifier.width(10.dp))
         Text(
-            text = item.amountText,
+            text = darkDisplayAmount(signed, LocalAmountMask.current),
             color = colors.ink,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
@@ -167,7 +169,7 @@ private fun DarkCandidateBadges(item: DarkImportCandidateItem) {
         when (item.status) {
             DarkImportCandidateStatus.CONFIRMABLE -> colors.green
             DarkImportCandidateStatus.SUSPECTED_DUPLICATE -> colors.amber
-            DarkImportCandidateStatus.INCOMPLETE -> colors.signal
+            DarkImportCandidateStatus.INCOMPLETE -> colors.signalText
         }
     Row(
         modifier = Modifier.fillMaxWidth(),

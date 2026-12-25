@@ -524,6 +524,7 @@ internal class SqlDelightP806SnapshotReader(
                             row.amount_minor,
                             CurrencyUnit(row.currency_code, row.currency_precision.toInt()),
                         ),
+                    categoryName = row.category_history_name ?: row.category_account_name,
                 )
             }
         return P806AccountPostingsPage(mapped, nextCursor)

@@ -1,0 +1,113 @@
+package com.unifiedledger.desktop
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.unifiedledger.ui.AppearanceMode
+import com.unifiedledger.ui.AppearancePreferences
+import com.unifiedledger.ui.UiStylePreset
+import java.util.prefs.Preferences
+
+/**
+ * The desktop implementation of the settings port (spec §3.6 / D-374 item 11): a
+ * `java.util.prefs.Preferences` node of its own, so appearance settings can never collide
+ * with, or be wiped by, the ledger's own storage. Values are read synchronously once at
+ * construction; each setter updates the snapshot state and writes through best-effort.
+ *
+ * Snapshot state is used so a settings surface reading the port inside composition
+ * recomposes when a setter changes a value.
+ *
+ * Fail-closed: an unknown or missing stored value resolves to the documented default
+ * (follow the system / no masking) instead of guessing; a backing-store failure never
+ * crashes the app and leaves the in-memory value authoritative for this session.
+ */
+class DesktopAppearancePreferences(
+    private val store: Preferences,
+) : AppearancePreferences {
+    private var appearanceMode: AppearanceMode by mutableStateOf(
+        readAppearanceMode(runCatching { store.get(KEY_APPEARANCE, null) }.getOrNull()),
+    )
+    private var masked: Boolean by mutableStateOf(
+        runCatching { store.getBoolean(KEY_AMOUNT_MASKED, false) }.getOrDefault(false),
+    )
+    private var stylePresetValue: UiStylePreset by mutableStateOf(
+        UiStylePreset.fromStored(runCatching { store.get(KEY_STYLE_PRESET, null) }.getOrNull()),
+    )
+    private val cardFaces = mutableStateMapOf<String, String>()
+
+    init {
+        runCatching {
+            store.keys().forEach { key ->
+                if (key.startsWith(CARD_FACE_KEY_PREFIX)) {
+                    val value = store.get(key, null)
+                    if (value != null) {
+                        cardFaces[key.removePrefix(CARD_FACE_KEY_PREFIX)] = value
+                    }
+                }
+            }
+        }
+    }
+
+    override fun appearance(): AppearanceMode = appearanceMode
+
+    override fun setAppearance(appearance: AppearanceMode) {
+        appearanceMode = appearance
+        persist { store.put(KEY_APPEARANCE, appearance.name) }
+    }
+
+    override fun amountMasked(): Boolean = masked
+
+    override fun setAmountMasked(masked: Boolean) {
+        this.masked = masked
+        persist { store.putBoolean(KEY_AMOUNT_MASKED, masked) }
+    }
+
+    override fun stylePreset(): UiStylePreset = stylePresetValue
+
+    override fun setStylePreset(preset: UiStylePreset) {
+        stylePresetValue = preset
+        persist { store.put(KEY_STYLE_PRESET, preset.name) }
+    }
+
+    override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
+
+    override fun setAccountCardFace(
+        accountId: String,
+        encoded: String?,
+    ) {
+        val key = CARD_FACE_KEY_PREFIX + accountId
+        if (encoded == null) {
+            cardFaces.remove(accountId)
+            persist { store.remove(key) }
+        } else {
+            cardFaces[accountId] = encoded
+            persist { store.put(key, encoded) }
+        }
+    }
+
+    private fun persist(write: () -> Unit) {
+        runCatching {
+            write()
+            store.flush()
+        }
+    }
+
+    companion object {
+        /** Dedicated preference node path (spec §3.6), separate from any ledger storage. */
+        const val NODE_PATH: String = "com/unifiedledger/desktop/appearance"
+        const val KEY_APPEARANCE: String = "appearance.mode"
+        const val KEY_AMOUNT_MASKED: String = "appearance.amountMasked"
+        const val KEY_STYLE_PRESET: String = "appearance.stylePreset"
+        const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
+
+        /** The product root: one user-scoped Preferences node per OS user. */
+        fun forUser(): DesktopAppearancePreferences = DesktopAppearancePreferences(Preferences.userRoot().node(NODE_PATH))
+
+        /** Maps a stored token to a mode, falling back fail-closed to [AppearanceMode.FollowSystem]. */
+        internal fun readAppearanceMode(stored: String?): AppearanceMode = AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
+
+        /** Maps a stored token to a style preset, falling back fail-closed to [UiStylePreset.IOS]. */
+        internal fun readStylePreset(stored: String?): UiStylePreset = UiStylePreset.fromStored(stored)
+    }
+}

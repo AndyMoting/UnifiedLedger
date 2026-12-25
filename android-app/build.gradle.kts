@@ -93,7 +93,7 @@ dependencies {
     implementation(compose.foundation)
 
     // Debug-only Compose preview tooling for the core-screen gallery
-    // (`app-ui`'s `HigScreenPreviewGallery` and the `@Preview` entry points in `src/debug`).
+    // (`@Preview` entry points in `src/debug`).
     debugImplementation(compose.uiTooling)
     debugImplementation(compose.preview)
 

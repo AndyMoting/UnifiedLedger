@@ -10,6 +10,7 @@ import com.unifiedledger.application.SelfEntryPrefill
 /** Intake, share-delivery, template, catalog-bootstrap and format state of [DarkMineController]. */
 internal interface DarkMineIntakeState {
     var importing: Boolean
+    var importProgress: DarkImportProgress?
     var importMessage: String?
     var intakeSummaryLines: List<String>
     var intakeRejectedLines: List<String>
@@ -34,6 +35,7 @@ internal interface DarkMineIntakeState {
 
 internal class DarkMineIntakeStateImpl : DarkMineIntakeState {
     override var importing by mutableStateOf(false)
+    override var importProgress by mutableStateOf<DarkImportProgress?>(null)
     override var importMessage by mutableStateOf<String?>(null)
     override var intakeSummaryLines by mutableStateOf<List<String>>(emptyList())
     override var intakeRejectedLines by mutableStateOf<List<String>>(emptyList())
@@ -55,3 +57,10 @@ internal class DarkMineIntakeStateImpl : DarkMineIntakeState {
     override var templateDownloadIsError by mutableStateOf(false)
     override var templateDownloadRunning by mutableStateOf(false)
 }
+
+/**
+ * Live staged intake progress read through the controller's existing [DarkMineIntakeCoordinator]
+ * handle, keeping the compatibility façade untouched while Compose observes the snapshot state.
+ */
+internal val DarkMineController.importProgress: DarkImportProgress?
+    get() = intakeCoordinator.importProgress

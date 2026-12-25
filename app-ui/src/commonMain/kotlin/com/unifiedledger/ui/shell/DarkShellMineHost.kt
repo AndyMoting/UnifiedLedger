@@ -206,6 +206,7 @@ internal fun DarkShellMineScreenHost(
             onReady = { if (currentShowMine.value) onMineReadyChange(true) },
             tagMerchantGateway = tagMerchantGateway,
             onDataChanged = { incrementDataVersion() },
+            onOpenRecycleBin = { onShowRecycleBinChange(true) },
         )
     }
 }

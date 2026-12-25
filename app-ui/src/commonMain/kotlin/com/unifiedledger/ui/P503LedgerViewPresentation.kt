@@ -211,22 +211,6 @@ data class FlowRowsView(
     val month: kotlinx.datetime.YearMonth? = null,
 )
 
-/**
- * G3: whether one `AnalysisMonthShift` evaluation actually moved the shared cursor, i.e. whether
- * trigger (c) must re-request the monthly payload. An absorbed shift (out of the frozen SelectMonth
- * domain, no resolvable base month) leaves the cursor unchanged and must not fire a wasted read.
- * Both sides must be the same overview shape — the reducer never turns a non-overview state into an
- * overview on a shift — so anything else returns `null` (no re-request).
- */
-internal fun analysisMonthShiftReRequest(
-    before: P503AppState?,
-    after: P503AppState?,
-): P503AppState.OverviewEmpty? {
-    val beforeOverview = before as? P503AppState.OverviewEmpty ?: return null
-    val afterOverview = after as? P503AppState.OverviewEmpty ?: return null
-    return if (afterOverview.selectedMonth != beforeOverview.selectedMonth) afterOverview else null
-}
-
 /** G3: the frozen-domain month-stepper edges shared by the month selector and the trend arrows. */
 internal data class MonthStepEdges(
     val previous: YearMonth?,
@@ -365,13 +349,6 @@ internal fun specialKindDisclosure(activity: MonthlyActivity?): String? {
     if (counts.isEmpty()) return null
     return "特殊科目（不计入普通收支）：${counts.joinToString("、")}"
 }
-
-/**
- * F1 (spec 4.3/C04): the retained overview a READ failure must keep on screen behind its explicit
- * failure banner, or `null` when the bare recoverable failure page applies — every failure path
- * without a retained monthly overview (all pre-P7-03 READ failures) and every SUBMISSION failure.
- */
-internal fun retainedReadFailureOverview(failure: P503AppState.InfrastructureFailure): P503AppState.OverviewEmpty? = failure.monthlyOverview
 
 /** One fully successful monthly cycle (F3): payload, SelectMonth domain and trend read together. */
 internal sealed interface MonthlyCycleOutcome {

@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,9 +45,12 @@ import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private val ACCOUNT_FLOW_TOP_BAR_HEIGHT = 52.dp
 
 internal fun darkAccountFlowCountText(totalCount: Int): String = "共 $totalCount 条账户变动"
 
@@ -235,60 +239,74 @@ internal fun DarkAccountFlowSheet(
         return
     }
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        DarkAccountFlowTopBar(
-            onDismiss = onDismiss,
-            showReconciliation = reconciliationGateway?.available == true,
-            onOpenReconciliation = { showReconciliation = true },
-        )
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DarkAccountFlowHeaderCard(account = account)
-            val total = controller.totalCount
-            if (controller.loaded && total != null) {
-                Text(
-                    text = darkAccountFlowCountText(total),
-                    color = colors.muted,
-                    fontSize = 12.sp,
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    QuietGlassSheetScaffold(
+        modifier = modifier,
+        topBar = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                DarkAccountFlowTopBar(
+                    onDismiss = onDismiss,
+                    showReconciliation = reconciliationGateway?.available == true,
+                    onOpenReconciliation = { showReconciliation = true },
                 )
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                controller.loading -> DarkAccountFlowMessage(text = "正在读取账户流水…")
-                controller.loadError != null -> {
-                    DarkAccountFlowErrorState(
-                        message = controller.loadError.orEmpty(),
-                        onRetry = { reloadNonce += 1 },
-                    )
+        },
+        body = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(top = statusBarTop + ACCOUNT_FLOW_TOP_BAR_HEIGHT),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    DarkAccountFlowHeaderCard(account = account)
+                    val total = controller.totalCount
+                    if (controller.loaded && total != null) {
+                        Text(
+                            text = darkAccountFlowCountText(total),
+                            color = colors.muted,
+                            fontSize = 12.sp,
+                        )
+                    }
                 }
-                !controller.loaded -> {
-                    DarkAccountFlowErrorState(
-                        message = DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE,
-                        onRetry = { reloadNonce += 1 },
-                    )
-                }
-                controller.items.isEmpty() -> DarkAccountFlowMessage(text = DARK_ACCOUNT_FLOW_EMPTY_MESSAGE)
-                else -> {
-                    DarkAccountFlowList(
-                        controller = controller,
-                        onOpenTransaction = onOpenTransaction,
-                        onLoadMore = onLoadMore,
-                    )
+                Spacer(Modifier.height(10.dp))
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        controller.loading -> DarkAccountFlowMessage(text = "正在读取账户流水…")
+                        controller.loadError != null -> {
+                            DarkAccountFlowErrorState(
+                                message = controller.loadError.orEmpty(),
+                                onRetry = { reloadNonce += 1 },
+                            )
+                        }
+                        !controller.loaded -> {
+                            DarkAccountFlowErrorState(
+                                message = DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE,
+                                onRetry = { reloadNonce += 1 },
+                            )
+                        }
+                        controller.items.isEmpty() -> DarkAccountFlowMessage(text = DARK_ACCOUNT_FLOW_EMPTY_MESSAGE)
+                        else -> {
+                            DarkAccountFlowList(
+                                controller = controller,
+                                onOpenTransaction = onOpenTransaction,
+                                onLoadMore = onLoadMore,
+                            )
+                        }
+                    }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -299,7 +317,7 @@ private fun DarkAccountFlowTopBar(
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth().height(ACCOUNT_FLOW_TOP_BAR_HEIGHT).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         DarkBackButton(onClick = onDismiss)
@@ -323,6 +341,7 @@ private fun DarkAccountFlowTopBar(
 @Composable
 private fun DarkAccountFlowHeaderCard(account: DarkAssetAccountItem) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier =
@@ -353,7 +372,7 @@ private fun DarkAccountFlowHeaderCard(account: DarkAssetAccountItem) {
             fontSize = 11.sp,
         )
         Text(
-            text = account.balanceText,
+            text = darkDisplayAmount(account.balanceText, masked),
             color = if (account.minorUnits < 0L) colors.red else colors.ink,
             fontSize = 26.sp,
             fontWeight = FontWeight.SemiBold,
@@ -392,6 +411,7 @@ private fun DarkAccountFlowRow(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val shape = RoundedCornerShape(16.dp)
     Row(
         modifier =
@@ -429,7 +449,7 @@ private fun DarkAccountFlowRow(
         }
         Spacer(Modifier.width(10.dp))
         Text(
-            text = item.amountText,
+            text = darkDisplayAmount(item.amountText, masked),
             color = if (item.minorUnits < 0L) colors.red else colors.ink,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,

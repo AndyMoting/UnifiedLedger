@@ -145,6 +145,7 @@
 5	com.unifiedledger.data.P802SearchReadVectorsTest
 5	com.unifiedledger.data.P802SearchScaleTest
 5	com.unifiedledger.data.P803ManualRefundCandidateReadTest
+5	com.unifiedledger.data.P806AccountFlowCategoryNameTest
 5	com.unifiedledger.data.Rg04ImportLifecycleEndToEndTest
 5	com.unifiedledger.data.Rg04RawJsonEndToEndTest
 5	com.unifiedledger.data.Rg05RawJsonEndToEndTest

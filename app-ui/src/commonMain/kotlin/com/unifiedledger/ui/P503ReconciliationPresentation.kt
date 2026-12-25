@@ -107,18 +107,6 @@ internal enum class ReconciliationQueueFace {
     LIST,
 }
 
-/**
- * The queue body decision. A first-page failure outranks the empty copy (a typed failure never
- * degrades into 「没有可对账的分录」), and the empty face requires BOTH no loaded row and an
- * exhausted keyset with no failure — an open keyset never reads as empty.
- */
-internal fun reconciliationQueueFace(state: P503AppState.ReconciliationQueue): ReconciliationQueueFace =
-    when {
-        state.rowsLoadFailed && state.rows.isEmpty() -> ReconciliationQueueFace.UNAVAILABLE
-        state.rows.isEmpty() && state.nextCursor == null && !state.rowsLoadFailed -> ReconciliationQueueFace.EMPTY
-        else -> ReconciliationQueueFace.LIST
-    }
-
 /** The honest empty copy of the queue (spec section 2.3: the account has no reconcilable leg). */
 internal fun reconciliationQueueEmptyText(): String = "该账户没有可对账的分录。"
 
@@ -386,36 +374,6 @@ internal fun reconciliationBindableEvidenceText(evidence: P801ReconciliationCand
 }
 
 // ------------------------------------------------------------------ bind / confirm outcomes
-
-/**
- * The detail screen's notice copy (spec sections 2.4/2.5). Every rejection keeps its raw code
- * token; the bind replay keeps 未重复写入 (spec section 2.4: 零新行); the result-unknown case uses
- * the spec's own sentence for both writes, because both are re-judged by the same authoritative
- * re-read on entry (i3a D2 — no request identity is carried across, so no receipt is ever invented).
- *
- * F10: the success copy follows the ACTUAL return target — the queue/totals only exist on the
- * entry A target, so the entry B target never claims they were refreshed.
- */
-internal fun reconciliationNoticeText(notice: P503AppState.ReconciliationDetailNotice): String =
-    when (notice) {
-        is P503AppState.ReconciliationDetailNotice.Linked ->
-            if (notice.queueRefreshed) {
-                "已核对，队列、合计与审计已刷新。"
-            } else {
-                "已核对，审计已刷新。"
-            }
-        P503AppState.ReconciliationDetailNotice.NoChange -> "已核对（未重复写入）。"
-        is P503AppState.ReconciliationDetailNotice.Rejected -> reconciliationFailureText(notice.code)
-        is P503AppState.ReconciliationDetailNotice.Refused -> reconciliationRefusalText(notice.reason, notice.rejectionCode)
-        P503AppState.ReconciliationDetailNotice.UnknownResult -> RECONCILIATION_UNKNOWN_RESULT_TEXT
-        // F7: the owner's readiness gate refused BEFORE the call ran, so nothing was written.
-        P503AppState.ReconciliationDetailNotice.RuntimeNotReady -> "账本尚未就绪，本次未写入，请稍后重试。"
-        P503AppState.ReconciliationDetailNotice.Bound -> "已绑定，该导入行现在可用于核对。"
-        P503AppState.ReconciliationDetailNotice.BindNoChange -> "绑定已存在，未重复写入。"
-        is P503AppState.ReconciliationDetailNotice.BindRejected -> reconciliationFailureText(notice.code)
-        is P503AppState.ReconciliationDetailNotice.BindRefused -> reconciliationBindRefusalText(notice.reason)
-        P503AppState.ReconciliationDetailNotice.BindUnknownResult -> RECONCILIATION_UNKNOWN_RESULT_TEXT
-    }
 
 /** One rejection, readable label + the raw infrastructure code token (spec section 2.5). */
 internal fun reconciliationFailureText(code: String): String = reconciliationFailureLabel(code) + "（" + code + "）"
@@ -752,77 +710,4 @@ internal fun reconciliationCandidateBlockReason(
         reconciliationCandidateConfirmable(candidate, audit, anchorPostingId) -> null
         P408EvidenceResponsibility.forDirectionOrNull(candidate.posting.direction) == null -> "无法按该分录方向裁定证据职责"
         else -> "该分录的此职责已核对，其余证据不可再确认"
-    }
-
-// ------------------------------------------------------------------ selection / step decisions
-
-/**
- * The pair a selection addresses, or `null` when the indices do not name an offered candidate.
- * THE one selection-range check (F13): the reducer's stale-pick guard, the four-element block and
- * the confirm gating all read it, so a pick can never render in one place and be refused in another.
- */
-internal fun reconciliationPairAt(
-    proposals: com.unifiedledger.application.P801CandidateProposalResult?,
-    selection: P503AppState.ReconciliationSelection?,
-): Pair<P801CandidateProposal, com.unifiedledger.application.P408MatchCandidate>? {
-    if (selection == null) return null
-    val list = (proposals as? com.unifiedledger.application.P801CandidateProposalResult.Success)?.proposals ?: return null
-    val proposal = list.getOrNull(selection.proposalIndex) ?: return null
-    val candidate = proposal.match.candidates.getOrNull(selection.candidateIndex) ?: return null
-    return proposal to candidate
-}
-
-/**
- * The selected proposal and its chosen matcher candidate, or `null` when nothing validable is
- * selected. Both the four-element block and the confirm gating read this ONE resolver, so the
- * screen can never show one candidate's basis while confirming another.
- */
-internal fun reconciliationSelectedPair(
-    state: P503AppState.ReconciliationDetail,
-): Pair<P801CandidateProposal, com.unifiedledger.application.P408MatchCandidate>? = reconciliationPairAt(state.proposals, state.selectedCandidate)
-
-/**
- * Whether the bind step renders (spec section 2.4; F1/F11).
- *
- * - Entry A (a leg anchor) always renders it: the leg's account/window is known and the host read
- *   the bindable evidence list, so the user can reach 账户 → 队列 → 绑定 (V-10). An empty list has
- *   its own copy — never 「no import rows in this window」.
- * - Entry B renders it only while the ANCHOR EVIDENCE has no `READY` projection (unprojected, or
- *   REJECTED with its code). The evidence row's projection state decides, NOT whether the proposal
- *   read succeeded: a failed posting-facts read on an already-projected evidence must not offer a
- *   bind, and a null evidence row (a failed evidence read) must not either.
- */
-internal fun reconciliationBindStepVisible(state: P503AppState.ReconciliationDetail): Boolean =
-    when {
-        state.anchorPostingId != null -> true
-        state.anchorEvidenceId != null ->
-            state.anchorEvidence?.let { row -> row.projection?.state != com.unifiedledger.application.P408ProjectionState.READY } == true
-        else -> false
-    }
-
-/** Whether the confirm action is currently available (the four elements are on screen and no write runs). */
-internal fun reconciliationConfirmEnabled(state: P503AppState.ReconciliationDetail): Boolean {
-    val (_, candidate) = reconciliationSelectedPair(state) ?: return false
-    if (state.binding || state.confirming) return false
-    val audit = (state.audit as? com.unifiedledger.application.P801ReconciledLegAuditResult.Success)?.audit
-    return reconciliationCandidateConfirmable(candidate, audit, state.anchorPostingId)
-}
-
-/**
- * Whether the bind action is currently available: a declared target, a chosen evidence row, and no
- * write in flight. Entry A fixes the target to the leg's account and takes the evidence from the
- * bindable list; entry B takes both from the anchor.
- */
-internal fun reconciliationBindEnabled(state: P503AppState.ReconciliationDetail): Boolean = !state.binding && !state.confirming && state.bindTarget != null && state.bindEvidenceId != null
-
-/**
- * The footer state of the queue (F12b): the SAME frozen [FlowFooterState] vocabulary the account
- * flow uses, so the two keyset-paged lists share one footer implementation.
- */
-internal fun reconciliationQueueFooterState(state: P503AppState.ReconciliationQueue): FlowFooterState =
-    when {
-        state.rowsLoading -> FlowFooterState.LOADING
-        state.rowsLoadFailed -> FlowFooterState.RETRY
-        state.nextCursor != null -> FlowFooterState.FETCH_MORE
-        else -> FlowFooterState.END
     }

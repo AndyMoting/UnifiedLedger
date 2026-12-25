@@ -8,24 +8,31 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.ExternalNavigationChannel
 import com.unifiedledger.ui.ExternalNavigationRequest
+import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.delay
 import kotlinx.datetime.YearMonth
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 
 @Composable
 internal fun DarkLedgerShellScaffold(
@@ -131,24 +138,28 @@ internal fun DarkLedgerShellScaffold(
     val annotationEditTransactionId = remaining6.annotationEditTransactionId?.let(::TransactionId)
     val routeReplacementTransactionId = remaining6.routeReplacementTransactionId?.let(::TransactionId)
     val navigation = DarkShellNavigation(selectedTab = selectedTab, showMine = showMine)
-    val routeReplacementController = remaining6Wiring.routeReplacementController
-    val routeReplacementDismissBlocked = remaining6Wiring.routeReplacementDismissBlocked
-    val routeReplacementUnresolved = remaining6Wiring.routeReplacementUnresolved
-    val routeReplacementActive = remaining6.routeReplacementActive || routeReplacementTransactionId != null || routeReplacementUnresolved
-    val effectiveShellBusyState = remaining6Wiring.effectiveShellBusyState
-    val dismissQuickEntry = remaining6Wiring.dismissQuickEntry
-    val dismissRouteReplacement = remaining6Wiring.dismissRouteReplacement
-    val dismissAnnotationEdit = remaining6Wiring.dismissAnnotationEdit
-    val dismissAccountFlow = remaining6Wiring.dismissAccountFlow
+    val routeReplacementActive =
+        remaining6.routeReplacementActive ||
+            routeReplacementTransactionId != null ||
+            remaining6Wiring.routeReplacementUnresolved
     val entrySheetInitialKind =
         DarkEntryKind.entries.firstOrNull { it.name == entrySheetInitialKindName } ?: DarkEntryKind.EXPENSE
+
+    val swipeVoidHost =
+        rememberDarkShellSwipeVoidHost(
+            readGateway = readGateway,
+            unresolvedOperations = unresolvedOperations,
+            onIncrementDataVersion = onIncrementDataVersion,
+            onToastMessageChange = onToastMessageChange,
+            onShowRecycleBinChange = onShowRecycleBinChange,
+        )
 
     DarkShellExternalNavigationEffects(
         selectedTab = selectedTab,
         showMine = showMine,
         entrySheetRequestKey = entrySheetRequestKey,
         pendingShareDeliveryId = pendingShareDeliveryId,
-        shellBusyState = effectiveShellBusyState,
+        shellBusyState = remaining6Wiring.effectiveShellBusyState,
         restoreTerminal = restoreTerminal,
         detailSubmitting = detailSubmitting,
         recycleSubmitting = recycleSubmitting,
@@ -198,7 +209,13 @@ internal fun DarkLedgerShellScaffold(
         val density = LocalDensity.current
         val navBarBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val dockBottomPadding = maxOf(DOCK_MIN_BOTTOM_MARGIN, navBarBottom)
-        val contentBottomClearance = dockBottomPadding + DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN
+        val contentBottomClearance = dockBottomPadding + maxOf(DOCK_CONTENT_CLEARANCE, DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN)
+        val backdrop =
+            if (isIosLiquidGlassEnabled(LocalUiStylePreset.current)) {
+                rememberMochiBackdrop(background = colors.bg)
+            } else {
+                null
+            }
 
         val topOverlay =
             DarkShellOverlayBackHandler(
@@ -214,19 +231,19 @@ internal fun DarkLedgerShellScaffold(
                 selectedTab = selectedTab,
                 accountBackHandler = accountFlowNestedBackHandler,
                 insightsBackHandler = insightsNestedBackHandler,
-                shellBusyState = effectiveShellBusyState,
-                routeReplacementDismissBlocked = routeReplacementDismissBlocked,
+                shellBusyState = remaining6Wiring.effectiveShellBusyState,
+                routeReplacementDismissBlocked = remaining6Wiring.routeReplacementDismissBlocked,
                 detailSubmitting = detailSubmitting,
                 recycleSubmitting = recycleSubmitting,
                 backHandler = backHandler,
-                onDismissEntrySheet = dismissQuickEntry,
-                onDismissRouteReplacement = dismissRouteReplacement,
-                onDismissAnnotationEdit = dismissAnnotationEdit,
+                onDismissEntrySheet = remaining6Wiring.dismissQuickEntry,
+                onDismissRouteReplacement = remaining6Wiring.dismissRouteReplacement,
+                onDismissAnnotationEdit = remaining6Wiring.dismissAnnotationEdit,
                 onDismissDetail = {
                     onSelectedDetailIdChange(null)
                     onDetailSubmittingChange(false)
                 },
-                onDismissAccount = dismissAccountFlow,
+                onDismissAccount = remaining6Wiring.dismissAccountFlow,
                 onDismissLendingPositions = { remaining6.showLendingPositions = false },
                 onDismissSearch = { onShowSearchChange(false) },
                 onDismissRecycleBin = {
@@ -246,6 +263,16 @@ internal fun DarkLedgerShellScaffold(
             onCatalogChanged()
         }
 
+        val openMine: () -> Unit = {
+            if (!remaining6Wiring.effectiveShellBusyState.blocksMineEntry) {
+                val next = navigation.openMine()
+                onSelectedTabChange(next.selectedTab)
+                if (!showMine) onMineReadyChange(false)
+                onShowRecycleBinChange(false)
+                onInsightsNestedBackHandlerChange(null)
+                onShowMineChange(next.showMine)
+            }
+        }
         val openQuickEntry: (DarkEntryKind, String?, String?) -> Unit = { kind, originalTransactionId, counterpartyId ->
             remaining6.prepareQuickEntry(originalTransactionId, counterpartyId)
             onSelectedDetailIdChange(null)
@@ -281,7 +308,7 @@ internal fun DarkLedgerShellScaffold(
                     topOverlay = topOverlay,
                     backHandler = backHandler,
                     pendingShareDeliveryId = pendingShareDeliveryId,
-                    shellBusyState = effectiveShellBusyState,
+                    shellBusyState = remaining6Wiring.effectiveShellBusyState,
                     dataVersion = dataVersion,
                     hoistedUnknownState = hoistedUnknownState,
                     hoistedUnknownRequestsEncoded = hoistedUnknownRequestsEncoded,
@@ -333,6 +360,7 @@ internal fun DarkLedgerShellScaffold(
                     lendingGateway = lendingGateway,
                     dataVersion = dataVersion,
                     ledgerRequestedMonth = ledgerRequestedMonth,
+                    backdrop = backdrop,
                     showMineAvatar = darkShellShowMineAvatar(selectedDetailTransactionId != null, selectedAccount != null, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, showEntrySheet, showSearch, showRecycleBin),
                     contentBottomClearance = contentBottomClearance,
                     onRequestedMonthChange = onLedgerRequestedMonthChange,
@@ -342,171 +370,161 @@ internal fun DarkLedgerShellScaffold(
                         onUpdateShellBusyState { it.copy(budgetSubmitting = busy) }
                     },
                     onOpenTransaction = { transactionId -> onSelectedDetailIdChange(transactionId.value) },
+                    onSwipeVoid = swipeVoidHost::onSwipeVoid,
                     onOpenSearch = { onShowSearchChange(true) },
                     onOpenRecycleBin = if (readGateway?.recycleBinAvailable == true) ({ onShowRecycleBinChange(true) }) else null,
                     onSelectAccount = { account -> onSelectedAccountChange(account) },
                     onOpenLendingPositions = { remaining6.showLendingPositions = true },
-                    onOpenMine = {
-                        if (!effectiveShellBusyState.blocksMineEntry) {
-                            val next = navigation.openMine()
-                            onSelectedTabChange(next.selectedTab)
-                            if (!showMine) onMineReadyChange(false)
-                            onShowRecycleBinChange(false)
-                            onInsightsNestedBackHandlerChange(null)
-                            onShowMineChange(next.showMine)
+                    onOpenMine = openMine,
+                    onOpenQuickEntry = {
+                        if (!remaining6Wiring.effectiveShellBusyState.blocksDock) {
+                            remaining6.clearQuickEntryPrefill()
+                            onEntrySheetInitialKindNameChange(DarkEntryKind.EXPENSE.name)
+                            onIncrementEntrySheetRequestKey()
+                            onQuickEntryReadyChange(false)
+                            onAddClick()
+                            onShowEntrySheetChange(true)
                         }
                     },
                     onInsightsBackHandlerChanged = { handler -> onInsightsNestedBackHandlerChange(handler) },
                 )
             }
 
-            DarkShellDockOverlay(
-                visible = darkShellDockVisible(showMine, showSearch, showRecycleBin, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, selectedDetailTransactionId != null, selectedAccount != null),
-                selectedTab = selectedTab,
-                bottomPadding = dockBottomPadding,
-                onSelectTab = { tab ->
-                    if (!effectiveShellBusyState.blocksDock) {
-                        val next = navigation.selectTab(tab)
-                        onSelectedTabChange(next.selectedTab)
-                        if (showMine && !next.showMine) onMineReadyChange(false)
-                        if (tab != DarkShellTab.INSIGHTS) onInsightsNestedBackHandlerChange(null)
-                        onShowMineChange(next.showMine)
-                    }
-                },
-                onAddClick = {
-                    if (!effectiveShellBusyState.blocksDock) {
-                        remaining6.clearQuickEntryPrefill()
-                        onEntrySheetInitialKindNameChange(DarkEntryKind.EXPENSE.name)
-                        onIncrementEntrySheetRequestKey()
+            CompositionLocalProvider(
+                LocalMochiBackdrop provides backdrop,
+                LocalActiveGlassBackdrop provides backdrop,
+            ) {
+                DarkShellDockOverlay(
+                    visible = darkShellDockVisible(showMine, showSearch, showRecycleBin, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, selectedDetailTransactionId != null, selectedAccount != null),
+                    selectedTab = selectedTab,
+                    bottomPadding = dockBottomPadding,
+                    onSelectTab = { tab ->
+                        if (!remaining6Wiring.effectiveShellBusyState.blocksDock) {
+                            val next = navigation.selectTab(tab)
+                            onSelectedTabChange(next.selectedTab)
+                            if (showMine && !next.showMine) onMineReadyChange(false)
+                            if (tab != DarkShellTab.INSIGHTS) onInsightsNestedBackHandlerChange(null)
+                            onShowMineChange(next.showMine)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onOpenSearch = if (readGateway?.searchAvailable == true) ({ onShowSearchChange(true) }) else null,
+                )
+
+                DarkLedgerShellOverlays(
+                    showMine = showMine,
+                    showEntrySheet = showEntrySheet,
+                    entryGateway = entryGateway,
+                    entrySheetInitialKind = entrySheetInitialKind,
+                    entrySheetRequestKey = entrySheetRequestKey,
+                    entryGenerationKey = ledgerGenerationKey.toString(),
+                    entryPrefillOriginalTransactionId = remaining6.quickEntryPrefillOriginalTransactionId?.let(::TransactionId),
+                    entryPrefillCounterpartyId = remaining6.quickEntryPrefillCounterpartyId?.let(::CounterpartyId),
+                    dataVersion = dataVersion,
+                    selectedAccount = selectedAccount,
+                    readGateway = readGateway,
+                    reconciliationGateway = reconciliationGateway,
+                    reconciliationConfirmIdentityStore = activePendingHost.reconciliationConfirmIdentityStore,
+                    reconciliationLedgerIdProvider = shellLedgerIdProvider,
+                    tagMerchantGateway = tagMerchantGateway,
+                    importGateway = importGateway,
+                    lendingGateway = lendingGateway,
+                    showSearch = showSearch,
+                    showRecycleBin = showRecycleBin,
+                    showLendingPositions = remaining6.showLendingPositions,
+                    annotationEditTransactionId = annotationEditTransactionId,
+                    routeReplacementController = remaining6Wiring.routeReplacementController,
+                    routeReplacementUnresolved = remaining6Wiring.routeReplacementUnresolved,
+                    entryFrozenSnapshotStore = entryFrozenSnapshotStore,
+                    unresolvedOperations = unresolvedOperations,
+                    selectedDetailTransactionId = selectedDetailTransactionId,
+                    onDismissEntrySheet = remaining6Wiring.dismissQuickEntry,
+                    onEntryBusyChanged = { busy ->
+                        onUpdateShellBusyState { it.copy(quickEntryBusy = busy) }
+                    },
+                    onEntrySaved = {
+                        onShowEntrySheetChange(false)
                         onQuickEntryReadyChange(false)
-                        onAddClick()
-                        onShowEntrySheetChange(true)
-                    }
-                },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-
-            DarkLedgerShellOverlays(
-                showMine = showMine,
-                showEntrySheet = showEntrySheet,
-                entryGateway = entryGateway,
-                entrySheetInitialKind = entrySheetInitialKind,
-                entrySheetRequestKey = entrySheetRequestKey,
-                entryGenerationKey = ledgerGenerationKey.toString(),
-                entryPrefillOriginalTransactionId = remaining6.quickEntryPrefillOriginalTransactionId?.let(::TransactionId),
-                entryPrefillCounterpartyId = remaining6.quickEntryPrefillCounterpartyId?.let(::CounterpartyId),
-                dataVersion = dataVersion,
-                selectedAccount = selectedAccount,
-                readGateway = readGateway,
-                reconciliationGateway = reconciliationGateway,
-                reconciliationConfirmIdentityStore = activePendingHost.reconciliationConfirmIdentityStore,
-                reconciliationLedgerIdProvider = shellLedgerIdProvider,
-                tagMerchantGateway = tagMerchantGateway,
-                importGateway = importGateway,
-                lendingGateway = lendingGateway,
-                showSearch = showSearch,
-                showRecycleBin = showRecycleBin,
-                showLendingPositions = remaining6.showLendingPositions,
-                annotationEditTransactionId = annotationEditTransactionId,
-                routeReplacementController = routeReplacementController,
-                routeReplacementUnresolved = routeReplacementUnresolved,
-                entryFrozenSnapshotStore = entryFrozenSnapshotStore,
-                unresolvedOperations = unresolvedOperations,
-                selectedDetailTransactionId = selectedDetailTransactionId,
-                onDismissEntrySheet = dismissQuickEntry,
-                onEntryBusyChanged = { busy ->
-                    onUpdateShellBusyState { it.copy(quickEntryBusy = busy) }
-                },
-                onEntrySaved = {
-                    onShowEntrySheetChange(false)
-                    onQuickEntryReadyChange(false)
-                    remaining6.clearQuickEntryPrefill()
-                    onUpdateShellBusyState { darkResetQuickEntryBusy(it) }
-                    onIncrementDataVersion()
-                    onToastMessageChange("已记下")
-                },
-                onEntryActivityChange = { activity ->
-                    onQuickEntryReadyChange(true)
-                    onUpdateShellBusyState { darkApplyQuickEntryActivity(it, activity) }
-                },
-                onDismissAccount = dismissAccountFlow,
-                onAccountFlowBackHandlerChanged = { handler -> onAccountFlowNestedBackHandlerChange(handler) },
-                onReconciliationBusyChanged = { busy ->
-                    onUpdateShellBusyState { it.copy(reconciliationBusy = busy) }
-                },
-                onCloseSearch = { onShowSearchChange(false) },
-                onCloseRecycleBin = {
-                    onShowRecycleBinChange(false)
-                    onRecycleSubmittingChange(false)
-                },
-                onDismissLendingPositions = { remaining6.showLendingPositions = false },
-                onStartLend = { counterpartyId ->
-                    openQuickEntry(DarkEntryKind.LEND, null, counterpartyId?.value)
-                },
-                onStartCollect = { counterpartyId ->
-                    openQuickEntry(DarkEntryKind.COLLECT, null, counterpartyId?.value)
-                },
-                onOpenTransaction = { transactionId -> onSelectedDetailIdChange(transactionId.value) },
-                onDismissDetail = {
-                    onSelectedDetailIdChange(null)
-                    onDetailSubmittingChange(false)
-                },
-                onDetailSubmittingChange = onDetailSubmittingChange,
-                onRecycleSubmittingChange = onRecycleSubmittingChange,
-                onStartRefund = { transactionId ->
-                    openQuickEntry(DarkEntryKind.REFUND, transactionId.value, null)
-                },
-                onEditAnnotations = { transactionId ->
-                    remaining6.annotationEditTransactionId = transactionId.value
-                },
-                onOpenRouteReplacement = { transactionId ->
-                    remaining6.openRouteReplacement(transactionId.value)
-                },
-                onDismissAnnotationEdit = dismissAnnotationEdit,
-                onAnnotationSubmittingChange = { active ->
-                    onUpdateShellBusyState { it.copy(annotationEditingBusy = active) }
-                },
-                onAnnotationSaved = {
-                    remaining6.annotationEditTransactionId = null
-                    onUpdateShellBusyState { it.copy(annotationEditingBusy = false) }
-                    onIncrementDataVersion()
-                    onToastMessageChange("已保存标签与商家")
-                },
-                onDismissRouteReplacement = dismissRouteReplacement,
-                onEditSuccess = {
-                    onIncrementDataVersion()
-                    onToastMessageChange("已更正")
-                },
-                onVoidSuccess = {
-                    onIncrementDataVersion()
-                    onSelectedDetailIdChange(null)
-                    onDetailSubmittingChange(false)
-                    onToastMessageChange("已作废")
-                },
-                onRestoreSuccess = {
-                    onIncrementDataVersion()
-                    onToastMessageChange("已恢复")
-                },
-            )
-
-            DarkLedgerShellBanners(
-                showMine = showMine,
-                shareRejection = shareRejection,
-                hoistedUnknownCount = hoistedUnknownCount,
-                toastMessage = toastMessage,
-                contentBottomClearance = contentBottomClearance,
-                onDismissShareRejection = { onShareRejectionChange(null) },
-                onOpenMine = {
-                    if (!effectiveShellBusyState.blocksMineEntry) {
-                        val next = navigation.openMine()
-                        onSelectedTabChange(next.selectedTab)
-                        onMineReadyChange(false)
+                        remaining6.clearQuickEntryPrefill()
+                        onUpdateShellBusyState { darkResetQuickEntryBusy(it) }
+                        onIncrementDataVersion()
+                        onToastMessageChange("已记下")
+                    },
+                    onEntryActivityChange = { activity ->
+                        onQuickEntryReadyChange(true)
+                        onUpdateShellBusyState { darkApplyQuickEntryActivity(it, activity) }
+                    },
+                    onDismissAccount = remaining6Wiring.dismissAccountFlow,
+                    onAccountFlowBackHandlerChanged = { handler -> onAccountFlowNestedBackHandlerChange(handler) },
+                    onReconciliationBusyChanged = { busy ->
+                        onUpdateShellBusyState { it.copy(reconciliationBusy = busy) }
+                    },
+                    onCloseSearch = { onShowSearchChange(false) },
+                    onCloseRecycleBin = {
                         onShowRecycleBinChange(false)
-                        onInsightsNestedBackHandlerChange(null)
-                        onShowMineChange(next.showMine)
-                    }
-                },
-            )
+                        onRecycleSubmittingChange(false)
+                    },
+                    onDismissLendingPositions = { remaining6.showLendingPositions = false },
+                    onStartLend = { counterpartyId ->
+                        openQuickEntry(DarkEntryKind.LEND, null, counterpartyId?.value)
+                    },
+                    onStartCollect = { counterpartyId ->
+                        openQuickEntry(DarkEntryKind.COLLECT, null, counterpartyId?.value)
+                    },
+                    onOpenTransaction = { transactionId -> onSelectedDetailIdChange(transactionId.value) },
+                    onDismissDetail = {
+                        onSelectedDetailIdChange(null)
+                        onDetailSubmittingChange(false)
+                    },
+                    onDetailSubmittingChange = onDetailSubmittingChange,
+                    onRecycleSubmittingChange = onRecycleSubmittingChange,
+                    onStartRefund = { transactionId ->
+                        openQuickEntry(DarkEntryKind.REFUND, transactionId.value, null)
+                    },
+                    onEditAnnotations = { transactionId ->
+                        remaining6.annotationEditTransactionId = transactionId.value
+                    },
+                    onOpenRouteReplacement = { transactionId ->
+                        remaining6.openRouteReplacement(transactionId.value)
+                    },
+                    onDismissAnnotationEdit = remaining6Wiring.dismissAnnotationEdit,
+                    onAnnotationSubmittingChange = { active ->
+                        onUpdateShellBusyState { it.copy(annotationEditingBusy = active) }
+                    },
+                    onAnnotationSaved = {
+                        remaining6.annotationEditTransactionId = null
+                        onUpdateShellBusyState { it.copy(annotationEditingBusy = false) }
+                        onIncrementDataVersion()
+                        onToastMessageChange("已保存标签与商家")
+                    },
+                    onDismissRouteReplacement = remaining6Wiring.dismissRouteReplacement,
+                    onEditSuccess = {
+                        onIncrementDataVersion()
+                        onToastMessageChange("已更正")
+                    },
+                    onVoidSuccess = {
+                        onIncrementDataVersion()
+                        onSelectedDetailIdChange(null)
+                        onDetailSubmittingChange(false)
+                        onToastMessageChange("已作废")
+                    },
+                    onRestoreSuccess = {
+                        onIncrementDataVersion()
+                        onToastMessageChange("已恢复")
+                    },
+                )
+
+                DarkShellSwipeBannersHost(
+                    showMine = showMine,
+                    shareRejection = shareRejection,
+                    hoistedUnknownCount = hoistedUnknownCount,
+                    toastMessage = toastMessage,
+                    contentBottomClearance = contentBottomClearance,
+                    onDismissShareRejection = { onShareRejectionChange(null) },
+                    onOpenMine = openMine,
+                    swipeHost = swipeVoidHost,
+                )
+            }
         }
     }
 }
@@ -528,76 +546,110 @@ internal fun DarkLedgerShellMainContent(
     onBudgetChanged: () -> Unit,
     onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
     onOpenTransaction: (TransactionId) -> Unit,
+    onSwipeVoid: (TransactionId) -> Unit = {},
     onOpenSearch: () -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
     onSelectAccount: (DarkAssetAccountItem) -> Unit,
     onOpenLendingPositions: () -> Unit,
     onOpenMine: () -> Unit,
+    onOpenQuickEntry: () -> Unit = {},
     onInsightsBackHandlerChanged: ((() -> Boolean)?) -> Unit,
+    backdrop: MochiBackdrop? = null,
 ) {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(bottom = contentBottomClearance),
-    ) {
-        if (tabContent != null) {
-            tabContent(selectedTab)
-        } else {
-            when (selectedTab) {
-                DarkShellTab.LEDGER ->
-                    DarkLedgerTabScreen(
-                        readGateway = readGateway,
-                        dataVersion = dataVersion,
-                        requestedMonth = ledgerRequestedMonth,
-                        onRequestedMonthChange = onRequestedMonthChange,
-                        onOpenTransaction = onOpenTransaction,
-                        onOpenSearch = if (readGateway?.searchAvailable == true) onOpenSearch else null,
-                        onOpenRecycleBin = onOpenRecycleBin,
-                    )
-                DarkShellTab.ASSETS ->
-                    DarkAssetsTabScreen(
-                        readGateway = readGateway,
-                        dataVersion = dataVersion,
-                        onDataChanged = onDataVersionIncrement,
-                        onSelectAccount = onSelectAccount,
-                        catalogGateway = catalogGateway,
-                        onCatalogChanged = onDataVersionIncrement,
-                        lendingAvailable = lendingGateway?.available == true,
-                        onOpenLendingPositions = if (lendingGateway?.available == true) onOpenLendingPositions else null,
-                    )
-                DarkShellTab.INSIGHTS ->
-                    DarkInsightsTabScreen(
-                        insightsGateway = insightsGateway,
-                        dataVersion = dataVersion,
-                        onBudgetChanged = onBudgetChanged,
-                        onBackHandlerChanged = onInsightsBackHandlerChanged,
-                        onBudgetBusyChanged = onBudgetBusyChanged,
-                    )
+    var showCreateAccount by rememberSaveable { mutableStateOf(false) }
+    var assetsCanCreate by rememberSaveable { mutableStateOf(false) }
+    val tabStateHolder = rememberSaveableStateHolder()
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != DarkShellTab.ASSETS) {
+            showCreateAccount = false
+            assetsCanCreate = false
+        }
+    }
+    QuietGlassPage(
+        backdrop = backdrop,
+        body = {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                CompositionLocalProvider(LocalDockClearance provides contentBottomClearance) {
+                    tabStateHolder.SaveableStateProvider(selectedTab.name) {
+                        if (tabContent != null) {
+                            tabContent(selectedTab)
+                        } else {
+                            when (selectedTab) {
+                                DarkShellTab.LEDGER ->
+                                    DarkLedgerTabScreen(
+                                        readGateway = readGateway,
+                                        dataVersion = dataVersion,
+                                        requestedMonth = ledgerRequestedMonth,
+                                        onRequestedMonthChange = onRequestedMonthChange,
+                                        onOpenTransaction = onOpenTransaction,
+                                        onOpenRecycleBin = onOpenRecycleBin,
+                                        onSwipeVoid = onSwipeVoid,
+                                    )
+                                DarkShellTab.ASSETS ->
+                                    DarkAssetsTabScreen(
+                                        readGateway = readGateway,
+                                        dataVersion = dataVersion,
+                                        onDataChanged = onDataVersionIncrement,
+                                        onSelectAccount = onSelectAccount,
+                                        catalogGateway = catalogGateway,
+                                        onCatalogChanged = onDataVersionIncrement,
+                                        lendingAvailable = lendingGateway?.available == true,
+                                        onOpenLendingPositions = if (lendingGateway?.available == true) onOpenLendingPositions else null,
+                                        createExpandedOverride = showCreateAccount,
+                                        onCreateExpandedOverrideChange = { showCreateAccount = it },
+                                        onCreateAvailableChange = { assetsCanCreate = it },
+                                    )
+                                DarkShellTab.INSIGHTS ->
+                                    DarkInsightsTabScreen(
+                                        insightsGateway = insightsGateway,
+                                        dataVersion = dataVersion,
+                                        onBudgetChanged = onBudgetChanged,
+                                        onBackHandlerChanged = onInsightsBackHandlerChanged,
+                                        onBudgetBusyChanged = onBudgetBusyChanged,
+                                    )
+                            }
+                        }
+                    }
+                }
             }
-        }
-        if (selectedTab in darkShellMineAvatarTabs && showMineAvatar) {
-            DarkMineAvatarButton(
-                onClick = onOpenMine,
-                modifier = Modifier.align(Alignment.TopEnd).padding(AVATAR_MARGIN),
-            )
-        }
-    }
-}
-
-@Composable
-private fun DarkTabPlaceholder(tab: DarkShellTab) {
-    val colors = DarkLedgerTheme.colors
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = tab.placeholderText,
-            color = colors.ink,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
+        },
+        foreground = {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                if (showMineAvatar) {
+                    if (selectedTab in darkShellMineAvatarTabs) {
+                        DarkMineAvatarButton(
+                            onClick = onOpenMine,
+                            modifier = Modifier.align(Alignment.TopStart).padding(AVATAR_MARGIN),
+                        )
+                    }
+                    when (selectedTab) {
+                        DarkShellTab.LEDGER ->
+                            DarkQuickEntryButton(
+                                onClick = onOpenQuickEntry,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(AVATAR_MARGIN),
+                            )
+                        DarkShellTab.ASSETS ->
+                            if (assetsCanCreate) {
+                                DarkQuickEntryButton(
+                                    onClick = { showCreateAccount = true },
+                                    contentDescription = "新建账户",
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(AVATAR_MARGIN),
+                                )
+                            }
+                        else -> Unit
+                    }
+                }
+            }
+        },
+    )
 }

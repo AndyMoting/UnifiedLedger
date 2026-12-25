@@ -564,7 +564,7 @@ internal fun shouldDiscardLandingResult(
  *
  * STRUCTURAL GUARANTEE (why this shape, per the review's Fix 1): [LedgerRuntimeOwner.facade] is
  * `internal`, so the composition roots — which live in other Gradle modules — cannot obtain the
- * raw facade at all. [P503App] takes THIS type instead of a facade, and the only facade-typed
+ * raw facade at all. The UI shell takes THIS type instead of a facade, and the only facade-typed
  * members it exposes directly are the lease-free pure construction constants and stateless
  * projections ([ledgerId], [currency], [ledgerClock], [parseAmount], [parseOccurredAt],
  * [summarizeActivity], [importPlatformKind]) — none of which touch the ledger. Every actual
@@ -584,7 +584,7 @@ class LedgerLeaseScope(
     /**
      * The lease-free pure construction constants of the current facade. These never touch the
      * ledger, so they need no operation lease. Non-null whenever the composition renders
-     * [P503App] (the product is composed only in the Ready state).
+     * the product shell (composed only in the Ready state).
      */
     val ledgerId: LedgerId
         get() = requiredFacade().ledgerId
@@ -881,7 +881,7 @@ class LedgerLeaseScope(
                 // P7-06 06.1 fix: the REAL batch-confirm wiring probe — a lease-free null check
                 // of the use-case FACTORY itself (a pure field read, never an invocation). The
                 // factory's invocation reads the catalog, so it must never run here (outside a
-                // lease); [P503App.authorizeImportBatch] checks this wiring and the dispatch run
+                // lease); batch authorization checks this wiring and the dispatch run
                 // invokes the factory under a lease.
                 importBatchConfirm = facade.importConfirmUseCases != null,
                 // P7-06 06.1 fix (review P3-4): the import-review list and the optional
@@ -983,7 +983,7 @@ class LedgerLeaseScope(
         // `owner.facade` is already null. These members are construction constants of the ledger,
         // so the last graph observed while Ready is still the correct source; caching it keeps a
         // transient transition from crashing the composition. The error below is now reachable
-        // only if P503App is composed before the owner has ever reached Ready, which the product
+        // only if the shell is composed before the owner has ever reached Ready, which the product
         // composition roots never do.
         val current = owner.facade
         if (current != null) {
@@ -1112,6 +1112,27 @@ class LedgerLeaseScope(
      * for the caller's landing check ([isCurrentGeneration]); the lease is always released.
      */
     fun <T> leasedCurrentGraph(block: (P503LedgerFacade, Generation) -> T): LeaseOutcome<T> =
+        when (val acquired = owner.acquireLease()) {
+            LeaseAcquireResult.RuntimeNotReady -> LeaseOutcome.NotReady
+            is LeaseAcquireResult.Acquired -> {
+                try {
+                    val facade = owner.facade
+                    if (facade == null) {
+                        LeaseOutcome.NotReady
+                    } else {
+                        LeaseOutcome.Completed(acquired.lease.generation, block(facade, acquired.lease.generation))
+                    }
+                } finally {
+                    acquired.lease.close()
+                }
+            }
+        }
+
+    /**
+     * Suspend-capable variant of [leasedCurrentGraph] for parallel read-only queries under a single
+     * acquire-first operation lease; the lease is always released on normal return or cancellation.
+     */
+    suspend fun <T> leasedCurrentGraphSuspend(block: suspend (P503LedgerFacade, Generation) -> T): LeaseOutcome<T> =
         when (val acquired = owner.acquireLease()) {
             LeaseAcquireResult.RuntimeNotReady -> LeaseOutcome.NotReady
             is LeaseAcquireResult.Acquired -> {

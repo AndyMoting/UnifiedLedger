@@ -4,49 +4,46 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.unifiedledger.application.DEFAULT_MANAGEABLE_ACCOUNT_ID
 import com.unifiedledger.application.ImportCandidateDecisionResult
 import com.unifiedledger.application.ImportRecordKind
-import com.unifiedledger.application.LedgerCurrentState
 import com.unifiedledger.application.P408EvidenceResponsibility
 import com.unifiedledger.application.P408MatchDisposition
 import com.unifiedledger.application.P408Matcher
 import com.unifiedledger.application.P408ProjectionState
 import com.unifiedledger.application.P408ReconciliationStatus
-import com.unifiedledger.application.P801AccountReconciliationPageResult
-import com.unifiedledger.application.P801AccountReconciliationQueuePage
-import com.unifiedledger.application.P801AccountReconciliationQueueRow
-import com.unifiedledger.application.P801AccountReconciliationSummaryResult
 import com.unifiedledger.application.P801BindEvidenceResult
 import com.unifiedledger.application.P801CandidateProposalResult
 import com.unifiedledger.application.P801ConfirmLinkResult
 import com.unifiedledger.application.P801ReconciledLegAuditResult
-import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.domain.AccountId
-import com.unifiedledger.domain.PostingId
-import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
-import com.unifiedledger.ui.ListScrollPosition
-import com.unifiedledger.ui.P503AppState
-import com.unifiedledger.ui.P503ReducerImpl
-import com.unifiedledger.ui.P503UiEvent
-import com.unifiedledger.ui.ReconciliationBackTarget
+import com.unifiedledger.ui.shell.DarkAccountFlowResult
+import com.unifiedledger.ui.shell.DarkReconciliationAuditResult
+import com.unifiedledger.ui.shell.DarkReconciliationBindResult
+import com.unifiedledger.ui.shell.DarkReconciliationConfirmResult
+import com.unifiedledger.ui.shell.DarkReconciliationPageResult
+import com.unifiedledger.ui.shell.DarkReconciliationProposalsResult
+import com.unifiedledger.ui.shell.DarkReconciliationSummaryResult
+import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkReconciliationGateway
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import kotlin.time.Instant
 
 /**
  * P8-01a V-10 device proof (spec sections 4 V-10 and 6): the whole reconciliation chain
  * 账户 → 队列 → 绑定 → 候选 → 确认 → 审计 runs on a real Android device through the PRODUCTION
  * composition root (`openAndroidStableStorageLedger` + the real Android SQLite driver), with the
- * reducer's scroll-slot round trip (返回保留滚动位) as the fourth leg.
+ * lease-bound dark-shell gateways ([LedgerLeaseDarkLedgerReadGateway] and
+ * [LedgerLeaseDarkReconciliationGateway] over `LedgerLeaseScope` + `LedgerRuntimeOwner`) as the
+ * fourth leg.
  *
  * The seeding lives in `P801ChainFixture.kt` (this file holds exactly the five device cases the
- * inventory enumerates). No Compose UI test harness is involved: the scroll slots are plain
- * reducer state, and `app-ui` is an `implementation` dependency of this module.
+ * inventory enumerates). No Compose UI test harness is involved: the account-flow and
+ * reconciliation reads/writes are driven through the surviving production gateways directly, and
+ * `app-ui` is an `implementation` dependency of this module.
  *
  * EVERY CASE IS INDEPENDENT: each one opens its own redirected ledger root (see the fixture), so
  * the five can run in any order and leave nothing behind.
@@ -333,88 +330,67 @@ class P801AccountReconciliationChainInstrumentedTest {
     }
 
     /**
-     * V-10's return leg on device: the two sampled scroll positions land in their own restore slots
-     * (`AccountFlow.listScroll` for the queue's origin, `ReconciliationQueue.listScroll` for the
-     * leg's queue position), each is consumed exactly once by `ListScrollRestored`, and a further
-     * dispatch is a no-op — the reducer is plain Kotlin, so this needs no Compose harness.
+     * V-10's lease/gateway leg on device: the same account-flow → queue → bind → proposal →
+     * confirm → audit chain runs through the surviving runtime owner, `LedgerLeaseScope` and the
+     * dark shell's lease-bound gateways ([LedgerLeaseDarkLedgerReadGateway] and
+     * [LedgerLeaseDarkReconciliationGateway]). Every call acquires and releases the owner's
+     * operation lease, the account flow lists the transfer's destination leg, the queue/summary
+     * mirror the direct port reads, the bind creates the READY projection, the proposal proposes
+     * the leg, the confirm links it and the audit reads the same CHECKED link back.
      */
     @Test
-    fun theScrollSlotsRoundTripThroughTheReducer() {
-        val reducer = P503ReducerImpl(ParseManualExpenseAmount(), P801ChainFacts.currency)
-        val accountFlow =
-            P503AppState.AccountFlow(
-                overview =
-                    P503AppState.OverviewEmpty(
-                        state =
-                            LedgerCurrentState(
-                                ledgerId = P801ChainFacts.ledgerId,
-                                transactions = emptyList(),
-                                balances = emptyList(),
-                            ),
-                    ),
-                accountId = AccountId(DEFAULT_MANAGEABLE_ACCOUNT_ID),
-                balanceLine = "",
-                balanceMinorUnits = 0L,
-                balanceCurrency = P801ChainFacts.currency,
-                loadedRows = emptyList(),
-            )
+    fun theLeaseGatewaysRunTheAccountFlowAndReconciliationChain() {
+        val chain = openChain("gateway")
+        val accountId = chain.createSecondAccount()
+        chain.createConfirmedTransfer(accountId)
+        val evidenceId = chain.createImportEvidence()
+        val scope = chain.leaseScope()
+        val readGateway = LedgerLeaseDarkLedgerReadGateway(scope)
+        val reconciliationGateway = LedgerLeaseDarkReconciliationGateway(scope)
 
-        val originScroll = ListScrollPosition(3, 24)
-        val queue =
-            reducer.reduce(
-                accountFlow,
-                P503UiEvent.SelectReconciliationQueue(
-                    accountId = accountFlow.accountId,
-                    accountLine = "",
-                    firstPage =
-                        P801AccountReconciliationPageResult.Success(
-                            P801AccountReconciliationQueuePage(rows = emptyList(), nextCursor = null),
-                        ),
-                    summary = P801AccountReconciliationSummaryResult.Success(emptyList()),
-                    originScroll = originScroll,
-                ),
-            )
-        check(queue is P503AppState.ReconciliationQueue) { "the queue entry must land in the queue state" }
-        assertEquals("the sampled account-flow position rides the flow the queue returns to", originScroll, queue.returnTo.listScroll)
+        runBlocking {
+            // Account flow: the destination leg is the account's single posting-flow row.
+            val flow = readGateway.loadAccountFlow(accountId)
+            check(flow is DarkAccountFlowResult.Loaded) { "the account flow read must land, got $flow" }
+            assertEquals("the account flow must hold the transfer's destination leg", 1, flow.data.totalCount)
+            val item = flow.data.items.single()
+            assertEquals(P801ChainFacts.TRANSFER_MINOR, item.minorUnits)
+            assertEquals(P801ChainFacts.currency, item.currency)
 
-        val queueScroll = ListScrollPosition(0, 42)
-        val detail =
-            reducer.reduce(
-                queue,
-                P503UiEvent.OpenReconciliationLeg(
-                    leg = queueLeg(),
-                    proposals = P801CandidateProposalResult.Success(emptyList()),
-                    audit = P801ReconciledLegAuditResult.NotFound,
-                    queueScroll = queueScroll,
-                ),
-            )
-        check(detail is P503AppState.ReconciliationDetail) { "the leg open must land in the detail state" }
-        val returnedQueue = (detail.returnTo as ReconciliationBackTarget.Queue).state
-        assertEquals("the sampled queue position rides the queue the detail returns to", queueScroll, returnedQueue.listScroll)
+            // Queue page + summary through the dark reconciliation gateway.
+            val page = reconciliationGateway.loadPage(accountId, after = null)
+            check(page is DarkReconciliationPageResult.Loaded) { "the queue page must load, got $page" }
+            val leg = page.page.rows.single()
+            assertEquals(P801ChainFacts.TRANSFER_MINOR, leg.amountMinor)
+            assertEquals(P408ReconciliationStatus.PENDING, leg.status)
+            val summary = reconciliationGateway.loadSummary(accountId)
+            check(summary is DarkReconciliationSummaryResult.Loaded) { "the summary must load, got $summary" }
+            val total = summary.totals.single()
+            assertEquals(P801ChainFacts.TRANSFER_MINOR, total.totalMinorUnits)
+            assertEquals(1, total.rowCount)
 
-        val clearedFlow = reducer.reduce(queue.returnTo, P503UiEvent.ListScrollRestored)
-        check(clearedFlow is P503AppState.AccountFlow) { "the flow's consume must stay on the flow" }
-        assertNull("the flow slot is consumed exactly once", clearedFlow.listScroll)
-        val clearedQueue = reducer.reduce(returnedQueue, P503UiEvent.ListScrollRestored)
-        check(clearedQueue is P503AppState.ReconciliationQueue) { "the queue's consume must stay on the queue" }
-        assertNull("the queue slot is consumed exactly once", clearedQueue.listScroll)
-        assertSame("a further consume is a no-op", clearedQueue, reducer.reduce(clearedQueue, P503UiEvent.ListScrollRestored))
+            // Bind (derived write), propose the frozen matcher's candidate, confirm the link.
+            val bound = reconciliationGateway.bind(evidenceId, accountId, P801ChainFacts.occurredAt)
+            check(bound is DarkReconciliationBindResult.Bound) { "the bind must be accepted, got $bound" }
+            assertEquals(P408ProjectionState.READY, bound.projection.state)
+            val proposals = reconciliationGateway.proposeForLeg(leg)
+            check(proposals is DarkReconciliationProposalsResult.Loaded) { "the proposals must load, got $proposals" }
+            val proposal = proposals.proposals.single()
+            assertEquals(evidenceId, proposal.evidence.evidenceId)
+            assertEquals(P408MatchDisposition.PROPOSED_MATCH, proposal.match.disposition)
+            val confirmed = reconciliationGateway.confirm(proposal.evidence, proposal.match.candidates.single())
+            check(confirmed is DarkReconciliationConfirmResult.Linked) { "the confirm must link, got $confirmed" }
+
+            // The audit read-back through the gateway reports the same CHECKED link.
+            val audit = reconciliationGateway.loadAudit(leg.postingId)
+            check(audit is DarkReconciliationAuditResult.Loaded) { "the audit must load, got $audit" }
+            assertEquals(P408ReconciliationStatus.CHECKED, checkNotNull(audit.audit.reconciliation).status)
+            val link = audit.audit.evidence.single()
+            assertEquals(evidenceId, link.evidenceId)
+            assertEquals("active", link.state)
+        }
+        assertEquals("every gateway call must release its operation lease", 0, chain.inFlightLeaseCount())
     }
-
-    /** One synthetic queue leg for the reducer case; the reducer never reads the database. */
-    private fun queueLeg(): P801AccountReconciliationQueueRow =
-        P801AccountReconciliationQueueRow(
-            postingId = PostingId("p801-v10-scroll-leg"),
-            transactionId = TransactionId("p801-v10-scroll-transaction"),
-            occurredAt = Instant.parse(P801ChainFacts.OCCURRED_AT_TEXT),
-            note = P801ChainFacts.NOTE,
-            accountId = AccountId(DEFAULT_MANAGEABLE_ACCOUNT_ID),
-            amountMinor = P801ChainFacts.TRANSFER_MINOR,
-            currency = P801ChainFacts.currency,
-            status = P408ReconciliationStatus.PENDING,
-            hasActiveEvidenceLink = false,
-            transactionKind = TransactionKind.ACCOUNT_TRANSFER,
-        )
 
     /** One freshly opened production graph over this case's own redirected ledger root. */
     private fun openChain(name: String): P801ChainFixture =

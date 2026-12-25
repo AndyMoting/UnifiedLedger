@@ -13,11 +13,21 @@ import com.unifiedledger.ui.P503LedgerFacade
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 
 class LedgerLeaseDarkEntryGateway(
     private val leaseScope: LedgerLeaseScope,
     private val onWriteSuccess: () -> Unit,
 ) : DarkEntryGateway {
+    private data class CachedEntryOptions(
+        val generation: Int,
+        val ledgerId: LedgerId?,
+        val options: DarkEntryOptions,
+    )
+
+    @Volatile
+    private var cachedOptions: CachedEntryOptions? = null
+
     override val refundEntryAvailable: Boolean
         get() =
             leaseScope.probe { facade ->
@@ -29,11 +39,66 @@ class LedgerLeaseDarkEntryGateway(
     override val currentLedgerId: LedgerId?
         get() = runCatching { leaseScope.ledgerId }.getOrNull()
 
-    override suspend fun loadOptions(): DarkEntryOptionsResult =
-        leasedRead(
-            notReady = { DarkEntryOptionsResult.Unavailable(NOT_READY_MESSAGE) },
-            failed = { DarkEntryOptionsResult.Unavailable("暂时读不到账户和分类，请稍后再试") },
-        ) { facade, generation -> readOptions(leaseScope, facade, generation) }
+    override fun peekCachedOptions(): DarkEntryOptions? {
+        val cached = cachedOptions ?: return null
+        if (!leaseScope.isCurrentGeneration(cached.generation)) {
+            cachedOptions = null
+            return null
+        }
+        val currentId = currentLedgerId
+        if (currentId != null && cached.ledgerId != currentId) {
+            cachedOptions = null
+            return null
+        }
+        return cached.options
+    }
+
+    override suspend fun prewarmOptions() {
+        try {
+            loadOptions()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Prewarm is best-effort; foreground open falls back to normal loadOptions().
+        }
+    }
+
+    override fun invalidateOptionsCache() {
+        cachedOptions = null
+    }
+
+    override suspend fun loadOptions(): DarkEntryOptionsResult {
+        val outcome =
+            try {
+                withContext(Dispatchers.IO) {
+                    leaseScope.leasedCurrentGraphSuspend { facade, generation ->
+                        if (!leaseScope.isCurrentGeneration(generation)) {
+                            DarkEntryOptionsResult.Unavailable(NOT_READY_MESSAGE)
+                        } else {
+                            readOptions(leaseScope, facade, generation)
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return DarkEntryOptionsResult.Unavailable("暂时读不到账户和分类，请稍后再试")
+            }
+        return when (outcome) {
+            is LeaseOutcome.Completed ->
+                if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                    val value = outcome.value
+                    if (value is DarkEntryOptionsResult.Loaded) {
+                        cachedOptions = CachedEntryOptions(outcome.generation, value.options.ledgerId, value.options)
+                    }
+                    value
+                } else {
+                    cachedOptions = null
+                    DarkEntryOptionsResult.Unavailable(NOT_READY_MESSAGE)
+                }
+            LeaseOutcome.NotReady -> DarkEntryOptionsResult.Unavailable(NOT_READY_MESSAGE)
+        }
+    }
 
     override suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult {
         if (request is DarkEntrySubmitRequest.Transfer && request.sourceAccountId == request.destinationAccountId) {
@@ -51,7 +116,10 @@ class LedgerLeaseDarkEntryGateway(
             }
         }
         val result = submitPlain(request)
-        if (result == DarkEntrySubmitResult.Success) onWriteSuccess()
+        if (result == DarkEntrySubmitResult.Success) {
+            invalidateOptionsCache()
+            onWriteSuccess()
+        }
         return result
     }
 
@@ -145,7 +213,10 @@ class LedgerLeaseDarkEntryGateway(
                         DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
                     }
                 } else {
-                    if (landed.result == DarkEntrySubmitResult.Success) onWriteSuccess()
+                    if (landed.result == DarkEntrySubmitResult.Success) {
+                        invalidateOptionsCache()
+                        onWriteSuccess()
+                    }
                     landed.result
                 }
             }
@@ -248,7 +319,10 @@ class LedgerLeaseDarkEntryGateway(
                     -> DarkCounterpartyCreateResult.Failed("新建往来对象失败，请稍后再试")
                 }
             }
-        if (result is DarkCounterpartyCreateResult.Created) onWriteSuccess()
+        if (result is DarkCounterpartyCreateResult.Created) {
+            invalidateOptionsCache()
+            onWriteSuccess()
+        }
         return result
     }
 

@@ -130,24 +130,18 @@ class ShareRejectionNoticeTest {
 
     @Test
     fun theRefusalCopyIsDistinctPerVectorAndCarriesNoInboundPayload() {
-        val copies = ShareRejectionReason.values().map { shareRejectionText(it) }
-        assertEquals(ShareRejectionReason.values().size, copies.toSet().size, "each vector needs its own copy")
+        val copies =
+            ShareRejectionReason.entries.map {
+                com.unifiedledger.ui.shell
+                    .darkShareRejectionMessage(it)
+            }
+        assertEquals(ShareRejectionReason.entries.size, copies.toSet().size, "each vector needs its own copy")
         copies.forEach { copy ->
+            assertFalse(copy.isBlank(), "copy must not be blank")
             assertFalse(copy.contains("content://"), "copy must not name a provider or scheme: $copy")
             assertFalse(copy.contains("/"), "copy must not carry any path fragment: $copy")
             assertFalse(copy.contains(".csv"), "copy must not carry a file name: $copy")
             assertFalse(copy.contains("bill"), "copy must not carry the sender's sample name: $copy")
         }
-    }
-
-    @Test
-    fun theDetailedVectorWinsOverTheCarrierReason() {
-        ShareRejectionReason.values().forEach { reason ->
-            val busy = ExternalNavigationBusy(ExternalNavigationHoldReason.IMPORT_REJECTED, reason)
-            assertEquals(shareRejectionText(reason), externalNavigationBusyText(busy))
-        }
-        // A carrier with no vector still says something (never an empty strip).
-        val carrierOnly = ExternalNavigationBusy(ExternalNavigationHoldReason.IMPORT_REJECTED)
-        assertFalse(externalNavigationBusyText(carrierOnly).isBlank())
     }
 }

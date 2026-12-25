@@ -14,9 +14,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -34,10 +37,7 @@ internal fun DarkInsightsBudgetSection(
                 onManageBudget = onManageBudget,
             )
         budgetLoading ->
-            DarkInsightsMessageCard(
-                text = "正在读取预算进度…",
-                barColor = DarkLedgerTheme.colors.accent,
-            )
+            DarkInsightsMessageCard(text = "正在读取预算进度…")
         budgetAvailable -> DarkInsightsBudgetUnconfiguredCard(onManageBudget = onManageBudget)
         else -> Unit
     }
@@ -46,7 +46,7 @@ internal fun DarkInsightsBudgetSection(
 @Composable
 private fun DarkInsightsBudgetUnconfiguredCard(onManageBudget: () -> Unit) {
     val colors = DarkLedgerTheme.colors
-    DarkInsightsStripedCard(barColor = colors.accent) {
+    DarkInsightsCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "月度预算",
@@ -77,8 +77,27 @@ private fun DarkInsightsBudgetCard(
     onManageBudget: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
     val overspent = budget.isOverspent
-    DarkInsightsStripedCard(barColor = if (overspent) colors.signal else colors.accent) {
+    val barColor =
+        when {
+            masked -> colors.muted.copy(alpha = 0.55f)
+            overspent -> colors.signal
+            else -> colors.accent
+        }
+    val trackColor =
+        when {
+            masked -> colors.surface3
+            overspent -> colors.signal.copy(alpha = 0.14f)
+            else -> colors.accent.copy(alpha = 0.14f)
+        }
+    val barWeight =
+        if (masked) {
+            0.5f
+        } else {
+            darkInsightsBudgetUsedWeight(budget.netExpenseMinorUnits, budget.limitMinorUnits)
+        }
+    DarkInsightsCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "月度预算",
@@ -94,18 +113,21 @@ private fun DarkInsightsBudgetCard(
             )
         }
         Text(
-            text = darkInsightsBudgetUsedText(budget),
-            color = if (overspent) colors.signal else colors.ink2,
+            text = darkDisplayAmount(darkInsightsBudgetUsedText(budget), masked),
+            style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+            color = if (overspent) colors.signalText else colors.ink2,
             fontSize = 13.sp,
         )
         DarkInsightsRatioBar(
-            weight = darkInsightsBudgetUsedWeight(budget.netExpenseMinorUnits, budget.limitMinorUnits),
-            color = if (overspent) colors.signal else colors.accent,
+            weight = barWeight,
+            color = barColor,
+            trackColor = trackColor,
         )
         darkInsightsBudgetStatusText(budget)?.let { status ->
             Text(
-                text = status,
-                color = if (overspent) colors.signal else colors.muted,
+                text = darkDisplayAmount(status, masked),
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+                color = if (overspent) colors.signalText else colors.muted,
                 fontSize = 12.sp,
             )
         }
@@ -121,12 +143,12 @@ private fun DarkInsightsBudgetManageButton(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .height(42.dp)
+                .height(48.dp)
                 .clip(shape)
                 .background(colors.surface2)
                 .border(1.dp, colors.line2, shape)
