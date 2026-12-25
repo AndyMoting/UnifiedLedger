@@ -19,7 +19,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -33,7 +32,6 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiSwitch
-import ui.feice.mochi.icons.rememberMochiLucideIcon
 import ui.feice.mochi.ios.MochiIosTheme
 import ui.feice.mochi.nothing.MochiNothingTheme
 import ui.feice.mochi.theme.MochiIconProvider
@@ -87,14 +85,7 @@ fun quietStyleTokens(preset: UiStylePreset): QuietStyleTokens =
 
 val LocalQuietStyleTokens = staticCompositionLocalOf { quietStyleTokens(UiStylePreset.IOS) }
 
-private val QuietLucideIconProvider =
-    object : MochiIconProvider {
-        @Composable
-        override fun resolve(
-            name: String,
-            filled: Boolean,
-        ): ImageVector? = rememberMochiLucideIcon(name = name)
-    }
+internal expect val platformMochiIconProvider: MochiIconProvider
 
 /**
  * Wave 2 Lane 2A: the Quiet Ledger 2.0 theme bridge over `mochi-compose` 0.7.0.
@@ -118,7 +109,7 @@ fun QuietLedgerTheme(
     val latestContent by rememberUpdatedState(content)
     // Preserve navigation/sheet state across style-preset switches instead of tearing down the subtree.
     val movableContent = remember { movableContentOf { latestContent() } }
-    ProvideMochiIcons(QuietLucideIconProvider) {
+    ProvideMochiIcons(platformMochiIconProvider) {
         CompositionLocalProvider(
             LocalUiStylePreset provides stylePreset,
             LocalQuietStyleTokens provides quietStyleTokens(stylePreset),
