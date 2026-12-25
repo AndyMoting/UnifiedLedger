@@ -19,9 +19,9 @@ enum class AppearanceMode {
 }
 
 /**
- * Wave 2 Lane 2A: the three Quiet Ledger 2.0 interface style presets rendered through the Mochi
- * theme bridge. [IOS] is the default and the fail-closed fallback for a missing or unknown stored
- * token, so an unreadable preference never guesses the user's intent.
+ * Legacy Quiet Ledger interface style tokens. The product now ships one unified Midnight Glass
+ * theme, so every member resolves to [IOS]; the remaining members stay so existing platform wiring
+ * and unrelated modules keep compiling without churn.
  */
 enum class UiStylePreset {
     IOS,
@@ -30,10 +30,18 @@ enum class UiStylePreset {
     ;
 
     companion object {
-        /** Maps a stored token to a preset, falling back fail-closed to [IOS]. */
-        fun fromStored(stored: String?): UiStylePreset = entries.firstOrNull { it.name == stored } ?: IOS
+        /** Maps any stored token to the single unified theme ([IOS]), including legacy ones. */
+        fun fromStored(stored: String?): UiStylePreset = parseUiStylePreset(stored)
     }
 }
+
+/** Parses a stored legacy style token safely; every value resolves to the unified [UiStylePreset.IOS]. */
+@Suppress("UNUSED_PARAMETER")
+fun parseUiStylePreset(stored: String? = null): UiStylePreset = UiStylePreset.IOS
+
+/** Resolves any legacy preset value to the single unified Midnight Glass theme. */
+@Suppress("UNUSED_PARAMETER")
+fun resolveUnifiedTheme(preset: UiStylePreset? = null): UiStylePreset = UiStylePreset.IOS
 
 /**
  * The settings port of spec §3.6 (D-374 item 11): appearance and amount masking, read and written
@@ -86,7 +94,7 @@ class InMemoryAppearancePreferences(
     // inside composition, so a setter must invalidate the reader.
     private var appearanceMode: AppearanceMode by mutableStateOf(appearance)
     private var masked: Boolean by mutableStateOf(amountMasked)
-    private var stylePresetValue: UiStylePreset by mutableStateOf(stylePreset)
+    private var stylePresetValue: UiStylePreset by mutableStateOf(resolveUnifiedTheme(stylePreset))
     private val cardFaces = mutableStateMapOf<String, String>()
 
     override fun appearance(): AppearanceMode = appearanceMode
@@ -101,10 +109,10 @@ class InMemoryAppearancePreferences(
         this.masked = masked
     }
 
-    override fun stylePreset(): UiStylePreset = stylePresetValue
+    override fun stylePreset(): UiStylePreset = resolveUnifiedTheme(stylePresetValue)
 
     override fun setStylePreset(preset: UiStylePreset) {
-        stylePresetValue = preset
+        stylePresetValue = resolveUnifiedTheme(preset)
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]

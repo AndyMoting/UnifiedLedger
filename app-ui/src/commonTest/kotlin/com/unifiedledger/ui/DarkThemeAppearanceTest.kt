@@ -91,9 +91,58 @@ class DarkThemeAppearanceTest {
     }
 
     @Test
+    fun unifiedMidnightGlassPaletteMeetsWcagAaForSemanticRolesInBothModes() {
+        for (darkMode in listOf(false, true)) {
+            val colors = if (darkMode) darkLedgerColors() else lightLedgerColors()
+            val roles =
+                listOf(
+                    "ink" to colors.ink,
+                    "ink2" to colors.ink2,
+                    "muted" to colors.muted,
+                    "accent" to colors.accent,
+                    "income" to colors.green,
+                    "expense" to colors.red,
+                    "warning" to colors.amber,
+                    "destructive" to colors.signal,
+                    "destructiveFill" to colors.redSolid,
+                )
+            val backgrounds =
+                listOf(
+                    "bg" to colors.bg,
+                    "surface" to colors.surface,
+                    "surface2" to colors.surface2,
+                )
+            for ((roleName, foreground) in roles) {
+                for ((backgroundName, background) in backgrounds) {
+                    val ratio = contrastRatio(foreground, background)
+                    assertTrue(
+                        ratio >= 4.5,
+                        "$roleName on $backgroundName contrast $ratio is below WCAG AA 4.5:1",
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun legacyStylePreferenceStringsResolveSafelyToTheUnifiedTheme() {
+        val preferences = InMemoryAppearancePreferences()
+        for (stored in listOf(null, "", "DEFAULT", "NOTHING", "IOS", "Fluent", "ios")) {
+            assertEquals(UiStylePreset.IOS, UiStylePreset.fromStored(stored))
+            assertEquals(UiStylePreset.IOS, parseUiStylePreset(stored))
+        }
+        for (preset in UiStylePreset.entries) {
+            assertEquals(UiStylePreset.IOS, resolveUnifiedTheme(preset))
+            preferences.setStylePreset(preset)
+            assertEquals(UiStylePreset.IOS, preferences.stylePreset())
+        }
+        assertEquals(UiStylePreset.IOS, resolveUnifiedTheme(null))
+    }
+
+    @Test
     fun lightPalettePreservesEverySemanticRoleAndDiffersFromDark() {
         val light = lightLedgerColors()
-        val dark = DarkLedgerColors()
+        val dark = darkLedgerColors()
         assertNotEquals(dark.bg, light.bg)
         assertNotEquals(dark.surface, light.surface)
         assertNotEquals(dark.ink, light.ink)
