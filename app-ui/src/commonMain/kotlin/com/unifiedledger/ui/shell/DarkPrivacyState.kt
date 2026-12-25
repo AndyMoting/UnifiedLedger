@@ -93,6 +93,37 @@ fun PrivacyMaskToggleButton(modifier: Modifier = Modifier) {
 }
 
 /**
+ * Compact inline eye icon shown beside the ledger hero label (18dp eye inside a 28dp hit target)
+ * so privacy toggling lives inside the amount summary instead of floating over the header.
+ */
+@Composable
+fun PrivacyEyeInlineIcon(modifier: Modifier = Modifier) {
+    val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
+    val preferences = LocalAppearancePreferences.current
+    val label = if (masked) DARK_PRIVACY_TOGGLE_SHOW_LABEL else DARK_PRIVACY_TOGGLE_HIDE_LABEL
+    Box(
+        modifier =
+            modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = label,
+                    onClick = { preferences.setAmountMasked(!masked) },
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (masked) DarkPrivacyIcons.EyeOff else DarkPrivacyIcons.Eye,
+            contentDescription = label,
+            tint = if (masked) colors.accentText else colors.muted,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+/**
  * Borderless tonal stand-in for any chart while privacy mode is on. It renders only the section
  * title, an eye-off indicator and fixed copy, leaking no amounts, proportions or curve shapes.
  */

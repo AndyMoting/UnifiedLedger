@@ -1,11 +1,15 @@
 package com.unifiedledger.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.shell.quietStyleTokens
 import com.unifiedledger.ui.theme.DarkLedgerColors
+import com.unifiedledger.ui.theme.darkLedgerColors
 import com.unifiedledger.ui.theme.lightLedgerColors
 import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -54,26 +58,66 @@ class QuietLedgerThemeTest {
     @Test
     fun lightQuietLedgerTokensMatchTheRestrainedPalette() {
         val light = lightLedgerColors()
-        assertEquals(Color(0xFFF2F1EC), light.bg)
-        assertEquals(Color(0xFFFCFBF8), light.surface)
-        assertEquals(Color(0xFFEBEBE4), light.surface2)
-        assertEquals(Color(0xFFDFDFD7), light.surface3)
-        assertEquals(Color(0xFF131513), light.ink)
-        assertEquals(Color(0xFF30342F), light.ink2)
-        assertEquals(Color(0xFF595F58), light.muted)
-        assertEquals(Color(0xFF636960), light.faint)
-        assertEquals(Color(0xFF1E3FD9), light.accent)
-        assertEquals(Color(0xFF1734BE), light.accentStrong)
-        assertEquals(Color(0xFFE4E8FA), light.accentSoft)
+        assertEquals(Color(0xFFF4F3EF), light.bg)
+        assertEquals(Color(0xFFFFFFFF), light.surface)
+        assertEquals(Color(0xFFF0EFEA), light.surface2)
+        assertEquals(Color(0xFFE3E1DA), light.surface3)
+        assertEquals(Color(0xFF111318), light.ink)
+        assertEquals(Color(0xFF2E323A), light.ink2)
+        assertEquals(Color(0xFF565D68), light.muted)
+        assertEquals(Color(0xFF626973), light.faint)
+        assertEquals(Color(0xFF2563EB), light.accent)
+        assertEquals(Color(0xFF1D4ED8), light.accentStrong)
+        assertEquals(Color(0xFFE4EBFD), light.accentSoft)
         assertEquals(Color(0xFFFFFFFF), light.accentOn)
-        assertEquals(Color(0xFF1935B5), light.accentText)
+        assertEquals(Color(0xFF1D4ED8), light.accentText)
         assertEquals(Color(0xFFD34A31), light.signal)
         assertEquals(Color(0xFFF7E3DD), light.signalSoft)
         assertEquals(Color(0xFFA03620), light.signalText)
         assertEquals(Color(0xFFB33426), light.red)
         assertEquals(Color(0xFFBE3B2D), light.redSolid)
-        assertEquals(Color(0xFF151715), light.heroBg)
-        assertEquals(Color(0xFFFCFBF8), light.inkOn)
+        assertEquals(Color(0xFFFFFFFF), light.heroBg)
+        assertEquals(Color(0xFF111318), light.heroInk)
+        assertEquals(Color(0xFF5F6672), light.heroMuted)
+        assertEquals(Color(0xFFFFFFFF), light.inkOn)
+    }
+
+    @Test
+    fun stylePresetsVisiblyTransformPaletteCornersBordersAndDock() {
+        val iosLight = lightLedgerColors(UiStylePreset.IOS)
+        val defaultLight = lightLedgerColors(UiStylePreset.DEFAULT)
+        val nothingLight = lightLedgerColors(UiStylePreset.NOTHING)
+        assertEquals(Color(0xFFF4F3EF), iosLight.bg)
+        assertEquals(Color(0xFFF6F7FA), defaultLight.bg)
+        assertEquals(Color(0xFFF2F2F2), nothingLight.bg)
+        assertEquals(Color(0xFF2563EB), iosLight.accent)
+        assertEquals(Color(0xFF1D4ED8), defaultLight.accent)
+        assertEquals(Color(0xFFD71921), nothingLight.accent)
+        assertNotEquals(iosLight.bg, defaultLight.bg)
+        assertNotEquals(defaultLight.bg, nothingLight.bg)
+        assertNotEquals(iosLight.accent, nothingLight.accent)
+
+        val iosDark = darkLedgerColors(UiStylePreset.IOS)
+        val defaultDark = darkLedgerColors(UiStylePreset.DEFAULT)
+        val nothingDark = darkLedgerColors(UiStylePreset.NOTHING)
+        assertEquals(Color(0xFF0C0D10), iosDark.bg)
+        assertEquals(Color(0xFF121417), defaultDark.bg)
+        assertEquals(Color(0xFF000000), nothingDark.bg)
+        assertEquals(Color(0xFFD71921), nothingDark.accent)
+        assertNotEquals(iosDark.bg, defaultDark.bg)
+
+        val iosTokens = quietStyleTokens(UiStylePreset.IOS)
+        val defaultTokens = quietStyleTokens(UiStylePreset.DEFAULT)
+        val nothingTokens = quietStyleTokens(UiStylePreset.NOTHING)
+        assertEquals(22.dp, iosTokens.cardCornerRadius)
+        assertEquals(16.dp, defaultTokens.cardCornerRadius)
+        assertEquals(10.dp, nothingTokens.cardCornerRadius)
+        assertEquals(0.dp, iosTokens.cardBorderWidth)
+        assertEquals(0.75.dp, defaultTokens.cardBorderWidth)
+        assertEquals(1.2.dp, nothingTokens.cardBorderWidth)
+        assertTrue(iosTokens.glassDock)
+        assertFalse(defaultTokens.glassDock)
+        assertFalse(nothingTokens.glassDock)
     }
 
     @Test

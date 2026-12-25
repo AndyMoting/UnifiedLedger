@@ -1,54 +1,58 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiTabBar
-import ui.feice.mochi.basic.MochiTabBarAction
 import ui.feice.mochi.basic.MochiTabBarDefaults
 import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.effect.glass.MochiGlassSurface
 
-internal const val QUIET_DOCK_QUICK_ENTRY_LABEL: String = "记一笔"
 internal const val QUIET_DOCK_SEARCH_LABEL: String = "搜索"
 
 private val QUIET_DOCK_HORIZONTAL_PADDING = 16.dp
+private val QUIET_DOCK_ORB_SIZE = 56.dp
 private val QUIET_DOCK_ACTION_ICON_SIZE = 22.dp
-private const val QUIET_DOCK_MINE_INDEX = 3
 
 /**
- * Floating liquid-glass bottom navigation dock built on Mochi's [MochiTabBar]. It renders the four
- * core destinations (`账本`, `资产`, `洞察`, `我的`) plus a standalone circular quick-entry `+`
- * action, and an optional circular search action when [onOpenSearch] is supplied.
+ * Floating liquid-glass bottom navigation dock: a translucent three-tab capsule (`账本`, `资产`,
+ * `洞察`) plus a standalone circular glass search orb, matching Cungen's floating-dock silhouette.
  *
- * Mochi automatically picks its liquid-glass or solid capsule presentation from the ambient
- * [ui.feice.mochi.theme.MochiTheme.materials] supplied by the theme wrapper, so this dock never
- * branches on appearance style. The vertical [bottomPadding] keeps the capsule clear of the system
- * navigation bar while the [modifier] position is owned by the call site.
+ * Mochi automatically picks its liquid-glass or solid capsule presentation from the ambient theme
+ * materials supplied by `QuietLedgerTheme`, so this dock never branches on appearance style. The
+ * capsule's container color is left to Mochi's defaults so content scrolling behind the dock shows
+ * through the glass; the vertical [bottomPadding] keeps it clear of the system navigation bar.
  */
 @Composable
 internal fun QuietFloatingDock(
     selectedTab: DarkShellTab,
     onSelectTab: (DarkShellTab) -> Unit,
-    onOpenQuickEntry: () -> Unit,
     modifier: Modifier = Modifier,
     bottomPadding: Dp = DOCK_MIN_BOTTOM_MARGIN,
-    onOpenMine: () -> Unit = {},
-    mineSelected: Boolean = false,
     onOpenSearch: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -58,34 +62,15 @@ internal fun QuietFloatingDock(
                 MochiTabItem(label = DarkShellTab.LEDGER.label, icon = DarkShellIcons.Ledger),
                 MochiTabItem(label = DarkShellTab.ASSETS.label, icon = DarkShellIcons.Assets),
                 MochiTabItem(label = DarkShellTab.INSIGHTS.label, icon = DarkShellIcons.Insights),
-                MochiTabItem(label = DARK_MINE_LABEL, icon = DarkShellIcons.Mine),
             )
         }
-    val selectedIndex =
-        if (mineSelected) {
-            QUIET_DOCK_MINE_INDEX
-        } else {
-            DarkShellTab.entries.indexOf(selectedTab).coerceAtLeast(0)
-        }
+    val selectedIndex = DarkShellTab.entries.indexOf(selectedTab).coerceAtLeast(0)
     val tabColors =
         MochiTabBarDefaults.colors(
             selectedContent = colors.accent,
             content = colors.muted,
-            container = colors.surface.copy(alpha = 0.88f),
         )
-    MochiTabBar(
-        selectedIndex = selectedIndex,
-        onSelect = { index ->
-            when (index) {
-                0 -> onSelectTab(DarkShellTab.LEDGER)
-                1 -> onSelectTab(DarkShellTab.ASSETS)
-                2 -> onSelectTab(DarkShellTab.INSIGHTS)
-                QUIET_DOCK_MINE_INDEX -> onOpenMine()
-                else -> Unit
-            }
-        },
-        items = items,
-        textOnly = false,
+    Row(
         modifier =
             modifier
                 .fillMaxWidth()
@@ -94,37 +79,57 @@ internal fun QuietFloatingDock(
                     end = QUIET_DOCK_HORIZONTAL_PADDING,
                     bottom = bottomPadding,
                 ),
-        colors = tabColors,
-        backdrop = LocalMochiBackdrop.current,
-        leadingAction =
-            onOpenSearch?.let { openSearch ->
-                MochiTabBarAction(
-                    onClick = openSearch,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MochiTabBar(
+            selectedIndex = selectedIndex,
+            onSelect = { index -> DarkShellTab.entries.getOrNull(index)?.let(onSelectTab) },
+            items = items,
+            textOnly = false,
+            modifier = Modifier.weight(1f),
+            colors = tabColors,
+            backdrop = LocalMochiBackdrop.current,
+        )
+        if (onOpenSearch != null) {
+            QuietDockSearchOrb(onClick = onOpenSearch)
+        }
+    }
+}
+
+@Composable
+private fun QuietDockSearchOrb(onClick: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    Box(
+        modifier =
+            Modifier
+                .size(QUIET_DOCK_ORB_SIZE)
+                .clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = QUIET_DOCK_SEARCH_LABEL,
+                    onClick = onClick,
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        MochiGlassSurface(
+            modifier = Modifier.fillMaxSize(),
+            shape = CircleShape,
+            backdrop = LocalMochiBackdrop.current,
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = QuietDockSearchIcon,
                     contentDescription = QUIET_DOCK_SEARCH_LABEL,
-                    icon = { tint ->
-                        Icon(
-                            imageVector = QuietDockSearchIcon,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(QUIET_DOCK_ACTION_ICON_SIZE),
-                        )
-                    },
+                    tint = colors.ink,
+                    modifier = Modifier.size(QUIET_DOCK_ACTION_ICON_SIZE),
                 )
-            },
-        trailingAction =
-            MochiTabBarAction(
-                onClick = onOpenQuickEntry,
-                contentDescription = QUIET_DOCK_QUICK_ENTRY_LABEL,
-                icon = { tint ->
-                    Icon(
-                        imageVector = DarkShellIcons.Add,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(QUIET_DOCK_ACTION_ICON_SIZE),
-                    )
-                },
-            ),
-    )
+            }
+        }
+    }
 }
 
 private val QuietDockSearchIcon: ImageVector by lazy {

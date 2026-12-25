@@ -32,8 +32,9 @@ internal fun darkShellDockVisible(
 
 /**
  * Bottom-bar overlay retained as the shell's stable seam. The presentation now lives in
- * [QuietFloatingDock] (a floating liquid-glass Mochi dock with a standalone circular quick-entry
- * action), while this wrapper preserves the existing visibility helper and call-site signature.
+ * [QuietFloatingDock] (a floating liquid-glass Mochi dock with three core tabs and a standalone
+ * circular search orb), while this wrapper preserves the existing visibility helper and
+ * call-site signature.
  */
 @Composable
 internal fun DarkShellDockOverlay(
@@ -41,21 +42,15 @@ internal fun DarkShellDockOverlay(
     selectedTab: DarkShellTab,
     bottomPadding: Dp,
     onSelectTab: (DarkShellTab) -> Unit,
-    onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenMine: () -> Unit = {},
-    mineSelected: Boolean = false,
     onOpenSearch: (() -> Unit)? = null,
 ) {
     if (!visible) return
     QuietFloatingDock(
         selectedTab = selectedTab,
         onSelectTab = onSelectTab,
-        onOpenQuickEntry = onAddClick,
         modifier = modifier,
         bottomPadding = bottomPadding,
-        onOpenMine = onOpenMine,
-        mineSelected = mineSelected,
         onOpenSearch = onOpenSearch,
     )
 }

@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +26,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.LocalUiStylePreset
@@ -38,6 +42,45 @@ val QUIET_CARD_RADIUS = 20.dp
 
 /** Quiet Ledger 2.0 segmented/control corner radius. */
 val QUIET_CONTROL_RADIUS = 14.dp
+
+/**
+ * Visible style-preset tokens: the selected [UiStylePreset] transforms card corners, outline
+ * weight and dock material across the app while the theme bridge remaps the semantic palette.
+ */
+@Immutable
+data class QuietStyleTokens(
+    val cardCornerRadius: Dp,
+    val controlCornerRadius: Dp,
+    val cardBorderWidth: Dp,
+    val glassDock: Boolean,
+)
+
+fun quietStyleTokens(preset: UiStylePreset): QuietStyleTokens =
+    when (preset) {
+        UiStylePreset.IOS ->
+            QuietStyleTokens(
+                cardCornerRadius = 22.dp,
+                controlCornerRadius = 16.dp,
+                cardBorderWidth = 0.dp,
+                glassDock = true,
+            )
+        UiStylePreset.DEFAULT ->
+            QuietStyleTokens(
+                cardCornerRadius = 16.dp,
+                controlCornerRadius = 12.dp,
+                cardBorderWidth = 0.75.dp,
+                glassDock = false,
+            )
+        UiStylePreset.NOTHING ->
+            QuietStyleTokens(
+                cardCornerRadius = 10.dp,
+                controlCornerRadius = 8.dp,
+                cardBorderWidth = 1.2.dp,
+                glassDock = false,
+            )
+    }
+
+val LocalQuietStyleTokens = staticCompositionLocalOf { quietStyleTokens(UiStylePreset.IOS) }
 
 /**
  * Wave 2 Lane 2A: the Quiet Ledger 2.0 theme bridge over `mochi-compose` 0.7.0.
@@ -57,7 +100,10 @@ fun QuietLedgerTheme(
     stylePreset: UiStylePreset = LocalUiStylePreset.current,
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(LocalUiStylePreset provides stylePreset) {
+    CompositionLocalProvider(
+        LocalUiStylePreset provides stylePreset,
+        LocalQuietStyleTokens provides quietStyleTokens(stylePreset),
+    ) {
         when (stylePreset) {
             UiStylePreset.IOS -> {
                 MochiIosTheme(
@@ -80,7 +126,7 @@ fun QuietLedgerTheme(
     }
 }
 
-/** Borderless tonal surface card with the Quiet Ledger 2.0 20dp corner radii. */
+/** Tonal surface card whose radius and outline follow the active style preset. */
 @Composable
 fun QuietTonalCard(
     modifier: Modifier = Modifier,
@@ -88,12 +134,21 @@ fun QuietTonalCard(
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val style = DarkLedgerTheme.style
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(style.cardCornerRadius)
     Column(
         modifier =
             modifier
-                .clip(RoundedCornerShape(QUIET_CARD_RADIUS))
+                .clip(shape)
                 .background(color)
-                .padding(contentPadding),
+                .then(
+                    if (style.cardBorderWidth > 0.dp) {
+                        Modifier.border(style.cardBorderWidth, colors.line2, shape)
+                    } else {
+                        Modifier
+                    },
+                ).padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content,
     )
@@ -146,10 +201,11 @@ private fun QuietActionButton(
     container: Color,
     label: Color,
 ) {
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
     Box(
         modifier =
             modifier
-                .clip(RoundedCornerShape(QUIET_CONTROL_RADIUS))
+                .clip(shape)
                 .background(container)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .padding(horizontal = 20.dp, vertical = 12.dp),
@@ -190,11 +246,12 @@ fun QuietSegmentedSelector(
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
+    val controlRadius = DarkLedgerTheme.style.controlCornerRadius
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(QUIET_CONTROL_RADIUS + 2.dp))
+                .clip(RoundedCornerShape(controlRadius + 2.dp))
                 .background(colors.surface2)
                 .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -206,7 +263,7 @@ fun QuietSegmentedSelector(
                     Modifier
                         .weight(1f)
                         .height(40.dp)
-                        .clip(RoundedCornerShape(QUIET_CONTROL_RADIUS))
+                        .clip(RoundedCornerShape(controlRadius))
                         .background(if (isSelected) colors.ink else Color.Transparent)
                         .semantics { selected = isSelected }
                         .clickable(

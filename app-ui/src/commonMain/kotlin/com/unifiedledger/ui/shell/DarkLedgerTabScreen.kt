@@ -31,6 +31,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -173,7 +180,6 @@ fun DarkLedgerTabScreen(
                         onSelectMonth = onRequestedMonthChange,
                         onLoadMore = onLoadMore,
                         onOpenTransaction = onOpenTransaction,
-                        onOpenSearch = onOpenSearch,
                         onOpenRecycleBin = onOpenRecycleBin,
                     )
                 }
@@ -192,14 +198,13 @@ private fun DarkLedgerLoadedContent(
     onSelectMonth: (YearMonth) -> Unit,
     onLoadMore: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
-    onOpenSearch: (() -> Unit)?,
     onOpenRecycleBin: (() -> Unit)?,
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
     val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "month-bar") {
@@ -211,26 +216,8 @@ private fun DarkLedgerLoadedContent(
                 onPreviousMonth = onPreviousMonth,
                 onNextMonth = onNextMonth,
                 onOpenMonthPicker = { showMonthPicker = true },
+                onOpenRecycleBin = onOpenRecycleBin,
             )
-        }
-        if (onOpenSearch != null || onOpenRecycleBin != null) {
-            item(key = "ledger-capsules") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (onOpenSearch != null) {
-                        DarkLedgerSearchCapsule(
-                            onClick = onOpenSearch,
-                            modifier = if (onOpenRecycleBin != null) Modifier.weight(1f) else Modifier,
-                        )
-                    }
-                    if (onOpenRecycleBin != null) {
-                        DarkLedgerRecycleBinCapsule(onClick = onOpenRecycleBin)
-                    }
-                }
-            }
         }
         item(key = "summary") {
             DarkLedgerSummaryCard(data = data)
@@ -303,6 +290,7 @@ private fun DarkLedgerMonthBar(
     onPreviousMonth: (YearMonth) -> Unit,
     onNextMonth: (YearMonth) -> Unit,
     onOpenMonthPicker: () -> Unit,
+    onOpenRecycleBin: (() -> Unit)?,
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
@@ -310,7 +298,7 @@ private fun DarkLedgerMonthBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         DarkMonthArrow(
-            text = "<",
+            icon = DarkShellIcons.Back,
             contentDescription = "上一月",
             enabled = previous != null,
             onClick = { previous?.let(onPreviousMonth) },
@@ -351,19 +339,21 @@ private fun DarkLedgerMonthBar(
             }
         }
         DarkMonthArrow(
-            text = ">",
+            icon = DarkShellIcons.ChevronRight,
             contentDescription = "下一月",
             enabled = next != null,
             onClick = { next?.let(onNextMonth) },
         )
-        Spacer(Modifier.size(8.dp))
-        PrivacyMaskToggleButton()
+        if (onOpenRecycleBin != null) {
+            Spacer(Modifier.size(4.dp))
+            DarkLedgerRecycleBinButton(onClick = onOpenRecycleBin)
+        }
     }
 }
 
 @Composable
 private fun DarkMonthArrow(
-    text: String,
+    icon: ImageVector,
     contentDescription: String,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -373,9 +363,6 @@ private fun DarkMonthArrow(
         modifier =
             Modifier
                 .size(40.dp)
-                .clip(CircleShape)
-                .background(if (enabled) colors.surface2 else colors.surface)
-                .border(1.dp, colors.line2, CircleShape)
                 .clickable(
                     enabled = enabled,
                     role = Role.Button,
@@ -384,89 +371,109 @@ private fun DarkMonthArrow(
                 ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            color = if (enabled) colors.ink else colors.faint,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) colors.ink else colors.faint,
+            modifier = Modifier.size(22.dp),
         )
     }
 }
 
 @Composable
-private fun DarkLedgerSearchCapsule(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun DarkLedgerRecycleBinButton(onClick: () -> Unit) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
-    Box(
-        modifier =
-            modifier
-                .clip(shape)
-                .background(colors.surface2)
-                .border(1.dp, colors.line2, shape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "搜索账目",
-            color = colors.accentText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
-}
-
-@Composable
-private fun DarkLedgerRecycleBinCapsule(onClick: () -> Unit) {
-    val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier =
             Modifier
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(colors.surface2)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "回收站",
+                    onClick = onClick,
+                ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = "回收站",
-            color = colors.muted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
+        Icon(
+            imageVector = DarkLedgerTrashIcon,
+            contentDescription = "回收站",
+            tint = colors.muted,
+            modifier = Modifier.size(18.dp),
         )
     }
+}
+
+private val DarkLedgerTrashIcon: ImageVector by lazy {
+    ImageVector
+        .Builder(
+            name = "DarkLedger.Trash",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = addPathNodes("M5 7h14M10 4.5h4M7 7l1 12.5h8L17 7M10 11v5M14 11v5"),
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
 }
 
 @Composable
 private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(24.dp)
+    val style = DarkLedgerTheme.style
+    val shape = RoundedCornerShape(style.cardCornerRadius)
     val dark = isDarkAppearance(LocalAppearanceMode.current)
-    val heroMuted = colors.heroInk.copy(alpha = 0.72f)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .then(
+                    if (dark) {
+                        Modifier
+                    } else {
+                        Modifier.shadow(
+                            elevation = 6.dp,
+                            shape = shape,
+                            clip = false,
+                            ambientColor = Color(0x1F3A2E1E),
+                            spotColor = Color(0x1F3A2E1E),
+                        )
+                    },
+                )
                 .clip(shape)
                 .background(colors.heroBg)
-                .then(if (dark) Modifier.border(1.dp, colors.line, shape) else Modifier)
+                .then(
+                    when {
+                        style.cardBorderWidth > 0.dp -> Modifier.border(style.cardBorderWidth, colors.line2, shape)
+                        dark -> Modifier.border(1.dp, colors.line, shape)
+                        else -> Modifier
+                    },
+                )
                 .padding(horizontal = 20.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "本月收支",
-            color = heroMuted,
-            fontSize = 12.sp,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "本月收支",
+                color = colors.heroMuted,
+                fontSize = 12.sp,
+            )
+            PrivacyEyeInlineIcon()
+        }
         if (data.summaries.isEmpty()) {
             Text(
                 text = "暂无月度数据",
-                color = heroMuted,
+                color = colors.heroMuted,
                 fontSize = 14.sp,
             )
         } else {
@@ -487,32 +494,33 @@ private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
 private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
-    val heroMuted = colors.heroInk.copy(alpha = 0.72f)
-    val heroSecondary = colors.heroInk.copy(alpha = 0.84f)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = "${summary.currency.code} 结余",
-            color = heroMuted,
+            color = colors.heroMuted,
             fontSize = 12.sp,
         )
-        Text(
-            text = darkDisplayAmount(summary.balanceText, masked),
+        QuietAmountText(
+            minorUnits = summary.balanceMinorUnits,
+            precision = summary.currency.precision,
+            currencyCode = summary.currency.code,
+            masked = masked,
+            integerFontSize = 34.sp,
+            decimalFontSize = 23.sp,
             color = colors.heroInk,
-            fontSize = 28.sp,
-            style = tabularStyle,
-            fontWeight = FontWeight.SemiBold,
+            decimalColor = colors.heroMuted,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Text(
                 text = "收入 ${darkDisplayAmount(summary.incomeText, masked)}",
-                color = heroSecondary,
+                color = colors.green,
                 style = tabularStyle,
                 fontSize = 12.sp,
             )
             Text(
                 text = "支出 ${darkDisplayAmount(summary.expenseText, masked)}",
-                color = heroSecondary,
+                color = colors.red,
                 style = tabularStyle,
                 fontSize = 12.sp,
             )
@@ -524,20 +532,18 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
 private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
-    val heroMuted = colors.heroInk.copy(alpha = 0.72f)
-    val heroSecondary = colors.heroInk.copy(alpha = 0.88f)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(
             text = "预算进度",
-            color = heroMuted,
+            color = colors.heroMuted,
             fontSize = 12.sp,
         )
         Text(
             text =
                 "已用 ${darkDisplayAmount(budget.usedText, masked)} / " +
                     "额度 ${darkDisplayAmount(budget.limitText, masked)}",
-            color = if (budget.isOverspent) colors.heroInk else heroSecondary,
+            color = if (budget.isOverspent) colors.red else colors.heroInk,
             style = tabularStyle,
             fontSize = 13.sp,
         )
@@ -545,7 +551,7 @@ private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
         if (overspentText != null) {
             Text(
                 text = "已超支 ${darkDisplayAmount(overspentText, masked)}",
-                color = colors.heroInk,
+                color = colors.red,
                 style = tabularStyle,
                 fontSize = 12.sp,
             )
@@ -554,7 +560,7 @@ private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
             if (remainingText != null) {
                 Text(
                     text = "剩余 ${darkDisplayAmount(remainingText, masked)}",
-                    color = heroMuted,
+                    color = colors.heroMuted,
                     style = tabularStyle,
                     fontSize = 12.sp,
                 )
@@ -569,8 +575,9 @@ private fun DarkLedgerEntryRow(
     onClick: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val style = DarkLedgerTheme.style
     val masked = LocalAmountMask.current
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(style.cardCornerRadius)
     val subtitle = darkEntrySubtitleLine(item)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
     Column(
@@ -579,7 +586,13 @@ private fun DarkLedgerEntryRow(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .clickable(role = Role.Button, onClick = onClick)
+                .then(
+                    if (style.cardBorderWidth > 0.dp) {
+                        Modifier.border(style.cardBorderWidth, colors.line2, shape)
+                    } else {
+                        Modifier
+                    },
+                ).clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -620,10 +633,15 @@ private fun DarkLedgerEntryRow(
                 } else {
                     item.amountLines.forEach { line ->
                         Text(
-                            text = darkDisplayAmount(line.text, masked),
+                            text = darkLedgerSignedRowAmount(line.minorUnits, line.text, masked),
                             style = tabularStyle,
                             textAlign = TextAlign.End,
-                            color = if (line.minorUnits < 0L) colors.red else colors.ink,
+                            color =
+                                when {
+                                    line.minorUnits > 0L -> colors.green
+                                    line.minorUnits < 0L -> colors.red
+                                    else -> colors.ink
+                                },
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -635,11 +653,49 @@ private fun DarkLedgerEntryRow(
     }
 }
 
+internal fun darkLedgerSignedRowAmount(
+    minorUnits: Long,
+    formatted: String,
+    masked: Boolean,
+): String {
+    val signed =
+        if (minorUnits > 0L && !formatted.startsWith("+")) {
+            "+$formatted"
+        } else {
+            formatted
+        }
+    return darkDisplayAmount(signed, masked)
+}
+
+internal fun darkNormalizeCategoryBadge(badge: String): String? {
+    val trimmed = badge.trim()
+    if (trimmed.isEmpty()) return null
+    val hasHash = trimmed.startsWith("#")
+    val segments = ArrayList<String>()
+    trimmed.removePrefix("#").split('>').forEach { raw ->
+        val segment = raw.trim()
+        if (segment.isNotEmpty() && segments.lastOrNull() != segment) {
+            segments.add(segment)
+        }
+    }
+    if (segments.isEmpty()) return null
+    val joined = segments.joinToString(" > ")
+    return if (hasHash) "#$joined" else joined
+}
+
 private fun darkEntryBadgeLine(item: DarkLedgerEntryItem): String? {
     val parts = ArrayList<String>()
-    parts.addAll(item.categoryBadges)
-    item.remainingBadgesText?.let(parts::add)
-    if (item.hasUnclassified) parts.add("未分类")
+    item.categoryBadges.forEach { badge ->
+        val normalized = darkNormalizeCategoryBadge(badge) ?: return@forEach
+        val label = normalized.removePrefix("#").trim()
+        if (label != item.title.trim() && normalized !in parts) {
+            parts.add(normalized)
+        }
+    }
+    item.remainingBadgesText?.let { badge ->
+        if (badge !in parts) parts.add(badge)
+    }
+    if (item.hasUnclassified && "未分类" !in parts) parts.add("未分类")
     return if (parts.isEmpty()) null else parts.joinToString(" ")
 }
 

@@ -1,7 +1,9 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
@@ -17,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.LedgerId
@@ -363,6 +366,16 @@ internal fun DarkLedgerShellScaffold(
                     onSelectAccount = { account -> onSelectedAccountChange(account) },
                     onOpenLendingPositions = { remaining6.showLendingPositions = true },
                     onOpenMine = openMine,
+                    onOpenQuickEntry = {
+                        if (!effectiveShellBusyState.blocksDock) {
+                            remaining6.clearQuickEntryPrefill()
+                            onEntrySheetInitialKindNameChange(DarkEntryKind.EXPENSE.name)
+                            onIncrementEntrySheetRequestKey()
+                            onQuickEntryReadyChange(false)
+                            onAddClick()
+                            onShowEntrySheetChange(true)
+                        }
+                    },
                     onInsightsBackHandlerChanged = { handler -> onInsightsNestedBackHandlerChange(handler) },
                     backdrop = backdrop,
                 )
@@ -382,19 +395,7 @@ internal fun DarkLedgerShellScaffold(
                             onShowMineChange(next.showMine)
                         }
                     },
-                    onAddClick = {
-                        if (!effectiveShellBusyState.blocksDock) {
-                            remaining6.clearQuickEntryPrefill()
-                            onEntrySheetInitialKindNameChange(DarkEntryKind.EXPENSE.name)
-                            onIncrementEntrySheetRequestKey()
-                            onQuickEntryReadyChange(false)
-                            onAddClick()
-                            onShowEntrySheetChange(true)
-                        }
-                    },
                     modifier = Modifier.align(Alignment.BottomCenter),
-                    onOpenMine = openMine,
-                    mineSelected = showMine,
                     onOpenSearch = if (readGateway?.searchAvailable == true) ({ onShowSearchChange(true) }) else null,
                 )
             }
@@ -537,6 +538,7 @@ internal fun DarkLedgerShellMainContent(
     onSelectAccount: (DarkAssetAccountItem) -> Unit,
     onOpenLendingPositions: () -> Unit,
     onOpenMine: () -> Unit,
+    onOpenQuickEntry: () -> Unit = {},
     onInsightsBackHandlerChanged: ((() -> Boolean)?) -> Unit,
     backdrop: MochiBackdrop? = null,
 ) {
@@ -545,8 +547,7 @@ internal fun DarkLedgerShellMainContent(
             Modifier
                 .fillMaxSize()
                 .mochiBackdropSource(backdrop)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(bottom = contentBottomClearance),
+                .windowInsetsPadding(WindowInsets.statusBars),
     ) {
         if (tabContent != null) {
             tabContent(selectedTab)
@@ -559,7 +560,6 @@ internal fun DarkLedgerShellMainContent(
                         requestedMonth = ledgerRequestedMonth,
                         onRequestedMonthChange = onRequestedMonthChange,
                         onOpenTransaction = onOpenTransaction,
-                        onOpenSearch = if (readGateway?.searchAvailable == true) onOpenSearch else null,
                         onOpenRecycleBin = onOpenRecycleBin,
                     )
                 DarkShellTab.ASSETS ->
@@ -584,10 +584,16 @@ internal fun DarkLedgerShellMainContent(
             }
         }
         if (selectedTab in darkShellMineAvatarTabs && showMineAvatar) {
-            DarkMineAvatarButton(
-                onClick = onOpenMine,
+            Row(
                 modifier = Modifier.align(Alignment.TopEnd).padding(AVATAR_MARGIN),
-            )
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DarkMineAvatarButton(onClick = onOpenMine)
+                if (selectedTab == DarkShellTab.LEDGER) {
+                    DarkQuickEntryButton(onClick = onOpenQuickEntry)
+                }
+            }
         }
     }
 }

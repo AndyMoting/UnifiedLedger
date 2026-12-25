@@ -5,6 +5,8 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.shell.DarkLedgerAmountLine
 import com.unifiedledger.ui.shell.DarkLedgerEntryItem
 import com.unifiedledger.ui.shell.darkEntrySubtitleLine
+import com.unifiedledger.ui.shell.darkLedgerSignedRowAmount
+import com.unifiedledger.ui.shell.darkNormalizeCategoryBadge
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -60,6 +62,43 @@ class DarkLedgerRowSubtitleTest {
                 amountLines = emptyList(),
             )
         assertNull(darkEntrySubtitleLine(bare))
+    }
+
+    @Test
+    fun subtitleNeverDuplicatesParentChildCategoryOrTitleCategory() {
+        assertEquals("#微信红包", darkNormalizeCategoryBadge("#微信红包 > 微信红包"))
+        assertEquals("#餐饮 > 午餐", darkNormalizeCategoryBadge("#餐饮 > 午餐"))
+        assertEquals("餐饮", darkNormalizeCategoryBadge("餐饮"))
+
+        val duplicated =
+            sampleItem(
+                title = "微信红包",
+                kindLabel = "支出",
+                categoryBadges = listOf("#微信红包 > 微信红包"),
+                amountLines = listOf(DarkLedgerAmountLine("微信零钱", -1200L, CurrencyUnit("CNY", 2))),
+            )
+        val subtitle = darkEntrySubtitleLine(duplicated)
+        assertFalse(subtitle.orEmpty().contains("微信红包 > 微信红包"))
+        assertEquals("支出 · 微信零钱", subtitle)
+
+        val titleMatchesCategory =
+            sampleItem(
+                title = "餐饮",
+                kindLabel = "支出",
+                categoryBadges = listOf("#餐饮"),
+                amountLines = listOf(DarkLedgerAmountLine("现金", -800L, CurrencyUnit("CNY", 2))),
+            )
+        assertEquals("支出 · 现金", darkEntrySubtitleLine(titleMatchesCategory))
+    }
+
+    @Test
+    fun rowAmountsCarryExplicitIncomeAndExpenseSigns() {
+        assertEquals("+35.00 CNY", darkLedgerSignedRowAmount(3500L, "35.00 CNY", masked = false))
+        assertEquals("-35.00 CNY", darkLedgerSignedRowAmount(-3500L, "-35.00 CNY", masked = false))
+        assertEquals("0.00 CNY", darkLedgerSignedRowAmount(0L, "0.00 CNY", masked = false))
+        val maskedIncome = darkLedgerSignedRowAmount(3500L, "35.00 CNY", masked = true)
+        assertEquals(true, maskedIncome.startsWith("+"))
+        assertFalse(maskedIncome.any { it in '0'..'9' })
     }
 
     private fun sampleItem(
