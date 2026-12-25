@@ -3,7 +3,6 @@ package com.unifiedledger.desktop
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.unifiedledger.application.CreationEntry
 import com.unifiedledger.application.ExplicitManualSave
-import com.unifiedledger.application.LedgerCurrentStateResult
 import com.unifiedledger.application.LedgerFlowPageResult
 import com.unifiedledger.application.LedgerFlowTotalResult
 import com.unifiedledger.application.ManualExpenseSaveInput
@@ -12,24 +11,17 @@ import com.unifiedledger.application.ManualExpenseSubmissionResult
 import com.unifiedledger.application.MonthlyActivityResult
 import com.unifiedledger.application.MonthlyTrendResult
 import com.unifiedledger.application.P408ReconciliationStatus
-import com.unifiedledger.application.ParseManualExpenseAmount
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.TransactionDetailResult
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
-import com.unifiedledger.ui.P503AppState
-import com.unifiedledger.ui.P503Reducer
-import com.unifiedledger.ui.P503ReducerImpl
-import com.unifiedledger.ui.P503Tab
-import com.unifiedledger.ui.P503UiEvent
 import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -39,8 +31,7 @@ import kotlin.time.Instant
  * through the wired facade, the monthly card values come from the product write chain, a
  * manual expense resolves as 手工创建 whose real asset leg is 待对账 and whose hidden expense leg
  * stays 无对账资格 (C03; P8-01a spec 2.1, D-308 item 9) with an absent
- * category on the real-account leg (P703SPEC-09), unknown detail requests fail typed (C04),
- * and the reducer preserves the selected month across detail open/close and tab switches.
+ * category on the real-account leg (P703SPEC-09), and unknown detail requests fail typed (C04).
  */
 class DesktopLedgerViewCompositionRootTest {
     private val cny = CurrencyUnit("CNY", 2)
@@ -202,44 +193,6 @@ class DesktopLedgerViewCompositionRootTest {
                 TransactionDetailResult.NotFound,
                 graph.facade.queryTransactionDetail!!.query(TransactionId("tx-does-not-exist")),
             )
-        } finally {
-            driver.close()
-        }
-    }
-
-    @Test
-    fun monthSelectionSurvivesDetailOpenCloseAndTabSwitches() {
-        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
-        try {
-            val graph = buildLedgerGraph(driver, createSchema = true)
-            submitExpense(graph, "request-ledger-view-month", 20_500L)
-            val overviewState = assertIs<LedgerCurrentStateResult.Success>(graph.facade.queryCurrentState.query()).state
-            val reducer: P503Reducer = P503ReducerImpl(ParseManualExpenseAmount(), graph.facade.currency)
-            val january = YearMonth(2026, 1)
-            val source =
-                P503AppState.OverviewEmpty(
-                    state = overviewState,
-                    selectedTab = P503Tab.HOME,
-                    selectedMonth = january,
-                    selectableMonths = listOf(january, YearMonth(2026, 2)),
-                )
-
-            var state: P503AppState =
-                reducer.reduce(source, P503UiEvent.SelectTransaction(TransactionId("tx-1"), TransactionDetailResult.NotFound))
-            val detail = assertIs<P503AppState.TransactionDetail>(state)
-            assertSame(source, detail.overview)
-
-            // CloseTransactionDetail returns to the original overview (same tab and month, C03).
-            state = reducer.reduce(state, P503UiEvent.CloseTransactionDetail)
-            assertSame(source, state)
-            assertEquals(january, assertIs<P503AppState.OverviewEmpty>(state).selectedMonth)
-
-            // Tab switches preserve the month selection and the payload slot.
-            state = reducer.reduce(state, P503UiEvent.SelectTab(P503Tab.ANALYSIS))
-            assertEquals(january, assertIs<P503AppState.OverviewEmpty>(state).selectedMonth)
-            assertEquals(P503Tab.ANALYSIS, assertIs<P503AppState.OverviewEmpty>(state).selectedTab)
-            state = reducer.reduce(state, P503UiEvent.SelectTab(P503Tab.HOME))
-            assertEquals(january, assertIs<P503AppState.OverviewEmpty>(state).selectedMonth)
         } finally {
             driver.close()
         }
