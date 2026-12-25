@@ -38,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
@@ -51,7 +53,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.budgetScopeKey
+import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.BudgetLimitDraft
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalUiStylePreset
@@ -444,6 +448,7 @@ private fun DarkBudgetEditorPanel(
 ) {
     val colors = DarkLedgerTheme.colors
     var inputFocused by remember(controller) { mutableStateOf(false) }
+    val focusRequester = remember(controller) { FocusRequester() }
     val listState = rememberLazyListState()
     LazyColumn(
         state = listState,
@@ -537,6 +542,7 @@ private fun DarkBudgetEditorPanel(
                             .clip(fieldShape)
                             .background(colors.surface2)
                             .border(1.dp, colors.line2, fieldShape)
+                            .focusRequester(focusRequester)
                             .onFocusChanged { state -> inputFocused = state.isFocused },
                     decorationBox = { inner ->
                         Box(
@@ -554,6 +560,24 @@ private fun DarkBudgetEditorPanel(
                         }
                     },
                 )
+                if (entry.scope == BudgetScope.Total) {
+                    val parsedLimit = controller.limitDraft
+                    val scrubBaseMinor = (parsedLimit as? BudgetLimitDraft.Valid)?.minorUnits ?: 0L
+                    val fieldEditable = controller.canEdit(entry) && !controller.submitting
+                    val scrubEnabled =
+                        fieldEditable &&
+                            !(amountMasked && !inputFocused) &&
+                            (controller.limitText.isEmpty() || parsedLimit is BudgetLimitDraft.Valid)
+                    DarkBudgetScrubber(
+                        initialMinor = scrubBaseMinor,
+                        precision = currency.precision,
+                        enabled = scrubEnabled,
+                        onScrubDraft = controller::updateLimitText,
+                        onRequestFocus = {
+                            if (fieldEditable) focusRequester.requestFocus()
+                        },
+                    )
+                }
                 controller.editorError?.let { error ->
                     Text(
                         text = error,
