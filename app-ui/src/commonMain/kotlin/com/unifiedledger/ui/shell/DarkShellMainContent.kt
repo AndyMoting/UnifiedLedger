@@ -13,6 +13,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -26,7 +31,9 @@ import com.unifiedledger.ui.ExternalNavigationRequest
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.MochiBackdrop
@@ -147,6 +154,198 @@ internal fun DarkLedgerShellScaffold(
     val dismissAccountFlow = remaining6Wiring.dismissAccountFlow
     val entrySheetInitialKind =
         DarkEntryKind.entries.firstOrNull { it.name == entrySheetInitialKindName } ?: DarkEntryKind.EXPENSE
+
+    val swipeScope = rememberCoroutineScope()
+    var swipeVoidControllerGeneration by remember { mutableStateOf(0) }
+    val swipeVoidController =
+        remember(readGateway, swipeVoidControllerGeneration) {
+            DarkTransactionVoidController(gateway = readGateway)
+        }
+    val swipeRestoreController =
+        remember(readGateway, unresolvedOperations) {
+            DarkTransactionRestoreController(
+                gateway = readGateway,
+                onUnknownRetained = { requestId, snapshot ->
+                    unresolvedOperations.putRestore(requestId, snapshot)
+                },
+                onUnknownCleared = { _, snapshot ->
+                    unresolvedOperations.removeRestore(snapshot)
+                },
+            )
+        }
+    var swipeVoidLookupInFlight by remember { mutableStateOf(false) }
+    var voidUndoNotice by remember { mutableStateOf<DarkVoidUndoNotice?>(null) }
+    var voidUndoNoticeSequence by remember { mutableStateOf(0L) }
+    var swipeFeedbackMessage by remember { mutableStateOf<String?>(null) }
+    var swipeFeedbackAction by remember { mutableStateOf(DarkSwipeFeedbackAction.None) }
+
+    LaunchedEffect(voidUndoNotice?.noticeId) {
+        val active = voidUndoNotice ?: return@LaunchedEffect
+        delay(VOID_UNDO_DURATION_MS)
+        voidUndoNotice = darkVoidUndoOnTimer(voidUndoNotice, active.noticeId)
+    }
+    val undoConsuming = voidUndoNotice?.consuming == true
+    LaunchedEffect(
+        undoConsuming,
+        swipeRestoreController.submitting,
+        swipeRestoreController.unknownRequestId,
+        swipeRestoreController.restoreMessage,
+    ) {
+        if (!undoConsuming) return@LaunchedEffect
+        if (swipeRestoreController.submitting) return@LaunchedEffect
+        val active = voidUndoNotice ?: return@LaunchedEffect
+        val message = swipeRestoreController.restoreMessage
+        val unknown = swipeRestoreController.unknownRequestId != null
+        when {
+            unknown -> {
+                voidUndoNotice = darkVoidUndoClearOnFailure(voidUndoNotice, active.noticeId)
+                swipeFeedbackMessage = message ?: DARK_VOID_UNKNOWN_COMMIT_MESSAGE
+                swipeFeedbackAction = DarkSwipeFeedbackAction.OpenRecycleBin
+            }
+            message != null -> {
+                voidUndoNotice = darkVoidUndoClearOnFailure(voidUndoNotice, active.noticeId)
+                swipeFeedbackMessage = message
+                swipeFeedbackAction = DarkSwipeFeedbackAction.OpenRecycleBin
+            }
+        }
+    }
+    LaunchedEffect(
+        swipeVoidController.submitting,
+        swipeVoidController.rechecking,
+        swipeVoidController.voidMessage,
+        swipeVoidController.unknownRequestId,
+    ) {
+        if (swipeVoidController.submitting || swipeVoidController.rechecking) return@LaunchedEffect
+        val unknown = swipeVoidController.unknownRequestId
+        val message = swipeVoidController.voidMessage
+        when {
+            unknown != null -> {
+                swipeFeedbackMessage = message ?: DARK_VOID_UNKNOWN_COMMIT_MESSAGE
+                swipeFeedbackAction = DarkSwipeFeedbackAction.RecheckVoid
+            }
+            message != null -> {
+                if (swipeFeedbackAction == DarkSwipeFeedbackAction.RecheckVoid) {
+                    swipeFeedbackAction = DarkSwipeFeedbackAction.None
+                }
+                swipeFeedbackMessage = message
+                swipeVoidController.clearMessage()
+            }
+        }
+    }
+    val onSwipeVoid: (TransactionId) -> Unit = { transactionId ->
+        val busy =
+            swipeVoidLookupInFlight ||
+                swipeVoidController.submitting ||
+                swipeVoidController.unknownRequestId != null ||
+                swipeRestoreController.submitting ||
+                swipeRestoreController.unknownRequestId != null
+        if (!busy) {
+            swipeVoidLookupInFlight = true
+            swipeFeedbackMessage = null
+            swipeFeedbackAction = DarkSwipeFeedbackAction.None
+            voidUndoNotice = null
+            swipeScope.launch {
+                val detailResult =
+                    try {
+                        readGateway?.loadTransactionDetail(transactionId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        DarkTransactionDetailResult.Unavailable(DARK_DETAIL_READ_FAILED_MESSAGE)
+                    }
+                swipeVoidLookupInFlight = false
+                when (detailResult) {
+                    null,
+                    is DarkTransactionDetailResult.Unavailable,
+                    -> {
+                        val message =
+                            (detailResult as? DarkTransactionDetailResult.Unavailable)?.message
+                                ?: DARK_DETAIL_READ_FAILED_MESSAGE
+                        onToastMessageChange(message)
+                    }
+                    is DarkTransactionDetailResult.Loaded -> {
+                        val detail = detailResult.data
+                        if (!darkDirectVoidAllowed(detail)) {
+                            onToastMessageChange(DARK_DIRECT_VOID_BLOCKED_MESSAGE)
+                        } else {
+                            voidUndoNoticeSequence += 1L
+                            val noticeId = voidUndoNoticeSequence
+                            swipeVoidController.submit(
+                                transactionId = transactionId,
+                                reason = darkDirectVoidReason(),
+                                newRequestId = { darkRandomRequestId() },
+                                scope = swipeScope,
+                                onVoidSuccess = {
+                                    onIncrementDataVersion()
+                                    voidUndoNotice =
+                                        darkVoidUndoNoticeShow(
+                                            transactionId = transactionId,
+                                            expectedVersion = null,
+                                            noticeId = noticeId,
+                                        )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val onUndoVoid: () -> Unit = {
+        val active = voidUndoNotice
+        val next = active?.let { darkVoidUndoBeginUndo(it, it.noticeId) }
+        if (
+            next != null &&
+            !swipeRestoreController.submitting &&
+            swipeRestoreController.unknownRequestId == null
+        ) {
+            swipeFeedbackMessage = null
+            swipeFeedbackAction = DarkSwipeFeedbackAction.None
+            voidUndoNotice = next
+            val started =
+                swipeRestoreController.submit(
+                    transactionId = next.transactionId,
+                    reason = darkDirectUndoReason(),
+                    newRequestId = { darkRandomRequestId() },
+                    scope = swipeScope,
+                    onRestoreSuccess = {
+                        voidUndoNotice = darkVoidUndoClear(voidUndoNotice, next.noticeId)
+                        onIncrementDataVersion()
+                        onToastMessageChange("已撤销作废")
+                    },
+                )
+            if (!started) {
+                voidUndoNotice = darkVoidUndoClearOnFailure(voidUndoNotice, next.noticeId)
+                swipeFeedbackMessage =
+                    swipeRestoreController.restoreMessage ?: DARK_RESTORE_SNAPSHOT_UNAVAILABLE_MESSAGE
+                swipeFeedbackAction = DarkSwipeFeedbackAction.OpenRecycleBin
+            }
+        }
+    }
+    val onDismissSwipeFeedback: () -> Unit = {
+        swipeFeedbackMessage = null
+        swipeFeedbackAction = DarkSwipeFeedbackAction.None
+    }
+    val onSwipeFeedbackAction: () -> Unit = {
+        when (swipeFeedbackAction) {
+            DarkSwipeFeedbackAction.None -> onDismissSwipeFeedback()
+            DarkSwipeFeedbackAction.OpenRecycleBin -> {
+                onDismissSwipeFeedback()
+                onShowRecycleBinChange(true)
+            }
+            DarkSwipeFeedbackAction.RecheckVoid -> {
+                swipeVoidController.recheck(
+                    scope = swipeScope,
+                    onVoidSuccess = {
+                        onIncrementDataVersion()
+                        swipeFeedbackMessage = null
+                        swipeFeedbackAction = DarkSwipeFeedbackAction.None
+                        swipeVoidControllerGeneration += 1
+                    },
+                )
+            }
+        }
+    }
 
     DarkShellExternalNavigationEffects(
         selectedTab = selectedTab,
@@ -363,6 +562,7 @@ internal fun DarkLedgerShellScaffold(
                         onUpdateShellBusyState { it.copy(budgetSubmitting = busy) }
                     },
                     onOpenTransaction = { transactionId -> onSelectedDetailIdChange(transactionId.value) },
+                    onSwipeVoid = onSwipeVoid,
                     onOpenSearch = { onShowSearchChange(true) },
                     onOpenRecycleBin = if (readGateway?.recycleBinAvailable == true) ({ onShowRecycleBinChange(true) }) else null,
                     onSelectAccount = { account -> onSelectedAccountChange(account) },
@@ -515,6 +715,13 @@ internal fun DarkLedgerShellScaffold(
                     contentBottomClearance = contentBottomClearance,
                     onDismissShareRejection = { onShareRejectionChange(null) },
                     onOpenMine = openMine,
+                    voidUndoNotice = voidUndoNotice,
+                    onUndoVoid = onUndoVoid,
+                    swipeFeedbackMessage = swipeFeedbackMessage,
+                    swipeFeedbackAction = swipeFeedbackAction,
+                    swipeRechecking = swipeVoidController.rechecking,
+                    onSwipeFeedbackAction = onSwipeFeedbackAction,
+                    onDismissSwipeFeedback = onDismissSwipeFeedback,
                 )
             }
         }
@@ -538,6 +745,7 @@ internal fun DarkLedgerShellMainContent(
     onBudgetChanged: () -> Unit,
     onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
     onOpenTransaction: (TransactionId) -> Unit,
+    onSwipeVoid: (TransactionId) -> Unit = {},
     onOpenSearch: () -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
     onSelectAccount: (DarkAssetAccountItem) -> Unit,
@@ -569,6 +777,7 @@ internal fun DarkLedgerShellMainContent(
                                     onRequestedMonthChange = onRequestedMonthChange,
                                     onOpenTransaction = onOpenTransaction,
                                     onOpenRecycleBin = onOpenRecycleBin,
+                                    onSwipeVoid = onSwipeVoid,
                                 )
                             DarkShellTab.ASSETS ->
                                 DarkAssetsTabScreen(
