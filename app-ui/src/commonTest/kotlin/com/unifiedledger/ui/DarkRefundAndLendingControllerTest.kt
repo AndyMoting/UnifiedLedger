@@ -25,6 +25,7 @@ import com.unifiedledger.ui.shell.DarkEntryAccountOption
 import com.unifiedledger.ui.shell.DarkEntryCategoryOption
 import com.unifiedledger.ui.shell.DarkEntryController
 import com.unifiedledger.ui.shell.DarkEntryCounterpartyOption
+import com.unifiedledger.ui.shell.DarkEntryFrozenSnapshot
 import com.unifiedledger.ui.shell.DarkEntryFrozenUnknown
 import com.unifiedledger.ui.shell.DarkEntryGateway
 import com.unifiedledger.ui.shell.DarkEntryKind
@@ -42,20 +43,27 @@ import com.unifiedledger.ui.shell.DarkLendingGateway
 import com.unifiedledger.ui.shell.DarkLendingPositionLookupResult
 import com.unifiedledger.ui.shell.DarkLendingPositionsController
 import com.unifiedledger.ui.shell.DarkLendingPositionsResult
+import com.unifiedledger.ui.shell.InMemoryDarkEntryFrozenSnapshotStore
 import com.unifiedledger.ui.shell.UNKNOWN_COMMIT_MESSAGE
 import com.unifiedledger.ui.shell.darkLendingAmountText
 import com.unifiedledger.ui.shell.darkLendingHistoryLabel
 import com.unifiedledger.ui.shell.darkLendingHistoryValueText
 import com.unifiedledger.ui.shell.darkLendingPositionBalanceText
 import com.unifiedledger.ui.shell.darkQuickEntryAvailableKinds
+import com.unifiedledger.ui.shell.darkQuickEntryHasUnsavedInput
 import com.unifiedledger.ui.shell.darkQuickEntryLendingAccounts
 import com.unifiedledger.ui.shell.darkQuickEntryRevalidateSelection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -420,7 +428,7 @@ class DarkRefundAndLendingControllerTest {
         }
 
     @Test
-    fun dismissUnknownCommitAndLedgerSwitchClearFrozenState() =
+    fun dismissalResetAndLedgerSwitchCannotClearFrozenUnknownCommit() =
         runBlocking<Unit> {
             val gateway = FakeEntryGateway(options)
             gateway.submitResult =
@@ -437,19 +445,58 @@ class DarkRefundAndLendingControllerTest {
                 accountId = accountId,
                 originalTransactionId = originalId,
             )
-            assertIs<DarkEntryFrozenUnknown.Refund>(controller.frozenUnknown)
+            val frozen = assertIs<DarkEntryFrozenUnknown.Refund>(controller.frozenUnknown)
+            assertFalse(controller.canDismiss)
 
+            // Dismissal must never release a frozen request identity or allow a fresh request id.
             controller.dismissUnknownCommit()
+            assertEquals(frozen, controller.frozenUnknown)
+            assertEquals(UNKNOWN_COMMIT_MESSAGE, controller.unknownCommitMessage)
+            assertFalse(controller.canDismiss)
+            assertIs<DarkEntrySubmitOutcome.UnknownCommit>(
+                controller.submit(
+                    kind = DarkEntryKind.REFUND,
+                    draft = DarkExpressionDraft("5.00"),
+                    categoryId = null,
+                    accountId = accountId,
+                    originalTransactionId = originalId,
+                ),
+            )
+            assertEquals(1, gateway.requests.size)
+
+            // Reset and ledger reload cannot clear frozen state either.
+            controller.reset()
+            assertNotNull(controller.options)
+            assertEquals(frozen, controller.frozenUnknown)
+            gateway.options = options.copy(ledgerId = LedgerId("ledger-other"))
+            controller.load()
+            assertEquals(frozen, controller.frozenUnknown)
+            assertEquals(UNKNOWN_COMMIT_MESSAGE, controller.unknownCommitMessage)
+
+            // Only an explicit manual recheck that confirms the landing releases the identity.
+            gateway.refundRecheckResult = DarkEntryRecheckResult.Confirmed
+            assertEquals(DarkEntryRecheckOutcome.Confirmed, controller.recheckUnknown())
+            assertEquals(RequestId("req-1") to "sha256:fp", gateway.refundRecheckCalls.single())
             assertNull(controller.frozenUnknown)
             assertNull(controller.unknownCommitMessage)
-            assertNull(controller.recheckMessage)
-            assertEquals(DarkEntryRecheckOutcome.Idle, controller.recheckUnknown())
+            assertTrue(controller.canDismiss)
 
+            controller.reset()
+            assertNull(controller.options)
+            assertNull(controller.frozenUnknown)
+        }
+
+    @Test
+    fun frozenSnapshotRoundTripRehydratesRequestIdAndBlocksFreshSubmit() =
+        runBlocking<Unit> {
+            val gateway = FakeEntryGateway(options)
             gateway.submitResult =
                 DarkEntrySubmitResult.UnknownCommit(
                     UNKNOWN_COMMIT_MESSAGE,
-                    DarkEntryFrozenUnknown.Refund(RequestId("req-2"), "sha256:fp2"),
+                    DarkEntryFrozenUnknown.Refund(RequestId("req-snap"), "sha256:fp"),
                 )
+            val controller = DarkEntryController(gateway)
+            controller.load()
             controller.submit(
                 kind = DarkEntryKind.REFUND,
                 draft = DarkExpressionDraft("5.00"),
@@ -457,15 +504,153 @@ class DarkRefundAndLendingControllerTest {
                 accountId = accountId,
                 originalTransactionId = originalId,
             )
-            assertIs<DarkEntryFrozenUnknown.Refund>(controller.frozenUnknown)
-            gateway.options = options.copy(ledgerId = LedgerId("ledger-other"))
-            controller.load()
-            assertNull(controller.frozenUnknown)
-            assertNull(controller.unknownCommitMessage)
+            val snapshot = assertNotNull(controller.frozenSnapshot)
+            assertIs<DarkEntryFrozenSnapshot.Refund>(snapshot)
+            val decoded = assertNotNull(DarkEntryFrozenSnapshot.decodeOrNull(snapshot.encode()))
+            assertEquals(snapshot, decoded)
+            assertEquals(snapshot, snapshot.toFrozenUnknown()?.toSnapshot(ledgerId))
 
-            controller.reset()
-            assertNull(controller.options)
-            assertNull(controller.frozenUnknown)
+            // Activity recreation: the restored controller immediately rehydrates the frozen lock.
+            val restoredGateway = FakeEntryGateway(options)
+            restoredGateway.submitResult = DarkEntrySubmitResult.Success
+            val restored = DarkEntryController(restoredGateway, initialFrozenSnapshot = decoded)
+            assertFalse(restored.canDismiss)
+            val rehydrated = assertIs<DarkEntryFrozenUnknown.Refund>(restored.frozenUnknown)
+            assertEquals(RequestId("req-snap"), rehydrated.requestId)
+            assertIs<DarkEntrySubmitOutcome.UnknownCommit>(
+                restored.submit(
+                    kind = DarkEntryKind.REFUND,
+                    draft = DarkExpressionDraft("5.00"),
+                    categoryId = null,
+                    accountId = accountId,
+                    originalTransactionId = originalId,
+                ),
+            )
+            restored.load()
+            assertIs<DarkEntrySubmitOutcome.UnknownCommit>(
+                restored.submit(
+                    kind = DarkEntryKind.REFUND,
+                    draft = DarkExpressionDraft("5.00"),
+                    categoryId = null,
+                    accountId = accountId,
+                    originalTransactionId = originalId,
+                ),
+            )
+            assertEquals(0, restoredGateway.requests.size)
+
+            restoredGateway.refundRecheckResult = DarkEntryRecheckResult.Confirmed
+            assertEquals(DarkEntryRecheckOutcome.Confirmed, restored.recheckUnknown())
+            assertEquals(RequestId("req-snap") to "sha256:fp", restoredGateway.refundRecheckCalls.single())
+            assertNull(restored.frozenUnknown)
+            assertTrue(restored.canDismiss)
+            assertEquals(
+                DarkEntrySubmitOutcome.Success,
+                restored.submit(
+                    kind = DarkEntryKind.REFUND,
+                    draft = DarkExpressionDraft("5.00"),
+                    categoryId = null,
+                    accountId = accountId,
+                    originalTransactionId = originalId,
+                ),
+            )
+            assertEquals(1, restoredGateway.requests.size)
+        }
+
+    @Test
+    fun lendingFrozenSnapshotRoundTripPreservesExactSnapshot() =
+        runBlocking<Unit> {
+            val frozenSnapshot = lendSnapshot()
+            val gateway = FakeEntryGateway(options)
+            gateway.submitResult =
+                DarkEntrySubmitResult.UnknownCommit(
+                    UNKNOWN_COMMIT_MESSAGE,
+                    DarkEntryFrozenUnknown.Lending(RequestId("req-lend-snap"), frozenSnapshot),
+                )
+            val controller = DarkEntryController(gateway)
+            controller.load()
+            controller.submit(
+                kind = DarkEntryKind.LEND,
+                draft = DarkExpressionDraft("100.00"),
+                categoryId = null,
+                accountId = accountId,
+                counterpartyId = counterpartyId,
+                note = "借出",
+            )
+            val snapshot = assertIs<DarkEntryFrozenSnapshot.Lending>(controller.frozenSnapshot)
+            assertEquals(frozenSnapshot, snapshot.snapshot)
+            val decoded = assertNotNull(DarkEntryFrozenSnapshot.decodeOrNull(snapshot.encode()))
+            assertEquals(snapshot, decoded)
+            val restoredGateway = FakeEntryGateway(options)
+            restoredGateway.submitResult = DarkEntrySubmitResult.Success
+            val restored = DarkEntryController(restoredGateway, initialFrozenSnapshot = decoded)
+            val rehydrated = assertIs<DarkEntryFrozenUnknown.Lending>(restored.frozenUnknown)
+            assertEquals(RequestId("req-lend-snap"), rehydrated.requestId)
+            assertEquals(frozenSnapshot, rehydrated.snapshot)
+            assertFalse(restored.canDismiss)
+            restored.load()
+            assertIs<DarkEntrySubmitOutcome.UnknownCommit>(
+                restored.submit(
+                    kind = DarkEntryKind.LEND,
+                    draft = DarkExpressionDraft("100.00"),
+                    categoryId = null,
+                    accountId = accountId,
+                    counterpartyId = counterpartyId,
+                ),
+            )
+            assertEquals(0, restoredGateway.requests.size)
+            restoredGateway.lendingRecheckResult = DarkEntryRecheckResult.SnapshotConflict
+            assertEquals(DarkEntryRecheckOutcome.SnapshotConflict, restored.recheckUnknown())
+            assertEquals(RequestId("req-lend-snap") to frozenSnapshot, restoredGateway.lendingRecheckCalls.single())
+            assertIs<DarkEntryFrozenUnknown.Lending>(restored.frozenUnknown)
+        }
+
+    @Test
+    fun frozenSnapshotStoreIsLedgerScopedAndRestoresFrozenLockOnLoad() =
+        runBlocking<Unit> {
+            val store = InMemoryDarkEntryFrozenSnapshotStore()
+            val gateway = FakeEntryGateway(options)
+            gateway.submitResult =
+                DarkEntrySubmitResult.UnknownCommit(
+                    UNKNOWN_COMMIT_MESSAGE,
+                    DarkEntryFrozenUnknown.Refund(RequestId("req-store"), "sha256:fp"),
+                )
+            val controller = DarkEntryController(gateway, frozenSnapshotStore = store)
+            controller.load()
+            controller.submit(
+                kind = DarkEntryKind.REFUND,
+                draft = DarkExpressionDraft("5.00"),
+                categoryId = null,
+                accountId = accountId,
+                originalTransactionId = originalId,
+            )
+            val saved = assertNotNull(store.read(ledgerId))
+            assertEquals(RequestId("req-store"), saved.toFrozenUnknown()?.requestId)
+            assertNull(store.read(LedgerId("ledger-other")))
+
+            val reopenedGateway = FakeEntryGateway(options)
+            reopenedGateway.submitResult = DarkEntrySubmitResult.Success
+            val reopened = DarkEntryController(reopenedGateway, frozenSnapshotStore = store)
+            assertFalse(reopened.hasUnknownCommit)
+            reopened.load()
+            assertTrue(reopened.hasUnknownCommit)
+            assertEquals(RequestId("req-store"), reopened.frozenUnknown?.requestId)
+            assertFalse(reopened.canDismiss)
+            assertIs<DarkEntrySubmitOutcome.UnknownCommit>(
+                reopened.submit(
+                    kind = DarkEntryKind.REFUND,
+                    draft = DarkExpressionDraft("5.00"),
+                    categoryId = null,
+                    accountId = accountId,
+                    originalTransactionId = originalId,
+                ),
+            )
+            assertEquals(0, reopenedGateway.requests.size)
+
+            reopenedGateway.refundRecheckResult = DarkEntryRecheckResult.Confirmed
+            assertEquals(DarkEntryRecheckOutcome.Confirmed, reopened.recheckUnknown())
+            assertNull(store.read(ledgerId))
+            assertNull(reopened.frozenUnknown)
+            assertTrue(reopened.canDismiss)
         }
 
     @Test
@@ -948,5 +1133,88 @@ class DarkRefundAndLendingControllerTest {
             darkLendingHistoryValueText(entry, cny, masked = false),
         )
         assertEquals("••••", darkLendingHistoryValueText(entry, cny, masked = true).substringBefore(" · "))
+    }
+
+    @Test
+    fun lendingInspectRejectsStaleResponseAfterSelectionChanges() =
+        runBlocking<Unit> {
+            val counterpartyB = CounterpartyId("cp-2")
+            val positionA = position(history = emptyList(), balanceMinor = 1_000L)
+            val positionB =
+                LendingPositionView(
+                    counterpartyId = counterpartyB,
+                    name = "往来乙",
+                    currency = cny,
+                    principalBalanceMinor = 2_000L,
+                    history = emptyList(),
+                )
+            val startedA = CompletableDeferred<Unit>()
+            val gateA = CompletableDeferred<Unit>()
+            val cpA = counterpartyId
+            val gateway =
+                object : DarkLendingGateway {
+                    override suspend fun listPositions(): DarkLendingPositionsResult = DarkLendingPositionsResult.Loaded(listOf(positionA, positionB))
+
+                    override suspend fun findPosition(counterpartyId: CounterpartyId): DarkLendingPositionLookupResult =
+                        when (counterpartyId) {
+                            cpA -> {
+                                startedA.complete(Unit)
+                                gateA.await()
+                                DarkLendingPositionLookupResult.Found(positionA)
+                            }
+                            counterpartyB -> DarkLendingPositionLookupResult.Found(positionB)
+                            else -> DarkLendingPositionLookupResult.NotFound
+                        }
+                }
+            val controller = DarkLendingPositionsController(gateway)
+            val pendingA = async(Dispatchers.Unconfined) { controller.inspect(counterpartyId) }
+            startedA.await()
+
+            // Selecting B while A is still in flight must win.
+            assertEquals(DarkLendingPositionLookupResult.Found(positionB), controller.inspect(counterpartyB))
+            assertEquals(counterpartyB, controller.selectedCounterpartyId)
+            assertEquals(positionB, controller.detail)
+
+            gateA.complete(Unit)
+            assertEquals(DarkLendingPositionLookupResult.Found(positionA), pendingA.await())
+            // The stale A response must not overwrite B's detail or error state.
+            assertEquals(counterpartyB, controller.selectedCounterpartyId)
+            assertEquals(positionB, controller.detail)
+            assertNull(controller.detailError)
+            assertFalse(controller.detailLoading)
+        }
+
+    @Test
+    fun lendingInspectRejectsStaleResponseAfterCollapse() =
+        runBlocking<Unit> {
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val gateway =
+                object : DarkLendingGateway {
+                    override suspend fun listPositions(): DarkLendingPositionsResult = DarkLendingPositionsResult.Loaded(emptyList())
+
+                    override suspend fun findPosition(counterpartyId: CounterpartyId): DarkLendingPositionLookupResult {
+                        started.complete(Unit)
+                        gate.await()
+                        return DarkLendingPositionLookupResult.Found(position())
+                    }
+                }
+            val controller = DarkLendingPositionsController(gateway)
+            val pending = async(Dispatchers.Unconfined) { controller.inspect(counterpartyId) }
+            started.await()
+            controller.clearSelection()
+            gate.complete(Unit)
+            pending.await()
+            assertNull(controller.selectedCounterpartyId)
+            assertNull(controller.detail)
+            assertNull(controller.detailError)
+            assertFalse(controller.detailLoading)
+        }
+
+    @Test
+    fun quickEntryUnsavedInputIncludesPendingCounterpartyName() {
+        assertTrue(darkQuickEntryHasUnsavedInput(pendingCounterpartyName = "新往来"))
+        assertFalse(darkQuickEntryHasUnsavedInput(pendingCounterpartyName = "   "))
+        assertFalse(darkQuickEntryHasUnsavedInput())
     }
 }

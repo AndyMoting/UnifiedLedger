@@ -41,6 +41,7 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.ui.shell.DARK_MERCHANT_ACCUMULATION_DISCLOSURE
+import com.unifiedledger.ui.shell.DARK_SEARCH_TAG_MERCHANT_OVERLAP_MESSAGE
 import com.unifiedledger.ui.shell.DarkAnnotationEditController
 import com.unifiedledger.ui.shell.DarkAnnotationUpdateOutcome
 import com.unifiedledger.ui.shell.DarkCounterpartyCommandOutcome
@@ -50,11 +51,14 @@ import com.unifiedledger.ui.shell.DarkMerchantMonthlyAccumulationResult
 import com.unifiedledger.ui.shell.DarkTagMerchantCatalog
 import com.unifiedledger.ui.shell.DarkTagMerchantCatalogResult
 import com.unifiedledger.ui.shell.DarkTagMerchantCommandOutcome
+import com.unifiedledger.ui.shell.DarkTagMerchantFilterEntry
+import com.unifiedledger.ui.shell.DarkTagMerchantFilterPage
 import com.unifiedledger.ui.shell.DarkTagMerchantFilterResult
 import com.unifiedledger.ui.shell.DarkTagMerchantGateway
 import com.unifiedledger.ui.shell.DarkTagMerchantItem
 import com.unifiedledger.ui.shell.DarkTagMerchantManagerController
 import com.unifiedledger.ui.shell.DarkTagMerchantManagerTab
+import com.unifiedledger.ui.shell.DarkTagMerchantSearchController
 import com.unifiedledger.ui.shell.DarkTransactionAnnotation
 import com.unifiedledger.ui.shell.DarkTransactionAnnotationResult
 import com.unifiedledger.ui.shell.FakeDarkTagMerchantGateway
@@ -71,11 +75,16 @@ import com.unifiedledger.ui.shell.darkTagMerchantCommandOutcome
 import com.unifiedledger.ui.shell.darkTagMerchantFilterFailureMessage
 import com.unifiedledger.ui.shell.darkTagMerchantFilterResultFromRead
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -838,4 +847,154 @@ class DarkTagMerchantControllerTest {
         assertEquals(setOf("m-existing", "m-off"), visibleMerchants.map { it.id }.toSet())
         assertTrue(visibleMerchants.none { it.id == "m-off-2" })
     }
+
+    // ---- overlapping cursor pages / write dismissal guards ----
+
+    @Test
+    fun overlappingCursorPageIsRejectedWithoutDoubleCountingTagGroupTotals() =
+        runBlocking {
+            val gateway = FakeDarkTagMerchantGateway(initialCatalog = baseCatalog())
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val controller = DarkTagMerchantSearchController(gateway, march)
+            controller.toggleTag(tagA)
+            val nextCursor = TagMerchantFilterCursor(100L, "tx-2")
+            val firstPage =
+                listOf(
+                    DarkTagMerchantFilterEntry(
+                        row = filterEntry("tx-1", 10_000L, listOf(tagA), "2026-03-10T02:00:00Z").row,
+                        tagIds = listOf(tagA),
+                        merchantId = null,
+                    ),
+                    DarkTagMerchantFilterEntry(
+                        row = filterEntry("tx-2", 10_000L, listOf(tagA), "2026-03-10T01:00:00Z").row,
+                        tagIds = listOf(tagA),
+                        merchantId = null,
+                    ),
+                )
+            val overlappingSecondPage =
+                listOf(
+                    // tx-2 repeats a previously loaded transaction: totals must never count it twice.
+                    DarkTagMerchantFilterEntry(
+                        row = filterEntry("tx-2", 10_000L, listOf(tagA), "2026-03-10T01:00:00Z").row,
+                        tagIds = listOf(tagA),
+                        merchantId = null,
+                    ),
+                    DarkTagMerchantFilterEntry(
+                        row = filterEntry("tx-3", 10_000L, listOf(tagA), "2026-03-09T00:00:00Z").row,
+                        tagIds = listOf(tagA),
+                        merchantId = null,
+                    ),
+                )
+            gateway.combinedFilterResponder = { _, _, cursor ->
+                if (cursor == null) {
+                    DarkTagMerchantFilterResult.Loaded(
+                        DarkTagMerchantFilterPage(
+                            catalogItemVersion = 1L,
+                            entries = firstPage,
+                            hasMore = true,
+                            nextCursor = nextCursor,
+                            tagGroupTotals = mapOf(tagA to mapOf(cny to 20_000L)),
+                        ),
+                    )
+                } else {
+                    DarkTagMerchantFilterResult.Loaded(
+                        DarkTagMerchantFilterPage(
+                            catalogItemVersion = 1L,
+                            entries = overlappingSecondPage,
+                            hasMore = false,
+                            nextCursor = null,
+                            tagGroupTotals = mapOf(tagA to mapOf(cny to 20_000L)),
+                        ),
+                    )
+                }
+            }
+            assertTrue(controller.submit(scope))
+            assertEquals(20_000L, controller.tagGroupTotals.getValue(tagA).getValue(cny))
+            assertEquals(listOf("tx-1", "tx-2"), controller.entries.map { it.row.transactionId.value })
+
+            assertTrue(controller.loadMore(scope))
+            // Overlapping page was rejected: totals stay at the first page's value (not 40_000).
+            assertEquals(20_000L, controller.tagGroupTotals.getValue(tagA).getValue(cny))
+            assertEquals(listOf("tx-1", "tx-2"), controller.entries.map { it.row.transactionId.value })
+            assertEquals(DARK_SEARCH_TAG_MERCHANT_OVERLAP_MESSAGE, controller.loadMoreFailure)
+            assertNull(controller.nextCursor)
+        }
+
+    @Test
+    fun annotationEditBlocksDismissWhileSubmitIsInFlight() =
+        runBlocking {
+            val base = FakeDarkTagMerchantGateway(initialCatalog = baseCatalog())
+            seedAnnotation(base)
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val gated =
+                object : DarkTagMerchantGateway by base {
+                    override suspend fun updateTransactionAnnotation(
+                        transactionId: TransactionId,
+                        tagIds: Set<TagId>,
+                        merchantId: MerchantId?,
+                        expectedAnnotationRevision: Long,
+                        expectedCurrentVersionId: TransactionVersionId,
+                        retainedTagIds: Set<TagId>,
+                        retainedMerchantId: MerchantId?,
+                    ): DarkAnnotationUpdateOutcome {
+                        started.complete(Unit)
+                        gate.await()
+                        return base.updateTransactionAnnotation(
+                            transactionId = transactionId,
+                            tagIds = tagIds,
+                            merchantId = merchantId,
+                            expectedAnnotationRevision = expectedAnnotationRevision,
+                            expectedCurrentVersionId = expectedCurrentVersionId,
+                            retainedTagIds = retainedTagIds,
+                            retainedMerchantId = retainedMerchantId,
+                        )
+                    }
+                }
+            val controller = DarkAnnotationEditController(gated)
+            controller.load(transactionId)
+            controller.toggleTag(TagId("tag-existing"))
+            assertTrue(controller.canDismiss)
+
+            val pending = async(Dispatchers.Unconfined) { controller.submit() }
+            started.await()
+            assertFalse(controller.canDismiss)
+            assertNull(controller.submit())
+            gate.complete(Unit)
+            assertIs<DarkAnnotationUpdateOutcome.Accepted>(pending.await())
+            assertTrue(controller.canDismiss)
+        }
+
+    @Test
+    fun managerBlocksDismissWhileCatalogWriteIsInFlight() =
+        runBlocking {
+            val base = FakeDarkTagMerchantGateway(initialCatalog = baseCatalog())
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val gated =
+                object : DarkTagMerchantGateway by base {
+                    override suspend fun createCatalogItem(
+                        kind: CatalogItemKind,
+                        name: String,
+                    ): DarkTagMerchantCommandOutcome {
+                        started.complete(Unit)
+                        gate.await()
+                        return base.createCatalogItem(kind, name)
+                    }
+                }
+            val controller = DarkTagMerchantManagerController(gated)
+            controller.load()
+            assertTrue(controller.canDismiss)
+
+            val pending = async(Dispatchers.Unconfined) { controller.createTag("新标签") }
+            started.await()
+            assertFalse(controller.canDismiss)
+            assertEquals(
+                DarkTagMerchantCommandOutcome.Unavailable("正在处理，请稍候"),
+                controller.createTag("另一个"),
+            )
+            gate.complete(Unit)
+            assertEquals(DarkTagMerchantCommandOutcome.Accepted, pending.await())
+            assertTrue(controller.canDismiss)
+        }
 }

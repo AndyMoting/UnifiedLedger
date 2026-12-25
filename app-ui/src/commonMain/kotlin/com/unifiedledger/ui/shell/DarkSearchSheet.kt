@@ -219,36 +219,36 @@ internal fun DarkSearchSheet(
     var tagMode by remember { mutableStateOf(false) }
 
     val draftCondition =
-        darkSearchCondition(
+        darkCombinedSearchCondition(
             keyword = keyword,
             windowChoice = windowChoice,
             customStartText = customStartText,
             customEndText = customEndText,
+            tagIds = tagController.selectedTagIds,
+            merchantId = tagController.selectedMerchantId,
         )
     val customWindowInvalid =
         windowChoice == SearchWindowChoice.CUSTOM &&
             searchWindowOf(windowChoice, customStartText, customEndText) == null &&
             (customStartText.isNotBlank() || customEndText.isNotBlank())
     val tagSubmitActive = tagFilterAvailable && tagController.filterActive
-    val submitEnabled = !controller.loading && !tagController.loading && (tagSubmitActive || draftCondition != null)
+    val submitEnabled = !controller.loading && !tagController.loading && draftCondition != null
 
     fun submit() {
+        val condition = draftCondition ?: return
+        val summary =
+            darkCombinedSearchSummary(
+                condition = condition,
+                catalog = tagController.catalog,
+            )
         if (tagSubmitActive) {
-            if (tagController.submit(scope)) {
+            if (tagController.submit(scope, condition)) {
                 tagMode = true
                 editing = false
             }
             return
         }
-        val condition = draftCondition ?: return
         tagMode = false
-        val summary =
-            darkSearchFilterSummary(
-                keyword = keyword,
-                windowChoice = windowChoice,
-                customStartText = customStartText,
-                customEndText = customEndText,
-            )
         if (controller.submit(condition, summary, scope)) editing = false
     }
 

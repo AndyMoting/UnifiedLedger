@@ -318,8 +318,8 @@ sealed interface DarkEntrySubmitResult {
 
 /**
  * The exact request identity frozen on an UnknownCommit. The controller never mints a new request
- * id while this is non-null and never retries automatically; only an explicit user re-check may
- * confirm the landing, and only a confirmation or explicit dismissal clears it.
+ * id while this is non-null and never retries automatically; only an explicit user re-check that
+ * confirms the landing clears it. Dismissal, reset and ledger reload never release it.
  */
 sealed interface DarkEntryFrozenUnknown {
     val requestId: RequestId
@@ -333,6 +333,309 @@ sealed interface DarkEntryFrozenUnknown {
         override val requestId: RequestId,
         val snapshot: ManualLendingRequestSnapshot,
     ) : DarkEntryFrozenUnknown
+}
+
+/**
+ * Lifecycle-stable snapshot of an unresolved UnknownCommit. It is persisted through
+ * `rememberSaveable` (custom Saver) and an optional ledger-scoped external store so an Activity
+ * recreation or a re-opened sheet rehydrates the frozen request identity together with the draft.
+ * While a snapshot is present the controller never clears the frozen state and never mints a fresh
+ * request id until an explicit manual re-check confirms the landing.
+ */
+sealed interface DarkEntryFrozenSnapshot {
+    val ledgerId: String?
+    val requestId: String
+
+    data class Refund(
+        override val ledgerId: String?,
+        override val requestId: String,
+        val attemptedFingerprint: String,
+    ) : DarkEntryFrozenSnapshot
+
+    data class Lending(
+        override val ledgerId: String?,
+        override val requestId: String,
+        val snapshot: ManualLendingRequestSnapshot,
+    ) : DarkEntryFrozenSnapshot
+
+    fun toFrozenUnknown(): DarkEntryFrozenUnknown? =
+        when (this) {
+            is Refund -> {
+                if (requestId.isEmpty()) {
+                    null
+                } else {
+                    DarkEntryFrozenUnknown.Refund(RequestId(requestId), attemptedFingerprint)
+                }
+            }
+            is Lending -> {
+                if (requestId.isEmpty()) {
+                    null
+                } else {
+                    DarkEntryFrozenUnknown.Lending(RequestId(requestId), snapshot)
+                }
+            }
+        }
+
+    fun encode(): String =
+        when (this) {
+            is Refund ->
+                listOf(
+                    "R1",
+                    encodeNullableField(ledgerId),
+                    encodeField(requestId),
+                    encodeField(attemptedFingerprint),
+                ).joinToString(SNAPSHOT_FIELD_SEPARATOR)
+            is Lending ->
+                listOf(
+                    "L1",
+                    encodeNullableField(ledgerId),
+                    encodeField(requestId),
+                    encodeField(snapshot.ledgerId.value),
+                    encodeField(snapshot.behavior.name),
+                    encodeField(snapshot.counterpartyId.value),
+                    encodeField(snapshot.principalAccountId.value),
+                    encodeField(encodeSnapshotMoney(snapshot.amount)),
+                    encodeField(encodeSnapshotMoney(snapshot.interest)),
+                    encodeField(encodeSnapshotMoney(snapshot.fee)),
+                    encodeSnapshotNullableMoney(snapshot.totalReceived),
+                    encodeNullableField(snapshot.interestCategoryId?.value),
+                    encodeField(snapshot.occurredAt.toString()),
+                    encodeField(snapshot.note),
+                    encodeField(
+                        snapshot.tagIds
+                            .map { it.value }
+                            .distinct()
+                            .sorted()
+                            .joinToString(SNAPSHOT_LIST_SEPARATOR),
+                    ),
+                    encodeNullableField(snapshot.merchantId?.value),
+                ).joinToString(SNAPSHOT_FIELD_SEPARATOR)
+        }
+
+    companion object {
+        fun decodeOrNull(encoded: String): DarkEntryFrozenSnapshot? {
+            if (encoded.isEmpty()) return null
+            val parts = encoded.split(SNAPSHOT_FIELD_SEPARATOR)
+            return when (parts.firstOrNull()) {
+                "R1" -> {
+                    if (parts.size != 4) return null
+                    val ledger = decodeNullableField(parts[1]) ?: return null
+                    val requestId = decodeField(parts[2]) ?: return null
+                    val fingerprint = decodeField(parts[3]) ?: return null
+                    if (requestId.isEmpty()) return null
+                    Refund(ledgerId = ledger.value, requestId = requestId, attemptedFingerprint = fingerprint)
+                }
+                "L1" -> {
+                    if (parts.size != 16) return null
+                    val ledger = decodeNullableField(parts[1]) ?: return null
+                    val requestId = decodeField(parts[2]) ?: return null
+                    if (requestId.isEmpty()) return null
+                    val snapshotLedgerId = decodeField(parts[3]) ?: return null
+                    val behaviorText = decodeField(parts[4]) ?: return null
+                    val behavior =
+                        runCatching { ManualLendingBehavior.valueOf(behaviorText) }.getOrNull()
+                            ?: return null
+                    val counterpartyId = decodeField(parts[5]) ?: return null
+                    val principalAccountId = decodeField(parts[6]) ?: return null
+                    val amount = decodeSnapshotMoney(parts[7]) ?: return null
+                    val interest = decodeSnapshotMoney(parts[8]) ?: return null
+                    val fee = decodeSnapshotMoney(parts[9]) ?: return null
+                    val totalReceived =
+                        when {
+                            parts[10] == SNAPSHOT_NULL_MARKER -> null
+                            parts[10].startsWith(SNAPSHOT_PRESENT_PREFIX) ->
+                                decodeSnapshotMoney(parts[10].substring(1)) ?: return null
+                            else -> return null
+                        }
+                    val interestCategory = decodeNullableField(parts[11]) ?: return null
+                    val occurredAtText = decodeField(parts[12]) ?: return null
+                    val occurredAt = runCatching { Instant.parse(occurredAtText) }.getOrNull() ?: return null
+                    val note = decodeField(parts[13]) ?: return null
+                    val tagsRaw = decodeField(parts[14]) ?: return null
+                    val tagIds =
+                        if (tagsRaw.isEmpty()) {
+                            emptySet<TagId>()
+                        } else {
+                            tagsRaw
+                                .split(SNAPSHOT_LIST_SEPARATOR)
+                                .filter { it.isNotEmpty() }
+                                .map(::TagId)
+                                .toSet()
+                        }
+                    val merchantId = decodeNullableField(parts[15]) ?: return null
+                    Lending(
+                        ledgerId = ledger.value,
+                        requestId = requestId,
+                        snapshot =
+                            ManualLendingRequestSnapshot(
+                                ledgerId = LedgerId(snapshotLedgerId),
+                                behavior = behavior,
+                                counterpartyId = DomainCounterpartyId(counterpartyId),
+                                principalAccountId = AccountId(principalAccountId),
+                                amount = amount,
+                                interest = interest,
+                                fee = fee,
+                                totalReceived = totalReceived,
+                                interestCategoryId = interestCategory.value?.let(::CategoryId),
+                                occurredAt = occurredAt,
+                                note = note,
+                                tagIds = tagIds,
+                                merchantId = merchantId.value?.let(::MerchantId),
+                            ),
+                    )
+                }
+                else -> null
+            }
+        }
+    }
+}
+
+internal const val SNAPSHOT_FIELD_SEPARATOR = "|"
+internal const val SNAPSHOT_LIST_SEPARATOR = "\u001F"
+private const val SNAPSHOT_NULL_MARKER = "0"
+private const val SNAPSHOT_PRESENT_PREFIX = "1"
+private const val HEX_DIGITS = "0123456789ABCDEF"
+
+private fun encodeField(value: String): String =
+    buildString {
+        for (byte in value.encodeToByteArray()) {
+            val code = byte.toInt() and 0xFF
+            val ch = code.toChar()
+            val safe =
+                ch in 'A'..'Z' ||
+                    ch in 'a'..'z' ||
+                    ch in '0'..'9' ||
+                    ch == '-' ||
+                    ch == '_' ||
+                    ch == '.' ||
+                    ch == ':'
+            if (safe) {
+                append(ch)
+            } else {
+                append('%')
+                append(HEX_DIGITS[code ushr 4])
+                append(HEX_DIGITS[code and 0x0F])
+            }
+        }
+    }
+
+private fun decodeField(text: String): String? {
+    val bytes = ArrayList<Byte>()
+    var index = 0
+    while (index < text.length) {
+        val ch = text[index]
+        if (ch == '%') {
+            if (index + 2 >= text.length) return null
+            val high = hexValue(text[index + 1])
+            val low = hexValue(text[index + 2])
+            if (high < 0 || low < 0) return null
+            bytes.add(((high shl 4) or low).toByte())
+            index += 3
+        } else {
+            if (ch.code > 0x7F) return null
+            bytes.add(ch.code.toByte())
+            index += 1
+        }
+    }
+    return runCatching {
+        val result = ByteArray(bytes.size)
+        for (index in bytes.indices) result[index] = bytes[index]
+        result.decodeToString()
+    }.getOrNull()
+}
+
+private fun hexValue(ch: Char): Int =
+    when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'A'..'F' -> ch - 'A' + 10
+        in 'a'..'f' -> ch - 'a' + 10
+        else -> -1
+    }
+
+private fun encodeNullableField(value: String?): String = if (value == null) SNAPSHOT_NULL_MARKER else SNAPSHOT_PRESENT_PREFIX + encodeField(value)
+
+private sealed interface DecodedNullableField {
+    val value: String?
+
+    data object Null : DecodedNullableField {
+        override val value: String? = null
+    }
+
+    data class Present(
+        override val value: String,
+    ) : DecodedNullableField
+}
+
+/** Returns `null` only for malformed input; an encoded null is [DecodedNullableField.Null]. */
+private fun decodeNullableField(text: String): DecodedNullableField? =
+    when {
+        text == SNAPSHOT_NULL_MARKER -> DecodedNullableField.Null
+        text.startsWith(SNAPSHOT_PRESENT_PREFIX) ->
+            decodeField(text.substring(1))?.let(DecodedNullableField::Present)
+        else -> null
+    }
+
+private fun encodeSnapshotMoney(money: Money): String = "${money.minorUnits}:${money.currency.code}:${money.currency.precision}"
+
+private fun encodeSnapshotNullableMoney(money: Money?): String =
+    if (money == null) {
+        SNAPSHOT_NULL_MARKER
+    } else {
+        SNAPSHOT_PRESENT_PREFIX + encodeField(encodeSnapshotMoney(money))
+    }
+
+private fun decodeSnapshotMoney(encoded: String): Money? {
+    val raw = decodeField(encoded) ?: return null
+    val parts = raw.split(':')
+    if (parts.size != 3) return null
+    val minorUnits = parts[0].toLongOrNull() ?: return null
+    val precision = parts[2].toIntOrNull() ?: return null
+    val currency = runCatching { CurrencyUnit(parts[1], precision) }.getOrNull() ?: return null
+    return Money.ofMinor(minorUnits, currency)
+}
+
+internal fun DarkEntryFrozenUnknown.toSnapshot(ledgerId: LedgerId? = null): DarkEntryFrozenSnapshot =
+    when (this) {
+        is DarkEntryFrozenUnknown.Refund ->
+            DarkEntryFrozenSnapshot.Refund(
+                ledgerId = ledgerId?.value,
+                requestId = requestId.value,
+                attemptedFingerprint = attemptedFingerprint,
+            )
+        is DarkEntryFrozenUnknown.Lending ->
+            DarkEntryFrozenSnapshot.Lending(
+                ledgerId = (ledgerId ?: snapshot.ledgerId).value,
+                requestId = requestId.value,
+                snapshot = snapshot,
+            )
+    }
+
+/** Optional ledger-scoped external store for the frozen UnknownCommit snapshot. */
+interface DarkEntryFrozenSnapshotStore {
+    fun read(ledgerId: LedgerId?): DarkEntryFrozenSnapshot?
+
+    fun write(
+        ledgerId: LedgerId?,
+        snapshot: DarkEntryFrozenSnapshot?,
+    )
+}
+
+/** Process-local store Wave 2 can hoist into the shell until a durable implementation is wired. */
+class InMemoryDarkEntryFrozenSnapshotStore : DarkEntryFrozenSnapshotStore {
+    private val byLedger = mutableMapOf<String?, DarkEntryFrozenSnapshot>()
+
+    override fun read(ledgerId: LedgerId?): DarkEntryFrozenSnapshot? = byLedger[ledgerId?.value]
+
+    override fun write(
+        ledgerId: LedgerId?,
+        snapshot: DarkEntryFrozenSnapshot?,
+    ) {
+        if (snapshot == null) {
+            byLedger.remove(ledgerId?.value)
+        } else {
+            byLedger[ledgerId?.value] = snapshot
+        }
+    }
 }
 
 /** Result of one explicit manual unknown-commit re-check. */
@@ -1119,6 +1422,9 @@ class DarkEntryController(
     private val evaluator: EntryExpressionEvaluator = EntryExpressionEvaluator(),
     val prefillOriginalTransactionId: TransactionId? = null,
     val prefillCounterpartyId: DomainCounterpartyId? = null,
+    initialFrozenSnapshot: DarkEntryFrozenSnapshot? = null,
+    private val frozenSnapshotStore: DarkEntryFrozenSnapshotStore? = null,
+    private val onFrozenSnapshotChanged: (DarkEntryFrozenSnapshot?) -> Unit = {},
 ) {
     var options by mutableStateOf<DarkEntryOptions?>(null)
         private set
@@ -1139,6 +1445,38 @@ class DarkEntryController(
 
     private val submitMutex = Mutex()
     private val recheckMutex = Mutex()
+    private var frozenLedgerId: LedgerId? = null
+
+    init {
+        restoreFrozenSnapshot(initialFrozenSnapshot)
+    }
+
+    val isSubmitting: Boolean
+        get() = submitting
+
+    /** True whenever an unresolved submission must block dismissal and reset. */
+    val hasUnknownCommit: Boolean
+        get() = frozenUnknown != null || unknownCommitMessage != null
+
+    /** Unified dismissal predicate for toolbar close, cancel and reset affordances. */
+    val canDismiss: Boolean
+        get() = !submitting && !hasUnknownCommit
+
+    val frozenSnapshot: DarkEntryFrozenSnapshot?
+        get() = frozenUnknown?.toSnapshot(frozenLedgerId)
+
+    /**
+     * Rehydrates a filtered frozen snapshot without minting any request id. Idempotent: an existing
+     * frozen identity is never overwritten by a late restore.
+     */
+    fun restoreFrozenSnapshot(snapshot: DarkEntryFrozenSnapshot?) {
+        val frozen = snapshot?.toFrozenUnknown() ?: return
+        if (frozenUnknown != null) return
+        frozenUnknown = frozen
+        frozenLedgerId = snapshot.ledgerId?.let(::LedgerId)
+        unknownCommitMessage = UNKNOWN_COMMIT_MESSAGE
+        recheckMessage = null
+    }
 
     suspend fun load(): DarkEntryOptionsResult {
         loading = true
@@ -1155,12 +1493,10 @@ class DarkEntryController(
         loading = false
         when (result) {
             is DarkEntryOptionsResult.Loaded -> {
-                val previousLedger = options?.ledgerId
-                val nextLedger = result.options.ledgerId
-                if (previousLedger != null && nextLedger != null && previousLedger != nextLedger) {
-                    clearFrozenState()
-                }
                 options = result.options
+                if (frozenUnknown == null) {
+                    frozenSnapshotStore?.read(result.options.ledgerId)?.let(::restoreFrozenSnapshot)
+                }
             }
             is DarkEntryOptionsResult.Unavailable -> loadError = result.message
         }
@@ -1170,13 +1506,15 @@ class DarkEntryController(
     /** Reloads the current account/category options after the catalog changed elsewhere. */
     suspend fun reload(): DarkEntryOptionsResult = load()
 
-    /** Clears every controller state, for an explicit ledger switch or a fresh sheet. */
+    /**
+     * Clears every controller state for an explicit ledger switch or a fresh sheet. An unresolved
+     * UnknownCommit keeps the controller locked: frozen identity is never dropped by reset.
+     */
     fun reset() {
+        if (!canDismiss || rechecking) return
         options = null
         loading = false
         loadError = null
-        submitting = false
-        rechecking = false
         clearFrozenState()
     }
 
@@ -1356,7 +1694,9 @@ class DarkEntryController(
                 DarkEntrySubmitResult.Success -> DarkEntrySubmitOutcome.Success
                 is DarkEntrySubmitResult.Rejected -> DarkEntrySubmitOutcome.Rejected(result.message)
                 is DarkEntrySubmitResult.UnknownCommit -> {
-                    if (result.frozen != null) frozenUnknown = result.frozen
+                    result.frozen?.let { frozen ->
+                        recordFrozen(frozen = frozen, ledgerId = currentOptions.ledgerId)
+                    }
                     unknownCommitMessage = result.message
                     DarkEntrySubmitOutcome.UnknownCommit(result.message)
                 }
@@ -1420,8 +1760,14 @@ class DarkEntryController(
         }
     }
 
-    /** Explicit user dismissal/cancel of the frozen UnknownCommit state. */
+    /**
+     * Banner dismissal. Only a non-frozen UnknownCommit notice may be acknowledged here; a frozen
+     * refund/lending identity is NEVER cleared by dismissal and can only be released by a manual
+     * re-check that confirms the landing.
+     */
     fun dismissUnknownCommit() {
+        if (frozenUnknown != null) return
+        if (submitting || rechecking) return
         clearFrozenState()
     }
 
@@ -1446,10 +1792,34 @@ class DarkEntryController(
             DarkCounterpartyCreateResult.Failed("新建往来对象失败，请稍后再试")
         }
 
+    private fun recordFrozen(
+        frozen: DarkEntryFrozenUnknown,
+        ledgerId: LedgerId?,
+    ) {
+        val effectiveLedger =
+            ledgerId
+                ?: when (frozen) {
+                    is DarkEntryFrozenUnknown.Refund -> frozenLedgerId
+                    is DarkEntryFrozenUnknown.Lending -> frozen.snapshot.ledgerId
+                }
+        frozenUnknown = frozen
+        frozenLedgerId = effectiveLedger
+        val snapshot = frozen.toSnapshot(effectiveLedger)
+        onFrozenSnapshotChanged(snapshot)
+        frozenSnapshotStore?.write(effectiveLedger, snapshot)
+    }
+
     private fun clearFrozenState() {
+        val ledgerId = frozenLedgerId
+        val hadFrozen = frozenUnknown != null
         frozenUnknown = null
         unknownCommitMessage = null
         recheckMessage = null
+        frozenLedgerId = null
+        if (hadFrozen) {
+            onFrozenSnapshotChanged(null)
+            frozenSnapshotStore?.write(ledgerId, null)
+        }
     }
 
     private fun isSelectableAccount(

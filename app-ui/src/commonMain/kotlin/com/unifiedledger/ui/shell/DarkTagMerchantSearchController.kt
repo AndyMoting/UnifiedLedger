@@ -3,15 +3,23 @@ package com.unifiedledger.ui.shell
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.unifiedledger.application.SearchCondition
+import com.unifiedledger.application.SearchTimeWindow
 import com.unifiedledger.application.TagMerchantFilterCondition
 import com.unifiedledger.application.TagMerchantFilterCursor
 import com.unifiedledger.application.TagMerchantFilterFailureCode
+import com.unifiedledger.application.TagMerchantTagMatchMode
 import com.unifiedledger.application.sortTagMerchantFilterEntriesForDisplay
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.ui.P8_SEARCH_SUMMARY_SEPARATOR
+import com.unifiedledger.ui.SearchWindowChoice
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.searchCustomWindowDateTexts
+import com.unifiedledger.ui.searchWindowLabel
+import com.unifiedledger.ui.searchWindowOf
+import com.unifiedledger.ui.searchWindowSummaryLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -30,6 +38,7 @@ internal const val DARK_SEARCH_TAG_GROUP_NON_ADDITIVE_DISCLOSURE = "各标签分
 internal const val DARK_SEARCH_TAG_MERCHANT_EMPTY_TEXT = "没有找到匹配的交易。"
 internal const val DARK_SEARCH_TAG_MERCHANT_LOADING_TEXT = "正在筛选…"
 internal const val DARK_SEARCH_TAG_MERCHANT_LOAD_MORE_TEXT = "加载更多"
+internal const val DARK_SEARCH_TAG_MERCHANT_OVERLAP_MESSAGE = "分页数据出现重叠，已停止合并，请刷新后重试"
 internal const val DARK_SEARCH_MERCHANT_MONTH_TITLE = "商家月度累计"
 internal const val DARK_SEARCH_MERCHANT_MONTH_EMPTY_TEXT = "本月暂无累计"
 internal const val DARK_SEARCH_MERCHANT_MONTH_LOADING_TEXT = "正在读取商家月度累计…"
@@ -109,6 +118,67 @@ internal fun darkSearchTagMerchantFilterSummary(
     return parts.joinToString(P8_SEARCH_SUMMARY_SEPARATOR)
 }
 
+internal fun darkSearchWindowSummary(window: SearchTimeWindow): String =
+    when (window) {
+        SearchTimeWindow.LastNinetyDays -> searchWindowLabel(SearchWindowChoice.LAST_NINETY_DAYS)
+        SearchTimeWindow.CurrentMonth -> searchWindowLabel(SearchWindowChoice.CURRENT_MONTH)
+        is SearchTimeWindow.Custom -> {
+            val (start, end) = searchCustomWindowDateTexts(window)
+            searchWindowSummaryLabel(SearchWindowChoice.CUSTOM, start, end)
+        }
+    }
+
+internal fun darkSearchWindowValid(window: SearchTimeWindow): Boolean =
+    when (window) {
+        is SearchTimeWindow.Custom -> window.startInclusive < window.endExclusive
+        else -> true
+    }
+
+/**
+ * Builds the full combined AND condition: keyword + validated mandatory window + tag ids + merchant.
+ * Returns `null` when the custom range is not strictly increasing, so invalid dates always block
+ * submission even when tags or a merchant are selected.
+ */
+internal fun darkCombinedSearchCondition(
+    keyword: String,
+    windowChoice: SearchWindowChoice,
+    customStartText: String,
+    customEndText: String,
+    tagIds: Set<TagId> = emptySet(),
+    tagMatch: TagMerchantTagMatchMode = TagMerchantTagMatchMode.Any,
+    merchantId: MerchantId? = null,
+): SearchCondition? {
+    val window = searchWindowOf(windowChoice, customStartText, customEndText) ?: return null
+    return SearchCondition(
+        keyword = keyword.trim(),
+        window = window,
+        tagIds = tagIds,
+        tagMatch = tagMatch,
+        merchantFilterId = merchantId,
+    )
+}
+
+internal fun darkCombinedSearchSummary(
+    condition: SearchCondition,
+    catalog: DarkTagMerchantCatalog?,
+): String {
+    val parts = ArrayList<String>()
+    parts += darkSearchWindowSummary(condition.window)
+    val trimmed = condition.keyword.trim()
+    if (trimmed.isNotEmpty()) parts += "关键词「$trimmed」"
+    val tagMerchant =
+        darkSearchTagMerchantFilterSummary(
+            TagMerchantFilterCondition(
+                tagIds = condition.tagIds,
+                tagMatch = condition.tagMatch,
+                merchantId = condition.merchantFilterId,
+            ),
+            catalog,
+        )
+    if (tagMerchant.isNotEmpty()) parts += tagMerchant
+    return parts.joinToString(P8_SEARCH_SUMMARY_SEPARATOR)
+}
+
 internal fun darkSortTagMerchantFilterEntries(
     entries: List<DarkTagMerchantFilterEntry>,
 ): List<DarkTagMerchantFilterEntry> =
@@ -141,6 +211,8 @@ internal class DarkTagMerchantSearchController(
         private set
     var submittedCondition by mutableStateOf<TagMerchantFilterCondition?>(null)
         private set
+    var submittedSearchCondition by mutableStateOf<SearchCondition?>(null)
+        private set
     var entries by mutableStateOf<List<DarkTagMerchantFilterEntry>>(emptyList())
         private set
     var tagGroupTotals by mutableStateOf<Map<TagId, Map<CurrencyUnit, Long>>>(emptyMap())
@@ -171,10 +243,10 @@ internal class DarkTagMerchantSearchController(
         get() = selectedTagIds.isNotEmpty() || selectedMerchantId != null
 
     val submittedSummary: String
-        get() = submittedCondition?.let { darkSearchTagMerchantFilterSummary(it, catalog) }.orEmpty()
+        get() = submittedSearchCondition?.let { darkCombinedSearchSummary(it, catalog) }.orEmpty()
 
     val condition: TagMerchantFilterCondition
-        get() = TagMerchantFilterCondition(tagIds = selectedTagIds, merchantId = selectedMerchantId)
+        get() = TagMerchantFilterCondition(tagIds = selectedTagIds, tagMatch = TagMerchantTagMatchMode.Any, merchantId = selectedMerchantId)
 
     fun toggleTag(tagId: TagId) {
         selectedTagIds = if (tagId in selectedTagIds) selectedTagIds - tagId else selectedTagIds + tagId
@@ -240,27 +312,45 @@ internal class DarkTagMerchantSearchController(
         return result
     }
 
-    fun submit(scope: CoroutineScope): Boolean {
+    fun submit(
+        scope: CoroutineScope,
+        searchCondition: SearchCondition? = null,
+    ): Boolean {
         if (loading || !filterAvailable) return false
         val current = condition
         if (current.tagIds.isEmpty() && current.merchantId == null) return false
-        startFilter(current, scope)
+        val base = searchCondition ?: SearchCondition(window = SearchTimeWindow.LastNinetyDays)
+        if (!darkSearchWindowValid(base.window)) return false
+        val combined =
+            base.copy(
+                keyword = base.keyword.trim(),
+                tagIds = current.tagIds,
+                tagMatch = if (searchCondition != null) base.tagMatch else current.tagMatch,
+                merchantFilterId = current.merchantId,
+            )
+        startFilter(combined, scope)
         return true
     }
 
     fun refresh(scope: CoroutineScope): Boolean {
-        val current = submittedCondition ?: return false
+        val current = submittedSearchCondition ?: return false
         if (loading || !filterAvailable) return false
         startFilter(current, scope)
         return true
     }
 
     private fun startFilter(
-        condition: TagMerchantFilterCondition,
+        condition: SearchCondition,
         scope: CoroutineScope,
     ) {
         val token = ++filterToken
-        submittedCondition = condition
+        submittedSearchCondition = condition
+        submittedCondition =
+            TagMerchantFilterCondition(
+                tagIds = condition.tagIds,
+                tagMatch = condition.tagMatch,
+                merchantId = condition.merchantFilterId,
+            )
         submitted = true
         loading = true
         loadingMore = false
@@ -282,7 +372,7 @@ internal class DarkTagMerchantSearchController(
     }
 
     fun loadMore(scope: CoroutineScope): Boolean {
-        val condition = submittedCondition ?: return false
+        val condition = submittedSearchCondition ?: return false
         val cursor = nextCursor ?: return false
         if (loading || loadingMore || !filterAvailable) return false
         val token = filterToken
@@ -301,11 +391,11 @@ internal class DarkTagMerchantSearchController(
     }
 
     private suspend fun runFilter(
-        condition: TagMerchantFilterCondition,
+        condition: SearchCondition,
         cursor: TagMerchantFilterCursor?,
     ): DarkTagMerchantFilterResult =
         try {
-            gateway?.filterByTagMerchant(condition, pageSize = DARK_SEARCH_TAG_MERCHANT_PAGE_SIZE, cursor = cursor)
+            gateway?.filterBySearchCondition(condition, pageSize = DARK_SEARCH_TAG_MERCHANT_PAGE_SIZE, cursor = cursor)
                 ?: DarkTagMerchantFilterResult.Failed(
                     TagMerchantFilterFailureCode.FILTER_UNAVAILABLE,
                     darkTagMerchantFilterFailureMessage(TagMerchantFilterFailureCode.FILTER_UNAVAILABLE),
@@ -326,6 +416,20 @@ internal class DarkTagMerchantSearchController(
         when (result) {
             is DarkTagMerchantFilterResult.Loaded -> {
                 val page = result.page
+                if (merge) {
+                    // Never double-count a transaction in the cumulative tag-group totals: an
+                    // overlapping cursor page is rejected cleanly and pagination stops.
+                    val existingIds = entries.mapTo(HashSet()) { it.row.transactionId }
+                    val incomingIds = page.entries.map { it.row.transactionId }
+                    val hasOverlap =
+                        incomingIds.size != incomingIds.toSet().size || incomingIds.any { it in existingIds }
+                    if (hasOverlap) {
+                        loadMoreFailure = DARK_SEARCH_TAG_MERCHANT_OVERLAP_MESSAGE
+                        nextCursor = null
+                        hasMore = false
+                        return
+                    }
+                }
                 val combinedEntries =
                     if (merge) {
                         darkSortTagMerchantFilterEntries((entries + page.entries).distinctBy { it.row.transactionId })
