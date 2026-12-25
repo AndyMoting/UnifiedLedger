@@ -23,6 +23,7 @@ import com.unifiedledger.application.ImportSessionUndoPreviewResult
 import com.unifiedledger.application.ImportSessionUndoRequest
 import com.unifiedledger.application.ImportSessionUnprovenRow
 import com.unifiedledger.application.LedgerEntryRow
+import com.unifiedledger.application.P801ConfirmRequestIdentity
 import com.unifiedledger.application.PaymentAccountOption
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.TagMerchantFilterCondition
@@ -40,6 +41,8 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.ui.shell.DARK_IMPORT_SESSION_UNDO_UNRECOVERABLE_MESSAGE
+import com.unifiedledger.ui.shell.DARK_IMPORT_UNKNOWN_SAFETY_WARNING
 import com.unifiedledger.ui.shell.DARK_MINE_CATEGORY_MANAGEMENT_CARD_KEY
 import com.unifiedledger.ui.shell.DARK_MINE_IMPORT_SESSION_CARD_KEY
 import com.unifiedledger.ui.shell.DARK_MINE_SETTINGS_CARD_ORDER
@@ -66,6 +69,8 @@ import com.unifiedledger.ui.shell.DarkMerchantMonthlyAccumulation
 import com.unifiedledger.ui.shell.DarkMerchantMonthlyAccumulationResult
 import com.unifiedledger.ui.shell.DarkMineController
 import com.unifiedledger.ui.shell.DarkMineStep
+import com.unifiedledger.ui.shell.DarkPendingOperationsHost
+import com.unifiedledger.ui.shell.DarkPendingRestoreFailure
 import com.unifiedledger.ui.shell.DarkReadableExportController
 import com.unifiedledger.ui.shell.DarkRouteReplacementController
 import com.unifiedledger.ui.shell.DarkRouteReplacementFrozenOperationSnapshot
@@ -75,6 +80,7 @@ import com.unifiedledger.ui.shell.DarkShellAndroidBackAction
 import com.unifiedledger.ui.shell.DarkShellBusyState
 import com.unifiedledger.ui.shell.DarkShellOverlay
 import com.unifiedledger.ui.shell.DarkShellRemaining6State
+import com.unifiedledger.ui.shell.DarkShellRestoreBlockKind
 import com.unifiedledger.ui.shell.DarkShellTab
 import com.unifiedledger.ui.shell.DarkTagMerchantCatalog
 import com.unifiedledger.ui.shell.DarkTagMerchantFilterEntry
@@ -84,17 +90,25 @@ import com.unifiedledger.ui.shell.DarkTagMerchantItem
 import com.unifiedledger.ui.shell.DarkTagMerchantSearchController
 import com.unifiedledger.ui.shell.DarkTransactionDetailData
 import com.unifiedledger.ui.shell.FakeDarkTagMerchantGateway
+import com.unifiedledger.ui.shell.darkDecodeImportSessionUndoOperationSnapshot
+import com.unifiedledger.ui.shell.darkDecodeImportSessionUndoRestoreHandle
 import com.unifiedledger.ui.shell.darkDetailActionsEnabled
 import com.unifiedledger.ui.shell.darkDetailAnnotationActionVisible
 import com.unifiedledger.ui.shell.darkDetailRefundActionVisible
 import com.unifiedledger.ui.shell.darkDetailRouteReplacementActionVisible
+import com.unifiedledger.ui.shell.darkEncodeImportSessionUndoOperationSnapshot
+import com.unifiedledger.ui.shell.darkEncodeImportSessionUndoRestoreHandle
 import com.unifiedledger.ui.shell.darkEntryFrozenSnapshotStoreDecode
 import com.unifiedledger.ui.shell.darkEntryFrozenSnapshotStoreEncode
+import com.unifiedledger.ui.shell.darkImportSessionUndoHandleForSnapshot
 import com.unifiedledger.ui.shell.darkImportSessionUndoOperationStoreDecode
 import com.unifiedledger.ui.shell.darkImportSessionUndoOperationStoreEncode
 import com.unifiedledger.ui.shell.darkQuickEntryDismissBlocked
 import com.unifiedledger.ui.shell.darkRouteReplacementFrozenOperationStoreDecode
 import com.unifiedledger.ui.shell.darkRouteReplacementFrozenOperationStoreEncode
+import com.unifiedledger.ui.shell.darkRouteReplacementFrozenTransactionId
+import com.unifiedledger.ui.shell.darkRouteReplacementSheetVisible
+import com.unifiedledger.ui.shell.darkRouteReplacementShouldAutoReopen
 import com.unifiedledger.ui.shell.darkRouteReplacementUnresolved
 import com.unifiedledger.ui.shell.darkSearchMerchantAccumulationAmountLines
 import com.unifiedledger.ui.shell.darkSearchMerchantAccumulationDisclosure
@@ -104,12 +118,17 @@ import com.unifiedledger.ui.shell.darkShellBusyStateFromActivity
 import com.unifiedledger.ui.shell.darkShellOverlayDismissBlocked
 import com.unifiedledger.ui.shell.darkShellOverlayRenderOrder
 import com.unifiedledger.ui.shell.darkShellResetRemaining6Busy
+import com.unifiedledger.ui.shell.darkShellRestoreBlockKind
 import com.unifiedledger.ui.shell.darkShellRestoreCommitTransition
 import com.unifiedledger.ui.shell.darkShellShouldDeferExternalNavigation
 import com.unifiedledger.ui.shell.darkShellShouldDrainDeferredNavigation
 import com.unifiedledger.ui.shell.darkShellTopOverlay
 import com.unifiedledger.ui.shell.darkSyncRouteReplacementBusy
 import com.unifiedledger.ui.shell.dispatchDarkMineSystemBack
+import com.unifiedledger.ui.shell.shellCodecJoinList
+import com.unifiedledger.ui.shell.shellCodecSplit
+import com.unifiedledger.ui.shell.shellCodecSplitList
+import com.unifiedledger.ui.shell.shellCodecUnescape
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -533,16 +552,21 @@ class DarkShellRemaining6WiringTest {
     @Test
     fun routeReplacementFrozenStoreRoundTripsSurvivesRecreationAndShellSyncNeverOrphansUnresolved() {
         val snapshot = routeSnapshot()
-        val store = DarkRouteReplacementFrozenOperationStore(snapshot)
+        val host = DarkPendingOperationsHost()
+        val store = DarkRouteReplacementFrozenOperationStore(host = host)
+        store.snapshot = snapshot
         val encoded = darkRouteReplacementFrozenOperationStoreEncode(store)
-        val decoded = darkRouteReplacementFrozenOperationStoreDecode(encoded)
+        assertTrue(encoded.length < 1024, "bounded route replacement handle must fit in the saved state")
+        val decoded = darkRouteReplacementFrozenOperationStoreDecode(encoded, host = host)
         assertEquals(snapshot, decoded.snapshot)
         val minimal = snapshot.copy(message = null, previewGeneration = null, transferAccounts = emptyList())
-        assertEquals(
-            minimal,
+        val minimalDecoded =
             darkRouteReplacementFrozenOperationStoreDecode(
                 darkRouteReplacementFrozenOperationStoreEncode(DarkRouteReplacementFrozenOperationStore(minimal)),
-            ).snapshot,
+            ).snapshot
+        assertEquals(
+            minimal.copy(preview = null, transferAccounts = emptyList(), transferAccountsUnavailable = false),
+            minimalDecoded,
         )
         assertNull(darkRouteReplacementFrozenOperationStoreDecode("").snapshot)
 
@@ -591,32 +615,44 @@ class DarkShellRemaining6WiringTest {
         assertFalse(cleared.isBusy)
         assertTrue(darkRouteReplacementUnresolved(controllerUnresolved = false, storeHasFrozenOperation = true))
         assertFalse(darkRouteReplacementUnresolved(controllerUnresolved = false, storeHasFrozenOperation = false))
-        assertEquals(snapshot, decoded.snapshot)
+        assertEquals(
+            snapshot.copy(message = DARK_IMPORT_UNKNOWN_SAFETY_WARNING, diagnostic = snapshot.message),
+            decoded.snapshot,
+        )
     }
 
     @Test
     fun importSessionUndoFrozenStoreRoundTripsAndSurvivesRecreation() {
         val snapshot = undoSnapshot()
-        val store = DarkImportSessionUndoOperationStore(snapshot)
+        val host = DarkPendingOperationsHost()
+        val store = DarkImportSessionUndoOperationStore(initialSnapshot = snapshot, host = host)
         val encoded = darkImportSessionUndoOperationStoreEncode(store)
-        val decoded = darkImportSessionUndoOperationStoreDecode(encoded)
+        assertTrue(encoded.length < 1024, "bounded undo handle must fit in the saved state")
+        val decoded = darkImportSessionUndoOperationStoreDecode(encoded, host = host)
         assertEquals(snapshot, decoded.snapshot)
         assertNull(darkImportSessionUndoOperationStoreDecode("").snapshot)
         val nothingToUndo = snapshot.copy(message = null, previewGeneration = null, undoPreview = ImportSessionUndoPreviewResult.NothingToUndo)
+        val nothingHost = DarkPendingOperationsHost()
         assertEquals(
             nothingToUndo,
             darkImportSessionUndoOperationStoreDecode(
-                darkImportSessionUndoOperationStoreEncode(DarkImportSessionUndoOperationStore(nothingToUndo)),
+                darkImportSessionUndoOperationStoreEncode(
+                    DarkImportSessionUndoOperationStore(initialSnapshot = nothingToUndo, host = nothingHost),
+                ),
+                host = nothingHost,
             ).snapshot,
         )
+        val aggregatedHost = DarkPendingOperationsHost()
         assertEquals(
             snapshot.request,
             darkImportSessionUndoOperationStoreDecode(
                 darkImportSessionUndoOperationStoreEncode(
                     DarkImportSessionUndoOperationStore(
-                        snapshot.copy(detail = ImportSessionDetail.Aggregated("session-a", emptyList(), emptyList())),
+                        initialSnapshot = snapshot.copy(detail = ImportSessionDetail.Aggregated("session-a", emptyList(), emptyList())),
+                        host = aggregatedHost,
                     ),
                 ),
+                host = aggregatedHost,
             ).snapshot?.request,
         )
 
@@ -630,7 +666,10 @@ class DarkShellRemaining6WiringTest {
         assertFalse(restored.canDismiss)
         assertFalse(restored.canConfirmUndo)
         assertTrue(restored.isNavigationLocked)
-        assertEquals(snapshot, decoded.snapshot)
+        assertEquals(
+            snapshot.copy(message = DARK_IMPORT_UNKNOWN_SAFETY_WARNING, diagnostic = snapshot.message),
+            decoded.snapshot,
+        )
     }
 
     @Test
@@ -996,4 +1035,357 @@ class DarkShellRemaining6WiringTest {
             assertTrue(controller.accumulation == null)
             assertTrue(controller.accumulationFailure != DARK_SEARCH_MERCHANT_MONTH_EMPTY_TEXT)
         }
+
+    // ---------------------------------------------------------------- Wave 2 pending-operations host
+
+    @Test
+    fun undoHandleStaysBoundedForTenThousandMembersAndRequiresHostAuthorizationOnRestore() {
+        val members =
+            List(10_000) { index ->
+                ImportSessionUndoMember(
+                    candidateId = "candidate-$index",
+                    transactionId = "tx-$index",
+                    initialVersionId = "version-$index",
+                    authorizedRouteSequence = 1L,
+                    voidSequence = 0L,
+                )
+            }
+        val request =
+            ImportSessionUndoRequest(
+                ledgerId = LedgerId("ledger-undo-large"),
+                requestId = RequestId("undo-request-large"),
+                inputRef = "session-large",
+                members = members,
+                confirmation = ExplicitManualSave,
+            )
+        val snapshot =
+            DarkImportSessionUndoOperationSnapshot(
+                request = request,
+                previewGeneration = 3,
+                selectedInputRef = "session-large",
+            )
+        val host = DarkPendingOperationsHost()
+        val store = DarkImportSessionUndoOperationStore(initialSnapshot = snapshot, host = host)
+        val encoded = darkImportSessionUndoOperationStoreEncode(store)
+        assertTrue(encoded.length < 1024, "UOS2 handle must stay under 1 KB, was ${encoded.length}")
+        val handle = assertNotNull(darkDecodeImportSessionUndoRestoreHandle(encoded))
+        assertEquals("explicit_manual_save", handle.authMarker)
+        assertEquals(10_000, handle.memberCount)
+        assertEquals("undo-request-large", handle.requestId)
+        assertEquals("session-large", handle.sessionId)
+
+        val restoredStore = darkImportSessionUndoOperationStoreDecode(encoded, host = host)
+        assertNull(restoredStore.restoreFailure)
+        assertEquals(request, restoredStore.snapshot?.request)
+        assertEquals(
+            10_000,
+            restoredStore.snapshot
+                ?.request
+                ?.members
+                ?.size,
+        )
+        assertSame(restoredStore.snapshot, host.undoOperation("ledger-undo-large", "undo-request-large"))
+
+        // Process death: host empty -> explicit expired/unrecoverable state, no fabricated members.
+        val expiredStore = darkImportSessionUndoOperationStoreDecode(encoded, host = DarkPendingOperationsHost())
+        assertNull(expiredStore.snapshot)
+        assertIs<DarkPendingRestoreFailure.Expired>(expiredStore.restoreFailure)
+        val expiredController = DarkImportSessionController(gateway = null, operationStore = expiredStore)
+        assertEquals(DarkImportSessionUndoPhase.UNKNOWN, expiredController.undoPhase)
+        assertTrue(expiredController.undoUnrecoverable)
+        assertTrue(expiredController.undoRecoveryVisible)
+        assertTrue(expiredController.isNavigationLocked)
+        assertNull(expiredController.frozenUndoRequest)
+        assertFalse(expiredController.canConfirmUndo)
+        assertFalse(expiredController.canRecheckUndo)
+        assertNull(expiredController.undoMemberCount)
+        assertEquals(DARK_IMPORT_SESSION_UNDO_UNRECOVERABLE_MESSAGE, expiredController.undoMessage)
+
+        expiredController.acknowledgeUnrecoverableRestore()
+        assertFalse(expiredController.undoUnrecoverable)
+        assertEquals(DarkImportSessionUndoPhase.IDLE, expiredController.undoPhase)
+        assertNull(expiredStore.restoreFailure)
+        assertFalse(expiredController.undoRecoveryVisible)
+    }
+
+    @Test
+    fun undoHandleAndFullCodecRejectWrongOrMissingAuthorizationMarker() {
+        val snapshot = undoSnapshot()
+        val validHandle = assertNotNull(darkImportSessionUndoHandleForSnapshot(snapshot))
+        val host = DarkPendingOperationsHost()
+        DarkImportSessionUndoOperationStore(initialSnapshot = snapshot, host = host)
+
+        for (marker in listOf("auto_save", "", "ExplicitManualSave")) {
+            val bad = darkEncodeImportSessionUndoRestoreHandle(validHandle.copy(authMarker = marker))
+            assertNull(darkDecodeImportSessionUndoRestoreHandle(bad))
+            val decoded = darkImportSessionUndoOperationStoreDecode(bad, host = host)
+            assertNull(decoded.snapshot)
+            assertIs<DarkPendingRestoreFailure.Corrupted>(decoded.restoreFailure)
+        }
+        assertNull(darkDecodeImportSessionUndoRestoreHandle(darkEncodeImportSessionUndoRestoreHandle(validHandle.copy(memberCount = 0))))
+
+        val mismatched =
+            darkImportSessionUndoOperationStoreDecode(
+                darkEncodeImportSessionUndoRestoreHandle(validHandle.copy(sessionId = "other-session")),
+                host = host,
+            )
+        assertNull(mismatched.snapshot)
+        assertIs<DarkPendingRestoreFailure.Corrupted>(mismatched.restoreFailure)
+        val wrongLedger =
+            darkImportSessionUndoOperationStoreDecode(
+                darkEncodeImportSessionUndoRestoreHandle(validHandle.copy(ledgerId = "other-ledger")),
+                host = host,
+            )
+        assertNull(wrongLedger.snapshot)
+        assertIs<DarkPendingRestoreFailure.Expired>(wrongLedger.restoreFailure)
+
+        val full = darkEncodeImportSessionUndoOperationSnapshot(snapshot)
+        assertNotNull(darkDecodeImportSessionUndoOperationSnapshot(full))
+        assertNull(darkDecodeImportSessionUndoOperationSnapshot(full.replace("explicit_manual_save", "unknown_marker")))
+        val emptyMembers = snapshot.copy(request = snapshot.request.copy(members = emptyList()))
+        assertNull(darkDecodeImportSessionUndoOperationSnapshot(darkEncodeImportSessionUndoOperationSnapshot(emptyMembers)))
+        val emptyBatch = snapshot.copy(request = snapshot.request.copy(inputRef = ""))
+        assertNull(darkDecodeImportSessionUndoOperationSnapshot(darkEncodeImportSessionUndoOperationSnapshot(emptyBatch)))
+    }
+
+    @Test
+    fun routeReplacementHandleRoundTripsWithHostAndColdRestoreKeepsFrozenRequestWithoutPreview() {
+        val snapshot = routeSnapshot()
+        val host = DarkPendingOperationsHost()
+        val store = DarkRouteReplacementFrozenOperationStore(host = host)
+        store.snapshot = snapshot
+        val encoded = darkRouteReplacementFrozenOperationStoreEncode(store)
+        assertTrue(encoded.length < 1024, "RRS2 handle must stay under 1 KB, was ${encoded.length}")
+        assertEquals(snapshot, darkRouteReplacementFrozenOperationStoreDecode(encoded, host = host).snapshot)
+
+        // Cold restore (process death / host gone): exact request survives, preview degrades to null.
+        val cold = darkRouteReplacementFrozenOperationStoreDecode(encoded)
+        assertNull(cold.restoreFailure)
+        val coldSnapshot = assertNotNull(cold.snapshot)
+        assertEquals(snapshot.request, coldSnapshot.request)
+        assertEquals(snapshot.transactionId, coldSnapshot.transactionId)
+        assertEquals(snapshot.previewGeneration, coldSnapshot.previewGeneration)
+        assertEquals(snapshot.message, coldSnapshot.message)
+        assertNull(coldSnapshot.preview)
+        assertTrue(coldSnapshot.transferAccounts.isEmpty())
+
+        val restored = DarkRouteReplacementController(gateway = null, operationStore = cold)
+        assertTrue(restored.entryVisible)
+        assertTrue(restored.hasUnresolvedOperation)
+        assertTrue(restored.frozenRecoveryVisible)
+        assertFalse(restored.canDismiss)
+        assertNull(restored.preview)
+        assertEquals(snapshot.request, restored.retainedRequest)
+        assertEquals(snapshot.transactionId, restored.transactionId)
+
+        val previewLess = snapshot.copy(preview = null, transferAccounts = emptyList(), transferAccountsUnavailable = false)
+        assertEquals(snapshot.transactionId?.value, darkRouteReplacementFrozenTransactionId(previewLess))
+        assertTrue(darkRouteReplacementShouldAutoReopen(frozenSnapshotPresent = true, active = false, transactionId = null))
+        assertFalse(darkRouteReplacementShouldAutoReopen(frozenSnapshotPresent = true, active = true, transactionId = null))
+        assertFalse(darkRouteReplacementShouldAutoReopen(frozenSnapshotPresent = true, active = false, transactionId = "tx-1"))
+        assertFalse(darkRouteReplacementShouldAutoReopen(frozenSnapshotPresent = false, active = false, transactionId = null))
+        assertTrue(darkRouteReplacementSheetVisible(entryVisible = true, loading = false, unresolved = false))
+        assertTrue(darkRouteReplacementSheetVisible(entryVisible = false, loading = true, unresolved = false))
+        assertTrue(darkRouteReplacementSheetVisible(entryVisible = false, loading = false, unresolved = true))
+        assertFalse(darkRouteReplacementSheetVisible(entryVisible = false, loading = false, unresolved = false))
+    }
+
+    @Test
+    fun shellCodecUnescapeRejectsMalformedEscapesAndUtf8WhileListCodecIsUnambiguous() {
+        assertNull(shellCodecUnescape("%ZZ"))
+        assertNull(shellCodecUnescape("%"))
+        assertNull(shellCodecUnescape("%2"))
+        assertNull(shellCodecUnescape("%E2%82"))
+        assertNull(shellCodecUnescape("%C0%AF"))
+        assertNull(shellCodecUnescape("%ED%A0%80"))
+        assertNull(shellCodecUnescape("%FF"))
+        assertNull(shellCodecUnescape("%F4%90%80%80"))
+        assertNull(shellCodecUnescape("ok%FF"))
+        assertNull(shellCodecSplit("bad%ZZfield"))
+        assertNull(shellCodecSplitList("1|%FF"))
+
+        assertEquals("%", shellCodecUnescape("%25"))
+        assertEquals("\u001F", shellCodecUnescape("%1F"))
+        assertEquals("中", shellCodecUnescape("%E4%B8%AD"))
+        assertEquals("值%", shellCodecUnescape("值%25"))
+
+        val empty = shellCodecJoinList(emptyList())
+        val oneEmpty = shellCodecJoinList(listOf(""))
+        assertTrue(empty != oneEmpty)
+        assertEquals(emptyList<String>(), shellCodecSplitList(empty))
+        assertEquals(listOf(""), shellCodecSplitList(oneEmpty))
+        val values = listOf("", "a|b", "%1F", "\u001F", "\u001E", "中文")
+        assertEquals(values, shellCodecSplitList(shellCodecJoinList(values)))
+        assertNull(shellCodecSplitList("bad"))
+        assertNull(shellCodecSplitList("2|only-one"))
+    }
+
+    @Test
+    fun pendingOperationsHostSharesAcrossRecreatedStoresIsolatesLedgersAndClearsAllSurfaces() {
+        val host = DarkPendingOperationsHost()
+        val ledgerA = LedgerId("ledger-a")
+        val ledgerB = LedgerId("ledger-b")
+        val entryA =
+            DarkEntryFrozenSnapshot.Refund(
+                ledgerId = ledgerA.value,
+                requestId = "req-a",
+                attemptedFingerprint = "sha256:a",
+            )
+        val entryB =
+            DarkEntryFrozenSnapshot.Refund(
+                ledgerId = ledgerB.value,
+                requestId = "req-b",
+                attemptedFingerprint = "sha256:b",
+            )
+        val entryStoreA = DarkSaveableEntryFrozenSnapshotStore(host = host)
+        entryStoreA.write(ledgerA, entryA)
+        assertEquals(entryA, host.entrySnapshot(ledgerA))
+        assertNull(host.entrySnapshot(ledgerB))
+        assertNull(entryStoreA.read(null))
+        assertNull(entryStoreA.read(ledgerB))
+        // A mismatched ledgerId write is rejected instead of ignoring the supplied ledger.
+        entryStoreA.write(ledgerB, entryA)
+        assertNull(host.entrySnapshot(ledgerB))
+
+        val entryStoreB = DarkSaveableEntryFrozenSnapshotStore(host = host)
+        entryStoreB.write(ledgerB, entryB)
+        assertEquals(entryA, entryStoreB.read(ledgerA))
+        assertEquals(entryB, entryStoreB.read(ledgerB))
+        entryStoreB.write(ledgerA, null)
+        assertNull(host.entrySnapshot(ledgerA))
+        assertEquals(entryB, host.entrySnapshot(ledgerB))
+
+        val routeA = routeSnapshot()
+        val routeB =
+            routeA.copy(
+                request =
+                    routeA.request.copy(
+                        identity = ImportRequestIdentity(LedgerId("ledger-route-b"), ImportRequestId("route-request-b")),
+                    ),
+            )
+        val routeStoreA = DarkRouteReplacementFrozenOperationStore(host = host, ledgerIdProvider = { LedgerId("ledger-route") })
+        routeStoreA.snapshot = routeA
+        val routeStoreB = DarkRouteReplacementFrozenOperationStore(host = host, ledgerIdProvider = { LedgerId("ledger-route-b") })
+        routeStoreB.snapshot = routeB
+        assertEquals(routeA, routeStoreA.snapshot)
+        assertEquals(routeB, routeStoreB.snapshot)
+        assertEquals(routeA, host.routeOperation(LedgerId("ledger-route")))
+        assertEquals(routeB, host.routeOperation(LedgerId("ledger-route-b")))
+
+        val undo = undoSnapshot()
+        val undoStoreA = DarkImportSessionUndoOperationStore(initialSnapshot = undo, host = host)
+        val undoStoreB = DarkImportSessionUndoOperationStore(host = host)
+        assertEquals(undo, undoStoreB.snapshot)
+        assertEquals(undo, darkImportSessionUndoOperationStoreDecode(darkImportSessionUndoOperationStoreEncode(undoStoreA), host = host).snapshot)
+
+        val confirmIdentity =
+            P801ConfirmRequestIdentity(
+                requestId = "confirm-req-1",
+                linkId = "confirm-link-1",
+                reconciliationId = "reconciliation-1",
+                confirmedAt = Instant.parse("2026-03-01T10:00:00Z"),
+            )
+        val identityStore = host.reconciliationConfirmIdentityStore
+        identityStore.save(ledgerA, "evidence-1", "posting-1", confirmIdentity)
+        val recreatedIdentityStore = host.reconciliationConfirmIdentityStore
+        assertEquals(confirmIdentity, recreatedIdentityStore.load(ledgerA, "evidence-1", "posting-1"))
+        assertTrue(recreatedIdentityStore.hasUnresolved(ledgerA))
+        assertNull(recreatedIdentityStore.load(ledgerB, "evidence-1", "posting-1"))
+
+        assertTrue(host.hasPendingOperations())
+        host.clear()
+        assertFalse(host.hasPendingOperations())
+        assertNull(host.entrySnapshot(ledgerB))
+        assertNull(host.routeOperation(LedgerId("ledger-route")))
+        assertNull(host.routeOperation(LedgerId("ledger-route-b")))
+        assertNull(host.pendingUndoOperation())
+        assertNull(host.undoOperation("ledger-undo", "undo-request-1"))
+        assertFalse(host.reconciliationConfirmIdentityStore.hasUnresolved(null))
+        assertNull(host.reconciliationConfirmIdentityStore.load(ledgerA, "evidence-1", "posting-1"))
+    }
+
+    @Test
+    fun entryFrozenStoreValidatesLedgerGenerationAndSeparatesCorruptPayloadsFromAbsent() {
+        val ledgerA = LedgerId("ledger-entry-a")
+        val ledgerB = LedgerId("ledger-entry-b")
+        val snapshot =
+            DarkEntryFrozenSnapshot.Refund(
+                ledgerId = ledgerA.value,
+                requestId = "req-entry",
+                attemptedFingerprint = "sha256:entry",
+                generationKey = "gen-2",
+            )
+        val store = DarkSaveableEntryFrozenSnapshotStore(ledgerGenerationKey = "gen-2")
+        store.write(ledgerA, snapshot)
+        assertEquals(snapshot, store.read(ledgerA))
+        assertNull(store.read(null))
+        assertNull(store.read(ledgerB))
+
+        val mismatched = DarkSaveableEntryFrozenSnapshotStore(ledgerGenerationKey = "gen-2")
+        mismatched.write(ledgerB, snapshot)
+        assertNull(mismatched.read(ledgerB))
+
+        val wrongGeneration = DarkSaveableEntryFrozenSnapshotStore(ledgerGenerationKey = "gen-3")
+        wrongGeneration.write(ledgerA, snapshot)
+        assertNull(wrongGeneration.read(ledgerA))
+
+        val absent = darkEntryFrozenSnapshotStoreDecode("")
+        assertNull(absent.snapshot)
+        assertNull(absent.restoreFailure)
+        val corrupt = darkEntryFrozenSnapshotStoreDecode("%FF-corrupt")
+        assertNull(corrupt.snapshot)
+        assertIs<DarkPendingRestoreFailure.Corrupted>(corrupt.restoreFailure)
+        val routeCorrupt = darkRouteReplacementFrozenOperationStoreDecode("RRS2\u001Fbroken")
+        assertNull(routeCorrupt.snapshot)
+        assertIs<DarkPendingRestoreFailure.Corrupted>(routeCorrupt.restoreFailure)
+        val undoCorrupt = darkImportSessionUndoOperationStoreDecode("UOS2\u001Fbroken")
+        assertNull(undoCorrupt.snapshot)
+        assertIs<DarkPendingRestoreFailure.Corrupted>(undoCorrupt.restoreFailure)
+    }
+
+    @Test
+    fun shellBusyStateCoversBudgetAndReconciliationForEveryGuardAndRestoreClassification() {
+        val request = com.unifiedledger.ui.ExternalNavigationRequest.OpenCurrentMonth
+        val busyStates =
+            listOf(
+                DarkShellBusyState(budgetSubmitting = true),
+                DarkShellBusyState(reconciliationBusy = true),
+                DarkShellBusyState(reconciliationUnresolved = true),
+            )
+        busyStates.forEach { busy ->
+            assertTrue(busy.isBusy)
+            assertTrue(busy.blocksRestore)
+            assertTrue(busy.blocksDock)
+            assertTrue(busy.blocksMineEntry)
+            assertTrue(busy.blocksAndroidBack)
+            assertTrue(busy.blocksExternalNavigation)
+            assertTrue(darkShellShouldDeferExternalNavigation(request, busy))
+            assertFalse(darkShellShouldDrainDeferredNavigation(busy, request))
+            val reset = darkShellResetRemaining6Busy(busy)
+            assertFalse(reset.budgetSubmitting)
+            assertFalse(reset.reconciliationBusy)
+            assertFalse(reset.reconciliationUnresolved)
+            assertFalse(reset.isBusy)
+        }
+        assertEquals(DarkShellRestoreBlockKind.BUSY, darkShellRestoreBlockKind(DarkShellBusyState(budgetSubmitting = true)))
+        assertEquals(DarkShellRestoreBlockKind.BUSY, darkShellRestoreBlockKind(DarkShellBusyState(reconciliationBusy = true)))
+        assertEquals(DarkShellRestoreBlockKind.UNKNOWN, darkShellRestoreBlockKind(DarkShellBusyState(reconciliationUnresolved = true)))
+        assertEquals(DarkShellRestoreBlockKind.UNKNOWN, darkShellRestoreBlockKind(DarkShellBusyState(quickEntryUnknownCommit = true)))
+        assertEquals(DarkShellRestoreBlockKind.DRAFT, darkShellRestoreBlockKind(DarkShellBusyState(quickEntryHasUnsavedInput = true)))
+        assertNull(darkShellRestoreBlockKind(DarkShellBusyState()))
+
+        assertTrue(darkShellOverlayDismissBlocked(DarkShellOverlay.ACCOUNT, detailSubmitting = false, recycleSubmitting = false, accountBusy = true))
+        assertFalse(darkShellOverlayDismissBlocked(DarkShellOverlay.ACCOUNT, detailSubmitting = false, recycleSubmitting = false, accountBusy = false))
+
+        // Mine's unified restore guard follows the same authoritative classification.
+        val controller = DarkMineController(gateway = null)
+        controller.updateShellRestoreGuard(darkShellRestoreBlockKind(DarkShellBusyState(budgetSubmitting = true)))
+        assertEquals(DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE, controller.restoreEntryBlockMessage())
+        assertFalse(controller.openBackupRestore())
+        controller.updateShellRestoreGuard(darkShellRestoreBlockKind(DarkShellBusyState(reconciliationUnresolved = true)))
+        assertEquals(DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE, controller.restoreEntryBlockMessage())
+        controller.updateShellRestoreGuard(null)
+        assertNull(controller.restoreEntryBlockMessage())
+        assertTrue(controller.openBackupRestore())
+    }
 }

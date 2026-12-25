@@ -103,6 +103,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -1142,7 +1143,12 @@ class DarkTagMerchantControllerTest {
                 ledgerId = ledgerId,
             ) { item -> darkSearchResultItem(item.row, snapshot, catalog) }
         val loaded = assertIs<DarkTagMerchantFilterResult.Loaded>(result)
-        val projected = assertNotNull(loaded.page.entries.single().searchItem)
+        val projected =
+            assertNotNull(
+                loaded.page.entries
+                    .single()
+                    .searchItem,
+            )
         val regular = darkSearchResultItem(entry.row, snapshot, catalog)
         assertEquals(regular.amountLines, projected.amountLines)
         assertEquals(regular.headerText, projected.headerText)
@@ -1178,8 +1184,20 @@ class DarkTagMerchantControllerTest {
                 catalog = baseCatalog(),
                 masked = true,
             )
-        assertTrue(displays.single().amountLines.single().contains(HIG_AMOUNT_MASK_TOKEN))
-        assertFalse(displays.single().amountLines.single().contains("12.34"))
+        assertTrue(
+            displays
+                .single()
+                .amountLines
+                .single()
+                .contains(HIG_AMOUNT_MASK_TOKEN),
+        )
+        assertFalse(
+            displays
+                .single()
+                .amountLines
+                .single()
+                .contains("12.34"),
+        )
 
         val line = DarkLedgerAmountLine(accountName = "银行卡", minorUnits = -10_000L, currency = cny)
         val maskedLine = darkSearchResultAmountLineText(line, masked = true)

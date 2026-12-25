@@ -263,6 +263,8 @@ internal fun DarkMineScreen(
     onDataChanged: () -> Unit = {},
     routeReplacementBusy: Boolean = false,
     routeReplacementUnresolved: Boolean = false,
+    pendingOperationsHost: DarkPendingOperationsHost? = null,
+    shellBusyState: DarkShellBusyState = DarkShellBusyState(),
 ) {
     val colors = DarkLedgerTheme.colors
     val initialHoistedUnknownState = remember(gateway, readGateway, ledgerGenerationKey) { hoistedUnknownState }
@@ -355,12 +357,12 @@ internal fun DarkMineScreen(
             )
         }
     val importSessionUndoStore =
-        rememberSaveable(ledgerGenerationKey, saver = darkImportSessionUndoOperationStoreSaver()) {
-            DarkImportSessionUndoOperationStore()
+        rememberSaveable(ledgerGenerationKey, pendingOperationsHost, saver = darkImportSessionUndoOperationStoreSaver(pendingOperationsHost)) {
+            DarkImportSessionUndoOperationStore(host = pendingOperationsHost)
         }
     var tagMerchantBusy by remember(ledgerGenerationKey) { mutableStateOf(false) }
     val importSessionController =
-        remember(gateway, ledgerGenerationKey) {
+        remember(gateway, ledgerGenerationKey, pendingOperationsHost) {
             DarkImportSessionController(
                 gateway = gateway,
                 onUndoSucceeded = { latestDataChanged.value() },
@@ -368,19 +370,19 @@ internal fun DarkMineScreen(
             )
         }
     val importSessionBusy =
-        importSessionController.isBusy ||
-            importSessionController.undoing ||
-            importSessionController.rechecking ||
-            importSessionController.undoPhase == DarkImportSessionUndoPhase.SUBMITTING
+        importSessionController.isBusy || importSessionController.undoing || importSessionController.rechecking || importSessionController.undoPhase == DarkImportSessionUndoPhase.SUBMITTING
     val importSessionUnknown =
-        importSessionController.unknownUndoRequest != null ||
-            importSessionController.undoPhase == DarkImportSessionUndoPhase.UNKNOWN ||
-            (importSessionUndoStore.snapshot != null && !importSessionBusy)
+        importSessionController.unknownUndoRequest != null || importSessionController.undoPhase == DarkImportSessionUndoPhase.UNKNOWN || (importSessionUndoStore.snapshot != null && !importSessionBusy)
+    val effectiveRouteReplacementBusy = routeReplacementBusy || shellBusyState.routeReplacementBusy
+    val effectiveRouteReplacementUnresolved =
+        routeReplacementUnresolved || shellBusyState.routeReplacementUnresolved
+    val shellRestoreBlockKind = darkShellRestoreBlockKind(shellBusyState)
     SideEffect {
+        controller.updateShellRestoreGuard(shellRestoreBlockKind)
         controller.updateSessionUndoGuard(busy = importSessionBusy, unknown = importSessionUnknown)
         controller.updateTagMerchantBusy(tagMerchantBusy)
         controller.updateBackupRestoreGuard(backupRestoreController.isBusy, backupRestoreController.confirmRunning, backupRestoreController.isTerminal)
-        controller.updateRouteReplacementGuard(routeReplacementBusy, routeReplacementUnresolved)
+        controller.updateRouteReplacementGuard(effectiveRouteReplacementBusy, effectiveRouteReplacementUnresolved)
     }
     val draftPersistJobs = remember { mutableMapOf<ImportCandidateId, Job>() }
 
@@ -483,7 +485,7 @@ internal fun DarkMineScreen(
         )
     }
     backHandler(backHandlerEnabled) { handleBack() }
-    DarkMinePendingImportEffect(controller, importSessionBusy, importSessionUnknown, tagMerchantBusy, backupRestoreController.isBusy, backupRestoreController.confirmRunning, routeReplacementBusy, routeReplacementUnresolved)
+    DarkMinePendingImportEffect(controller, importSessionBusy, importSessionUnknown, tagMerchantBusy, backupRestoreController.isBusy, backupRestoreController.confirmRunning, effectiveRouteReplacementBusy, effectiveRouteReplacementUnresolved, shellBusyState)
 
     Column(
         modifier =
@@ -722,6 +724,7 @@ private fun DarkMinePendingImportEffect(
     backupRestoreConfirming: Boolean,
     routeReplacementBusy: Boolean,
     routeReplacementUnresolved: Boolean,
+    shellBusyState: DarkShellBusyState,
 ) {
     LaunchedEffect(
         controller.step,
@@ -734,6 +737,7 @@ private fun DarkMinePendingImportEffect(
         backupRestoreConfirming,
         routeReplacementBusy,
         routeReplacementUnresolved,
+        shellBusyState.blocksRestore,
     ) {
         if (controller.canApplyPendingCompletedImport()) {
             controller.consumePendingCompletedImportIfReady()
@@ -2638,8 +2642,13 @@ internal class DarkMineController(
     private var backupRestoreTerminal by mutableStateOf(false)
     private var routeReplacementBusy by mutableStateOf(false)
     private var routeReplacementUnresolved by mutableStateOf(false)
+    private var shellRestoreBlockKind by mutableStateOf<DarkShellRestoreBlockKind?>(null)
     var pendingCompletedImport by mutableStateOf<DarkPendingCompletedImport?>(null)
         private set
+
+    fun updateShellRestoreGuard(kind: DarkShellRestoreBlockKind?) {
+        if (shellRestoreBlockKind != kind) shellRestoreBlockKind = kind
+    }
 
     fun updateSessionUndoGuard(
         busy: Boolean,
@@ -2683,7 +2692,9 @@ internal class DarkMineController(
                 backupRestoreConfirming ||
                 backupRestoreTerminal ||
                 routeReplacementBusy ||
-                routeReplacementUnresolved
+                routeReplacementUnresolved ||
+                shellRestoreBlockKind == DarkShellRestoreBlockKind.BUSY ||
+                shellRestoreBlockKind == DarkShellRestoreBlockKind.UNKNOWN
 
     val importSessionEntryEnabled: Boolean get() = !hasActiveProtectedOperation
     val tagMerchantEntryEnabled: Boolean get() = !hasActiveProtectedOperation
@@ -3397,6 +3408,12 @@ internal class DarkMineController(
 
     fun restoreEntryBlockMessage(): String? =
         when {
+            shellRestoreBlockKind == DarkShellRestoreBlockKind.UNKNOWN ->
+                DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
+            shellRestoreBlockKind == DarkShellRestoreBlockKind.DRAFT ->
+                DARK_RESTORE_ENTRY_DRAFT_BLOCKED_MESSAGE
+            shellRestoreBlockKind == DarkShellRestoreBlockKind.BUSY ->
+                DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
             isFormalCommitHandoffActive ||
                 sessionSwitchPending ||
                 tagMerchantBusy ||

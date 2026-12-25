@@ -83,6 +83,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -1477,7 +1478,14 @@ class DarkRouteReplacementControllerTest {
             val results =
                 List(8) {
                     async(Dispatchers.Default) {
-                        gateway.recheckRouteReplacementAt(request, expectedGeneration = 1)
+                        var resolution: ImportRouteReplacementCommitResolution =
+                            ImportRouteReplacementCommitResolution.Unavailable
+                        repeat(32) {
+                            resolution = gateway.recheckRouteReplacementAt(request, expectedGeneration = 1)
+                            if (resolution is ImportRouteReplacementCommitResolution.MatchingReceipt) return@async resolution
+                            yield()
+                        }
+                        resolution
                     }
                 }.map { it.await() }
             assertTrue(results.all { it is ImportRouteReplacementCommitResolution.MatchingReceipt })

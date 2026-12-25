@@ -484,11 +484,19 @@ private fun DarkImportSessionUndoRecoveryBanner(
         if (controller.undoPhase == DarkImportSessionUndoPhase.SUBMITTING) {
             Text(text = "正在提交整批撤销，不会自动重试…", color = colors.ink2, fontSize = 12.sp)
         }
-        DarkSecondaryButton(
-            text = if (controller.rechecking) "正在核对…" else "核对状态",
-            enabled = controller.canRecheckUndo,
-            onClick = onRecheckUndo,
-        )
+        if (controller.undoUnrecoverable) {
+            DarkSecondaryButton(
+                text = "已知晓",
+                enabled = true,
+                onClick = { controller.acknowledgeUnrecoverableRestore() },
+            )
+        } else {
+            DarkSecondaryButton(
+                text = if (controller.rechecking) "正在核对…" else "核对状态",
+                enabled = controller.canRecheckUndo,
+                onClick = onRecheckUndo,
+            )
+        }
     }
 }
 

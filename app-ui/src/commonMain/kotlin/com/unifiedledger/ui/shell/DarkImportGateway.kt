@@ -1922,8 +1922,7 @@ class LedgerLeaseDarkImportGateway(
             }
         }
 
-    override suspend fun executeImportSessionUndo(request: ImportSessionUndoRequest): DarkImportSessionUndoExecutionResult =
-        executeImportSessionUndoAt(request, null) {}
+    override suspend fun executeImportSessionUndo(request: ImportSessionUndoRequest): DarkImportSessionUndoExecutionResult = executeImportSessionUndoAt(request, null) {}
 
     override suspend fun executeImportSessionUndoAt(
         request: ImportSessionUndoRequest,
@@ -2150,8 +2149,7 @@ class LedgerLeaseDarkImportGateway(
             }
         }
 
-    override suspend fun executeRouteReplacement(request: ImportRouteReplacementRequest): DarkRouteReplacementExecutionResult =
-        executeRouteReplacementAt(request, null) {}
+    override suspend fun executeRouteReplacement(request: ImportRouteReplacementRequest): DarkRouteReplacementExecutionResult = executeRouteReplacementAt(request, null) {}
 
     override suspend fun executeRouteReplacementAt(
         request: ImportRouteReplacementRequest,
@@ -2249,8 +2247,7 @@ class LedgerLeaseDarkImportGateway(
         return result
     }
 
-    override suspend fun recheckRouteReplacement(retainedRequest: ImportRouteReplacementRequest): ImportRouteReplacementCommitResolution =
-        recheckRouteReplacementAt(retainedRequest, null)
+    override suspend fun recheckRouteReplacement(retainedRequest: ImportRouteReplacementRequest): ImportRouteReplacementCommitResolution = recheckRouteReplacementAt(retainedRequest, null)
 
     @Suppress("UNUSED_PARAMETER")
     override suspend fun recheckRouteReplacementAt(

@@ -62,10 +62,114 @@ internal data class DarkImportSessionUndoOperationSnapshot(
     val diagnostic: String? = null,
 )
 
-/** Lifecycle-stable holder Wave 2 can host in the shell/saved state for the undo controller. */
+/**
+ * Observable holder for the undo controller's frozen operation. The full authorized request (and
+ * optional cached detail/preview) lives in [DarkPendingOperationsHost] memory keyed by
+ * `(ledgerId, opId)`. Saved state only ever carries a bounded [DarkImportSessionUndoRestoreHandle].
+ */
 internal class DarkImportSessionUndoOperationStore(
-    var snapshot: DarkImportSessionUndoOperationSnapshot? = null,
-)
+    initialSnapshot: DarkImportSessionUndoOperationSnapshot? = null,
+    private val host: DarkPendingOperationsHost? = null,
+) {
+    private var storedSnapshot by mutableStateOf(initialSnapshot?.takeIf { identityValid(it) })
+
+    internal var restoreHandle by mutableStateOf<DarkImportSessionUndoRestoreHandle?>(null)
+        private set
+
+    internal var restoreFailure by mutableStateOf<DarkPendingRestoreFailure?>(null)
+        private set
+
+    init {
+        if (storedSnapshot != null) {
+            restoreHandle = darkImportSessionUndoHandleForSnapshot(storedSnapshot!!)
+            host?.putUndoOperation(storedSnapshot!!)
+        }
+    }
+
+    private fun identityValid(snapshot: DarkImportSessionUndoOperationSnapshot): Boolean {
+        val request = snapshot.request
+        return request.ledgerId.value.isNotEmpty() &&
+            request.requestId.value.isNotEmpty() &&
+            request.inputRef.isNotEmpty()
+    }
+
+    internal fun markRestoreFailure(
+        failure: DarkPendingRestoreFailure,
+        handle: DarkImportSessionUndoRestoreHandle? = null,
+    ) {
+        restoreFailure = failure
+        restoreHandle = handle
+        storedSnapshot = null
+    }
+
+    internal fun restoreDecoded(
+        handle: DarkImportSessionUndoRestoreHandle,
+        snapshot: DarkImportSessionUndoOperationSnapshot?,
+    ) {
+        if (snapshot == null || !identityValid(snapshot)) {
+            restoreFailure = DarkPendingRestoreFailure.Corrupted("导入撤销授权", "authorization missing")
+            restoreHandle = handle
+            storedSnapshot = null
+            return
+        }
+        storedSnapshot = snapshot
+        restoreFailure = null
+        restoreHandle = handle
+        host?.putUndoOperation(snapshot)
+    }
+
+    internal fun acknowledgeRestoreFailure() {
+        restoreFailure = null
+        restoreHandle = null
+    }
+
+    var snapshot: DarkImportSessionUndoOperationSnapshot?
+        get() {
+            if (restoreFailure != null) return null
+            val local = storedSnapshot
+            val keyLedger = local?.request?.ledgerId?.value ?: restoreHandle?.ledgerId
+            val keyOp = local?.request?.requestId?.value ?: restoreHandle?.opId
+            val hostSnapshot =
+                host?.let { active ->
+                    if (keyLedger != null && keyOp != null) {
+                        active.undoOperation(keyLedger, keyOp)
+                    } else {
+                        active.pendingUndoOperation()
+                    }
+                }
+            return (hostSnapshot ?: local)?.takeIf { identityValid(it) }
+        }
+        set(value) {
+            val previous = storedSnapshot
+            if (value == null) {
+                if (host != null) {
+                    val ledger = previous?.request?.ledgerId?.value ?: restoreHandle?.ledgerId
+                    val opId = previous?.request?.requestId?.value ?: restoreHandle?.opId
+                    host.clearUndoOperation(ledger, opId)
+                }
+                storedSnapshot = null
+                restoreFailure = null
+                restoreHandle = null
+                return
+            }
+            if (!identityValid(value)) return
+            storedSnapshot = value
+            restoreFailure = null
+            restoreHandle = darkImportSessionUndoHandleForSnapshot(value)
+            if (host != null) {
+                if (
+                    previous != null &&
+                    (
+                        previous.request.ledgerId.value != value.request.ledgerId.value ||
+                            previous.request.requestId.value != value.request.requestId.value
+                    )
+                ) {
+                    host.clearUndoOperation(previous.request.ledgerId.value, previous.request.requestId.value)
+                }
+                host.putUndoOperation(value)
+            }
+        }
+}
 
 /**
  * Feature #6A controller: keyset-paged import-session list, one opened session's authoritative
@@ -127,6 +231,8 @@ internal class DarkImportSessionController(
         private set
     var previewGeneration by mutableStateOf<Generation?>(null)
         private set
+    var undoRestoreFailure by mutableStateOf<DarkPendingRestoreFailure?>(null)
+        private set
 
     private var openEpoch = 0L
     private var undoRoundEpoch = 0L
@@ -134,7 +240,12 @@ internal class DarkImportSessionController(
     private var lastNotifiedReceiptRequestId: RequestId? = null
 
     init {
-        operationStore?.snapshot?.let { restoreFrozenOperation(it) }
+        val restored = operationStore?.snapshot
+        if (restored != null) {
+            restoreFrozenOperation(restored)
+        } else {
+            operationStore?.restoreFailure?.let { failure -> restoreUnrecoverable(failure) }
+        }
     }
 
     val isBusy: Boolean
@@ -192,6 +303,9 @@ internal class DarkImportSessionController(
     val hasUnresolvedOperation: Boolean
         get() = undoPhase == DarkImportSessionUndoPhase.UNKNOWN || undoing || rechecking
 
+    val undoUnrecoverable: Boolean
+        get() = undoRestoreFailure != null
+
     val canDismiss: Boolean
         get() = !undoing && !rechecking && undoPhase != DarkImportSessionUndoPhase.SUBMITTING && undoPhase != DarkImportSessionUndoPhase.UNKNOWN
 
@@ -211,6 +325,7 @@ internal class DarkImportSessionController(
     /** Restore hook for an unresolved frozen operation from Activity/Compose recreation. */
     fun restoreFrozenOperation(snapshot: DarkImportSessionUndoOperationSnapshot?) {
         if (snapshot == null) return
+        undoRestoreFailure = null
         selectedInputRef = snapshot.selectedInputRef
         detail = snapshot.detail
         detailLoading = false
@@ -227,6 +342,56 @@ internal class DarkImportSessionController(
                 ?: snapshot.message?.takeIf { it.isNotBlank() && it != DARK_IMPORT_UNKNOWN_SAFETY_WARNING }
         undoPhase = DarkImportSessionUndoPhase.UNKNOWN
         operationStore?.snapshot = snapshot.copy(message = undoMessage, diagnostic = undoDiagnostic)
+        refreshBusy()
+    }
+
+    /**
+     * Explicit unrecoverable state for a saved undo handoff whose full authorization is gone
+     * (process death) or corrupted. Never fabricates member lists and never silently clears.
+     */
+    fun restoreUnrecoverable(failure: DarkPendingRestoreFailure) {
+        undoRestoreFailure = failure
+        frozenUndoRequest = null
+        undoReceipt = null
+        undoPreview = null
+        undoPreviewUnavailable = false
+        detail = null
+        detailLoading = false
+        detailAbsent = false
+        detailMessage = null
+        rechecking = false
+        undoing = false
+        when (failure) {
+            is DarkPendingRestoreFailure.Expired -> {
+                selectedInputRef = failure.handle.sessionId
+                previewGeneration = failure.handle.previewGeneration
+                undoMessage = DARK_IMPORT_SESSION_UNDO_UNRECOVERABLE_MESSAGE
+                undoDiagnostic =
+                    "请求编号：${failure.handle.requestId}；批次：${failure.handle.sessionId}；成员数：${failure.handle.memberCount}"
+            }
+            is DarkPendingRestoreFailure.Corrupted -> {
+                selectedInputRef = null
+                previewGeneration = null
+                undoMessage = DARK_IMPORT_SESSION_UNDO_CORRUPTED_MESSAGE
+                undoDiagnostic = failure.detail
+            }
+        }
+        undoPhase = DarkImportSessionUndoPhase.UNKNOWN
+        refreshBusy()
+    }
+
+    /** Explicit user acknowledgement of an unrecoverable restore state; unlocks navigation. */
+    fun acknowledgeUnrecoverableRestore() {
+        if (undoRestoreFailure == null) return
+        undoRestoreFailure = null
+        undoPhase = DarkImportSessionUndoPhase.IDLE
+        undoMessage = null
+        undoDiagnostic = null
+        selectedInputRef = null
+        previewGeneration = null
+        frozenUndoRequest = null
+        undoReceipt = null
+        operationStore?.acknowledgeRestoreFailure()
         refreshBusy()
     }
 

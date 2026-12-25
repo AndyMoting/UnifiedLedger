@@ -81,11 +81,9 @@ class DarkBudgetAndLightThemeTest {
                 object : DarkInsightsGateway {
                     override val budgetAvailable: Boolean = true
 
-                    override suspend fun loadReport(period: P806Period): DarkInsightsReportResult =
-                        DarkInsightsReportResult.Unavailable
+                    override suspend fun loadReport(period: P806Period): DarkInsightsReportResult = DarkInsightsReportResult.Unavailable
 
-                    override suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult =
-                        DarkBudgetEditorStateResult.Loaded(editorState(month))
+                    override suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult = DarkBudgetEditorStateResult.Loaded(editorState(month))
 
                     override suspend fun setBudgetLimit(
                         month: YearMonth,

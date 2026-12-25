@@ -216,11 +216,9 @@ class DarkRefundAndLendingControllerTest {
         val refundRecheckCalls = mutableListOf<Pair<RequestId, String>>()
         private var minted = 0
 
-        override suspend fun loadOptions(): DarkEntryOptionsResult =
-            DarkEntryOptionsResult.Loaded(checkNotNull(options))
+        override suspend fun loadOptions(): DarkEntryOptionsResult = DarkEntryOptionsResult.Loaded(checkNotNull(options))
 
-        override suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult =
-            DarkEntrySubmitResult.Success
+        override suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult = DarkEntrySubmitResult.Success
 
         override suspend fun prepareSubmission(request: DarkEntrySubmitRequest): DarkEntryPrepareOutcome {
             val frozen =
@@ -1338,7 +1336,7 @@ class DarkRefundAndLendingControllerTest {
         assertFalse(darkQuickEntryHasUnsavedInput())
     }
 
-    private fun refundSubmit(controller: DarkEntryController) =
+    private suspend fun refundSubmit(controller: DarkEntryController) =
         controller.submit(
             kind = DarkEntryKind.REFUND,
             draft = DarkExpressionDraft("5.00"),
@@ -1933,8 +1931,7 @@ class DarkRefundAndLendingControllerTest {
             var findCalls = 0
             val gateway =
                 object : DarkLendingGateway {
-                    override suspend fun listPositions(): DarkLendingPositionsResult =
-                        DarkLendingPositionsResult.Loaded(listOf(fresh))
+                    override suspend fun listPositions(): DarkLendingPositionsResult = DarkLendingPositionsResult.Loaded(listOf(fresh))
 
                     override suspend fun findPosition(counterpartyId: CounterpartyId): DarkLendingPositionLookupResult {
                         findCalls += 1

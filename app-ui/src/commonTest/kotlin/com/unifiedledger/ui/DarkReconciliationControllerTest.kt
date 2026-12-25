@@ -916,29 +916,31 @@ class DarkReconciliationControllerTest {
             }
             val store = InMemoryDarkReconciliationConfirmIdentityStore()
             val ledgerProvider: () -> LedgerId? = { ledgerId }
-            val first = DarkReconciliationController(
-                gateway = gateway,
-                accountId = accountId,
-                confirmIdentityStore = store,
-                ledgerIdProvider = ledgerProvider,
-            )
+            val first =
+                DarkReconciliationController(
+                    gateway = gateway,
+                    accountId = accountId,
+                    confirmIdentityStore = store,
+                    ledgerIdProvider = ledgerProvider,
+                )
             first.loadQueue()
             first.openLeg(queueRow())
             assertTrue(first.selectCandidate(0, 0))
             val uncertain = first.confirm()
             assertIs<DarkReconciliationConfirmResult.Unavailable>(uncertain)
-            assertEquals(listOf(identity()), gateway.confirmIdentities)
+            assertEquals(listOf<P801ConfirmRequestIdentity?>(identity()), gateway.confirmIdentities)
             assertTrue(first.hasUnresolvedConfirm)
             assertNotNull(store.load(ledgerId, "evidence-1", "posting-1"))
             first.closeLeg()
 
             gateway.confirmHandler = { _, _, _ -> DarkReconciliationConfirmResult.Linked(receipt()) }
-            val reopened = DarkReconciliationController(
-                gateway = gateway,
-                accountId = accountId,
-                confirmIdentityStore = store,
-                ledgerIdProvider = ledgerProvider,
-            )
+            val reopened =
+                DarkReconciliationController(
+                    gateway = gateway,
+                    accountId = accountId,
+                    confirmIdentityStore = store,
+                    ledgerIdProvider = ledgerProvider,
+                )
             reopened.loadQueue()
             reopened.openLeg(queueRow())
             assertTrue(reopened.hasUnresolvedConfirm)
@@ -950,14 +952,14 @@ class DarkReconciliationControllerTest {
             assertIs<DarkReconciliationConfirmResult.Linked>(linked)
             // No second identity minted for the same pair.
             assertEquals(1, gateway.identityMints)
-            assertEquals(listOf(identity(), identity()), gateway.confirmIdentities)
+            assertEquals(listOf<P801ConfirmRequestIdentity?>(identity(), identity()), gateway.confirmIdentities)
             assertFalse(reopened.hasUnresolvedConfirm)
             assertNull(store.load(ledgerId, "evidence-1", "posting-1"))
         }
 
     @Test
     fun missingConfirmIdentityBlocksDispatchWithExplicitError() =
-        runBlocking {
+        runBlocking<Unit> {
             val gateway = loadedGateway(identity = null)
             val controller = DarkReconciliationController(gateway, accountId)
             controller.loadQueue()

@@ -508,6 +508,7 @@ private fun DarkQuickEntryContent(
 
     val writeLocked = controller.submitting || controller.rechecking || controller.hasUnknownCommit
     val writeBusy = writeLocked || creatingCounterparty
+
     fun setCreatingCounterparty(active: Boolean) {
         creatingCounterpartyState.value = active
         onBusyChanged?.invoke(active || controller.isBusy)
@@ -1102,6 +1103,7 @@ private fun DarkRefundSection(
 ) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAppearancePreferences.current.amountMasked()
+
     fun refundRowText(candidate: ManualRefundCandidate): String {
         val raw = refundCandidateRowText(candidate)
         return if (masked) maskAmountText(raw) else raw

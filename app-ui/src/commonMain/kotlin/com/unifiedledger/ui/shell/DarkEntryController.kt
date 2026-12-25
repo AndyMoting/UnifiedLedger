@@ -704,8 +704,7 @@ private fun decodeNullableField(text: String): DecodedNullableField? =
         else -> null
     }
 
-private fun encodeSnapshotMoney(money: Money): String =
-    "${encodeMoneyComponent(money.minorUnits.toString())}:${encodeMoneyComponent(money.currency.code)}:${encodeMoneyComponent(money.currency.precision.toString())}"
+private fun encodeSnapshotMoney(money: Money): String = "${encodeMoneyComponent(money.minorUnits.toString())}:${encodeMoneyComponent(money.currency.code)}:${encodeMoneyComponent(money.currency.precision.toString())}"
 
 private fun encodeSnapshotNullableMoney(money: Money?): String =
     if (money == null) {
@@ -728,8 +727,7 @@ private fun decodeSnapshotMoney(encoded: String): Money? {
     return Money.ofMinor(minorUnits, currency)
 }
 
-private fun decodeMoneyComponent(text: String): String? =
-    if (text.indexOf('%') >= 0) decodeField(text) else text
+private fun decodeMoneyComponent(text: String): String? = if (text.indexOf('%') >= 0) decodeField(text) else text
 
 internal fun DarkEntryFrozenUnknown.toSnapshot(
     ledgerId: LedgerId? = null,
@@ -776,8 +774,7 @@ class InMemoryDarkEntryFrozenSnapshotStore : DarkEntryFrozenSnapshotStore {
 
     override fun read(ledgerId: LedgerId?): DarkEntryFrozenSnapshot? = byLedger[ledgerId?.value]
 
-    override fun readPending(): DarkEntryFrozenSnapshot? =
-        if (byLedger.containsKey(null)) byLedger[null] else byLedger.values.singleOrNull()
+    override fun readPending(): DarkEntryFrozenSnapshot? = if (byLedger.containsKey(null)) byLedger[null] else byLedger.values.singleOrNull()
 
     override fun write(
         ledgerId: LedgerId?,
@@ -935,8 +932,7 @@ interface DarkEntryGateway {
      * Optional prepare phase for request kinds that must freeze their identity before dispatch.
      * The default returns [DarkEntryPrepareOutcome.Fallback] so existing gateways stay compatible.
      */
-    suspend fun prepareSubmission(request: DarkEntrySubmitRequest): DarkEntryPrepareOutcome =
-        DarkEntryPrepareOutcome.Fallback
+    suspend fun prepareSubmission(request: DarkEntrySubmitRequest): DarkEntryPrepareOutcome = DarkEntryPrepareOutcome.Fallback
 
     /**
      * Executes a submission returned by [prepareSubmission], updating [tracker] as it moves from
@@ -1062,8 +1058,9 @@ class LedgerLeaseDarkEntryGateway(
         prepared: DarkEntryPreparedSubmission,
         tracker: DarkEntryDispatchTracker,
     ): DarkEntrySubmitResult {
-        val write = prepared.write
-            ?: return DarkEntrySubmitResult.Rejected("这笔账没有保存成功，请稍后再试")
+        val write =
+            prepared.write
+                ?: return DarkEntrySubmitResult.Rejected("这笔账没有保存成功，请稍后再试")
         tracker.markWaitingForLease()
         val outcome =
             try {

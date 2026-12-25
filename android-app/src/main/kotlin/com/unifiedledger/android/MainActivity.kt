@@ -56,6 +56,7 @@ import com.unifiedledger.ui.isDarkAppearance
 import com.unifiedledger.ui.shell.DarkBackupRestoreHost
 import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkLedgerShell
+import com.unifiedledger.ui.shell.DarkPendingOperationsHost
 import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
 import com.unifiedledger.ui.shell.LedgerLeaseDarkBackupRestoreGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkCatalogGateway
@@ -258,6 +259,10 @@ class MainActivity : ComponentActivity() {
                         remember(holder) {
                             holder?.let(DarkRestoreConfirmHostRegistry::hostFor)
                         }
+                    val pendingOperationsHost =
+                        remember(holder) {
+                            holder?.let(DarkPendingOperationsHostRegistry::hostFor)
+                        }
                     DarkLedgerShell(
                         entryGateway = gateway,
                         readGateway = readGateway,
@@ -265,9 +270,13 @@ class MainActivity : ComponentActivity() {
                         readableExportGateway = readableExportGateway,
                         backupRestoreGateway = backupRestoreGateway,
                         onRestoreCommitted = {
-                            holder?.let(DarkRestoreConfirmHostRegistry::release)
+                            holder?.let {
+                                DarkRestoreConfirmHostRegistry.release(it)
+                                DarkPendingOperationsHostRegistry.clear(it)
+                            }
                         },
                         restoreConfirmHost = restoreConfirmHost,
+                        pendingOperationsHost = pendingOperationsHost,
                         catalogGateway = catalogGateway,
                         // Bootstrap-only widget notification; catalog writes invalidate through
                         // LedgerLeaseDarkCatalogGateway.onWriteSuccess exactly once.
@@ -493,6 +502,26 @@ private object DarkRestoreConfirmHostRegistry {
     fun hostFor(owner: Any): DarkBackupRestoreHost = hosts[owner] ?: DarkBackupRestoreHost(scope).also { hosts[owner] = it }
 
     fun release(owner: Any) {
+        hosts[owner]?.clear()
+    }
+}
+
+/**
+ * B1-C / M5-B: process-scoped pending-operations host keyed by the process ledger holder (never an
+ * Activity context). Every Activity composing the shell shares the same host, so unresolved Entry,
+ * route-replacement, undo-authorization and reconciliation-confirm identities survive multi-Activity
+ * handoff; a committed restore explicitly clears the pending state.
+ */
+internal object DarkPendingOperationsHostRegistry {
+    private val hosts = java.util.concurrent.ConcurrentHashMap<Any, DarkPendingOperationsHost>()
+
+    fun hostFor(owner: Any): DarkPendingOperationsHost {
+        hosts[owner]?.let { return it }
+        val created = DarkPendingOperationsHost()
+        return hosts.putIfAbsent(owner, created) ?: created
+    }
+
+    fun clear(owner: Any) {
         hosts[owner]?.clear()
     }
 }

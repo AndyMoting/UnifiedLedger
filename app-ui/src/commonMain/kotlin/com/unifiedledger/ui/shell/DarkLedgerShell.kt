@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.EntryType
 import com.unifiedledger.domain.CounterpartyId
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.ExternalNavigationChannel
 import com.unifiedledger.ui.ExternalNavigationRequest
@@ -129,6 +130,7 @@ internal fun darkShellOverlayDismissBlocked(
     routeReplacementUnresolved: Boolean = false,
     quickEntryBusy: Boolean = false,
     quickEntryUnknownCommit: Boolean = false,
+    accountBusy: Boolean = false,
 ): Boolean =
     when (overlay) {
         DarkShellOverlay.DETAIL -> detailSubmitting
@@ -136,6 +138,7 @@ internal fun darkShellOverlayDismissBlocked(
         DarkShellOverlay.ANNOTATION_EDIT -> annotationSubmitting
         DarkShellOverlay.ROUTE_REPLACEMENT -> routeReplacementBusy || routeReplacementUnresolved
         DarkShellOverlay.ENTRY_SHEET -> quickEntryBusy || quickEntryUnknownCommit
+        DarkShellOverlay.ACCOUNT -> accountBusy
         else -> false
     }
 
@@ -250,6 +253,9 @@ internal data class DarkShellBusyState(
     val importSessionBusy: Boolean = false,
     val importSessionUnknownPending: Boolean = false,
     val tagMerchantBusy: Boolean = false,
+    val budgetSubmitting: Boolean = false,
+    val reconciliationBusy: Boolean = false,
+    val reconciliationUnresolved: Boolean = false,
 ) {
     val isBusy: Boolean
         get() =
@@ -270,7 +276,10 @@ internal data class DarkShellBusyState(
                 routeReplacementUnresolved ||
                 importSessionBusy ||
                 importSessionUnknownPending ||
-                tagMerchantBusy
+                tagMerchantBusy ||
+                budgetSubmitting ||
+                reconciliationBusy ||
+                reconciliationUnresolved
 
     val anyBusy: Boolean
         get() = isBusy
@@ -279,6 +288,15 @@ internal data class DarkShellBusyState(
         get() = isBusy
 
     val blocksRestore: Boolean
+        get() = isBusy
+
+    val blocksDock: Boolean
+        get() = isBusy
+
+    val blocksMineEntry: Boolean
+        get() = isBusy
+
+    val blocksAndroidBack: Boolean
         get() = isBusy
 }
 
@@ -375,6 +393,9 @@ internal fun darkShellRestoreCommitTransition(
                 routeReplacementUnresolved = false,
                 quickEntryUnknownCommit = false,
                 tagMerchantBusy = false,
+                budgetSubmitting = false,
+                reconciliationBusy = false,
+                reconciliationUnresolved = false,
             ),
     )
 
@@ -483,6 +504,7 @@ fun DarkLedgerShell(
     backupRestoreGateway: DarkBackupRestoreGateway? = null,
     onRestoreCommitted: () -> Unit = {},
     restoreConfirmHost: DarkBackupRestoreHost? = null,
+    pendingOperationsHost: DarkPendingOperationsHost? = null,
     catalogGateway: DarkCatalogGateway? = null,
     // Bootstrap-only widget notification: catalog writes through DarkCatalogGateway use its own
     // onWriteSuccess callback, so this external hook only covers the legacy bootstrap path.
@@ -525,29 +547,22 @@ fun DarkLedgerShell(
     var shellBusyState by remember { mutableStateOf(DarkShellBusyState()) }
     var pendingExternalNavigationEncoded by rememberSaveable { mutableStateOf<String?>(null) }
     val remaining6 = remember(ledgerGenerationKey) { DarkShellRemaining6State() }
-    val entryFrozenSnapshotStore =
-        rememberSaveable(ledgerGenerationKey, saver = darkEntryFrozenSnapshotStoreSaver()) {
-            DarkSaveableEntryFrozenSnapshotStore()
-        }
-    val routeReplacementOperationStore =
-        rememberSaveable(ledgerGenerationKey, saver = darkRouteReplacementFrozenOperationStoreSaver()) {
-            DarkRouteReplacementFrozenOperationStore()
-        }
+    val pendingOperationStores =
+        rememberDarkPendingOperationStores(
+            pendingOperationsHost,
+            ledgerGenerationKey,
+            readGateway,
+            entryGateway,
+            importGateway,
+        )
+    val activePendingHost = pendingOperationStores.host
+    val entryFrozenSnapshotStore = pendingOperationStores.entryStore
+    val routeReplacementOperationStore = pendingOperationStores.routeStore
+    val shellLedgerIdProvider = pendingOperationStores.ledgerIdProvider
     var accountFlowNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var insightsNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
-    val hoistedUnknownState =
-        DarkMineUnknownState(
-            unknownRequests = darkDecodeUnknownRequests(hoistedUnknownRequestsEncoded),
-            unknownRouteRequests = darkDecodeUnknownRouteRequests(hoistedUnknownRouteRequestsEncoded),
-            batchUnknownItem = darkDecodeBatchItem(hoistedBatchUnknownItemEncoded),
-            batchConfirmedAt = hoistedBatchConfirmedAt.takeIf { it.isNotBlank() },
-        )
-    val hoistedUnknownCount =
-        if (hoistedUnknownState.batchUnknownItem != null) {
-            1
-        } else {
-            (hoistedUnknownState.unknownRequests.keys + hoistedUnknownState.unknownRouteRequests.keys).toSet().size
-        }
+    val hoistedUnknownState = darkShellHoistedUnknownState(hoistedUnknownRequestsEncoded, hoistedUnknownRouteRequestsEncoded, hoistedBatchUnknownItemEncoded, hoistedBatchConfirmedAt)
+    val hoistedUnknownCount = darkShellHoistedUnknownCount(hoistedUnknownState)
     val editorReadinessPending = showEntrySheet && !quickEntryReady
     val mineReadinessPending = darkShellMineReadinessPending(showMine, mineReady)
     val selectedDetailTransactionId = selectedDetailId?.let(::TransactionId)
@@ -567,6 +582,8 @@ fun DarkLedgerShell(
             selectedTab = selectedTab,
             showMine = showMine,
             shellBusyState = shellBusyState,
+            reconciliationConfirmIdentityStore = activePendingHost.reconciliationConfirmIdentityStore,
+            reconciliationLedgerIdProvider = shellLedgerIdProvider,
             onShellBusyStateChange = { shellBusyState = it },
             onIncrementDataVersion = { dataVersion += 1 },
             onToastMessageChange = { toastMessage = it },
@@ -578,6 +595,8 @@ fun DarkLedgerShell(
         )
     val routeReplacementController = remaining6Wiring.routeReplacementController
     val routeReplacementDismissBlocked = remaining6Wiring.routeReplacementDismissBlocked
+    val routeReplacementUnresolved = remaining6Wiring.routeReplacementUnresolved
+    val routeReplacementActive = remaining6.routeReplacementActive || routeReplacementTransactionId != null || routeReplacementUnresolved
     val effectiveShellBusyState = remaining6Wiring.effectiveShellBusyState
     val dismissQuickEntry = remaining6Wiring.dismissQuickEntry
     val dismissRouteReplacement = remaining6Wiring.dismissRouteReplacement
@@ -649,7 +668,7 @@ fun DarkLedgerShell(
                 showSearch = showSearch,
                 showRecycleBin = showRecycleBin,
                 annotationEditTransactionId = annotationEditTransactionId,
-                routeReplacementTransactionId = routeReplacementTransactionId,
+                routeReplacementActive = routeReplacementActive,
                 showLendingPositions = remaining6.showLendingPositions,
                 showMine = showMine,
                 selectedTab = selectedTab,
@@ -718,6 +737,7 @@ fun DarkLedgerShell(
                     tagMerchantGateway = tagMerchantGateway,
                     ledgerGenerationKey = ledgerGenerationKey,
                     restoreConfirmHost = restoreConfirmHost,
+                    pendingOperationsHost = activePendingHost,
                     topOverlay = topOverlay,
                     backHandler = backHandler,
                     pendingShareDeliveryId = pendingShareDeliveryId,
@@ -758,7 +778,10 @@ fun DarkLedgerShell(
                     onClearQuickEntryPrefill = { remaining6.clearQuickEntryPrefill() },
                     onResetRemaining6Busy = { shellBusyState = darkShellResetRemaining6Busy(shellBusyState) },
                     onCatalogChanged = onCatalogChanged,
-                    onRestoreCommitted = onRestoreCommitted,
+                    onRestoreCommitted = {
+                        activePendingHost.clear()
+                        onRestoreCommitted()
+                    },
                 )
             } else {
                 DarkLedgerShellMainContent(
@@ -770,62 +793,55 @@ fun DarkLedgerShell(
                     lendingGateway = lendingGateway,
                     dataVersion = dataVersion,
                     ledgerRequestedMonth = ledgerRequestedMonth,
-                    showMineAvatar =
-                        selectedDetailTransactionId == null &&
-                            selectedAccount == null &&
-                            annotationEditTransactionId == null &&
-                            routeReplacementTransactionId == null &&
-                            !remaining6.showLendingPositions &&
-                            !showEntrySheet &&
-                            !showSearch &&
-                            !showRecycleBin,
+                    showMineAvatar = darkShellShowMineAvatar(selectedDetailTransactionId != null, selectedAccount != null, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, showEntrySheet, showSearch, showRecycleBin),
                     contentBottomClearance = contentBottomClearance,
                     onRequestedMonthChange = { ledgerRequestedMonth = it },
                     onDataVersionIncrement = { dataVersion += 1 },
                     onBudgetChanged = { dataVersion = darkShellBumpedDataVersion(dataVersion) },
+                    onBudgetBusyChanged = { busy ->
+                        shellBusyState = shellBusyState.copy(budgetSubmitting = busy)
+                    },
                     onOpenTransaction = { transactionId -> selectedDetailId = transactionId.value },
                     onOpenSearch = { showSearch = true },
                     onOpenRecycleBin = if (readGateway?.recycleBinAvailable == true) ({ showRecycleBin = true }) else null,
                     onSelectAccount = { account -> selectedAccount = account },
                     onOpenLendingPositions = { remaining6.showLendingPositions = true },
                     onOpenMine = {
-                        val next = navigation.openMine()
-                        selectedTab = next.selectedTab
-                        if (!showMine) mineReady = false
-                        showRecycleBin = false
-                        insightsNestedBackHandler = null
-                        showMine = next.showMine
+                        if (!effectiveShellBusyState.blocksMineEntry) {
+                            val next = navigation.openMine()
+                            selectedTab = next.selectedTab
+                            if (!showMine) mineReady = false
+                            showRecycleBin = false
+                            insightsNestedBackHandler = null
+                            showMine = next.showMine
+                        }
                     },
                     onInsightsBackHandlerChanged = { handler -> insightsNestedBackHandler = handler },
                 )
             }
 
             DarkShellDockOverlay(
-                visible =
-                    !showMine &&
-                        !showSearch &&
-                        !showRecycleBin &&
-                        annotationEditTransactionId == null &&
-                        routeReplacementTransactionId == null &&
-                        !remaining6.showLendingPositions &&
-                        selectedDetailTransactionId == null &&
-                        selectedAccount == null,
+                visible = darkShellDockVisible(showMine, showSearch, showRecycleBin, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, selectedDetailTransactionId != null, selectedAccount != null),
                 selectedTab = selectedTab,
                 bottomPadding = dockBottomPadding,
                 onSelectTab = { tab ->
-                    val next = navigation.selectTab(tab)
-                    selectedTab = next.selectedTab
-                    if (showMine && !next.showMine) mineReady = false
-                    if (tab != DarkShellTab.INSIGHTS) insightsNestedBackHandler = null
-                    showMine = next.showMine
+                    if (!effectiveShellBusyState.blocksDock) {
+                        val next = navigation.selectTab(tab)
+                        selectedTab = next.selectedTab
+                        if (showMine && !next.showMine) mineReady = false
+                        if (tab != DarkShellTab.INSIGHTS) insightsNestedBackHandler = null
+                        showMine = next.showMine
+                    }
                 },
                 onAddClick = {
-                    remaining6.clearQuickEntryPrefill()
-                    entrySheetInitialKindName = DarkEntryKind.EXPENSE.name
-                    entrySheetRequestKey += 1
-                    quickEntryReady = false
-                    onAddClick()
-                    showEntrySheet = true
+                    if (!effectiveShellBusyState.blocksDock) {
+                        remaining6.clearQuickEntryPrefill()
+                        entrySheetInitialKindName = DarkEntryKind.EXPENSE.name
+                        entrySheetRequestKey += 1
+                        quickEntryReady = false
+                        onAddClick()
+                        showEntrySheet = true
+                    }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -836,12 +852,15 @@ fun DarkLedgerShell(
                 entryGateway = entryGateway,
                 entrySheetInitialKind = entrySheetInitialKind,
                 entrySheetRequestKey = entrySheetRequestKey,
+                entryGenerationKey = ledgerGenerationKey.toString(),
                 entryPrefillOriginalTransactionId = remaining6.quickEntryPrefillOriginalTransactionId?.let(::TransactionId),
                 entryPrefillCounterpartyId = remaining6.quickEntryPrefillCounterpartyId?.let(::CounterpartyId),
                 dataVersion = dataVersion,
                 selectedAccount = selectedAccount,
                 readGateway = readGateway,
                 reconciliationGateway = reconciliationGateway,
+                reconciliationConfirmIdentityStore = activePendingHost.reconciliationConfirmIdentityStore,
+                reconciliationLedgerIdProvider = shellLedgerIdProvider,
                 tagMerchantGateway = tagMerchantGateway,
                 importGateway = importGateway,
                 lendingGateway = lendingGateway,
@@ -850,10 +869,14 @@ fun DarkLedgerShell(
                 showLendingPositions = remaining6.showLendingPositions,
                 annotationEditTransactionId = annotationEditTransactionId,
                 routeReplacementController = routeReplacementController,
+                routeReplacementUnresolved = routeReplacementUnresolved,
                 entryFrozenSnapshotStore = entryFrozenSnapshotStore,
                 unresolvedOperations = unresolvedOperations,
                 selectedDetailTransactionId = selectedDetailTransactionId,
                 onDismissEntrySheet = dismissQuickEntry,
+                onEntryBusyChanged = { busy ->
+                    shellBusyState = shellBusyState.copy(quickEntryBusy = busy)
+                },
                 onEntrySaved = {
                     showEntrySheet = false
                     quickEntryReady = false
@@ -869,6 +892,9 @@ fun DarkLedgerShell(
                 },
                 onDismissAccount = dismissAccountFlow,
                 onAccountFlowBackHandlerChanged = { handler -> accountFlowNestedBackHandler = handler },
+                onReconciliationBusyChanged = { busy ->
+                    shellBusyState = shellBusyState.copy(reconciliationBusy = busy)
+                },
                 onCloseSearch = { showSearch = false },
                 onCloseRecycleBin = {
                     showRecycleBin = false
@@ -895,7 +921,7 @@ fun DarkLedgerShell(
                     remaining6.annotationEditTransactionId = transactionId.value
                 },
                 onOpenRouteReplacement = { transactionId ->
-                    remaining6.routeReplacementTransactionId = transactionId.value
+                    remaining6.openRouteReplacement(transactionId.value)
                 },
                 onDismissAnnotationEdit = dismissAnnotationEdit,
                 onAnnotationSubmittingChange = { active ->
@@ -932,12 +958,14 @@ fun DarkLedgerShell(
                 contentBottomClearance = contentBottomClearance,
                 onDismissShareRejection = { shareRejection = null },
                 onOpenMine = {
-                    val next = navigation.openMine()
-                    selectedTab = next.selectedTab
-                    mineReady = false
-                    showRecycleBin = false
-                    insightsNestedBackHandler = null
-                    showMine = next.showMine
+                    if (!effectiveShellBusyState.blocksMineEntry) {
+                        val next = navigation.openMine()
+                        selectedTab = next.selectedTab
+                        mineReady = false
+                        showRecycleBin = false
+                        insightsNestedBackHandler = null
+                        showMine = next.showMine
+                    }
                 },
             )
         }
@@ -947,6 +975,7 @@ fun DarkLedgerShell(
 private data class DarkShellRemaining6Wiring(
     val routeReplacementController: DarkRouteReplacementController?,
     val routeReplacementDismissBlocked: Boolean,
+    val routeReplacementUnresolved: Boolean,
     val effectiveShellBusyState: DarkShellBusyState,
     val dismissQuickEntry: () -> Unit,
     val dismissRouteReplacement: () -> Unit,
@@ -967,6 +996,8 @@ private fun rememberDarkShellRemaining6Wiring(
     selectedTab: DarkShellTab,
     showMine: Boolean,
     shellBusyState: DarkShellBusyState,
+    reconciliationConfirmIdentityStore: DarkReconciliationConfirmIdentityStore,
+    reconciliationLedgerIdProvider: () -> LedgerId?,
     onShellBusyStateChange: (DarkShellBusyState) -> Unit,
     onIncrementDataVersion: () -> Unit,
     onToastMessageChange: (String?) -> Unit,
@@ -977,11 +1008,17 @@ private fun rememberDarkShellRemaining6Wiring(
     onClearInsightsBackHandler: () -> Unit,
 ): DarkShellRemaining6Wiring {
     val currentBusyState = rememberUpdatedState(shellBusyState)
+    val reconciliationConfirmUnresolved = reconciliationConfirmIdentityStore.hasUnresolved(reconciliationLedgerIdProvider())
     val entryFrozenSnapshotPresent = entryFrozenSnapshotStore.snapshot != null
     val routeReplacementFrozenSnapshotPresent = routeReplacementOperationStore.snapshot != null
     val routeReplacementController =
-        remember(importGateway, routeReplacementTransactionId, routeReplacementOperationStore) {
-            if (routeReplacementTransactionId == null) {
+        remember(
+            importGateway,
+            routeReplacementTransactionId,
+            routeReplacementOperationStore,
+            routeReplacementFrozenSnapshotPresent,
+        ) {
+            if (routeReplacementTransactionId == null && !routeReplacementFrozenSnapshotPresent) {
                 null
             } else {
                 DarkRouteReplacementController(
@@ -1011,6 +1048,7 @@ private fun rememberDarkShellRemaining6Wiring(
             quickEntryUnknownCommit = shellBusyState.quickEntryUnknownCommit || entryFrozenSnapshotPresent,
             routeReplacementBusy = shellBusyState.routeReplacementBusy || routeReplacementController?.isBusy == true,
             routeReplacementUnresolved = routeReplacementUnresolved,
+            reconciliationUnresolved = shellBusyState.reconciliationUnresolved || reconciliationConfirmUnresolved,
         )
     val syncRouteReplacementBusyState: () -> Unit = {
         val next =
@@ -1033,7 +1071,7 @@ private fun rememberDarkShellRemaining6Wiring(
     val dismissRouteReplacement: () -> Unit = {
         val controller = routeReplacementController
         if (controller == null || controller.canDismiss) {
-            remaining6.routeReplacementTransactionId = null
+            remaining6.closeRouteReplacement()
             val storeHasFrozen = routeReplacementOperationStore.snapshot != null
             onShellBusyStateChange(
                 currentBusyState.value.copy(
@@ -1063,6 +1101,7 @@ private fun rememberDarkShellRemaining6Wiring(
         routeReplacementTransactionId = routeReplacementTransactionId,
         routeReplacementOperationStore = routeReplacementOperationStore,
         routeReplacementFrozenSnapshotPresent = routeReplacementFrozenSnapshotPresent,
+        routeReplacementActive = remaining6.routeReplacementActive,
         entryFrozenSnapshotPresent = entryFrozenSnapshotPresent,
         showEntrySheet = showEntrySheet,
         selectedAccount = selectedAccount,
@@ -1070,7 +1109,9 @@ private fun rememberDarkShellRemaining6Wiring(
         showMine = showMine,
         onSyncRouteReplacementBusyState = syncRouteReplacementBusyState,
         onDismissRouteReplacement = dismissRouteReplacement,
-        onReopenRouteReplacement = { remaining6.routeReplacementTransactionId = it },
+        onReopenRouteReplacement = { transactionId ->
+            remaining6.openRouteReplacement(transactionId ?: remaining6.routeReplacementTransactionId)
+        },
         onReopenQuickEntry = {
             onQuickEntryReadyChange(false)
             onShowEntrySheetChange(true)
@@ -1082,6 +1123,7 @@ private fun rememberDarkShellRemaining6Wiring(
     return DarkShellRemaining6Wiring(
         routeReplacementController = routeReplacementController,
         routeReplacementDismissBlocked = routeReplacementDismissBlocked,
+        routeReplacementUnresolved = routeReplacementUnresolved,
         effectiveShellBusyState = effectiveShellBusyState,
         dismissQuickEntry = dismissQuickEntry,
         dismissRouteReplacement = dismissRouteReplacement,
@@ -1097,6 +1139,7 @@ private fun DarkShellRemaining6Effects(
     routeReplacementTransactionId: TransactionId?,
     routeReplacementOperationStore: DarkRouteReplacementFrozenOperationStore,
     routeReplacementFrozenSnapshotPresent: Boolean,
+    routeReplacementActive: Boolean,
     entryFrozenSnapshotPresent: Boolean,
     showEntrySheet: Boolean,
     selectedAccount: DarkAssetAccountItem?,
@@ -1104,7 +1147,7 @@ private fun DarkShellRemaining6Effects(
     showMine: Boolean,
     onSyncRouteReplacementBusyState: () -> Unit,
     onDismissRouteReplacement: () -> Unit,
-    onReopenRouteReplacement: (String) -> Unit,
+    onReopenRouteReplacement: (String?) -> Unit,
     onReopenQuickEntry: () -> Unit,
     onClearAccountFlowBackHandler: () -> Unit,
     onClearInsightsBackHandler: () -> Unit,
@@ -1128,13 +1171,17 @@ private fun DarkShellRemaining6Effects(
             onDismissRouteReplacement()
         }
     }
-    LaunchedEffect(routeReplacementFrozenSnapshotPresent, routeReplacementTransactionId) {
-        if (routeReplacementTransactionId == null) {
-            val frozenTransactionId =
-                routeReplacementOperationStore.snapshot?.let { snapshot ->
-                    snapshot.transactionId?.value ?: snapshot.preview?.transactionId?.value
-                }
-            frozenTransactionId?.let(onReopenRouteReplacement)
+    LaunchedEffect(routeReplacementFrozenSnapshotPresent, routeReplacementTransactionId, routeReplacementActive) {
+        if (
+            darkRouteReplacementShouldAutoReopen(
+                frozenSnapshotPresent = routeReplacementFrozenSnapshotPresent,
+                active = routeReplacementActive,
+                transactionId = routeReplacementTransactionId?.value,
+            )
+        ) {
+            onReopenRouteReplacement(
+                darkRouteReplacementFrozenTransactionId(routeReplacementOperationStore.snapshot),
+            )
         }
     }
     LaunchedEffect(entryFrozenSnapshotPresent, showEntrySheet) {
@@ -1182,6 +1229,7 @@ private fun DarkShellMineScreenHost(
     tagMerchantGateway: DarkTagMerchantGateway?,
     ledgerGenerationKey: Int,
     restoreConfirmHost: DarkBackupRestoreHost?,
+    pendingOperationsHost: DarkPendingOperationsHost,
     topOverlay: DarkShellOverlay?,
     backHandler: @Composable (Boolean, () -> Unit) -> Unit,
     pendingShareDeliveryId: String?,
@@ -1327,6 +1375,10 @@ private fun DarkShellMineScreenHost(
             },
             ledgerGenerationKey = ledgerGenerationKey,
             restoreConfirmHost = restoreConfirmHost,
+            pendingOperationsHost = pendingOperationsHost,
+            shellBusyState = shellBusyState,
+            routeReplacementBusy = shellBusyState.routeReplacementBusy,
+            routeReplacementUnresolved = shellBusyState.routeReplacementUnresolved,
             catalogGateway = catalogGateway,
             onReadableExportRunningChange = { running ->
                 val current = currentShellBusyState.value
@@ -1380,7 +1432,7 @@ private fun DarkShellOverlayBackHandler(
     showSearch: Boolean,
     showRecycleBin: Boolean,
     annotationEditTransactionId: TransactionId?,
-    routeReplacementTransactionId: TransactionId?,
+    routeReplacementActive: Boolean,
     showLendingPositions: Boolean,
     showMine: Boolean,
     selectedTab: DarkShellTab,
@@ -1409,7 +1461,7 @@ private fun DarkShellOverlayBackHandler(
             showSearch = showSearch,
             showRecycleBin = showRecycleBin,
             showAnnotationEdit = annotationEditTransactionId != null,
-            showRouteReplacement = routeReplacementTransactionId != null,
+            showRouteReplacement = routeReplacementActive,
             showLendingPositions = showLendingPositions,
         )
     val action =
@@ -1423,12 +1475,17 @@ private fun DarkShellOverlayBackHandler(
     backHandler(action != DarkShellAndroidBackAction.Unhandled) {
         when (action) {
             is DarkShellAndroidBackAction.InvokeAccountNested -> {
-                if (!action.handler() && topOverlay == DarkShellOverlay.ACCOUNT) {
+                if (
+                    !action.handler() &&
+                    topOverlay == DarkShellOverlay.ACCOUNT &&
+                    !shellBusyState.reconciliationBusy &&
+                    !shellBusyState.reconciliationUnresolved
+                ) {
                     onDismissAccount()
                 }
             }
             is DarkShellAndroidBackAction.InvokeInsightsNested -> {
-                if (!action.handler()) onFallbackInsightsBack()
+                if (!action.handler() && !shellBusyState.budgetSubmitting) onFallbackInsightsBack()
             }
             is DarkShellAndroidBackAction.DismissOverlay -> {
                 val dismissBlocked =
@@ -1444,6 +1501,7 @@ private fun DarkShellOverlayBackHandler(
                             routeReplacementUnresolved = shellBusyState.routeReplacementUnresolved,
                             quickEntryBusy = shellBusyState.quickEntryBusy,
                             quickEntryUnknownCommit = shellBusyState.quickEntryUnknownCommit,
+                            accountBusy = shellBusyState.reconciliationBusy || shellBusyState.reconciliationUnresolved,
                         )
                     }
                 if (!dismissBlocked) {
@@ -1726,6 +1784,7 @@ private fun DarkLedgerShellMainContent(
     onRequestedMonthChange: (YearMonth?) -> Unit,
     onDataVersionIncrement: () -> Unit,
     onBudgetChanged: () -> Unit,
+    onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
     onOpenTransaction: (TransactionId) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
@@ -1772,6 +1831,7 @@ private fun DarkLedgerShellMainContent(
                         dataVersion = dataVersion,
                         onBudgetChanged = onBudgetChanged,
                         onBackHandlerChanged = onInsightsBackHandlerChanged,
+                        onBudgetBusyChanged = onBudgetBusyChanged,
                     )
             }
         }
@@ -1791,12 +1851,15 @@ private fun DarkLedgerShellOverlays(
     entryGateway: DarkEntryGateway?,
     entrySheetInitialKind: DarkEntryKind,
     entrySheetRequestKey: Int,
+    entryGenerationKey: String,
     entryPrefillOriginalTransactionId: TransactionId?,
     entryPrefillCounterpartyId: CounterpartyId?,
     dataVersion: Int,
     selectedAccount: DarkAssetAccountItem?,
     readGateway: DarkLedgerReadGateway?,
     reconciliationGateway: DarkReconciliationGateway?,
+    reconciliationConfirmIdentityStore: DarkReconciliationConfirmIdentityStore?,
+    reconciliationLedgerIdProvider: (() -> LedgerId?)?,
     tagMerchantGateway: DarkTagMerchantGateway?,
     importGateway: DarkImportGateway?,
     lendingGateway: DarkLendingGateway?,
@@ -1805,14 +1868,17 @@ private fun DarkLedgerShellOverlays(
     showLendingPositions: Boolean,
     annotationEditTransactionId: TransactionId?,
     routeReplacementController: DarkRouteReplacementController?,
+    routeReplacementUnresolved: Boolean,
     entryFrozenSnapshotStore: DarkEntryFrozenSnapshotStore?,
     unresolvedOperations: DarkUnresolvedOperationHolder,
     selectedDetailTransactionId: TransactionId?,
     onDismissEntrySheet: () -> Unit,
+    onEntryBusyChanged: (Boolean) -> Unit,
     onEntrySaved: () -> Unit,
     onEntryActivityChange: (DarkQuickEntryActivityState) -> Unit,
     onDismissAccount: () -> Unit,
     onAccountFlowBackHandlerChanged: ((() -> Boolean)?) -> Unit,
+    onReconciliationBusyChanged: (Boolean) -> Unit,
     onCloseSearch: () -> Unit,
     onCloseRecycleBin: () -> Unit,
     onDismissLendingPositions: () -> Unit,
@@ -1881,6 +1947,9 @@ private fun DarkLedgerShellOverlays(
                 modifier = Modifier.fillMaxSize(),
                 reconciliationGateway = reconciliationGateway,
                 onBackHandlerChanged = onAccountFlowBackHandlerChanged,
+                confirmIdentityStore = reconciliationConfirmIdentityStore,
+                ledgerIdProvider = reconciliationLedgerIdProvider,
+                onBusyChanged = onReconciliationBusyChanged,
             )
         }
     }
@@ -1924,7 +1993,13 @@ private fun DarkLedgerShellOverlays(
 
     val routeController = routeReplacementController
     if (routeController != null) {
-        if (routeController.entryVisible || routeController.loading) {
+        if (
+            darkRouteReplacementSheetVisible(
+                entryVisible = routeController.entryVisible,
+                loading = routeController.loading,
+                unresolved = routeReplacementUnresolved,
+            )
+        ) {
             DarkRouteReplacementSheet(
                 controller = routeController,
                 onDismiss = {
@@ -1948,6 +2023,8 @@ private fun DarkLedgerShellOverlays(
             prefillOriginalTransactionId = entryPrefillOriginalTransactionId,
             prefillCounterpartyId = entryPrefillCounterpartyId,
             frozenSnapshotStore = entryFrozenSnapshotStore,
+            ledgerGenerationKey = entryGenerationKey,
+            onBusyChanged = onEntryBusyChanged,
         )
     }
 }

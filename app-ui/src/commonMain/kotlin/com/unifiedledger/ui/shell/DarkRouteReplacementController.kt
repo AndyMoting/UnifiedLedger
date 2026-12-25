@@ -15,6 +15,7 @@ import com.unifiedledger.application.ImportRouteReplacementResult
 import com.unifiedledger.application.ImportRouteReplacementTarget
 import com.unifiedledger.application.PaymentAccountOption
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.ROUTE_REPLACEMENT_IDENTITY_CONFLICT_CODE
@@ -64,10 +65,68 @@ internal data class DarkRouteReplacementFrozenOperationSnapshot(
     val diagnostic: String? = null,
 )
 
-/** Lifecycle-stable holder Wave 2 can host in the shell/saved state for the route controller. */
+/**
+ * Observable holder for the route replacement controller's frozen operation. It mirrors state to
+ * the process-scoped [DarkPendingOperationsHost] (when supplied) so multi-Activity handoff keeps
+ * the exact request and optional in-memory preview while saved state only carries a bounded handle.
+ */
 internal class DarkRouteReplacementFrozenOperationStore(
-    var snapshot: DarkRouteReplacementFrozenOperationSnapshot? = null,
-)
+    initialSnapshot: DarkRouteReplacementFrozenOperationSnapshot? = null,
+    private val host: DarkPendingOperationsHost? = null,
+    private val ledgerIdProvider: (() -> LedgerId?)? = null,
+) {
+    private var storedSnapshot by mutableStateOf(initialSnapshot)
+
+    internal var restoreFailure by mutableStateOf<DarkPendingRestoreFailure?>(null)
+        private set
+
+    internal fun markRestoreFailure(failure: DarkPendingRestoreFailure) {
+        restoreFailure = failure
+    }
+
+    internal fun restoreDecoded(snapshot: DarkRouteReplacementFrozenOperationSnapshot?) {
+        if (snapshot == null) {
+            restoreFailure = DarkPendingRestoreFailure.Corrupted("入账方式冻结操作", "decode failed")
+            return
+        }
+        storedSnapshot = snapshot
+        restoreFailure = null
+        host?.writeRouteOperation(snapshot.request.identity.ledgerId, snapshot)
+    }
+
+    var snapshot: DarkRouteReplacementFrozenOperationSnapshot?
+        get() {
+            if (restoreFailure != null) return null
+            val requestedLedger = ledgerIdProvider?.invoke()
+            val hostSnapshot =
+                host?.let { active ->
+                    if (requestedLedger != null) active.routeOperation(requestedLedger) else active.pendingRouteOperation()
+                }
+            if (hostSnapshot != null) {
+                if (requestedLedger == null || hostSnapshot.request.identity.ledgerId == requestedLedger) {
+                    return hostSnapshot
+                }
+            }
+            val local = storedSnapshot ?: return null
+            if (requestedLedger != null && local.request.identity.ledgerId != requestedLedger) return null
+            return local
+        }
+        set(value) {
+            val previous = storedSnapshot
+            storedSnapshot = value
+            restoreFailure = null
+            val activeHost = host ?: return
+            if (value == null) {
+                val ledger = previous?.request?.identity?.ledgerId ?: ledgerIdProvider?.invoke()
+                activeHost.writeRouteOperation(ledger, null)
+            } else {
+                if (previous != null && previous.request.identity.ledgerId != value.request.identity.ledgerId) {
+                    activeHost.writeRouteOperation(previous.request.identity.ledgerId, null)
+                }
+                activeHost.writeRouteOperation(value.request.identity.ledgerId, value)
+            }
+        }
+}
 
 /**
  * Feature #6B controller: isolated preview state, target selection for the two allowed one-way
@@ -172,7 +231,7 @@ internal class DarkRouteReplacementController(
             }
 
     val frozenRequestIdText: String?
-        get() = frozenRequest?.identity.requestId?.value
+        get() = frozenRequest?.identity?.requestId?.value
 
     val isBusy: Boolean
         get() = loading || refundCandidates.loading || submitting || rechecking

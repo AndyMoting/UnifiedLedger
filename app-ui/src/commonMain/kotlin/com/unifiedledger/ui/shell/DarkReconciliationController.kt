@@ -177,8 +177,11 @@ internal class InMemoryDarkReconciliationConfirmIdentityStore : DarkReconciliati
         postingId: String,
     ) = clear(ledgerId, evidenceId, postingId)
 
-    override fun hasUnresolved(ledgerId: LedgerId?): Boolean =
-        entries.keys.any { key -> ledgerId == null || key.ledgerId == null || key.ledgerId == ledgerId }
+    override fun hasUnresolved(ledgerId: LedgerId?): Boolean = entries.keys.any { key -> ledgerId == null || key.ledgerId == null || key.ledgerId == ledgerId }
+
+    internal fun clearAll() {
+        if (entries.isNotEmpty()) entries = emptyMap()
+    }
 }
 
 internal typealias DefaultDarkReconciliationConfirmIdentityStore = InMemoryDarkReconciliationConfirmIdentityStore
