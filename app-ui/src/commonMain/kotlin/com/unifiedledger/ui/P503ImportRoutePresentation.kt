@@ -249,23 +249,6 @@ internal fun importRouteResaveAvailable(
  * concurrent writer still fails typed instead of stacking a stale revision.
  */
 internal fun importRouteExpectedSequence(row: ImportReviewRow): Int = row.route?.sequence ?: 0
-
-/**
- * The single gate the detail button, the reducer intent and the host check: no append while one is
- * in flight, while a maybe-landed append awaits confirmation, or when the row no longer qualifies.
- * The refund verdict comes from the open detail read, so an unread or blocked relation offers no
- * append at all.
- */
-internal fun importRouteAppendAllowed(
-    state: P503AppState.ImportCandidateDetail,
-    row: ImportReviewRow?,
-): Boolean =
-    !state.routeSubmitting &&
-        state.routeWriteState == ImportRouteWriteState.NONE &&
-        row != null &&
-        importRouteEligible(row) &&
-        importRouteAuthorizedKind(row, importRefundRoutingOf(state.detail)) != null
-
 /**
  * D-372 batch 2c: the candidate-detail repair-route entry.
  *

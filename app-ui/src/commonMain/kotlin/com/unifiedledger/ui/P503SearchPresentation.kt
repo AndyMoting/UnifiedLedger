@@ -160,35 +160,6 @@ private fun parseSearchInstant(text: String): Instant? = runCatching { Instant.p
 /** The YYYY-MM-DD local date the user typed, or `null` when the text is not one. */
 internal fun parseSearchDate(text: String): LocalDate? = runCatching { LocalDate.parse(text.trim()) }.getOrNull()
 
-/**
- * Whether the surface may submit the current draft: never while a page read is in flight
- * (一次一页) and never with an unresolvable window. An empty keyword IS submittable — it degrades to
- * the window + tag/merchant filter (D7-6 / spec section 2.2 item 4).
- */
-internal fun searchSubmitEnabled(state: P503AppState.Search): Boolean =
-    !state.pageLoading &&
-        searchWindowOf(state.window, state.customStartText, state.customEndText) != null
-
-/**
- * The four-item condition group this surface submits (spec section 2.1). `null` only when the draft
- * carries no resolvable window — unreachable through the screen because [searchSubmitEnabled] gates
- * the action on the same decision.
- *
- * The tag/merchant legs are the SHARED contract fields, so the semantics the retired analysis-page
- * filter owned are reached here unchanged (V-10): the same tag ids, the same OR/AND mode and the
- * same optional merchant AND together with the keyword.
- */
-internal fun P503AppState.Search.toSearchCondition(): SearchCondition? {
-    val resolvedWindow = searchWindowOf(window, customStartText, customEndText) ?: return null
-    return SearchCondition(
-        keyword = keyword,
-        window = resolvedWindow,
-        tagIds = tagIds,
-        tagMatch = tagMatch,
-        merchantFilterId = merchantId,
-    )
-}
-
 // ------------------------------------------------------------------ submitted filter summary
 
 /** 当前草稿的时间窗摘要文本：自定义区间按界面日期展示，读不出日期时退回窗口名称。 */
@@ -208,79 +179,6 @@ internal fun searchWindowSummaryLabel(
             }
         }
         else -> searchWindowLabel(choice)
-    }
-
-/**
- * 已提交筛选的一行摘要（关键词 / 时间窗 / 标签 / 商家），折叠后让结果列表直接进入可视区。
- * 纯函数：标签与商家名从目录选项里取，缺目录时只报数量/不展示名称，不编造内容。
- */
-internal fun searchFilterSummary(
-    state: P503AppState.Search,
-    tagOptions: List<CatalogItem>?,
-    merchantOptions: List<CatalogItem>?,
-): String {
-    val parts = ArrayList<String>()
-    parts += searchWindowSummaryLabel(state.window, state.customStartText, state.customEndText)
-    val keyword = state.keywordDraft.trim()
-    if (keyword.isNotEmpty()) parts += "关键词「$keyword」"
-    if (state.tagIds.isNotEmpty()) {
-        val namesById = tagOptions.orEmpty().associate { it.id to it.name }
-        val names = state.tagIds.mapNotNull { namesById[it.value] }.sorted()
-        val mode = if (state.tagMatch == TagMerchantTagMatchMode.All) "全部" else "任一"
-        val tagText = if (names.isEmpty()) "标签 ${state.tagIds.size} 个" else "标签：${names.joinToString("、")}"
-        parts += "$tagText（$mode）"
-    }
-    val merchantId = state.merchantId
-    if (merchantId != null) {
-        val merchantName = merchantOptions.orEmpty().firstOrNull { it.id == merchantId.value }?.name
-        parts += if (merchantName == null) "商家已选" else "商家：$merchantName"
-    }
-    return parts.joinToString(P8_SEARCH_SUMMARY_SEPARATOR)
-}
-
-// ------------------------------------------------------------------ the body face
-
-/** Which body the result surface renders. */
-internal enum class SearchFace {
-    /** D7-6: nothing requested yet — the guide, never an empty-result claim. */
-    GUIDE,
-
-    /** The first page is in flight and no row has landed yet. */
-    LOADING,
-
-    /** The read failed with nothing loaded: the typed failure face with its own retry (V-7). */
-    UNAVAILABLE,
-
-    /** A successful read with zero rows — the ONLY face that may claim an empty result. */
-    EMPTY,
-
-    /** The rows (and, on a more-page failure, the rows plus the banner above them). */
-    LIST,
-}
-
-/**
- * The body decision. Rows outrank every banner (a failed more-page read keeps the loaded rows and
- * renders its banner above them); without rows the order is loading, then the typed failure, then
- * the no-read-issued guide, then the genuine empty. [P503AppState.Search.readIssued] is checked
- * first: a page reset clears this flag, so a condition edited after a landed read is unread again
- * and must show the guide, never the empty-result claim.
- */
-internal fun searchFace(state: P503AppState.Search): SearchFace =
-    when {
-        state.entries.isNotEmpty() -> SearchFace.LIST
-        state.pageLoading -> SearchFace.LOADING
-        state.pageFailure != null -> SearchFace.UNAVAILABLE
-        !state.readIssued -> SearchFace.GUIDE
-        else -> SearchFace.EMPTY
-    }
-
-/** The paged footer of the result list (the shared [P8FlowFooter] vocabulary). */
-internal fun searchFooterState(state: P503AppState.Search): FlowFooterState =
-    when {
-        state.pageLoading -> FlowFooterState.LOADING
-        state.pageFailure != null -> FlowFooterState.RETRY
-        state.hasMore -> FlowFooterState.FETCH_MORE
-        else -> FlowFooterState.END
     }
 
 // ------------------------------------------------------------------ typed copy
