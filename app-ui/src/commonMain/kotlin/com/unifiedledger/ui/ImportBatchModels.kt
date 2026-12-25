@@ -1,12 +1,26 @@
 package com.unifiedledger.ui
 
 import com.unifiedledger.application.ConfirmImportCandidate
+import com.unifiedledger.application.CreditRefundOriginalExpense
 import com.unifiedledger.application.ImportCandidateId
+import com.unifiedledger.application.ImportCommitIds
+import com.unifiedledger.application.ImportConfirmationId
+import com.unifiedledger.application.ImportFormalIds
+import com.unifiedledger.application.ImportIdSource
 import com.unifiedledger.application.ImportReceipt
 import com.unifiedledger.application.ImportRequestId
 import com.unifiedledger.application.ImportRouteKind
+import com.unifiedledger.application.ImportStatusHistoryId
+import com.unifiedledger.application.QueryTransactionDetail
+import com.unifiedledger.application.TransactionDetailResult
+import com.unifiedledger.application.UuidV7Generator
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.PostingId
+import com.unifiedledger.domain.PostingSetId
+import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.TransactionKind
+import com.unifiedledger.domain.TransactionVersionId
 
 // P7-04.D batch confirmation and recovery shared value types (D-146; spec sections
 // 3.2.3/3.3.2/6.1/6.2 table 6.2a). Pure session values: no Compose, no IO, no platform API.
@@ -204,3 +218,53 @@ data class ImportBatchSubmittingItem(
     val item: ImportBatchItem,
     val outcome: ImportBatchItemOutcome? = null,
 )
+
+/**
+ * Production `ImportCommitIds` mint for the import confirm path: fresh UUIDv7 per winning claim
+ * callback, parameterized by the kind's frozen posting count (3 for mixed_payment, 2 otherwise).
+ */
+class UuidV7ImportCommitIdSource(
+    private val generator: UuidV7Generator,
+    private val postingCount: Int,
+) : ImportIdSource {
+    override fun next(): ImportCommitIds =
+        ImportCommitIds(
+            confirmationId = ImportConfirmationId(generator.next()),
+            statusHistoryId = ImportStatusHistoryId(generator.next()),
+            formalIds =
+                ImportFormalIds(
+                    transactionId = TransactionId(generator.next()),
+                    versionId = TransactionVersionId(generator.next()),
+                    postingSetId = PostingSetId(generator.next()),
+                    postingIds = List(postingCount) { PostingId(generator.next()) },
+                ),
+        )
+}
+
+/**
+ * Credit-refund original-expense reader wired by both composition roots into
+ * [com.unifiedledger.application.CreditFlowFormalFactory] over [QueryTransactionDetail].
+ */
+fun importCreditRefundOriginalExpenseProvider(
+    detailQuery: QueryTransactionDetail,
+): (TransactionId) -> CreditRefundOriginalExpense? =
+    { transactionId ->
+        val detail = (detailQuery.query(transactionId) as? TransactionDetailResult.Success)?.detail
+        if (detail == null || detail.kind != TransactionKind.EXPENSE) {
+            null
+        } else {
+            val positiveLegs = detail.legs.filter { it.amount.minorUnits > 0L }
+            if (positiveLegs.size != 1) {
+                null
+            } else {
+                val leg = positiveLegs.single()
+                CreditRefundOriginalExpense(
+                    transactionId = detail.transactionId,
+                    ledgerId = detail.ledgerId,
+                    kind = detail.kind,
+                    currencyCode = leg.amount.currency.code,
+                    currentExpensePostingAccountId = leg.accountId,
+                )
+            }
+        }
+    }
