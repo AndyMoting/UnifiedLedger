@@ -33,7 +33,7 @@ internal const val DARK_RECONCILIATION_NO_BIND_EVIDENCE_MESSAGE = "请选择要�
 internal const val DARK_RECONCILIATION_NO_TIME_MESSAGE = "暂时无法确定绑定时间"
 internal const val DARK_RECONCILIATION_BUSY_MESSAGE = "正在处理，请稍候"
 
-data class DarkReconciliationSummaryRow(
+internal data class DarkReconciliationSummaryRow(
     val currency: CurrencyUnit,
     val status: P408ReconciliationStatus,
     val totalMinorUnits: Long?,
@@ -131,12 +131,14 @@ internal class DarkReconciliationController(
     var confirming by mutableStateOf(false)
         private set
 
-    /** The frozen request identity kept verbatim until an uncertain confirm reaches a terminal outcome. */
+    /** The frozen request identity of the currently selected leg/pair, if any. */
     var pendingConfirmIdentity by mutableStateOf<P801ConfirmRequestIdentity?>(null)
         private set
 
     private var currentAccountId: AccountId? = accountId
-    private var pendingConfirmKey: ConfirmKey? = null
+    private val frozenConfirmIdentities = LinkedHashMap<ConfirmKey, P801ConfirmRequestIdentity>()
+    private var activeConfirmKey: ConfirmKey? = null
+    private var confirmingLegPostingId: String? = null
     private var queueRequestId = 0L
     private var detailRequestId = 0L
 
@@ -174,6 +176,13 @@ internal class DarkReconciliationController(
                 available &&
                 selectedBindEvidenceId != null &&
                 (currentAccountId ?: selectedLeg?.accountId) != null
+
+    val hasUnresolvedConfirm: Boolean
+        get() = confirming || frozenConfirmIdentities.isNotEmpty() || pendingConfirmIdentity != null
+
+    /** Back/close is blocked while a reconciliation write is actually in flight. */
+    val canDismissLeg: Boolean
+        get() = !confirming && !binding
 
     suspend fun loadQueue(targetAccountId: AccountId? = currentAccountId) {
         val resolvedAccountId = targetAccountId ?: currentAccountId ?: return
@@ -293,7 +302,8 @@ internal class DarkReconciliationController(
         selectedBindEvidenceId = null
         detailNotice = null
         detailNoticeIsError = false
-        clearFrozenConfirmIdentity()
+        activeConfirmKey = null
+        pendingConfirmIdentity = null
         val active = gateway
         if (active == null || !active.available) {
             if (requestId == detailRequestId) {
@@ -317,6 +327,7 @@ internal class DarkReconciliationController(
     }
 
     fun closeLeg() {
+        if (confirming && selectedLeg?.postingId?.value == confirmingLegPostingId) return
         detailRequestId += 1
         selectedLeg = null
         detailLoading = false
@@ -332,7 +343,9 @@ internal class DarkReconciliationController(
         selectedBindEvidenceId = null
         detailNotice = null
         detailNoticeIsError = false
-        clearFrozenConfirmIdentity()
+        // Frozen identities are retained per pair so returning to this leg cannot mint a fresh id.
+        activeConfirmKey = null
+        pendingConfirmIdentity = null
     }
 
     fun selectCandidate(
@@ -342,7 +355,17 @@ internal class DarkReconciliationController(
         val proposal = proposals.getOrNull(proposalIndex) ?: return false
         val candidate = proposal.match.candidates.getOrNull(candidateIndex) ?: return false
         val key = ConfirmKey(proposal.evidence.evidenceId, candidate.posting.postingId)
-        if (pendingConfirmKey != key) clearFrozenConfirmIdentity()
+        if (confirming && selectedLeg?.postingId?.value == confirmingLegPostingId) return false
+        val activeUnresolvedKey = activeConfirmKey
+        if (
+            activeUnresolvedKey != null &&
+            activeUnresolvedKey != key &&
+            frozenConfirmIdentities.containsKey(activeUnresolvedKey)
+        ) {
+            return false
+        }
+        activeConfirmKey = key
+        pendingConfirmIdentity = frozenConfirmIdentities[key]
         selectedProposalIndex = proposalIndex
         selectedCandidateIndex = candidateIndex
         return true
@@ -358,6 +381,19 @@ internal class DarkReconciliationController(
         detailNotice = null
         detailNoticeIsError = false
     }
+
+    private data class ReconciliationWriteContext(
+        val legPostingId: String?,
+        val generation: Long,
+    )
+
+    private fun captureWriteContext(): ReconciliationWriteContext =
+        ReconciliationWriteContext(
+            legPostingId = selectedLeg?.postingId?.value,
+            generation = detailRequestId,
+        )
+
+    private fun contextStillActive(context: ReconciliationWriteContext): Boolean = selectedLeg?.postingId?.value == context.legPostingId && detailRequestId == context.generation
 
     suspend fun bind(
         evidenceId: String? = null,
@@ -379,6 +415,7 @@ internal class DarkReconciliationController(
         val resolvedTime =
             materializedAt ?: clock?.now() ?: active.currentTime()
                 ?: return DarkReconciliationBindResult.Unavailable(DARK_RECONCILIATION_NO_TIME_MESSAGE)
+        val context = captureWriteContext()
         binding = true
         detailNotice = null
         detailNoticeIsError = false
@@ -396,7 +433,7 @@ internal class DarkReconciliationController(
                 DarkReconciliationBindResult.Unavailable(DARK_RECONCILIATION_BIND_FAILED_MESSAGE)
             }
         binding = false
-        landBindResult(result)
+        landBindResult(result, context, target)
         return result
     }
 
@@ -410,14 +447,17 @@ internal class DarkReconciliationController(
         if (active == null || !active.available) {
             return DarkReconciliationConfirmResult.Unavailable(DARK_RECONCILIATION_UNAVAILABLE_MESSAGE)
         }
+        val context = captureWriteContext()
         val key = ConfirmKey(proposal.evidence.evidenceId, candidate.posting.postingId)
-        val frozen = if (pendingConfirmKey == key) pendingConfirmIdentity else null
+        val frozen = frozenConfirmIdentities[key]
         val chosenIdentity = frozen ?: identity ?: newConfirmIdentityFor(active)
         if (chosenIdentity != null) {
-            pendingConfirmKey = key
+            frozenConfirmIdentities[key] = chosenIdentity
+            activeConfirmKey = key
             pendingConfirmIdentity = chosenIdentity
         }
         confirming = true
+        confirmingLegPostingId = context.legPostingId
         detailNotice = null
         detailNoticeIsError = false
         val result =
@@ -429,12 +469,15 @@ internal class DarkReconciliationController(
                 )
             } catch (cancelled: CancellationException) {
                 confirming = false
+                confirmingLegPostingId = null
+                syncActiveConfirmIdentity()
                 throw cancelled
             } catch (failure: Exception) {
                 DarkReconciliationConfirmResult.Unavailable(DARK_RECONCILIATION_CONFIRM_UNKNOWN_MESSAGE)
             }
         confirming = false
-        landConfirmResult(result, proposal)
+        confirmingLegPostingId = null
+        landConfirmResult(result, proposal, key, context)
         return result
     }
 
@@ -531,8 +574,13 @@ internal class DarkReconciliationController(
         }
     }
 
-    private suspend fun landBindResult(result: DarkReconciliationBindResult) {
-        detailNotice =
+    private suspend fun landBindResult(
+        result: DarkReconciliationBindResult,
+        context: ReconciliationWriteContext,
+        targetAccountId: AccountId,
+    ) {
+        val contextActive = contextStillActive(context)
+        val notice =
             when (result) {
                 is DarkReconciliationBindResult.Bound -> "已绑定，该导入行现在可用于核对。"
                 is DarkReconciliationBindResult.NoChange -> "绑定已存在，无需重复操作。"
@@ -540,21 +588,31 @@ internal class DarkReconciliationController(
                 is DarkReconciliationBindResult.Refused -> reconciliationBindRefusalText(result.reason)
                 is DarkReconciliationBindResult.Unavailable -> result.message
             }
-        detailNoticeIsError =
+        val noticeIsError =
             result !is DarkReconciliationBindResult.Bound &&
-            result !is DarkReconciliationBindResult.NoChange
+                result !is DarkReconciliationBindResult.NoChange
+        if (contextActive) {
+            detailNotice = notice
+            detailNoticeIsError = noticeIsError
+        }
         if (result is DarkReconciliationBindResult.Bound || result is DarkReconciliationBindResult.NoChange) {
             onChanged()
-            selectedBindEvidenceId = null
-            refreshDetailPayloadAfterWrite(clearSelection = true)
+            if (contextActive) {
+                selectedBindEvidenceId = null
+                refreshDetailPayloadAfterWrite(clearSelection = true, context = context)
+            }
+            refreshQueueAndSummaryAfterWrite(targetAccountId)
         }
     }
 
     private suspend fun landConfirmResult(
         result: DarkReconciliationConfirmResult,
         proposal: P801CandidateProposal,
+        key: ConfirmKey,
+        context: ReconciliationWriteContext,
     ) {
-        detailNotice =
+        val contextActive = contextStillActive(context)
+        val notice =
             when (result) {
                 is DarkReconciliationConfirmResult.Linked -> "已核对，对账记录已刷新。"
                 is DarkReconciliationConfirmResult.NoChange -> "之前已确认过，无需重复操作。"
@@ -564,29 +622,40 @@ internal class DarkReconciliationController(
                 is DarkReconciliationConfirmResult.Unavailable ->
                     result.message.ifBlank { RECONCILIATION_UNKNOWN_RESULT_TEXT }
             }
-        detailNoticeIsError =
+        val noticeIsError =
             result is DarkReconciliationConfirmResult.Rejected ||
-            result is DarkReconciliationConfirmResult.Refused ||
-            result is DarkReconciliationConfirmResult.Unavailable
+                result is DarkReconciliationConfirmResult.Refused ||
+                result is DarkReconciliationConfirmResult.Unavailable
+        if (contextActive) {
+            detailNotice = notice
+            detailNoticeIsError = noticeIsError
+        }
         when (result) {
             is DarkReconciliationConfirmResult.Linked,
             is DarkReconciliationConfirmResult.NoChange,
             -> {
-                clearFrozenConfirmIdentity()
+                clearFrozenConfirmIdentity(key)
                 onChanged()
-                selectedProposalIndex = null
-                selectedCandidateIndex = null
-                selectedBindEvidenceId = null
-                refreshDetailPayloadAfterWrite(clearSelection = true)
+                if (contextActive) {
+                    selectedProposalIndex = null
+                    selectedCandidateIndex = null
+                    selectedBindEvidenceId = null
+                    refreshDetailPayloadAfterWrite(clearSelection = true, context = context)
+                }
+                refreshQueueAndSummaryAfterWrite(null)
             }
             is DarkReconciliationConfirmResult.Rejected,
             is DarkReconciliationConfirmResult.Refused,
-            -> clearFrozenConfirmIdentity()
+            -> clearFrozenConfirmIdentity(key)
             is DarkReconciliationConfirmResult.Unavailable -> Unit
         }
     }
 
-    private suspend fun refreshDetailPayloadAfterWrite(clearSelection: Boolean) {
+    private suspend fun refreshDetailPayloadAfterWrite(
+        clearSelection: Boolean,
+        context: ReconciliationWriteContext? = null,
+    ) {
+        if (context != null && !contextStillActive(context)) return
         val leg = selectedLeg ?: return
         val active = gateway
         if (active == null || !active.available) {
@@ -613,8 +682,24 @@ internal class DarkReconciliationController(
         }
     }
 
-    private fun clearFrozenConfirmIdentity() {
-        pendingConfirmKey = null
-        pendingConfirmIdentity = null
+    /**
+     * Refreshes the queue first page and summary under the monotonic [queueRequestId] generation
+     * so a stale response can never overwrite a newer refresh or a previously loaded page.
+     */
+    private suspend fun refreshQueueAndSummaryAfterWrite(preferredAccountId: AccountId?) {
+        val account = currentAccountId ?: preferredAccountId ?: selectedLeg?.accountId ?: return
+        if (currentAccountId == null) currentAccountId = account
+        loadQueue(account)
+    }
+
+    private fun clearFrozenConfirmIdentity(key: ConfirmKey) {
+        frozenConfirmIdentities.remove(key)
+        if (activeConfirmKey == key) {
+            pendingConfirmIdentity = null
+        }
+    }
+
+    private fun syncActiveConfirmIdentity() {
+        pendingConfirmIdentity = activeConfirmKey?.let { frozenConfirmIdentities[it] }
     }
 }

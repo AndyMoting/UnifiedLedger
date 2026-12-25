@@ -703,6 +703,149 @@ class DarkReconciliationControllerTest {
         }
 
     @Test
+    fun confirmACompletingAfterSwitchingToBDoesNotClobberBAndPreservesAIdentity() =
+        runBlocking {
+            val gateway = loadedGateway()
+            val rowA = queueRow("posting-1")
+            val rowB = queueRow("posting-2")
+            val proposalB =
+                P801CandidateProposal(
+                    evidence = evidence("evidence-2"),
+                    match =
+                        P408MatchResult(
+                            "evidence-2",
+                            P408MatchDisposition.PROPOSED_MATCH,
+                            listOf(candidate("posting-2")),
+                            null,
+                        ),
+                )
+            gateway.proposalsHandler = { leg ->
+                DarkReconciliationProposalsResult.Loaded(listOf(if (leg.postingId.value == "posting-2") proposalB else proposal()))
+            }
+            gateway.bindableHandler = { leg ->
+                DarkReconciliationBindableResult.Loaded(
+                    listOf(evidence(if (leg.postingId.value == "posting-2") "evidence-2" else "evidence-1")),
+                )
+            }
+            gateway.auditHandler = { postingId ->
+                DarkReconciliationAuditResult.Loaded(audit(postingId.value, withLink = false))
+            }
+            val gate = CompletableDeferred<DarkReconciliationConfirmResult>()
+            gateway.confirmHandler = { _, _, _ -> gate.await() }
+            val controller = DarkReconciliationController(gateway, accountId)
+            controller.loadQueue()
+            controller.openLeg(rowA)
+            assertTrue(controller.selectCandidate(0, 0))
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val job = scope.async { controller.confirm() }
+            assertTrue(controller.confirming)
+
+            controller.openLeg(rowB)
+            assertEquals("posting-2", controller.selectedLeg?.postingId?.value)
+            assertTrue(controller.selectCandidate(0, 0))
+            assertEquals(
+                "evidence-2",
+                controller.proposals
+                    .single()
+                    .evidence.evidenceId,
+            )
+
+            gate.complete(DarkReconciliationConfirmResult.Unavailable("核对结果未确认"))
+            val result = job.await()
+            assertIs<DarkReconciliationConfirmResult.Unavailable>(result)
+
+            // B's detail state is not clobbered by A's late outcome.
+            assertEquals("posting-2", controller.selectedLeg?.postingId?.value)
+            assertEquals(
+                "evidence-2",
+                controller.proposals
+                    .single()
+                    .evidence.evidenceId,
+            )
+            assertNull(controller.detailNotice)
+            assertNull(controller.pendingConfirmIdentity)
+            assertIs<DarkReconciliationConfirmResult.Unavailable>(result)
+
+            // Returning to A restores the exact frozen identity (no fresh request id minted).
+            controller.openLeg(rowA)
+            assertTrue(controller.selectCandidate(0, 0))
+            assertEquals(identity(), controller.pendingConfirmIdentity)
+            assertEquals(1, gateway.identityMints)
+            assertEquals(1, gateway.confirmIdentities.size)
+            scope.cancel()
+        }
+
+    @Test
+    fun bindCompletingAfterSwitchingToBDoesNotClobberB() =
+        runBlocking {
+            val gateway = loadedGateway()
+            val rowA = queueRow("posting-1")
+            val rowB = queueRow("posting-2")
+            gateway.proposalsHandler = { leg ->
+                DarkReconciliationProposalsResult.Loaded(listOf(proposal(candidates = listOf(candidate(leg.postingId.value)))))
+            }
+            gateway.bindableHandler = { leg ->
+                DarkReconciliationBindableResult.Loaded(
+                    listOf(evidence(if (leg.postingId.value == "posting-2") "evidence-2" else "evidence-1")),
+                )
+            }
+            gateway.auditHandler = { postingId ->
+                DarkReconciliationAuditResult.Loaded(audit(postingId.value, withLink = false))
+            }
+            val gate = CompletableDeferred<Unit>()
+            gateway.bindHandler = { _, _, _ ->
+                gate.await()
+                DarkReconciliationBindResult.Bound(projection())
+            }
+            var changedCount = 0
+            val controller = DarkReconciliationController(gateway, accountId, onChanged = { changedCount += 1 })
+            controller.loadQueue()
+            controller.openLeg(rowA)
+            assertTrue(controller.selectBindEvidence("evidence-1"))
+            val scope = CoroutineScope(Dispatchers.Unconfined)
+            val job = scope.async { controller.bind() }
+            assertTrue(controller.binding)
+
+            controller.openLeg(rowB)
+            assertEquals("posting-2", controller.selectedLeg?.postingId?.value)
+            assertTrue(controller.selectBindEvidence("evidence-2"))
+            assertNotNull(controller.audit)
+
+            gate.complete(Unit)
+            val result = job.await()
+            assertIs<DarkReconciliationBindResult.Bound>(result)
+            assertEquals("posting-2", controller.selectedLeg?.postingId?.value)
+            assertEquals("evidence-2", controller.selectedBindEvidenceId)
+            assertNull(controller.detailNotice)
+            assertEquals(1, changedCount)
+            assertTrue(gateway.summaryCalls.size >= 2)
+            scope.cancel()
+        }
+
+    @Test
+    fun acceptedConfirmAndBindRefreshReconciliationQueueAndSummary() =
+        runBlocking {
+            val gateway = loadedGateway()
+            gateway.confirmHandler = { _, _, _ -> DarkReconciliationConfirmResult.Linked(receipt()) }
+            gateway.bindHandler = { _, _, _ -> DarkReconciliationBindResult.Bound(projection()) }
+            val controller = DarkReconciliationController(gateway, accountId)
+            controller.loadQueue()
+            assertEquals(1, gateway.summaryCalls.size)
+            assertEquals(1, gateway.pageCalls.size)
+
+            controller.openLeg(queueRow())
+            assertTrue(controller.selectCandidate(0, 0))
+            controller.confirm()
+            assertEquals(2, gateway.summaryCalls.size)
+            assertEquals(2, gateway.pageCalls.size)
+
+            assertTrue(controller.selectBindEvidence("evidence-1"))
+            controller.bind()
+            assertEquals(3, gateway.summaryCalls.size)
+            assertEquals(3, gateway.pageCalls.size)
+        }
+
+    @Test
     fun confirmRefusalUsesPresentationCopyAndClearsIdentity() =
         runBlocking {
             val gateway = loadedGateway()

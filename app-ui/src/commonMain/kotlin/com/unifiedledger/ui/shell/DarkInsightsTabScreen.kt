@@ -20,10 +20,12 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -243,16 +245,18 @@ internal class DarkInsightsController(
 }
 
 @Composable
-fun DarkInsightsTabScreen(
+internal fun DarkInsightsTabScreen(
     insightsGateway: DarkInsightsGateway?,
     dataVersion: Int,
     modifier: Modifier = Modifier,
     onBudgetChanged: () -> Unit = {},
+    onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val controller = remember(insightsGateway) { DarkInsightsController(insightsGateway) }
     var showBudgetSheet by remember(controller) { mutableStateOf(false) }
     var budgetReloadNonce by remember(controller) { mutableStateOf(0) }
+    var budgetBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
     LaunchedEffect(controller, dataVersion, controller.selectedKind, controller.reloadNonce) {
         controller.loadReport()
     }
@@ -270,16 +274,44 @@ fun DarkInsightsTabScreen(
     ) {
         controller.loadTrend()
     }
-    if (showBudgetSheet && resolvedMonth != null) {
+    val budgetSheetShown = showBudgetSheet && resolvedMonth != null
+    val latestBudgetBackHandler = rememberUpdatedState(budgetBackHandler)
+    val nestedBudgetBackHandler =
+        if (budgetSheetShown) {
+            remember(controller, budgetSheetShown) {
+                {
+                    val inner = latestBudgetBackHandler.value
+                    if (inner != null && inner()) {
+                        true
+                    } else {
+                        budgetBackHandler = null
+                        showBudgetSheet = false
+                        true
+                    }
+                }
+            }
+        } else {
+            null
+        }
+    val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
+    DisposableEffect(nestedBudgetBackHandler) {
+        latestOnBackHandlerChanged.value(nestedBudgetBackHandler)
+        onDispose { latestOnBackHandlerChanged.value(null) }
+    }
+    if (budgetSheetShown && resolvedMonth != null) {
         DarkBudgetSheet(
             gateway = insightsGateway,
             month = resolvedMonth,
-            onDismiss = { showBudgetSheet = false },
+            onDismiss = {
+                budgetBackHandler = null
+                showBudgetSheet = false
+            },
             modifier = Modifier.fillMaxSize(),
             onBudgetChanged = {
                 budgetReloadNonce += 1
                 onBudgetChanged()
             },
+            onBackHandlerChanged = { budgetBackHandler = it },
         )
         return
     }

@@ -62,7 +62,7 @@ internal fun applyDarkAppearanceSelection(
  * the card never keeps a second copy of the selected mode, and clicking writes through the port.
  */
 @Composable
-fun DarkAppearanceSection(
+internal fun DarkAppearanceSection(
     modifier: Modifier = Modifier,
     preferences: AppearancePreferences = LocalAppearancePreferences.current,
 ) {

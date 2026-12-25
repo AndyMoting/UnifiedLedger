@@ -12,8 +12,10 @@ import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
 import com.unifiedledger.application.ImportRouteReplacementReceipt
 import com.unifiedledger.application.ImportRouteReplacementRequest
 import com.unifiedledger.application.ImportRouteReplacementResult
+import com.unifiedledger.application.PaymentAccountOption
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.ROUTE_REPLACEMENT_IDENTITY_CONFLICT_CODE
 import com.unifiedledger.ui.ROUTE_REPLACEMENT_STALE_SEVERITY
 import com.unifiedledger.ui.RouteReplacementCheckOutcome
@@ -46,6 +48,26 @@ internal const val DARK_ROUTE_REPLACEMENT_CONFIRM_FAILED_MESSAGE = "暂时无法
 internal const val DARK_ROUTE_REPLACEMENT_RECHECKING_MESSAGE = "正在核对状态…"
 
 /**
+ * Serializable/saveable snapshot of one frozen route-replacement operation. Written BEFORE the
+ * backend dispatch begins so recreation/disposal restores the unresolved state with the exact
+ * frozen request/snapshot/generation and never mints a fresh request id.
+ */
+internal data class DarkRouteReplacementFrozenOperationSnapshot(
+    val request: ImportRouteReplacementRequest,
+    val transactionId: TransactionId? = null,
+    val preview: ImportRouteReplacementPreview? = null,
+    val transferAccounts: List<PaymentAccountOption> = emptyList(),
+    val transferAccountsUnavailable: Boolean = false,
+    val previewGeneration: Generation? = null,
+    val message: String? = null,
+)
+
+/** Lifecycle-stable holder Wave 2 can host in the shell/saved state for the route controller. */
+internal class DarkRouteReplacementFrozenOperationStore(
+    var snapshot: DarkRouteReplacementFrozenOperationSnapshot? = null,
+)
+
+/**
  * Feature #6B controller: isolated preview state, target selection for the two allowed one-way
  * shapes, and the explicit-confirm commit round with the UnknownCommit invariant.
  *
@@ -63,6 +85,7 @@ internal class DarkRouteReplacementController(
     private val gateway: DarkImportGateway?,
     private val onBusyChange: (Boolean) -> Unit = {},
     private val onReplaced: () -> Unit = {},
+    private val operationStore: DarkRouteReplacementFrozenOperationStore? = null,
 ) {
     var transactionId by mutableStateOf<TransactionId?>(null)
         private set
@@ -96,10 +119,18 @@ internal class DarkRouteReplacementController(
         private set
     var commitMessage by mutableStateOf<String?>(null)
         private set
+    var previewGeneration by mutableStateOf<Generation?>(null)
+        private set
+    var refundCandidatesLoaded by mutableStateOf(false)
+        private set
 
     private var previewEpoch = 0L
     private var lastBusyNotified = false
     private var lastNotifiedReceiptRequestId: ImportRequestId? = null
+
+    init {
+        operationStore?.snapshot?.let { restoreFrozenOperation(it) }
+    }
 
     val previewData: DarkRouteReplacementPreviewResult.Available?
         get() = previewOutcome as? DarkRouteReplacementPreviewResult.Available
@@ -113,8 +144,75 @@ internal class DarkRouteReplacementController(
     val isBusy: Boolean
         get() = loading || refundCandidates.loading || submitting || rechecking
 
+    val hasUnresolvedOperation: Boolean
+        get() = submitUnknown
+
+    /** The one close predicate shared by the sheet and the shell's Android Back priority. */
+    val canDismiss: Boolean
+        get() = !submitting && !rechecking && !submitUnknown
+
     val retainedRequest: ImportRouteReplacementRequest?
         get() = frozenRequest
+
+    fun frozenOperationSnapshot(): DarkRouteReplacementFrozenOperationSnapshot? {
+        val request = frozenRequest ?: return null
+        val data = previewData
+        return DarkRouteReplacementFrozenOperationSnapshot(
+            request = request,
+            transactionId = transactionId,
+            preview = data?.preview,
+            transferAccounts = data?.transferAccounts.orEmpty(),
+            transferAccountsUnavailable = data?.transferAccountsUnavailable == true,
+            previewGeneration = previewGeneration,
+            message = commitMessage,
+        )
+    }
+
+    /** Restore hook for an unresolved frozen operation from Activity/Compose recreation. */
+    fun restoreFrozenOperation(snapshot: DarkRouteReplacementFrozenOperationSnapshot?) {
+        if (snapshot == null) return
+        transactionId = snapshot.transactionId
+        previewGeneration = snapshot.previewGeneration
+        if (snapshot.preview != null) {
+            previewOutcome =
+                DarkRouteReplacementPreviewResult.Available(
+                    preview = snapshot.preview,
+                    transferAccounts = snapshot.transferAccounts,
+                    transferAccountsUnavailable = snapshot.transferAccountsUnavailable,
+                    previewGeneration = snapshot.previewGeneration,
+                )
+            targetOptions =
+                when (snapshot.preview.offer) {
+                    is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer ->
+                        if (snapshot.transferAccountsUnavailable) {
+                            RouteReplacementTargetOptions.Unavailable
+                        } else {
+                            RouteReplacementTargetOptions.Loaded(snapshot.transferAccounts)
+                        }
+
+                    is ImportRouteReplacementPreviewOffer.LinkedRefund -> RouteReplacementTargetOptions.NotLoaded
+                }
+        }
+        frozenRequest = snapshot.request
+        submitUnknown = true
+        submitting = false
+        rechecking = false
+        stale = false
+        notice = null
+        checkOutcome = RouteReplacementCheckOutcome.NONE
+        commitMessage = snapshot.message?.takeIf { it.isNotBlank() } ?: DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+        operationStore?.snapshot = snapshot
+        refreshBusy()
+    }
+
+    private fun persistFrozenOperation(message: String?) {
+        val snapshot = frozenOperationSnapshot() ?: return
+        operationStore?.snapshot = snapshot.copy(message = message)
+    }
+
+    private fun clearFrozenOperation() {
+        operationStore?.snapshot = null
+    }
 
     val recheckMessage: String?
         get() = routeReplacementCheckText(checkOutcome)
@@ -184,13 +282,17 @@ internal class DarkRouteReplacementController(
         targetDraft = RouteReplacementTargetDraft.None
         targetError = null
         refundCandidates = RouteReplacementRefundCandidatePage()
+        refundCandidatesLoaded = false
+        previewGeneration = null
         notice = null
         checkOutcome = RouteReplacementCheckOutcome.NONE
         receipt = null
         frozenRequest = null
         commitMessage = null
         stale = false
+        clearFrozenOperation()
         refreshBusy()
+        var autoLoadLinkedRefund = false
         try {
             val outcome =
                 if (gateway == null) {
@@ -211,25 +313,43 @@ internal class DarkRouteReplacementController(
                     }
                 }
             if (epoch != previewEpoch || this.transactionId != transactionId) return
-            previewOutcome = outcome
-            if (outcome is DarkRouteReplacementPreviewResult.Available) {
+            val landedOutcome =
+                if (
+                    outcome is DarkRouteReplacementPreviewResult.Available &&
+                    gateway != null &&
+                    !gateway.isCurrentGeneration(outcome.previewGeneration)
+                ) {
+                    DarkRouteReplacementPreviewResult.InvalidRead(
+                        reason = ImportRouteReplacementPreviewFailure.LEDGER_READ_UNAVAILABLE,
+                        message = DARK_IMPORT_GENERATION_CHANGED_MESSAGE,
+                    )
+                } else {
+                    outcome
+                }
+            previewOutcome = landedOutcome
+            if (landedOutcome is DarkRouteReplacementPreviewResult.Available) {
+                previewGeneration = landedOutcome.previewGeneration
                 targetOptions =
-                    when (outcome.preview.offer) {
+                    when (landedOutcome.preview.offer) {
                         is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer ->
-                            if (outcome.transferAccountsUnavailable) {
+                            if (landedOutcome.transferAccountsUnavailable) {
                                 RouteReplacementTargetOptions.Unavailable
                             } else {
-                                RouteReplacementTargetOptions.Loaded(outcome.transferAccounts)
+                                RouteReplacementTargetOptions.Loaded(landedOutcome.transferAccounts)
                             }
 
                         is ImportRouteReplacementPreviewOffer.LinkedRefund -> RouteReplacementTargetOptions.NotLoaded
                     }
+                autoLoadLinkedRefund = landedOutcome.preview.offer is ImportRouteReplacementPreviewOffer.LinkedRefund
             }
         } finally {
             if (epoch == previewEpoch && this.transactionId == transactionId) {
                 loading = false
                 refreshBusy()
             }
+        }
+        if (autoLoadLinkedRefund && epoch == previewEpoch && this.transactionId == transactionId) {
+            loadRefundCandidates()
         }
     }
 
@@ -320,14 +440,21 @@ internal class DarkRouteReplacementController(
                     DarkRouteReplacementRefundCandidatesResult.Unavailable(DARK_ROUTE_REPLACEMENT_REFUND_READ_FAILED_MESSAGE)
                 }
             if (epoch != previewEpoch || preview?.offer !is ImportRouteReplacementPreviewOffer.LinkedRefund) return
-            when (result) {
+            val landed =
+                if (!active.isCurrentGeneration(previewGeneration)) {
+                    DarkRouteReplacementRefundCandidatesResult.Unavailable(DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+                } else {
+                    result
+                }
+            refundCandidatesLoaded = true
+            when (landed) {
                 is DarkRouteReplacementRefundCandidatesResult.Loaded -> {
-                    val merged = (refundCandidates.rows + result.candidates).distinctBy { it.transactionId }
+                    val merged = (refundCandidates.rows + landed.candidates).distinctBy { it.transactionId }
                     refundCandidates =
                         refundCandidates.copy(
                             rows = merged,
                             pageOffset = routeReplacementNextPageOffset(offset),
-                            hasMore = result.hasMore,
+                            hasMore = landed.hasMore,
                             loading = false,
                             unavailable = false,
                         )
@@ -434,11 +561,12 @@ internal class DarkRouteReplacementController(
         notice = null
         stale = false
         checkOutcome = RouteReplacementCheckOutcome.NONE
+        persistFrozenOperation(DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE)
         refreshBusy()
         try {
             val outcome =
                 try {
-                    active.executeRouteReplacement(request)
+                    active.executeRouteReplacementAt(request, previewGeneration)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -447,8 +575,14 @@ internal class DarkRouteReplacementController(
             handleExecutionOutcome(outcome, request)
         } catch (cancelled: CancellationException) {
             if (submitting && !submitUnknown) {
+                // Dispatch may already have committed: cancellation after dispatch stays unresolved
+                // with the exact frozen request, never a clean READY state or a fresh request id.
                 submitting = false
-                frozenRequest = null
+                submitUnknown = true
+                frozenRequest = request
+                checkOutcome = RouteReplacementCheckOutcome.NONE
+                commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+                persistFrozenOperation(DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE)
             }
             throw cancelled
         } finally {
@@ -473,6 +607,7 @@ internal class DarkRouteReplacementController(
                 frozenRequest = request
                 checkOutcome = RouteReplacementCheckOutcome.NONE
                 commitMessage = outcome.message.ifBlank { DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE }
+                persistFrozenOperation(commitMessage)
             }
 
             is DarkRouteReplacementExecutionResult.NotSent -> {
@@ -482,6 +617,7 @@ internal class DarkRouteReplacementController(
                 notice = RouteReplacementNotice.NotSent
                 checkOutcome = RouteReplacementCheckOutcome.NONE
                 commitMessage = outcome.message.ifBlank { DARK_ROUTE_REPLACEMENT_CONFIRM_FAILED_MESSAGE }
+                clearFrozenOperation()
             }
         }
         refreshBusy()
@@ -502,6 +638,7 @@ internal class DarkRouteReplacementController(
                 frozenRequest = null
                 checkOutcome = RouteReplacementCheckOutcome.NONE
                 commitMessage = null
+                clearFrozenOperation()
                 val code = result.diagnostic.code
                 when {
                     result.diagnostic.severity == ROUTE_REPLACEMENT_STALE_SEVERITY -> {
@@ -538,6 +675,7 @@ internal class DarkRouteReplacementController(
         checkOutcome = RouteReplacementCheckOutcome.NONE
         commitMessage = null
         stale = false
+        clearFrozenOperation()
         if (lastNotifiedReceiptRequestId != receipt.requestId) {
             lastNotifiedReceiptRequestId = receipt.requestId
             onReplaced()
@@ -561,7 +699,7 @@ internal class DarkRouteReplacementController(
         try {
             val resolution =
                 try {
-                    active.recheckRouteReplacement(retained)
+                    active.recheckRouteReplacementAt(retained, previewGeneration)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -581,6 +719,7 @@ internal class DarkRouteReplacementController(
                     notice = RouteReplacementNotice.RequestIdentityConflict(retained.identity.requestId)
                     checkOutcome = RouteReplacementCheckOutcome.NONE
                     commitMessage = null
+                    clearFrozenOperation()
                     refreshBusy()
                 }
 
@@ -599,6 +738,7 @@ internal class DarkRouteReplacementController(
         } catch (cancelled: CancellationException) {
             submitUnknown = true
             frozenRequest = retained
+            persistFrozenOperation(commitMessage ?: DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE)
             throw cancelled
         } finally {
             rechecking = false

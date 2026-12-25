@@ -77,7 +77,7 @@ internal fun DarkRouteReplacementSheet(
         }
         return
     }
-    val canClose = !controller.submitting && !controller.rechecking
+    val canClose = controller.canDismiss
     val accountLabels = previewData.transferAccounts.associate { it.accountId to it.label }
     val observedAccountId =
         when (val offer = preview.offer) {
@@ -255,8 +255,21 @@ private fun DarkRouteReplacementRefundPicker(
     if (page.unavailable) {
         Text(text = ROUTE_REPLACEMENT_REFUND_FAILED_TEXT, color = colors.signal, fontSize = 12.sp)
     }
-    if (candidates.isEmpty() && !page.loading && !(page.unavailable && page.rows.isEmpty())) {
+    val showEmpty =
+        candidates.isEmpty() &&
+            !page.loading &&
+            !(page.unavailable && page.rows.isEmpty()) &&
+            controller.refundCandidatesLoaded
+    if (showEmpty) {
         Text(text = routeReplacementRefundEmptyText(page), color = colors.muted, fontSize = 12.sp)
+    }
+    val showInitialLoading =
+        candidates.isEmpty() &&
+            !page.loading &&
+            !page.unavailable &&
+            !controller.refundCandidatesLoaded
+    if (showInitialLoading) {
+        Text(text = ROUTE_REPLACEMENT_REFUND_LOADING_TEXT, color = colors.muted, fontSize = 12.sp)
     }
     candidates.forEach { candidate ->
         val selected =
@@ -268,10 +281,10 @@ private fun DarkRouteReplacementRefundPicker(
         )
     }
     val canLoadMore = !page.loading && (page.pageOffset == 0 || page.hasMore)
-    if (canLoadMore) {
+    if (canLoadMore && controller.refundCandidatesLoaded) {
         DarkSecondaryButton(
             text = if (page.unavailable) "重试" else ROUTE_REPLACEMENT_REFUND_MORE_TEXT,
-            enabled = !page.loading && !controller.submitting && !controller.rechecking,
+            enabled = !page.loading && controller.canDismiss,
             onClick = { controller.loadRefundCandidates(scope) },
         )
     }

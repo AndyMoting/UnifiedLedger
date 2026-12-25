@@ -23,11 +23,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,12 +92,13 @@ private val DARK_RECONCILIATION_PROFILE = UiPresentationProfile.ANDROID
  * replay hits the store's `NoChange` branch instead of minting a second link.
  */
 @Composable
-fun DarkReconciliationSheet(
+internal fun DarkReconciliationSheet(
     gateway: DarkReconciliationGateway?,
     account: DarkAssetAccountItem,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onChanged: () -> Unit = {},
+    onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val controller =
@@ -107,7 +110,29 @@ fun DarkReconciliationSheet(
             )
         }
     val scope = rememberCoroutineScope()
+    val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
     LaunchedEffect(controller) { controller.loadQueue() }
+    val leg = controller.selectedLeg
+    val backHandler =
+        remember(controller, leg?.postingId, controller.confirming, controller.binding) {
+            {
+                when {
+                    controller.selectedLeg != null -> {
+                        if (controller.confirming || controller.binding) {
+                            true
+                        } else {
+                            controller.closeLeg()
+                            true
+                        }
+                    }
+                    else -> false
+                }
+            }
+        }
+    DisposableEffect(backHandler) {
+        latestOnBackHandlerChanged.value(backHandler)
+        onDispose { latestOnBackHandlerChanged.value(null) }
+    }
     Column(
         modifier =
             modifier
@@ -116,7 +141,6 @@ fun DarkReconciliationSheet(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        val leg = controller.selectedLeg
         if (leg == null) {
             DarkReconciliationQueueTopBar(
                 onDismiss = onDismiss,
@@ -130,7 +154,9 @@ fun DarkReconciliationSheet(
                 onLoadMore = { scope.launch { controller.loadMore() } },
             )
         } else {
-            DarkReconciliationDetailTopBar(onBack = controller::closeLeg)
+            DarkReconciliationDetailTopBar(
+                onBack = { if (controller.canDismissLeg) controller.closeLeg() },
+            )
             DarkReconciliationDetailBody(
                 controller = controller,
                 leg = leg,
