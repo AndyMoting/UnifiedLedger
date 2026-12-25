@@ -1,6 +1,5 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +73,7 @@ import kotlin.time.Clock
 
 private const val DARK_SEARCH_SUBMIT_DESCRIPTION = "提交搜索"
 private const val DARK_SEARCH_LOAD_MORE_LABEL = "加载更多"
+private val DARK_SEARCH_TOP_BAR_HEIGHT = 52.dp
 
 internal class DarkSearchController(
     private val gateway: DarkLedgerReadGateway?,
@@ -274,179 +276,206 @@ internal fun DarkSearchSheet(
         listState.scrollToItem(0)
     }
 
-    LazyColumn(
-        state = listState,
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "search-top") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    val topBarInset = statusBarTop + DARK_SEARCH_TOP_BAR_HEIGHT
+    QuietGlassSheetScaffold(
+        modifier = modifier,
+        topBar = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars),
             ) {
-                DarkBackButton(onClick = onClose)
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = P8_SEARCH_TITLE,
-                    style = DarkLedgerTheme.textStyles.titleLarge.copy(color = colors.ink),
-                )
-            }
-        }
-        if (editing) {
-            item(key = "search-keyword") {
-                DarkSearchField(
-                    label = P8_SEARCH_KEYWORD_LABEL,
-                    value = keyword,
-                    onValueChange = { keyword = it },
-                )
-            }
-            item(key = "search-window") {
-                DarkSearchWindowPicker(
-                    selected = windowChoice,
-                    onSelect = { windowChoice = it },
-                )
-            }
-            if (windowChoice == SearchWindowChoice.CUSTOM) {
-                item(key = "search-custom-start") {
-                    DarkSearchField(
-                        label = P8_SEARCH_CUSTOM_START_LABEL,
-                        value = customStartText,
-                        onValueChange = { customStartText = it },
-                    )
-                }
-                item(key = "search-custom-end") {
-                    DarkSearchField(
-                        label = P8_SEARCH_CUSTOM_END_LABEL,
-                        value = customEndText,
-                        onValueChange = { customEndText = it },
-                    )
-                }
-                if (customWindowInvalid) {
-                    item(key = "search-custom-invalid") {
-                        Text(
-                            text = P8_SEARCH_CUSTOM_INVALID_TEXT,
-                            color = colors.signalText,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-            }
-            if (tagFilterAvailable) {
-                item(key = "search-tag-merchant") {
-                    DarkSearchTagMerchantFilterSection(
-                        controller = tagController,
-                        scope = scope,
-                        expanded = tagFiltersExpanded,
-                        onToggleExpanded = { tagFiltersExpanded = !tagFiltersExpanded },
-                    )
-                }
-            }
-            item(key = "search-submit") {
-                DarkPrimaryButton(
-                    text = P8_SEARCH_SUBMIT_LABEL,
-                    enabled = submitEnabled,
-                    onClick = { submit() },
-                    modifier = Modifier.semantics { contentDescription = DARK_SEARCH_SUBMIT_DESCRIPTION },
-                )
-            }
-        } else {
-            item(key = "search-summary") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(DARK_SEARCH_TOP_BAR_HEIGHT)
+                            .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val activeBusy = if (tagMode) tagController.loading else controller.loading
+                    DarkBackButton(onClick = onClose)
+                    Spacer(Modifier.width(12.dp))
                     Text(
-                        text = if (tagMode) tagController.submittedSummary else controller.submittedSummary,
-                        color = colors.ink2,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = P8_SEARCH_EDIT_FILTERS_LABEL,
-                        color = colors.accentText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier =
-                            Modifier
-                                .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
-                                .clickable(enabled = !activeBusy, role = Role.Button) { editing = true }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        text = P8_SEARCH_TITLE,
+                        style = DarkLedgerTheme.textStyles.titleLarge.copy(color = colors.ink),
                     )
                 }
             }
-            if (tagMode) {
-                darkSearchTagMerchantResults(
-                    controller = tagController,
-                    scope = scope,
-                    onOpenTransaction = onOpenTransaction,
-                )
-            } else if (controller.loading) {
-                item(key = "search-loading") {
-                    Text(
-                        text = P8_SEARCH_LOADING_TEXT,
-                        color = colors.muted,
-                        fontSize = 13.sp,
-                    )
-                }
-            } else {
-                val errorText = controller.failure
-                if (errorText != null) {
-                    item(key = "search-failure") {
-                        DarkSearchFailureCard(message = errorText)
-                    }
-                } else if (controller.submitted) {
-                    item(key = "search-results-header") {
-                        Text(
-                            text = "搜索结果 · 共 ${controller.totalCount} 笔",
-                            color = colors.ink,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
+        },
+        body = {
+            LazyColumn(
+                state = listState,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .quietScrollEdge(
+                            enabled = true,
+                            top = topBarInset,
+                            alpha = {
+                                quietScrollEdgeAlpha(
+                                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                                    firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                                )
+                            },
+                        ),
+                contentPadding =
+                    PaddingValues(start = 16.dp, end = 16.dp, top = topBarInset + 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (editing) {
+                    item(key = "search-keyword") {
+                        DarkSearchField(
+                            label = P8_SEARCH_KEYWORD_LABEL,
+                            value = keyword,
+                            onValueChange = { keyword = it },
                         )
                     }
-                    if (controller.results.isEmpty()) {
-                        item(key = "search-empty") {
-                            MochiEmptyState(
-                                title = "暂无搜索结果",
-                                modifier = Modifier.fillMaxWidth(),
-                                message = P8_SEARCH_EMPTY_TEXT,
+                    item(key = "search-window") {
+                        DarkSearchWindowPicker(
+                            selected = windowChoice,
+                            onSelect = { windowChoice = it },
+                        )
+                    }
+                    if (windowChoice == SearchWindowChoice.CUSTOM) {
+                        item(key = "search-custom-start") {
+                            DarkSearchField(
+                                label = P8_SEARCH_CUSTOM_START_LABEL,
+                                value = customStartText,
+                                onValueChange = { customStartText = it },
+                            )
+                        }
+                        item(key = "search-custom-end") {
+                            DarkSearchField(
+                                label = P8_SEARCH_CUSTOM_END_LABEL,
+                                value = customEndText,
+                                onValueChange = { customEndText = it },
+                            )
+                        }
+                        if (customWindowInvalid) {
+                            item(key = "search-custom-invalid") {
+                                Text(
+                                    text = P8_SEARCH_CUSTOM_INVALID_TEXT,
+                                    color = colors.signalText,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+                    if (tagFilterAvailable) {
+                        item(key = "search-tag-merchant") {
+                            DarkSearchTagMerchantFilterSection(
+                                controller = tagController,
+                                scope = scope,
+                                expanded = tagFiltersExpanded,
+                                onToggleExpanded = { tagFiltersExpanded = !tagFiltersExpanded },
                             )
                         }
                     }
-                    items(controller.results, key = { it.transactionId.value }) { item ->
-                        DarkSearchResultRow(
-                            item = item,
-                            onClick = { onOpenTransaction(item.transactionId) },
+                    item(key = "search-submit") {
+                        DarkPrimaryButton(
+                            text = P8_SEARCH_SUBMIT_LABEL,
+                            enabled = submitEnabled,
+                            onClick = { submit() },
+                            modifier = Modifier.semantics { contentDescription = DARK_SEARCH_SUBMIT_DESCRIPTION },
                         )
                     }
-                    controller.loadMoreFailure?.let { message ->
-                        item(key = "search-load-more-error") {
+                } else {
+                    item(key = "search-summary") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val activeBusy = if (tagMode) tagController.loading else controller.loading
                             Text(
-                                text = message,
-                                color = colors.signalText,
+                                text = if (tagMode) tagController.submittedSummary else controller.submittedSummary,
+                                color = colors.ink2,
                                 fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = P8_SEARCH_EDIT_FILTERS_LABEL,
+                                color = colors.accentText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier =
+                                    Modifier
+                                        .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
+                                        .clickable(enabled = !activeBusy, role = Role.Button) { editing = true }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
                     }
-                    if (controller.nextCursor != null) {
-                        item(key = "search-load-more") {
-                            DarkSecondaryButton(
-                                text = if (controller.loadingMore) "正在加载更多…" else DARK_SEARCH_LOAD_MORE_LABEL,
-                                enabled = !controller.loadingMore,
-                                onClick = { controller.loadMore(scope) },
+                    if (tagMode) {
+                        darkSearchTagMerchantResults(
+                            controller = tagController,
+                            scope = scope,
+                            onOpenTransaction = onOpenTransaction,
+                        )
+                    } else if (controller.loading) {
+                        item(key = "search-loading") {
+                            Text(
+                                text = P8_SEARCH_LOADING_TEXT,
+                                color = colors.muted,
+                                fontSize = 13.sp,
                             )
+                        }
+                    } else {
+                        val errorText = controller.failure
+                        if (errorText != null) {
+                            item(key = "search-failure") {
+                                DarkSearchFailureCard(message = errorText)
+                            }
+                        } else if (controller.submitted) {
+                            item(key = "search-results-header") {
+                                Text(
+                                    text = "搜索结果 · 共 ${controller.totalCount} 笔",
+                                    color = colors.ink,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (controller.results.isEmpty()) {
+                                item(key = "search-empty") {
+                                    MochiEmptyState(
+                                        title = "暂无搜索结果",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        message = P8_SEARCH_EMPTY_TEXT,
+                                    )
+                                }
+                            }
+                            items(controller.results, key = { it.transactionId.value }) { item ->
+                                DarkSearchResultRow(
+                                    item = item,
+                                    onClick = { onOpenTransaction(item.transactionId) },
+                                )
+                            }
+                            controller.loadMoreFailure?.let { message ->
+                                item(key = "search-load-more-error") {
+                                    Text(
+                                        text = message,
+                                        color = colors.signalText,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            if (controller.nextCursor != null) {
+                                item(key = "search-load-more") {
+                                    DarkSecondaryButton(
+                                        text = if (controller.loadingMore) "正在加载更多…" else DARK_SEARCH_LOAD_MORE_LABEL,
+                                        enabled = !controller.loadingMore,
+                                        onClick = { controller.loadMore(scope) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 private fun applySearchResult(

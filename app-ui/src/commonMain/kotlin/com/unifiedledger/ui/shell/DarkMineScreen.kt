@@ -1,11 +1,11 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
@@ -19,8 +19,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import com.unifiedledger.application.ImportCandidateId
-import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.Job
 import kotlinx.datetime.YearMonth
 
@@ -63,7 +63,6 @@ internal fun DarkMineScreen(
     shellBusyState: DarkShellBusyState = DarkShellBusyState(),
     onOpenRecycleBin: (() -> Unit)? = null,
 ) {
-    val colors = DarkLedgerTheme.colors
     val initialHoistedUnknownState = remember(gateway, readGateway, ledgerGenerationKey) { hoistedUnknownState }
     val controllerSaver =
         remember(gateway, readGateway, ledgerGenerationKey) {
@@ -211,48 +210,73 @@ internal fun DarkMineScreen(
     backHandler(backHandlerEnabled) { handleBack() }
     DarkMinePendingImportEffect(controller, importSessionBusy, importSessionUnknown, tagMerchantBusy, backupRestoreController.isBusy, backupRestoreController.confirmRunning, effectiveRouteReplacementBusy, effectiveRouteReplacementUnresolved, shellBusyState)
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        if (controller.step == DarkMineStep.ENTRY) {
-            DarkMineHubTopBar(
-                title = DarkMineHubPage.fromKey(hubPageKey).title,
-                onBack = handleBack,
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    val hubPage = DarkMineHubPage.fromKey(hubPageKey)
+    val hubEntryTopBarVisible = controller.step == DarkMineStep.ENTRY
+    QuietGlassSheetScaffold(
+        modifier = modifier,
+        topBar = {
+            if (hubEntryTopBarVisible) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars),
+                ) {
+                    DarkMineHubTopBar(
+                        title = hubPage.title,
+                        onBack = handleBack,
+                    )
+                }
+            }
+        },
+        body = {
+            val stepContentModifier =
+                when {
+                    !hubEntryTopBarVisible ->
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                    hubPage == DarkMineHubPage.HUB ->
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                    else ->
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(top = statusBarTop + MINE_HUB_TOP_BAR_HEIGHT)
+                }
+            DarkMineStepContent(
+                modifier = stepContentModifier,
+                controller = controller,
+                scope = scope,
+                handleBack = handleBack,
+                hubPage = hubPage,
+                onHubPageChange = { page -> hubPageKey = page.name },
+                onOpenRecycleBin = onOpenRecycleBin,
+                shareDeliveryId = shareDeliveryId,
+                onShareDeliverySettled = onShareDeliverySettled,
+                onUnknownStateChange = onUnknownStateChange,
+                onOpenLedgerMonth = onOpenLedgerMonth,
+                exportAvailable = readableExportGateway?.available == true,
+                exportController = exportController,
+                restoredExportWasRunning = restoredExportWasRunning,
+                exportInterruptedNoticeVisible = exportInterruptedNoticeVisible,
+                backupRestoreController = backupRestoreController,
+                categoryManagementController = categoryManagementController,
+                importSessionController = importSessionController,
+                gateway = gateway,
+                tagMerchantGateway = tagMerchantGateway,
+                isTagMerchantBusy = { tagMerchantBusy },
+                importSessionBusy = importSessionBusy,
+                importSessionUnknown = importSessionUnknown,
+                onSavedTemplateDownloadRunningChange = { savedTemplateDownloadRunning = it },
+                onTagMerchantBusyChange = { tagMerchantBusy = it },
+                scheduleDraftPersist = { candidateId -> draftScheduler.schedule(controller, candidateId) },
+                latestCatalogChanged = { latestCatalogChanged.value() },
             )
-        }
-        DarkMineStepContent(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            controller = controller,
-            scope = scope,
-            handleBack = handleBack,
-            hubPage = DarkMineHubPage.fromKey(hubPageKey),
-            onHubPageChange = { page -> hubPageKey = page.name },
-            onOpenRecycleBin = onOpenRecycleBin,
-            shareDeliveryId = shareDeliveryId,
-            onShareDeliverySettled = onShareDeliverySettled,
-            onUnknownStateChange = onUnknownStateChange,
-            onOpenLedgerMonth = onOpenLedgerMonth,
-            exportAvailable = readableExportGateway?.available == true,
-            exportController = exportController,
-            restoredExportWasRunning = restoredExportWasRunning,
-            exportInterruptedNoticeVisible = exportInterruptedNoticeVisible,
-            backupRestoreController = backupRestoreController,
-            categoryManagementController = categoryManagementController,
-            importSessionController = importSessionController,
-            gateway = gateway,
-            tagMerchantGateway = tagMerchantGateway,
-            isTagMerchantBusy = { tagMerchantBusy },
-            importSessionBusy = importSessionBusy,
-            importSessionUnknown = importSessionUnknown,
-            onSavedTemplateDownloadRunningChange = { savedTemplateDownloadRunning = it },
-            onTagMerchantBusyChange = { tagMerchantBusy = it },
-            scheduleDraftPersist = { candidateId -> draftScheduler.schedule(controller, candidateId) },
-            latestCatalogChanged = { latestCatalogChanged.value() },
-        )
-    }
+        },
+    )
 }

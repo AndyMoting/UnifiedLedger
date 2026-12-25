@@ -1,21 +1,18 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -26,14 +23,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.VoidReasonCode
+import com.unifiedledger.ui.LocalUiStylePreset
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiButtonStyle
 
 @Composable
 internal fun DarkDetailTopBar(
@@ -49,20 +48,22 @@ internal fun DarkDetailTopBar(
                 .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(DETAIL_BACK_SIZE)
-                    .clip(CircleShape)
-                    .background(colors.surface2)
-                    .border(1.dp, colors.line2, CircleShape)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) {
+        QuietGlassIconButton(
+            onClick = onDismiss,
+            contentDescription = "关闭",
+            enabled = enabled,
+            size = DETAIL_BACK_SIZE,
+            fallbackStyle =
+                if (LocalUiStylePreset.current == UiStylePreset.NOTHING) {
+                    MochiButtonStyle.Outlined
+                } else {
+                    MochiButtonStyle.Tonal
+                },
+        ) { tint ->
             Icon(
                 imageVector = DarkShellIcons.Close,
-                contentDescription = "关闭",
-                tint = if (enabled) colors.ink else colors.faint,
+                contentDescription = null,
+                tint = tint,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -124,13 +125,21 @@ internal fun DarkDetailContent(
     recheckEdit: () -> Unit,
     onRefreshEditDetail: () -> Unit,
 ) {
+    val scrollState = rememberScrollState()
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    val topInset = statusBarTop + DETAIL_TOP_BAR_HEIGHT.dp
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
+                .quietScrollEdge(
+                    enabled = true,
+                    top = topInset,
+                    alpha = { (scrollState.value / QuietGlassDefaults.scrollEdgeRampPx).coerceIn(0f, 1f) },
+                )
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(top = topInset, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         DarkDetailAmountCard(detail = detail)

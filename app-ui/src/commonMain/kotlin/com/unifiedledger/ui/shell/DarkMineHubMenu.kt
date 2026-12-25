@@ -4,11 +4,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.LocalAppearancePreferences
@@ -25,6 +28,8 @@ import com.unifiedledger.ui.theme.DarkLedgerTheme
 import ui.feice.mochi.basic.MochiBadge
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.MochiListSection
+
+internal val MINE_HUB_TOP_BAR_HEIGHT = 56.dp
 
 /** Local sub-pages hosted by the Mine hub; controller steps keep their own navigation. */
 internal enum class DarkMineHubPage(
@@ -51,7 +56,7 @@ internal fun DarkMineHubTopBar(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(MINE_HUB_TOP_BAR_HEIGHT)
                 .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -83,13 +88,21 @@ internal fun DarkMineHubScreen(
     val preferences = LocalAppearancePreferences.current
     val pendingCount = controller.pendingItems.size
     val masked = preferences.amountMasked()
+    val scrollState = rememberScrollState()
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    val topInset = statusBarTop + MINE_HUB_TOP_BAR_HEIGHT
     Column(
         modifier =
             modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
+                .quietScrollEdge(
+                    enabled = true,
+                    top = topInset,
+                    alpha = { (scrollState.value / QuietGlassDefaults.scrollEdgeRampPx).coerceIn(0f, 1f) },
+                )
                 .padding(horizontal = 16.dp)
-                .padding(top = 4.dp, bottom = 24.dp),
+                .padding(top = topInset + 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         MochiListSection(

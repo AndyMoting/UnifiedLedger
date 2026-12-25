@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -53,8 +54,10 @@ import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.VOID_REASON_NOTE_MAX_LENGTH
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.domain.VoidReasonCode
+import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.RECYCLE_BIN_EMPTY_TEXT
 import com.unifiedledger.ui.RESTORE_IMPACT_STATEMENT
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.VoidReasonDraft
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import com.unifiedledger.ui.voidReasonCodeLabel
@@ -62,6 +65,7 @@ import com.unifiedledger.ui.voidReasonDraftRejection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.MochiButtonStyle
 
 private val RECYCLE_TOP_BAR_HEIGHT = 52.dp
 private val RECYCLE_BACK_SIZE = 36.dp
@@ -263,7 +267,6 @@ internal fun DarkRecycleBinSheet(
     unresolvedOperations: DarkUnresolvedOperationHolder? = null,
     onSubmittingChange: (Boolean) -> Unit = {},
 ) {
-    val colors = DarkLedgerTheme.colors
     var items by remember { mutableStateOf<List<DarkRecycleBinItem>?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -345,114 +348,128 @@ internal fun DarkRecycleBinSheet(
             unknownSnapshot != null
     val unknownRowTitle = items?.firstOrNull { it.transactionId == unknownTransactionId }?.title
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        DarkRecycleBinTopBar(
-            onClose = { if (!restoreController.submitting) onClose() },
-            enabled = !restoreController.submitting,
-        )
-        if (unknownRequestId != null) {
-            DarkRestoreRecoveryBanner(
-                transactionId = unknownTransactionId,
-                title = unknownRowTitle,
-                message = restoreController.restoreMessage,
-                rechecking = restoreController.rechecking,
-                recheckable = unknownSnapshot != null,
-                onRecheck = {
-                    restoreController.recheck(scope = scope, onRestoreSuccess = onRestoreLanded)
-                },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val loaded = items
-            when {
-                loading -> DarkRecycleBinMessage(text = "正在读取回收站…")
-                loadError != null -> {
-                    DarkRecycleBinErrorState(
-                        message = loadError.orEmpty(),
-                        onRetry = { reloadNonce += 1 },
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    QuietGlassSheetScaffold(
+        modifier = modifier,
+        topBar = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                DarkRecycleBinTopBar(
+                    onClose = { if (!restoreController.submitting) onClose() },
+                    enabled = !restoreController.submitting,
+                )
+            }
+        },
+        body = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(top = statusBarTop + RECYCLE_TOP_BAR_HEIGHT),
+            ) {
+                if (unknownRequestId != null) {
+                    DarkRestoreRecoveryBanner(
+                        transactionId = unknownTransactionId,
+                        title = unknownRowTitle,
+                        message = restoreController.restoreMessage,
+                        rechecking = restoreController.rechecking,
+                        recheckable = unknownSnapshot != null,
+                        onRecheck = {
+                            restoreController.recheck(scope = scope, onRestoreSuccess = onRestoreLanded)
+                        },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
-                loaded == null -> {
-                    DarkRecycleBinErrorState(
-                        message = DARK_LEDGER_READ_FAILED_MESSAGE,
-                        onRetry = { reloadNonce += 1 },
-                    )
-                }
-                loaded.isEmpty() -> DarkRecycleBinMessage(text = RECYCLE_BIN_EMPTY_TEXT)
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(loaded, key = { it.transactionId.value }) { item ->
-                            val boundToUnknown = unknownRequestId != null && unknownTransactionId == item.transactionId
-                            DarkRecycleBinRow(
-                                item = item,
-                                restoreAvailable = restoreAvailable,
-                                expanded = expandedId == item.transactionId.value,
-                                selectedReason = selectedReason,
-                                onSelectReason = {
-                                    selectedReason = it
-                                    restoreController.clearMessage()
-                                },
-                                note = note,
-                                onNoteChange = {
-                                    note = if (it.length <= VOID_REASON_NOTE_MAX_LENGTH) it else it.take(VOID_REASON_NOTE_MAX_LENGTH)
-                                    restoreController.clearMessage()
-                                },
-                                submitting = restoreController.submitting,
-                                rechecking = restoreController.rechecking,
-                                message = restoreController.restoreMessage,
-                                unknown = boundToUnknown,
-                                unknownRecheckable = boundToUnknown && unknownSnapshot != null,
-                                toggleEnabled = !restoreInteractionLocked,
-                                onToggleRestore = {
-                                    val next = darkRecycleBinToggleTarget(expandedId, item.transactionId.value, restoreInteractionLocked)
-                                    if (next != expandedId) {
-                                        expandedId = next
-                                        selectedReason = null
-                                        note = ""
-                                        restoreController.clearMessage()
-                                    }
-                                },
-                                confirmRestore = {
-                                    val code = selectedReason
-                                    if (code != null && !restoreController.submitting && restoreController.unknownRequestId == null) {
-                                        val draft = VoidReasonDraft(code = code, note = note)
-                                        if (voidReasonDraftRejection(draft) != null) {
-                                            restoreController.restoreMessage =
-                                                "请选择恢复原因，且说明不超过 $VOID_REASON_NOTE_MAX_LENGTH 字"
-                                        } else {
-                                            val reason = VoidReason(code, note.ifEmpty { null })
-                                            restoreController.submit(
-                                                transactionId = item.transactionId,
-                                                reason = reason,
-                                                newRequestId = newRequestId,
-                                                scope = scope,
-                                                onRestoreSuccess = onRestoreLanded,
-                                            )
-                                        }
-                                    }
-                                },
-                                recheckRestore = {
-                                    restoreController.recheck(scope = scope, onRestoreSuccess = onRestoreLanded)
-                                },
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val loaded = items
+                    when {
+                        loading -> DarkRecycleBinMessage(text = "正在读取回收站…")
+                        loadError != null -> {
+                            DarkRecycleBinErrorState(
+                                message = loadError.orEmpty(),
+                                onRetry = { reloadNonce += 1 },
                             )
+                        }
+                        loaded == null -> {
+                            DarkRecycleBinErrorState(
+                                message = DARK_LEDGER_READ_FAILED_MESSAGE,
+                                onRetry = { reloadNonce += 1 },
+                            )
+                        }
+                        loaded.isEmpty() -> DarkRecycleBinMessage(text = RECYCLE_BIN_EMPTY_TEXT)
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(loaded, key = { it.transactionId.value }) { item ->
+                                    val boundToUnknown = unknownRequestId != null && unknownTransactionId == item.transactionId
+                                    DarkRecycleBinRow(
+                                        item = item,
+                                        restoreAvailable = restoreAvailable,
+                                        expanded = expandedId == item.transactionId.value,
+                                        selectedReason = selectedReason,
+                                        onSelectReason = {
+                                            selectedReason = it
+                                            restoreController.clearMessage()
+                                        },
+                                        note = note,
+                                        onNoteChange = {
+                                            note = if (it.length <= VOID_REASON_NOTE_MAX_LENGTH) it else it.take(VOID_REASON_NOTE_MAX_LENGTH)
+                                            restoreController.clearMessage()
+                                        },
+                                        submitting = restoreController.submitting,
+                                        rechecking = restoreController.rechecking,
+                                        message = restoreController.restoreMessage,
+                                        unknown = boundToUnknown,
+                                        unknownRecheckable = boundToUnknown && unknownSnapshot != null,
+                                        toggleEnabled = !restoreInteractionLocked,
+                                        onToggleRestore = {
+                                            val next = darkRecycleBinToggleTarget(expandedId, item.transactionId.value, restoreInteractionLocked)
+                                            if (next != expandedId) {
+                                                expandedId = next
+                                                selectedReason = null
+                                                note = ""
+                                                restoreController.clearMessage()
+                                            }
+                                        },
+                                        confirmRestore = {
+                                            val code = selectedReason
+                                            if (code != null && !restoreController.submitting && restoreController.unknownRequestId == null) {
+                                                val draft = VoidReasonDraft(code = code, note = note)
+                                                if (voidReasonDraftRejection(draft) != null) {
+                                                    restoreController.restoreMessage =
+                                                        "请选择恢复原因，且说明不超过 $VOID_REASON_NOTE_MAX_LENGTH 字"
+                                                } else {
+                                                    val reason = VoidReason(code, note.ifEmpty { null })
+                                                    restoreController.submit(
+                                                        transactionId = item.transactionId,
+                                                        reason = reason,
+                                                        newRequestId = newRequestId,
+                                                        scope = scope,
+                                                        onRestoreSuccess = onRestoreLanded,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        recheckRestore = {
+                                            restoreController.recheck(scope = scope, onRestoreSuccess = onRestoreLanded)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 /** Row expansion target: locked rows cannot switch, and toggling the open row collapses it. */
@@ -479,20 +496,22 @@ private fun DarkRecycleBinTopBar(
                 .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(RECYCLE_BACK_SIZE)
-                    .clip(CircleShape)
-                    .background(colors.surface2)
-                    .border(1.dp, colors.line2, CircleShape)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onClose),
-            contentAlignment = Alignment.Center,
-        ) {
+        QuietGlassIconButton(
+            onClick = onClose,
+            contentDescription = "关闭",
+            enabled = enabled,
+            size = RECYCLE_BACK_SIZE,
+            fallbackStyle =
+                if (LocalUiStylePreset.current == UiStylePreset.NOTHING) {
+                    MochiButtonStyle.Outlined
+                } else {
+                    MochiButtonStyle.Tonal
+                },
+        ) { tint ->
             Icon(
                 imageVector = DarkShellIcons.Close,
-                contentDescription = "关闭",
-                tint = if (enabled) colors.ink else colors.faint,
+                contentDescription = null,
+                tint = tint,
                 modifier = Modifier.size(18.dp),
             )
         }

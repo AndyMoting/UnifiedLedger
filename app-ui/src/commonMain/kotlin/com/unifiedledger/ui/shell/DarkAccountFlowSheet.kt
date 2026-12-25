@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +49,8 @@ import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private val ACCOUNT_FLOW_TOP_BAR_HEIGHT = 52.dp
 
 internal fun darkAccountFlowCountText(totalCount: Int): String = "共 $totalCount 条账户变动"
 
@@ -236,60 +239,74 @@ internal fun DarkAccountFlowSheet(
         return
     }
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        DarkAccountFlowTopBar(
-            onDismiss = onDismiss,
-            showReconciliation = reconciliationGateway?.available == true,
-            onOpenReconciliation = { showReconciliation = true },
-        )
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DarkAccountFlowHeaderCard(account = account)
-            val total = controller.totalCount
-            if (controller.loaded && total != null) {
-                Text(
-                    text = darkAccountFlowCountText(total),
-                    color = colors.muted,
-                    fontSize = 12.sp,
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    QuietGlassSheetScaffold(
+        modifier = modifier,
+        topBar = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                DarkAccountFlowTopBar(
+                    onDismiss = onDismiss,
+                    showReconciliation = reconciliationGateway?.available == true,
+                    onOpenReconciliation = { showReconciliation = true },
                 )
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                controller.loading -> DarkAccountFlowMessage(text = "正在读取账户流水…")
-                controller.loadError != null -> {
-                    DarkAccountFlowErrorState(
-                        message = controller.loadError.orEmpty(),
-                        onRetry = { reloadNonce += 1 },
-                    )
+        },
+        body = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(top = statusBarTop + ACCOUNT_FLOW_TOP_BAR_HEIGHT),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    DarkAccountFlowHeaderCard(account = account)
+                    val total = controller.totalCount
+                    if (controller.loaded && total != null) {
+                        Text(
+                            text = darkAccountFlowCountText(total),
+                            color = colors.muted,
+                            fontSize = 12.sp,
+                        )
+                    }
                 }
-                !controller.loaded -> {
-                    DarkAccountFlowErrorState(
-                        message = DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE,
-                        onRetry = { reloadNonce += 1 },
-                    )
-                }
-                controller.items.isEmpty() -> DarkAccountFlowMessage(text = DARK_ACCOUNT_FLOW_EMPTY_MESSAGE)
-                else -> {
-                    DarkAccountFlowList(
-                        controller = controller,
-                        onOpenTransaction = onOpenTransaction,
-                        onLoadMore = onLoadMore,
-                    )
+                Spacer(Modifier.height(10.dp))
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        controller.loading -> DarkAccountFlowMessage(text = "正在读取账户流水…")
+                        controller.loadError != null -> {
+                            DarkAccountFlowErrorState(
+                                message = controller.loadError.orEmpty(),
+                                onRetry = { reloadNonce += 1 },
+                            )
+                        }
+                        !controller.loaded -> {
+                            DarkAccountFlowErrorState(
+                                message = DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE,
+                                onRetry = { reloadNonce += 1 },
+                            )
+                        }
+                        controller.items.isEmpty() -> DarkAccountFlowMessage(text = DARK_ACCOUNT_FLOW_EMPTY_MESSAGE)
+                        else -> {
+                            DarkAccountFlowList(
+                                controller = controller,
+                                onOpenTransaction = onOpenTransaction,
+                                onLoadMore = onLoadMore,
+                            )
+                        }
+                    }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -300,7 +317,7 @@ private fun DarkAccountFlowTopBar(
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth().height(ACCOUNT_FLOW_TOP_BAR_HEIGHT).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         DarkBackButton(onClick = onDismiss)
