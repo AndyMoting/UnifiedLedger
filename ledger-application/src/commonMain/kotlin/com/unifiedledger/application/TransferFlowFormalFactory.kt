@@ -29,23 +29,82 @@ import kotlin.time.Instant
  * spec section 3.4); both share the same [createTransferFormalCommit] body with a
  * different observed account.
  *
+ * The observed account is supplied by [observedAccountResolver] and resolved per
+ * candidate confirmation input, so the factory no longer hardcodes the seed default
+ * payment account. Resolution is fail-closed: a `null` result rejects the confirmation
+ * with zero writes instead of silently falling back to any default account.
+ *
  * @param catalog the ledger catalog containing accounts and categories
- * @param walletAccountId the wallet account ID (used for direction gate validation)
+ * @param observedAccountResolver resolves the candidate's observed account, or `null`
+ *   when it is ambiguous/unresolvable (fail-closed)
  */
 class TransferFlowFormalFactory(
     val catalog: LedgerCatalog,
-    private val walletAccountId: AccountId,
+    private val observedAccountResolver: (ImportCandidateFormalizationInput) -> AccountId?,
 ) : ImportCandidateFormalFactory {
+    /**
+     * Backward-compatible fixed-observed-account constructor (P4-04 wallet perspective and
+     * existing tests). Prefer the resolver constructor or [dynamic] for production wiring.
+     */
+    constructor(catalog: LedgerCatalog, walletAccountId: AccountId) : this(catalog, { walletAccountId })
+
     override fun create(
         input: ImportCandidateFormalizationInput,
         ids: ImportCommitIds,
-    ): DomainResult<ImportFormalCommit> =
-        createTransferFormalCommit(
+    ): DomainResult<ImportFormalCommit> {
+        val observedAccountId =
+            observedAccountResolver(input)
+                ?: return DomainResult.Failure(DomainViolation.InvalidOrdinaryIncome)
+        return createTransferFormalCommit(
             input = input,
             ids = ids,
             catalog = catalog,
-            observedAccountId = walletAccountId,
+            observedAccountId = observedAccountId,
         )
+    }
+
+    companion object {
+        /**
+         * Production factory whose observed account is resolved per confirmation input from
+         * the candidate's direction leg, validated against the current catalog's manageable
+         * real asset accounts via [resolveObservedTransferAccountId].
+         */
+        fun dynamic(catalog: LedgerCatalog): TransferFlowFormalFactory =
+            TransferFlowFormalFactory(catalog) { input -> resolveObservedTransferAccountId(input, catalog) }
+    }
+}
+
+/**
+ * Deterministic production resolver for the transfer candidate's observed account.
+ *
+ * The observed leg is fixed by the source direction (`out` => FROM leg, `in` => TO leg)
+ * and must be an eligible self-owned real ASSET account of the confirmation's ledger in
+ * [catalog]. Returns `null` (fail-closed) when the decision is not a transfer flow, the
+ * direction is unknown, the two legs are identical, or the observed account is missing,
+ * duplicated, or not an eligible manageable asset account. Never guesses a default.
+ */
+fun resolveObservedTransferAccountId(
+    input: ImportCandidateFormalizationInput,
+    catalog: LedgerCatalog,
+): AccountId? {
+    val fields = input.decisionFields as? ImportConfirmDecisionFields.TransferFlow ?: return null
+    val observedAccountId =
+        when (input.resolved.directionToken) {
+            "out" -> fields.fromAccountId
+            "in" -> fields.toAccountId
+            else -> return null
+        }
+    if (fields.fromAccountId == fields.toAccountId) return null
+    val matches = catalog.accounts.filter { it.id == observedAccountId }
+    if (matches.size != 1) return null
+    val account = matches.single()
+    val eligible =
+        account.ledgerId == input.ledgerId &&
+            account.kind == AccountKind.ASSET &&
+            account.ownedByUser &&
+            account.realAccount &&
+            account.systemRole == null
+    return if (eligible) account.id else null
 }
 
 /**
