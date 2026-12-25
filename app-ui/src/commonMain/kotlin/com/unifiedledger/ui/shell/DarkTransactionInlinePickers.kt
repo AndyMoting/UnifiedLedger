@@ -1,11 +1,19 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,10 +23,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.AnnotationFailureCode
 import com.unifiedledger.domain.CatalogItemKind
+import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -351,6 +364,108 @@ internal fun DarkDetailAnnotationPickerDialog(
                 onClick = { createAndSelect() },
                 modifier = Modifier.fillMaxWidth(),
             )
+            feedback?.let { message ->
+                Text(
+                    text = message,
+                    color = if (feedbackIsError) colors.signalText else colors.ink2,
+                    style = DarkLedgerTheme.textStyles.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact inline category picker opened from the detail amount card or a swipe action. Selecting
+ * only stages the choice; saving submits it through the same correction contract as the full form.
+ */
+@Composable
+internal fun DarkDetailInlineCategoryPickerDialog(
+    options: List<Pair<CategoryId, String>>,
+    selectedId: CategoryId?,
+    saving: Boolean,
+    feedback: String?,
+    feedbackIsError: Boolean,
+    onSelect: (CategoryId) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
+    MochiDialog(
+        visible = true,
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = "修改分类",
+        actions =
+            persistentListOf(
+                MochiDialogAction(
+                    label = "取消",
+                    role = MochiDialogActionRole.Cancel,
+                    enabled = !saving,
+                    onClick = { if (!saving) onDismiss() },
+                ),
+                MochiDialogAction(
+                    label = if (saving) "保存中…" else "保存",
+                    role = MochiDialogActionRole.Primary,
+                    enabled = !saving && selectedId != null,
+                    onClick = { if (!saving) onSave() },
+                ),
+            ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (options.isEmpty()) {
+                Text(
+                    text = "暂无可选分类",
+                    color = colors.muted,
+                    style = DarkLedgerTheme.textStyles.bodySmall,
+                )
+            } else {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    options.forEach { (id, label) ->
+                        val isSelected = id == selectedId
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(shape)
+                                    .background(if (isSelected) colors.accentSoft else colors.surface2)
+                                    .border(1.dp, if (isSelected) colors.accent else colors.line2, shape)
+                                    .selectable(
+                                        selected = isSelected,
+                                        enabled = !saving,
+                                        role = Role.RadioButton,
+                                        onClick = { onSelect(id) },
+                                    ).padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSelected) colors.accentText else colors.ink2,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = DarkShellIcons.Check,
+                                    contentDescription = null,
+                                    tint = colors.accentText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             feedback?.let { message ->
                 Text(
                     text = message,

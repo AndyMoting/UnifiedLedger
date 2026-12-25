@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.application.ENTRY_NOTE_MAX_CODE_POINTS
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
@@ -124,8 +125,36 @@ internal fun DarkDetailContent(
     confirmEdit: () -> Unit,
     recheckEdit: () -> Unit,
     onRefreshEditDetail: () -> Unit,
+    inlineState: DarkDetailInlineState,
+    amountEditable: Boolean,
+    noteEditable: Boolean,
+    categoryEditable: Boolean,
+    onStartInlineEdit: (DarkInlineField) -> Unit,
+    onInlineDraftChange: (String) -> Unit,
+    onConfirmInlineEdit: () -> Unit,
+    onCancelInlineEdit: () -> Unit,
+    onOpenCategoryPicker: () -> Unit,
 ) {
     val scrollState = rememberScrollState()
+    val inlineField = inlineState.activeField
+    val amountEditing = inlineField == DarkInlineField.AMOUNT
+    val noteEditing = inlineField == DarkInlineField.NOTE
+    val inlineBusy = editSubmitting || editBlockedByVoid
+    val amountCurrency = detail.editOrigin?.currency ?: detail.legs.firstOrNull()?.amount?.currency
+    val amountSaveEnabled =
+        !inlineBusy &&
+            editCategoryId != null &&
+            editFundingAccountId != null &&
+            darkInlineAmountValid(inlineState.draftText, amountCurrency)
+    val noteSaveEnabled =
+        !inlineBusy && darkCodePointCount(inlineState.draftText) <= ENTRY_NOTE_MAX_CODE_POINTS
+    val onInlineFieldClick: (DarkInlineField) -> Unit = { field ->
+        when (darkDetailInlineRoute(field)) {
+            DarkInlineEditRoute.INLINE_EDITOR -> onStartInlineEdit(field)
+            DarkInlineEditRoute.MERCHANT_PICKER -> onEditMerchant()
+            DarkInlineEditRoute.CATEGORY_PICKER -> onOpenCategoryPicker()
+        }
+    }
     val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     val topInset = statusBarTop + DETAIL_TOP_BAR_HEIGHT.dp
     val edgeAlpha = { (scrollState.value / QuietGlassDefaults.scrollEdgeRampPx).coerceIn(0f, 1f) }
@@ -139,13 +168,48 @@ internal fun DarkDetailContent(
                 .padding(top = topInset, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        DarkDetailAmountCard(detail = detail)
-        DarkDetailInfoCard(detail = detail)
+        DarkDetailAmountCard(
+            detail = detail,
+            amountEditable = amountEditable && !inlineState.isEditing,
+            categoryEditable = categoryEditable && !inlineState.isEditing,
+            amountEditing = amountEditing,
+            amountDraft = inlineState.draftText,
+            amountSaveEnabled = amountSaveEnabled,
+            amountBusy = inlineBusy,
+            onAmountDraftChange = onInlineDraftChange,
+            onEditAmount = { onInlineFieldClick(DarkInlineField.AMOUNT) },
+            onSaveAmount = onConfirmInlineEdit,
+            onCancelAmount = onCancelInlineEdit,
+            onEditCategory = { onInlineFieldClick(DarkInlineField.CATEGORY) },
+        )
+        DarkDetailInfoCard(
+            detail = detail,
+            noteEditable = noteEditable && !inlineState.isEditing,
+            noteEditing = noteEditing,
+            noteDraft = inlineState.draftText,
+            noteSaveEnabled = noteSaveEnabled,
+            noteBusy = inlineBusy,
+            onNoteDraftChange = onInlineDraftChange,
+            onEditNote = { onInlineFieldClick(DarkInlineField.NOTE) },
+            onSaveNote = onConfirmInlineEdit,
+            onCancelNote = onCancelInlineEdit,
+        )
+        if (editMessage != null || editStale || editUnknown) {
+            DarkDetailInlineFeedback(
+                message = editMessage,
+                stale = editStale,
+                unknown = editUnknown,
+                unknownRecheckable = editUnknownRecheckable,
+                rechecking = editRechecking,
+                onRecheck = recheckEdit,
+                onRefreshDetail = onRefreshEditDetail,
+            )
+        }
         if (annotation != null) {
             DarkDetailAnnotationCard(
                 annotation = annotation,
                 catalog = annotationCatalog,
-                editable = annotationActionVisible && actionsEnabled,
+                editable = annotationActionVisible && actionsEnabled && !inlineState.isEditing,
                 onEditTags = onEditTags,
                 onEditMerchant = onEditMerchant,
             )

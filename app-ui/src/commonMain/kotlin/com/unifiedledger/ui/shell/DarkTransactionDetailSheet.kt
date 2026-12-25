@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ internal fun DarkTransactionDetailSheet(
     onStartRefund: (TransactionId) -> Unit = {},
     onEditAnnotations: (TransactionId) -> Unit = {},
     onOpenRouteReplacement: (TransactionId) -> Unit = {},
+    openCategoryPickerOnLoad: Boolean = false,
 ) {
     var detail by remember { mutableStateOf<DarkTransactionDetailData?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -64,6 +66,10 @@ internal fun DarkTransactionDetailSheet(
     var editCategoryId by remember { mutableStateOf<CategoryId?>(null) }
     var editFundingAccountId by remember { mutableStateOf<AccountId?>(null) }
     var seededEditKey by remember { mutableStateOf<String?>(null) }
+    val inlineState = remember(transactionId) { DarkDetailInlineState() }
+    var categoryPickerOpen by remember { mutableStateOf(false) }
+    var categoryPickerSelection by remember { mutableStateOf<CategoryId?>(null) }
+    var categoryPickerOnLoadConsumed by remember { mutableStateOf(false) }
     val latestOnSubmittingChange = rememberUpdatedState(onSubmittingChange)
     val submittingTracker =
         remember {
@@ -102,6 +108,68 @@ internal fun DarkTransactionDetailSheet(
     val editUnresolved = editController.unknownRequestId != null
     val editBlockedByVoid = voidController.submitting || voidUnresolved
     val voidBlockedByEdit = editController.submitting || editUnresolved
+    val loadedDetail = detail
+    val actionsEnabled = darkDetailActionsEnabled(anySubmitting, voidUnresolved, editUnresolved)
+    val inlinePendingRecovery = unresolvedOperations?.pendingEdit(ledgerIdForStore, transactionId) != null
+    val annotationAvailable = tagMerchantGateway?.annotationAvailable == true
+    val loadedVersion = loadedDetail?.editOrigin?.currentVersionId ?: loadedDetail?.currentVersionId
+    val amountEditable =
+        darkDetailInlineFieldEditable(
+            field = DarkInlineField.AMOUNT,
+            detail = loadedDetail,
+            actionsEnabled = actionsEnabled,
+            annotationAvailable = annotationAvailable,
+            pendingRecovery = inlinePendingRecovery,
+        )
+    val noteEditable =
+        darkDetailInlineFieldEditable(
+            field = DarkInlineField.NOTE,
+            detail = loadedDetail,
+            actionsEnabled = actionsEnabled,
+            annotationAvailable = annotationAvailable,
+            pendingRecovery = inlinePendingRecovery,
+        )
+    val categoryEditable =
+        darkDetailInlineFieldEditable(
+            field = DarkInlineField.CATEGORY,
+            detail = loadedDetail,
+            actionsEnabled = actionsEnabled,
+            annotationAvailable = annotationAvailable,
+            pendingRecovery = inlinePendingRecovery,
+        )
+    LaunchedEffect(loadedVersion) {
+        if (inlineState.invalidateIfVersionChanged(loadedVersion)) {
+            editController.clearMessage()
+        }
+    }
+    LaunchedEffect(editUnresolved, editController.staleVersion) {
+        if (editUnresolved || editController.staleVersion) {
+            inlineState.cancel()
+            categoryPickerOpen = false
+        }
+    }
+    LaunchedEffect(
+        openCategoryPickerOnLoad,
+        loadedDetail?.transactionId,
+        loadedVersion,
+        actionsEnabled,
+        inlinePendingRecovery,
+    ) {
+        if (
+            !categoryPickerOnLoadConsumed &&
+            darkDetailOpenCategoryPickerOnLoad(
+                openCategoryPickerOnLoad = openCategoryPickerOnLoad,
+                detail = loadedDetail,
+                actionsEnabled = actionsEnabled,
+                pendingRecovery = inlinePendingRecovery,
+            )
+        ) {
+            categoryPickerOnLoadConsumed = true
+            categoryPickerSelection = loadedDetail?.editOrigin?.categoryId
+            categoryPickerOpen = true
+            editController.clearMessage()
+        }
+    }
     DarkTransactionDetailEffects(
         gateway = gateway,
         transactionId = transactionId,
@@ -144,6 +212,8 @@ internal fun DarkTransactionDetailSheet(
     val recheckVoid: () -> Unit = { darkRecheckVoidAction(voidController, scope, onVoidSuccess) }
     val onEditLanded: () -> Unit = {
         editExpanded = false
+        inlineState.cancel()
+        categoryPickerOpen = false
         reloadNonce += 1
         onEditSuccess()
     }
@@ -164,6 +234,114 @@ internal fun DarkTransactionDetailSheet(
     }
     val recheckEdit: () -> Unit = { darkRecheckEditAction(editController, scope, onEditLanded) }
     val refreshEditDetail: () -> Unit = { darkRefreshEditDetailAction(editController) { reloadNonce += 1 } }
+    val startInlineEdit: (DarkInlineField) -> Unit = { field ->
+        val origin = detail?.editOrigin
+        val version = origin?.currentVersionId
+        val allowed =
+            darkDetailInlineFieldEditable(
+                field = field,
+                detail = detail,
+                actionsEnabled = actionsEnabled,
+                annotationAvailable = annotationAvailable,
+                pendingRecovery = inlinePendingRecovery,
+            )
+        if (origin != null && version != null && allowed) {
+            val seedText =
+                when (field) {
+                    DarkInlineField.AMOUNT -> origin.amountText
+                    DarkInlineField.NOTE -> origin.note.orEmpty()
+                    else -> ""
+                }
+            if (inlineState.beginEdit(field, seedText, version, allowed)) {
+                editController.clearMessage()
+            }
+        }
+    }
+    val onInlineDraftChange: (String) -> Unit = { text ->
+        when (inlineState.activeField) {
+            DarkInlineField.AMOUNT -> inlineState.updateDraft(darkInlineAmountInput(text))
+            DarkInlineField.NOTE -> inlineState.updateDraft(darkLimitCodePoints(text, ENTRY_NOTE_MAX_CODE_POINTS))
+            else -> inlineState.updateDraft(text)
+        }
+        editController.clearMessage()
+    }
+    val cancelInlineEdit: () -> Unit = {
+        inlineState.cancel()
+        editController.clearMessage()
+    }
+    val confirmInlineEdit: () -> Unit = {
+        val field = inlineState.activeField
+        val origin = detail?.editOrigin
+        if (field != null && origin != null) {
+            if (inlineState.expectedVersion != origin.currentVersionId) {
+                inlineState.cancel()
+                editController.clearMessage()
+            } else {
+                val draft = inlineState.draftText
+                val newAmount = if (field == DarkInlineField.AMOUNT) draft else editAmount.ifEmpty { origin.amountText }
+                val newNote = if (field == DarkInlineField.NOTE) draft else editNote
+                editAmount = newAmount
+                editNote = newNote
+                editController.clearMessage()
+                darkConfirmEditAction(
+                    gateway = gateway,
+                    detail = detail,
+                    editAmount = newAmount,
+                    editCategoryId = editCategoryId ?: origin.categoryId,
+                    editFundingAccountId = editFundingAccountId ?: origin.fundingAccountId,
+                    editNote = newNote,
+                    editController = editController,
+                    voidController = voidController,
+                    newRequestId = newRequestId,
+                    scope = scope,
+                    onEditLanded = onEditLanded,
+                )
+            }
+        }
+    }
+    val openCategoryPicker: () -> Unit = {
+        val origin = detail?.editOrigin
+        if (categoryEditable && origin != null && !inlineState.isEditing) {
+            categoryPickerSelection = editCategoryId ?: origin.categoryId
+            categoryPickerOpen = true
+            editController.clearMessage()
+        }
+    }
+    val saveCategoryPicker: () -> Unit = {
+        val selected = categoryPickerSelection
+        val origin = detail?.editOrigin
+        if (selected != null && origin != null && !editController.submitting) {
+            editCategoryId = selected
+            editController.clearMessage()
+            darkConfirmEditAction(
+                gateway = gateway,
+                detail = detail,
+                editAmount = editAmount.ifEmpty { origin.amountText },
+                editCategoryId = selected,
+                editFundingAccountId = editFundingAccountId ?: origin.fundingAccountId,
+                editNote = editNote,
+                editController = editController,
+                voidController = voidController,
+                newRequestId = newRequestId,
+                scope = scope,
+                onEditLanded = onEditLanded,
+            )
+        }
+    }
+    val dismissDetailOrCancelInline: () -> Unit = {
+        when {
+            anySubmitting -> Unit
+            inlineState.isEditing -> {
+                inlineState.cancel()
+                editController.clearMessage()
+            }
+            categoryPickerOpen -> {
+                categoryPickerOpen = false
+                editController.clearMessage()
+            }
+            else -> onDismiss()
+        }
+    }
     val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     val topBarInset = statusBarTop + DETAIL_TOP_BAR_HEIGHT.dp
     QuietGlassSheetScaffold(
@@ -176,7 +354,7 @@ internal fun DarkTransactionDetailSheet(
                         .windowInsetsPadding(WindowInsets.statusBars),
             ) {
                 DarkDetailTopBar(
-                    onDismiss = { if (!anySubmitting) onDismiss() },
+                    onDismiss = dismissDetailOrCancelInline,
                     enabled = !anySubmitting,
                 )
             }
@@ -212,7 +390,6 @@ internal fun DarkTransactionDetailSheet(
                         )
                     }
                     else -> {
-                        val actionsEnabled = darkDetailActionsEnabled(anySubmitting, voidUnresolved, editUnresolved)
                         DarkDetailContent(
                             detail = loaded,
                             annotation = annotation,
@@ -290,6 +467,15 @@ internal fun DarkTransactionDetailSheet(
                             confirmEdit = confirmEdit,
                             recheckEdit = recheckEdit,
                             onRefreshEditDetail = refreshEditDetail,
+                            inlineState = inlineState,
+                            amountEditable = amountEditable,
+                            noteEditable = noteEditable,
+                            categoryEditable = categoryEditable,
+                            onStartInlineEdit = startInlineEdit,
+                            onInlineDraftChange = onInlineDraftChange,
+                            onConfirmInlineEdit = confirmInlineEdit,
+                            onCancelInlineEdit = cancelInlineEdit,
+                            onOpenCategoryPicker = openCategoryPicker,
                         )
                     }
                 }
@@ -310,6 +496,27 @@ internal fun DarkTransactionDetailSheet(
                 reloadNonce += 1
             },
             onReloadRequested = { reloadNonce += 1 },
+        )
+    }
+    val pickerDetail = detail
+    if (categoryPickerOpen && pickerDetail != null) {
+        DarkDetailInlineCategoryPickerDialog(
+            options = pickerDetail.editCategoryOptions,
+            selectedId = categoryPickerSelection,
+            saving = editController.submitting,
+            feedback = editController.editMessage,
+            feedbackIsError = true,
+            onSelect = { categoryId ->
+                categoryPickerSelection = categoryId
+                editController.clearMessage()
+            },
+            onDismiss = {
+                if (!editController.submitting) {
+                    categoryPickerOpen = false
+                    editController.clearMessage()
+                }
+            },
+            onSave = saveCategoryPicker,
         )
     }
 }

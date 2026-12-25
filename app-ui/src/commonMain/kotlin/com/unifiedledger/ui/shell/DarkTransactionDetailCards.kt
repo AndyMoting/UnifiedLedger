@@ -41,33 +41,105 @@ internal fun darkDetailSignedAmount(
 }
 
 @Composable
-internal fun DarkDetailAmountCard(detail: DarkTransactionDetailData) {
+internal fun DarkDetailAmountCard(
+    detail: DarkTransactionDetailData,
+    amountEditable: Boolean = false,
+    categoryEditable: Boolean = false,
+    amountEditing: Boolean = false,
+    amountDraft: String = "",
+    amountSaveEnabled: Boolean = false,
+    amountBusy: Boolean = false,
+    onAmountDraftChange: (String) -> Unit = {},
+    onEditAmount: () -> Unit = {},
+    onSaveAmount: () -> Unit = {},
+    onCancelAmount: () -> Unit = {},
+    onEditCategory: () -> Unit = {},
+) {
     val colors = DarkLedgerTheme.colors
     val textStyles = DarkLedgerTheme.textStyles
     val masked = LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()
+    val single = detail.legs.singleOrNull()
+    val cardShape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
+    val cardModifier =
+        if (single != null && amountEditable && !amountEditing) {
+            Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .clickable(role = Role.Button, onClickLabel = "修改金额", onClick = onEditAmount)
+        } else {
+            Modifier.fillMaxWidth()
+        }
     QuietTonalCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = cardModifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Text(
-            text = detail.kindLabel,
-            color = colors.muted,
-            style = textStyles.bodySmall,
-        )
-        val single = detail.legs.singleOrNull()
-        if (single != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = darkDetailSignedAmount(single, masked),
-                color = darkDetailAmountColor(single.amount.minorUnits),
-                style = textStyles.displaySmall.tabularNumbers(),
-            )
-            Text(
-                text = "${single.accountName} · ${single.categoryText}",
-                color = colors.ink2,
+                text = detail.kindLabel,
+                color = colors.muted,
                 style = textStyles.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            if (single != null && amountEditable && !amountEditing) {
+                DarkDetailInlineAffordance(label = "点按修改金额")
+            }
+        }
+        if (single != null) {
+            if (amountEditing) {
+                DarkDetailInlineAmountEditor(
+                    draft = amountDraft,
+                    masked = masked,
+                    busy = amountBusy,
+                    saveEnabled = amountSaveEnabled,
+                    onDraftChange = onAmountDraftChange,
+                    onSave = onSaveAmount,
+                    onCancel = onCancelAmount,
+                )
+            } else {
+                Text(
+                    text = darkDetailSignedAmount(single, masked),
+                    color = darkDetailAmountColor(single.amount.minorUnits),
+                    style = textStyles.displaySmall.tabularNumbers(),
+                )
+            }
+            if (categoryEditable && !amountEditing) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
+                            .clickable(role = Role.Button, onClickLabel = "修改分类", onClick = onEditCategory)
+                            .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${single.accountName} · ${single.categoryText}",
+                        color = colors.ink2,
+                        style = textStyles.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = DarkShellIcons.ChevronRight,
+                        contentDescription = "修改分类",
+                        tint = colors.faint,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else {
+                Text(
+                    text = "${single.accountName} · ${single.categoryText}",
+                    color = colors.ink2,
+                    style = textStyles.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         } else {
             detail.legs.forEach { leg ->
                 Row(
@@ -114,8 +186,21 @@ private fun darkDetailAmountColor(minorUnits: Long): androidx.compose.ui.graphic
 }
 
 @Composable
-internal fun DarkDetailInfoCard(detail: DarkTransactionDetailData) {
+internal fun DarkDetailInfoCard(
+    detail: DarkTransactionDetailData,
+    noteEditable: Boolean = false,
+    noteEditing: Boolean = false,
+    noteDraft: String = "",
+    noteSaveEnabled: Boolean = false,
+    noteBusy: Boolean = false,
+    onNoteDraftChange: (String) -> Unit = {},
+    onEditNote: () -> Unit = {},
+    onSaveNote: () -> Unit = {},
+    onCancelNote: () -> Unit = {},
+) {
+    val colors = DarkLedgerTheme.colors
     val sameTime = detail.occurredAtText == detail.statisticsAtText
+    val noteValue = detail.note?.takeIf { it.isNotBlank() } ?: "无备注"
     QuietTonalCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -128,7 +213,65 @@ internal fun DarkDetailInfoCard(detail: DarkTransactionDetailData) {
             DarkDetailInfoRow(label = "统计时间", value = detail.statisticsAtText)
         }
         DarkDetailInfoRow(label = "来源", value = detail.creationEntryLabel)
-        DarkDetailInfoRow(label = "备注", value = detail.note?.takeIf { it.isNotBlank() } ?: "无备注")
+        when {
+            noteEditing -> {
+                Text(
+                    text = "备注",
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                )
+                DarkDetailInlineNoteEditor(
+                    draft = noteDraft,
+                    busy = noteBusy,
+                    saveEnabled = noteSaveEnabled,
+                    onDraftChange = onNoteDraftChange,
+                    onSave = onSaveNote,
+                    onCancel = onCancelNote,
+                )
+            }
+            noteEditable -> {
+                DarkDetailEditableNoteRow(
+                    value = noteValue,
+                    onClick = onEditNote,
+                )
+            }
+            else -> {
+                DarkDetailInfoRow(label = "备注", value = noteValue)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DarkDetailEditableNoteRow(
+    value: String,
+    onClick: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
+                .clickable(role = Role.Button, onClickLabel = "修改备注", onClick = onClick)
+                .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "备注",
+            color = colors.muted,
+            fontSize = 12.sp,
+            modifier = Modifier.width(64.dp),
+        )
+        Text(
+            text = value,
+            color = colors.ink,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        DarkDetailInlineAffordance(label = "点按修改")
     }
 }
 
