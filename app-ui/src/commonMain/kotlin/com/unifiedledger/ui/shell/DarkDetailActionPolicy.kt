@@ -26,3 +26,65 @@ internal fun darkDetailActionsEnabled(
     voidUnresolved: Boolean,
     editUnresolved: Boolean,
 ): Boolean = !anySubmitting && !voidUnresolved && !editUnresolved
+
+/** Maps one inline-edit field to its compact surface; amount/note edit in place, others open pickers. */
+internal fun darkDetailInlineRoute(field: DarkInlineField): DarkInlineEditRoute =
+    when (field) {
+        DarkInlineField.AMOUNT,
+        DarkInlineField.NOTE,
+        -> DarkInlineEditRoute.INLINE_EDITOR
+        DarkInlineField.MERCHANT -> DarkInlineEditRoute.MERCHANT_PICKER
+        DarkInlineField.CATEGORY -> DarkInlineEditRoute.CATEGORY_PICKER
+    }
+
+/** Amount and note inline drafts are blocked by submission, unknown outcome and pending recovery. */
+internal fun darkDetailInlineEditingAllowed(
+    detail: DarkTransactionDetailData?,
+    submitting: Boolean,
+    unknownOutcome: Boolean,
+    pendingRecovery: Boolean,
+): Boolean =
+    detail != null &&
+        !detail.isVoided &&
+        detail.canEdit &&
+        detail.editOrigin != null &&
+        !submitting &&
+        !unknownOutcome &&
+        !pendingRecovery
+
+/**
+ * Per-field inline-edit gate: amount/note/category belong to the correction flow and need an edit
+ * origin; merchant belongs to the annotation flow and needs the annotation surface to be wired.
+ */
+internal fun darkDetailInlineFieldEditable(
+    field: DarkInlineField,
+    detail: DarkTransactionDetailData?,
+    actionsEnabled: Boolean,
+    annotationAvailable: Boolean,
+    pendingRecovery: Boolean,
+): Boolean {
+    if (detail == null || !actionsEnabled || pendingRecovery || detail.isVoided) return false
+    return when (darkDetailInlineRoute(field)) {
+        DarkInlineEditRoute.INLINE_EDITOR ->
+            detail.canEdit && detail.editOrigin != null
+        DarkInlineEditRoute.CATEGORY_PICKER ->
+            detail.canEdit && detail.editOrigin != null && detail.editCategoryOptions.isNotEmpty()
+        DarkInlineEditRoute.MERCHANT_PICKER -> annotationAvailable
+    }
+}
+
+/** Guard for swipe-to-change-category: opens the category picker once the loaded detail is editable. */
+internal fun darkDetailOpenCategoryPickerOnLoad(
+    openCategoryPickerOnLoad: Boolean,
+    detail: DarkTransactionDetailData?,
+    actionsEnabled: Boolean,
+    pendingRecovery: Boolean,
+): Boolean =
+    openCategoryPickerOnLoad &&
+        detail != null &&
+        !detail.isVoided &&
+        detail.canEdit &&
+        detail.editOrigin != null &&
+        detail.editCategoryOptions.isNotEmpty() &&
+        actionsEnabled &&
+        !pendingRecovery
