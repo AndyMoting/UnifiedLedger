@@ -11,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -57,23 +56,23 @@ internal fun QuietGlassIconButton(
     if (shouldUseGlassSurface(preset, backdrop != null)) {
         val darkTheme = colors.bg.luminance() < 0.5f
         val interactionSource = remember { MutableInteractionSource() }
-        val motion = rememberQuietGlassButtonMotion(interactionSource)
+        val motion = rememberQuietGlassButtonMotion(interactionSource, prominent = prominent)
         val rimGlint =
             Modifier.drawWithContent {
                 drawContent()
                 val pressure = motion.pressure
-                if (pressure <= 0f) return@drawWithContent
-                val strokeWidth = 1.dp.toPx()
+                val strokeWidth = 1.dp.toPx().coerceAtMost(2.5f)
                 val radius = (this.size.minDimension - strokeWidth) / 2f
+                val topGlint = Color.White.copy(alpha = 0.34f + 0.08f * pressure)
+                val bottomGlint = Color.White.copy(alpha = 0.08f + 0.04f * pressure)
                 val rimBrush =
-                    Brush.linearGradient(
-                        colors =
-                            listOf(
-                                Color.White.copy(alpha = 0.28f * pressure),
-                                Color.White.copy(alpha = 0.10f * pressure),
-                            ),
-                        start = Offset.Zero,
-                        end = Offset(this.size.width, this.size.height),
+                    Brush.verticalGradient(
+                        0.0f to topGlint,
+                        0.32f to Color.Transparent,
+                        0.68f to Color.Transparent,
+                        1.0f to bottomGlint,
+                        startY = 0f,
+                        endY = this.size.height,
                     )
                 drawCircle(
                     brush = rimBrush,
@@ -100,7 +99,7 @@ internal fun QuietGlassIconButton(
                     if (prominent) {
                         MochiGlass(
                             style = MochiGlassStyle.Regular,
-                            tint = colors.accent.copy(alpha = if (darkTheme) 0.34f else 0.24f),
+                            tint = colors.accent.copy(alpha = if (darkTheme) 0.12f else 0.14f),
                         )
                     } else {
                         MochiTheme.materials.controlGlass
