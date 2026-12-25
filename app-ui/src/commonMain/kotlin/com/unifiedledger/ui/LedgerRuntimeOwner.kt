@@ -1129,6 +1129,27 @@ class LedgerLeaseScope(
         }
 
     /**
+     * Suspend-capable variant of [leasedCurrentGraph] for parallel read-only queries under a single
+     * acquire-first operation lease; the lease is always released on normal return or cancellation.
+     */
+    suspend fun <T> leasedCurrentGraphSuspend(block: suspend (P503LedgerFacade, Generation) -> T): LeaseOutcome<T> =
+        when (val acquired = owner.acquireLease()) {
+            LeaseAcquireResult.RuntimeNotReady -> LeaseOutcome.NotReady
+            is LeaseAcquireResult.Acquired -> {
+                try {
+                    val facade = owner.facade
+                    if (facade == null) {
+                        LeaseOutcome.NotReady
+                    } else {
+                        LeaseOutcome.Completed(acquired.lease.generation, block(facade, acquired.lease.generation))
+                    }
+                } finally {
+                    acquired.lease.close()
+                }
+            }
+        }
+
+    /**
      * Section 4.3/4.4: like [withFacade], but reports whether a lease was acquired so a landing
      * hop can still distinguish "the runtime refused the work" from "the work produced a null
      * result", and carries the captured generation for the discard check.

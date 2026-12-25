@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -334,11 +335,14 @@ private fun DarkLedgerMonthBar(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
                 )
-                Text(
-                    text = "▾",
-                    color = if (canPickMonth) colors.muted else colors.faint,
-                    fontSize = 12.sp,
-                )
+                if (darkMonthPickerShowsDropdownAffordance(canPickMonth)) {
+                    Icon(
+                        imageVector = DarkShellIcons.ChevronDown,
+                        contentDescription = null,
+                        tint = colors.muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
         DarkMonthArrow(
@@ -703,6 +707,8 @@ internal fun darkAdjacentMonthEdges(
 internal fun darkMonthPickerMonths(selectableMonths: List<YearMonth>): List<YearMonth> = selectableMonths.reversed()
 
 internal fun darkMonthPickerLabel(month: YearMonth): String = "${month.year}年${month.month.ordinal + 1}月"
+
+internal fun darkMonthPickerShowsDropdownAffordance(canPickMonth: Boolean): Boolean = canPickMonth
 
 internal fun darkMonthPickerSelect(
     picked: YearMonth,

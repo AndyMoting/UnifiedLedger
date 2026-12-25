@@ -9,6 +9,21 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
 internal object DarkShellIcons {
+    val ChevronDown: ImageVector by lazy {
+        shellVectorIcon(
+            name = "DarkShell.ChevronDown",
+            pathData = "M6 9l6 6 6-6",
+            strokeWidth = 2.0f,
+        )
+    }
+
+    val ChevronRight: ImageVector by lazy {
+        shellVectorIcon(
+            name = "DarkShell.ChevronRight",
+            pathData = "M9 6l6 6-6 6",
+            strokeWidth = 2.0f,
+        )
+    }
     val Ledger: ImageVector by lazy {
         shellVectorIcon(
             name = "DarkShell.Ledger",

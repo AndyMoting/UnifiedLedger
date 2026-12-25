@@ -541,7 +541,10 @@ internal fun darkAccountPostingItem(row: P806AccountPostingRow): DarkAccountPost
         transactionId = row.transactionId,
         occurredAt = row.occurredAt,
         dateText = occurredAtLocalDateText(row.occurredAt),
-        title = row.note?.trim()?.takeIf { it.isNotEmpty() } ?: "无备注",
+        title =
+            row.note?.trim()?.takeIf { it.isNotEmpty() }
+                ?: row.categoryName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: transactionKindBusinessName(row.kind),
         kindLabel = transactionKindBusinessName(row.kind),
         minorUnits = row.amount.minorUnits,
         currency = row.amount.currency,

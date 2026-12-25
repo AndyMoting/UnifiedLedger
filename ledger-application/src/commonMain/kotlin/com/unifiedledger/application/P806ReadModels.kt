@@ -79,6 +79,7 @@ data class P806AccountPostingRow(
     val note: String?,
     val kind: TransactionKind,
     val amount: Money,
+    val categoryName: String? = null,
 )
 
 /** One page of account postings, with the cursor of the following page (`null` = last). */
