@@ -7,6 +7,7 @@ import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.domain.VoidReasonCode
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.P503StartupState
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
 import java.nio.file.Files
 import java.util.prefs.AbstractPreferences
@@ -28,6 +29,7 @@ class DesktopShellMigrationTest {
         val preferences = DesktopAppearancePreferences(InMemoryPreferences())
         assertEquals(AppearanceMode.FollowSystem, preferences.appearance())
         assertFalse(preferences.amountMasked())
+        assertEquals(UiStylePreset.IOS, preferences.stylePreset())
     }
 
     @Test
@@ -52,6 +54,31 @@ class DesktopShellMigrationTest {
         val store = InMemoryPreferences()
         store.put(DesktopAppearancePreferences.KEY_APPEARANCE, "Sepia")
         assertEquals(AppearanceMode.FollowSystem, DesktopAppearancePreferences(store).appearance())
+    }
+
+    @Test
+    fun stylePresetPersistsAcrossInstancesForEveryPreset() {
+        for (preset in UiStylePreset.entries) {
+            val store = InMemoryPreferences()
+            val first = DesktopAppearancePreferences(store)
+            first.setStylePreset(preset)
+
+            val second = DesktopAppearancePreferences(store)
+            assertEquals(preset, second.stylePreset())
+            assertEquals(
+                preset.name,
+                store.get(DesktopAppearancePreferences.KEY_STYLE_PRESET, null),
+            )
+            assertEquals(AppearanceMode.FollowSystem, second.appearance())
+        }
+    }
+
+    @Test
+    fun stylePresetTreatsUnknownStoredValueAsIos() {
+        val store = InMemoryPreferences()
+        store.put(DesktopAppearancePreferences.KEY_STYLE_PRESET, "Fluent")
+        assertEquals(UiStylePreset.IOS, DesktopAppearancePreferences(store).stylePreset())
+        assertEquals(UiStylePreset.IOS, DesktopAppearancePreferences.readStylePreset("Fluent"))
     }
 
     @Test
