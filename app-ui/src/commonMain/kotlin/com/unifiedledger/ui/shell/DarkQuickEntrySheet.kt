@@ -37,6 +37,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,6 +69,20 @@ import kotlinx.coroutines.launch
 
 internal const val DARK_ENTRY_NOTE_MAX_LENGTH = 40
 
+/** Persists the frozen UnknownCommit identity alongside the rememberSaveable entry draft. */
+internal val DARK_FROZEN_SNAPSHOT_SAVER: Saver<DarkEntryFrozenSnapshot?, String> =
+    Saver(
+        save = { snapshot -> snapshot?.encode() ?: "" },
+        restore = { encoded -> if (encoded.isEmpty()) null else DarkEntryFrozenSnapshot.decodeOrNull(encoded) },
+    )
+
+/** String-list saver for the quick-entry selected tag ids. */
+internal val DARK_SELECTED_TAG_IDS_SAVER: Saver<Set<String>, ArrayList<String>> =
+    Saver(
+        save = { ids -> ArrayList<String>().apply { addAll(ids) } },
+        restore = { saved -> saved.toSet() },
+    )
+
 private val KEY_ROW_SPACING = 6.dp
 private val KEY_HEIGHT = 42.dp
 private val SHEET_CONTROL_SIZE = 36.dp
@@ -95,6 +110,7 @@ internal fun darkQuickEntryHasUnsavedInput(
     interest: String = "",
     counterpartyEdited: Boolean = false,
     associationEdited: Boolean = false,
+    pendingCounterpartyName: String = "",
 ): Boolean =
     expression.isNotBlank() ||
         note.isNotBlank() ||
@@ -103,7 +119,8 @@ internal fun darkQuickEntryHasUnsavedInput(
         categoryEdited ||
         accountEdited ||
         counterpartyEdited ||
-        associationEdited
+        associationEdited ||
+        pendingCounterpartyName.isNotBlank()
 
 internal fun darkQuickEntryAvailableKinds(options: DarkEntryOptions): List<DarkEntryKind> =
     buildList {
@@ -177,8 +194,12 @@ fun DarkQuickEntrySheet(
     onActivityChange: (DarkQuickEntryActivityState) -> Unit = {},
     prefillOriginalTransactionId: TransactionId? = null,
     prefillCounterpartyId: CounterpartyId? = null,
+    frozenSnapshotStore: DarkEntryFrozenSnapshotStore? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    var savedFrozenSnapshot by rememberSaveable(stateSaver = DARK_FROZEN_SNAPSHOT_SAVER) {
+        mutableStateOf<DarkEntryFrozenSnapshot?>(null)
+    }
     val controller =
         remember(gateway, prefillOriginalTransactionId, prefillCounterpartyId) {
             gateway?.let {
@@ -186,6 +207,9 @@ fun DarkQuickEntrySheet(
                     gateway = it,
                     prefillOriginalTransactionId = prefillOriginalTransactionId,
                     prefillCounterpartyId = prefillCounterpartyId,
+                    initialFrozenSnapshot = savedFrozenSnapshot,
+                    frozenSnapshotStore = frozenSnapshotStore,
+                    onFrozenSnapshotChanged = { snapshot -> savedFrozenSnapshot = snapshot },
                 )
             }
         }
@@ -194,6 +218,7 @@ fun DarkQuickEntrySheet(
             if (reloadKey == 0) controller.load() else controller.reload()
         }
     }
+    val canDismiss = controller?.canDismiss ?: true
     Column(
         modifier =
             modifier
@@ -202,7 +227,10 @@ fun DarkQuickEntrySheet(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        DarkQuickEntryTopBar(onDismiss = onDismiss)
+        DarkQuickEntryTopBar(
+            onDismiss = { if (canDismiss) onDismiss() },
+            canDismiss = canDismiss,
+        )
         if (gateway == null || controller == null) {
             DarkSheetMessage(
                 text = NOT_READY_MESSAGE,
@@ -237,7 +265,10 @@ fun DarkQuickEntrySheet(
 }
 
 @Composable
-private fun DarkQuickEntryTopBar(onDismiss: () -> Unit) {
+private fun DarkQuickEntryTopBar(
+    onDismiss: () -> Unit,
+    canDismiss: Boolean = true,
+) {
     val colors = DarkLedgerTheme.colors
     Row(
         modifier =
@@ -251,6 +282,7 @@ private fun DarkQuickEntryTopBar(onDismiss: () -> Unit) {
             onClick = onDismiss,
             icon = DarkShellIcons.Close,
             contentDescription = "关闭",
+            enabled = canDismiss,
         )
         Spacer(Modifier.width(12.dp))
         Text(
@@ -268,6 +300,7 @@ private fun DarkSheetIconButton(
     icon: ImageVector,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     Box(
@@ -277,13 +310,13 @@ private fun DarkSheetIconButton(
                 .clip(CircleShape)
                 .background(colors.surface2)
                 .border(1.dp, colors.line2, CircleShape)
-                .clickable(role = Role.Button, onClick = onClick),
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = colors.ink,
+            tint = if (enabled) colors.ink else colors.faint,
             modifier = Modifier.size(18.dp),
         )
     }
@@ -331,7 +364,7 @@ private fun DarkQuickEntryContent(
     var selectedCounterpartyId by rememberSaveable { mutableStateOf(controller.prefillCounterpartyId?.value) }
     var selectedInterestCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var interestText by rememberSaveable { mutableStateOf("") }
-    var selectedTagIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedTagIds by rememberSaveable(stateSaver = DARK_SELECTED_TAG_IDS_SAVER) { mutableStateOf<Set<String>>(emptySet()) }
     var selectedMerchantId by rememberSaveable { mutableStateOf<String?>(null) }
     var associationExpanded by rememberSaveable { mutableStateOf(false) }
     var counterpartyExpanded by rememberSaveable { mutableStateOf(false) }
@@ -363,8 +396,13 @@ private fun DarkQuickEntryContent(
                     interest = interestText,
                     counterpartyEdited = counterpartyEdited,
                     associationEdited = associationEdited,
+                    pendingCounterpartyName = newCounterpartyName,
                 ),
-            busy = controller.submitting || controller.unknownCommitMessage != null || controller.rechecking,
+            busy =
+                controller.isSubmitting ||
+                    controller.hasUnknownCommit ||
+                    controller.rechecking ||
+                    creatingCounterparty,
         )
     SideEffect {
         onActivityChange(activity)
@@ -385,9 +423,8 @@ private fun DarkQuickEntryContent(
         if (kind == DarkEntryKind.COLLECT) (interestPreview as? DarkEntryAmountPreview.Invalid)?.message else null
     val inlineMessage = message ?: previewError
     val submitEnabled =
-        !controller.submitting &&
+        controller.canDismiss &&
             !controller.rechecking &&
-            controller.unknownCommitMessage == null &&
             !creatingCounterparty
     val selectedRefundCandidate = refundCandidates.firstOrNull { it.transactionId.value == selectedOriginalTransactionId }
 
@@ -777,10 +814,12 @@ private fun DarkQuickEntryContent(
             Spacer(Modifier.height(8.dp))
         }
         DarkEntryKeypad(
-            onKey = onKey,
+            onKey = { key -> if (controller.canDismiss) onKey(key) },
             onClear = {
-                expression = ""
-                message = null
+                if (controller.canDismiss) {
+                    expression = ""
+                    message = null
+                }
             },
             onSubmit = onSubmit,
             submitting = controller.submitting,
@@ -1134,12 +1173,13 @@ private fun DarkUnknownCommitBanner(
                     enabled = !rechecking,
                     onClick = onRecheck,
                 )
+            } else {
+                DarkEntryActionText(
+                    text = "知道了",
+                    enabled = !rechecking,
+                    onClick = onDismiss,
+                )
             }
-            DarkEntryActionText(
-                text = if (canRecheck) "放弃" else "知道了",
-                enabled = !rechecking,
-                onClick = onDismiss,
-            )
         }
     }
 }

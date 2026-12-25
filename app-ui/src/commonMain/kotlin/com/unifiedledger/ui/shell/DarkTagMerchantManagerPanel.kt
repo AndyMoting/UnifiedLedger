@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +84,10 @@ internal class DarkTagMerchantManagerController(
 
     val counterpartyAvailable: Boolean
         get() = gateway?.counterpartyAvailable == true
+
+    /** Dismissal and exit navigation are blocked while any catalog write is in flight. */
+    val canDismiss: Boolean
+        get() = !busy
 
     suspend fun load(): DarkTagMerchantCatalogResult {
         loading = true
@@ -260,12 +265,19 @@ internal fun DarkTagMerchantManagerPanel(
     onCatalogChanged: () -> Unit = {},
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
+    onBusyChanged: (Boolean) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val controller = remember(gateway) { DarkTagMerchantManagerController(gateway) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(gateway, reloadKey) {
         controller.load()
+    }
+    LaunchedEffect(controller.busy) {
+        onBusyChanged(controller.busy)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onBusyChanged(false) }
     }
     val tabs =
         buildList {
@@ -287,7 +299,11 @@ internal fun DarkTagMerchantManagerPanel(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        DarkManagerTopBar(title = "标签 / 商家 / 往来对象", onDismiss = onDismiss)
+        DarkManagerTopBar(
+            title = "标签 / 商家 / 往来对象",
+            onDismiss = { if (controller.canDismiss) onDismiss() },
+            canDismiss = controller.canDismiss,
+        )
         if (tabs.isEmpty()) {
             DarkManagerNotice(
                 text = controller.loadError ?: "当前暂不支持标签与商家管理",
@@ -303,9 +319,12 @@ internal fun DarkTagMerchantManagerPanel(
                 DarkChip(
                     text = tab.label,
                     selected = tab == selectedTab,
+                    enabled = controller.canDismiss,
                     onClick = {
-                        selectedTabName = tab.name
-                        controller.clearFeedback()
+                        if (controller.canDismiss) {
+                            selectedTabName = tab.name
+                            controller.clearFeedback()
+                        }
                     },
                 )
             }
@@ -370,6 +389,7 @@ internal fun DarkTagMerchantManagerPanel(
 private fun DarkManagerTopBar(
     title: String,
     onDismiss: () -> Unit,
+    canDismiss: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
@@ -383,13 +403,13 @@ private fun DarkManagerTopBar(
                     .clip(CircleShape)
                     .background(colors.surface2)
                     .border(1.dp, colors.line2, CircleShape)
-                    .clickable(role = Role.Button, onClick = onDismiss),
+                    .clickable(enabled = canDismiss, role = Role.Button, onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = DarkShellIcons.Close,
                 contentDescription = "关闭",
-                tint = colors.ink,
+                tint = if (canDismiss) colors.ink else colors.faint,
                 modifier = Modifier.size(18.dp),
             )
         }

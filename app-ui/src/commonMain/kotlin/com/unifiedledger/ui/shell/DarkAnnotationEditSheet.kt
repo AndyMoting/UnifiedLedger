@@ -86,6 +86,10 @@ internal class DarkAnnotationEditController(
         private set
     private var loadedTransactionId: TransactionId? = null
 
+    /** Dismissal is blocked while an annotation write is in flight. */
+    val canDismiss: Boolean
+        get() = !submitting
+
     suspend fun load(transactionId: TransactionId): Boolean {
         loadedTransactionId = transactionId
         loading = true
@@ -300,15 +304,20 @@ internal fun DarkAnnotationEditSheet(
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
     onSubmittingChange: (Boolean) -> Unit = {},
+    onBusyChanged: (Boolean) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val controller = remember(gateway, transactionId) { DarkAnnotationEditController(gateway) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(controller.submitting) {
         onSubmittingChange(controller.submitting)
+        onBusyChanged(controller.submitting)
     }
     DisposableEffect(Unit) {
-        onDispose { onSubmittingChange(false) }
+        onDispose {
+            onSubmittingChange(false)
+            onBusyChanged(false)
+        }
     }
     LaunchedEffect(gateway, transactionId, reloadKey) {
         controller.load(transactionId)
@@ -332,13 +341,17 @@ internal fun DarkAnnotationEditSheet(
                         .clip(CircleShape)
                         .background(colors.surface2)
                         .border(1.dp, colors.line2, CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss),
+                        .clickable(
+                            enabled = controller.canDismiss,
+                            role = Role.Button,
+                            onClick = { if (controller.canDismiss) onDismiss() },
+                        ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = DarkShellIcons.Close,
                     contentDescription = "关闭",
-                    tint = colors.ink,
+                    tint = if (controller.canDismiss) colors.ink else colors.faint,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -431,8 +444,8 @@ internal fun DarkAnnotationEditSheet(
                         Box(modifier = Modifier.weight(1f)) {
                             DarkSecondaryButton(
                                 text = "取消",
-                                enabled = !controller.submitting,
-                                onClick = onDismiss,
+                                enabled = controller.canDismiss,
+                                onClick = { if (controller.canDismiss) onDismiss() },
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {

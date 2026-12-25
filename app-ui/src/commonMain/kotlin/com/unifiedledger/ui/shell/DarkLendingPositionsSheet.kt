@@ -188,8 +188,11 @@ internal class DarkLendingPositionsController(
         private set
     var detailError by mutableStateOf<String?>(null)
         private set
+    var detailRequestToken: Int by mutableStateOf(0)
+        private set
 
     suspend fun load(): DarkLendingPositionsResult {
+        detailRequestToken += 1
         loading = true
         loadError = null
         val active = gateway
@@ -218,8 +221,7 @@ internal class DarkLendingPositionsController(
             is DarkLendingPositionsResult.Unavailable -> {
                 positions = null
                 loadError = result.message
-                detail = null
-                detailError = null
+                clearSelection()
             }
         }
         return result
@@ -227,26 +229,29 @@ internal class DarkLendingPositionsController(
 
     suspend fun inspect(counterpartyId: CounterpartyId): DarkLendingPositionLookupResult {
         selectedCounterpartyId = counterpartyId
+        val token = ++detailRequestToken
         detailLoading = true
         detailError = null
         val active = gateway
         if (active == null) {
-            detailLoading = false
-            detail = null
-            detailError = DARK_LENDING_POSITIONS_UNWIRED_TEXT
+            if (isCurrentDetailRequest(token, counterpartyId)) {
+                detailLoading = false
+                detail = null
+                detailError = DARK_LENDING_POSITIONS_UNWIRED_TEXT
+            }
             return DarkLendingPositionLookupResult.Unavailable(DARK_LENDING_POSITIONS_UNWIRED_TEXT)
         }
         val result =
             try {
                 active.findPosition(counterpartyId)
             } catch (cancelled: CancellationException) {
-                detailLoading = false
+                if (isCurrentDetailRequest(token, counterpartyId)) detailLoading = false
                 throw cancelled
             } catch (failure: Exception) {
                 DarkLendingPositionLookupResult.Unavailable(DARK_LENDING_POSITIONS_FAILED_TEXT)
-            } finally {
-                detailLoading = false
             }
+        if (!isCurrentDetailRequest(token, counterpartyId)) return result
+        detailLoading = false
         when (result) {
             is DarkLendingPositionLookupResult.Found -> {
                 detail = result.position
@@ -265,11 +270,17 @@ internal class DarkLendingPositionsController(
     }
 
     fun clearSelection() {
+        detailRequestToken += 1
         selectedCounterpartyId = null
         detail = null
         detailLoading = false
         detailError = null
     }
+
+    private fun isCurrentDetailRequest(
+        token: Int,
+        counterpartyId: CounterpartyId,
+    ): Boolean = token == detailRequestToken && selectedCounterpartyId == counterpartyId
 }
 
 internal fun darkLendingMaskAmountText(
@@ -343,7 +354,10 @@ internal fun DarkLendingPositionsSheet(
                         .clip(CircleShape)
                         .background(colors.surface2)
                         .border(1.dp, colors.line2, CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss),
+                        .clickable(role = Role.Button, onClick = {
+                            controller.clearSelection()
+                            onDismiss()
+                        }),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
