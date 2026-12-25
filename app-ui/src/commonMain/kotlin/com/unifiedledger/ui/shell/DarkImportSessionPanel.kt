@@ -103,6 +103,12 @@ internal fun DarkImportSessionPanel(
                         .background(colors.surface)
                         .padding(12.dp),
             )
+            if (controller.undoRecoveryVisible) {
+                DarkImportSessionUndoRecoveryBanner(
+                    controller = controller,
+                    onRecheckUndo = { controller.recheckUndo(scope) },
+                )
+            }
             DarkImportSessionListCard(
                 controller = controller,
                 onRefresh = { controller.refresh(scope) },
@@ -115,7 +121,6 @@ internal fun DarkImportSessionPanel(
                     onRetryDetail = { controller.openSession(selectedInputRef, scope) },
                     onRepreview = { controller.repreviewUndo(scope) },
                     onRequestUndo = { confirmInputRef = selectedInputRef },
-                    onRecheckUndo = { controller.recheckUndo(scope) },
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -244,7 +249,6 @@ private fun DarkImportSessionDetailCard(
     onRetryDetail: () -> Unit,
     onRepreview: () -> Unit,
     onRequestUndo: () -> Unit,
-    onRecheckUndo: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
     Column(
@@ -289,7 +293,6 @@ private fun DarkImportSessionDetailCard(
                 controller = controller,
                 onRepreview = onRepreview,
                 onRequestUndo = onRequestUndo,
-                onRecheckUndo = onRecheckUndo,
             )
         } else {
             controller.withheldNotice?.let { line ->
@@ -304,7 +307,6 @@ private fun DarkImportSessionUndoArea(
     controller: DarkImportSessionController,
     onRepreview: () -> Unit,
     onRequestUndo: () -> Unit,
-    onRecheckUndo: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
     Column(
@@ -390,6 +392,9 @@ private fun DarkImportSessionUndoArea(
         }
         when (controller.undoPhase) {
             DarkImportSessionUndoPhase.READY -> {
+                controller.undoMessage?.let { message ->
+                    Text(text = message, color = colors.signal, fontSize = 12.sp)
+                }
                 if (controller.canConfirmUndo) {
                     DarkDangerButton(
                         text = "撤销整批导入",
@@ -416,19 +421,7 @@ private fun DarkImportSessionUndoArea(
                 Text(text = "正在提交整批撤销，不会自动重试…", color = colors.ink2, fontSize = 12.sp)
             }
 
-            DarkImportSessionUndoPhase.UNKNOWN -> {
-                Text(
-                    text = controller.undoMessage ?: DARK_IMPORT_SESSION_UNDO_UNKNOWN_PROMPT,
-                    color = colors.signal,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                DarkSecondaryButton(
-                    text = if (controller.rechecking) "正在核对…" else "核对状态",
-                    enabled = controller.canRecheckUndo,
-                    onClick = onRecheckUndo,
-                )
-            }
+            DarkImportSessionUndoPhase.UNKNOWN -> Unit
 
             DarkImportSessionUndoPhase.SUCCEEDED -> {
                 val voided = controller.undoReceipt?.voidedTransactionIds?.size
@@ -449,6 +442,53 @@ private fun DarkImportSessionUndoArea(
             DarkImportSessionUndoPhase.PREVIEWING,
             -> Text(text = DARK_IMPORT_SESSION_UNDO_PREVIEW_LOADING_MESSAGE, color = colors.muted, fontSize = 12.sp)
         }
+    }
+}
+
+/**
+ * Independent Undo recovery section: rendered whenever any unresolved frozen undo exists,
+ * regardless of whether the session detail is loaded/Recorded/Aggregated. The recheck button is
+ * therefore always reachable from the frozen request itself.
+ */
+@Composable
+private fun DarkImportSessionUndoRecoveryBanner(
+    controller: DarkImportSessionController,
+    onRecheckUndo: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(SESSION_CARD_RADIUS)
+                .background(colors.surface)
+                .border(1.dp, colors.signal, SESSION_CARD_RADIUS)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "撤销状态待核对",
+            color = colors.ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = controller.undoMessage ?: DARK_IMPORT_UNKNOWN_SAFETY_WARNING,
+            color = colors.signal,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        controller.undoDiagnostic?.let { diagnostic ->
+            Text(text = diagnostic, color = colors.muted, fontSize = 12.sp)
+        }
+        if (controller.undoPhase == DarkImportSessionUndoPhase.SUBMITTING) {
+            Text(text = "正在提交整批撤销，不会自动重试…", color = colors.ink2, fontSize = 12.sp)
+        }
+        DarkSecondaryButton(
+            text = if (controller.rechecking) "正在核对…" else "核对状态",
+            enabled = controller.canRecheckUndo,
+            onClick = onRecheckUndo,
+        )
     }
 }
 

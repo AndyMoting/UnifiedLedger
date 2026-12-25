@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
+import com.unifiedledger.application.ImportRouteReplacementTarget
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.ROUTE_REPLACEMENT_CONFIRM_TEXT
@@ -67,6 +68,14 @@ internal fun DarkRouteReplacementSheet(
     val previewData = controller.previewData
     val preview = previewData?.preview
     if (preview == null) {
+        if (controller.frozenRequest != null) {
+            DarkRouteReplacementFrozenRecoverySheet(
+                controller = controller,
+                onDismiss = onDismiss,
+                modifier = modifier,
+            )
+            return
+        }
         if (controller.loading) {
             Box(
                 modifier = modifier.fillMaxSize().background(colors.bgDeep.copy(alpha = 0.72f)),
@@ -146,6 +155,11 @@ internal fun DarkRouteReplacementSheet(
                 color = colors.muted,
                 fontSize = 12.sp,
             )
+            if (controller.frozenRequest != null) {
+                controller.frozenTargetLines.forEach { line ->
+                    Text(text = line, color = colors.ink, fontSize = 12.sp)
+                }
+            }
             when (preview.offer) {
                 is ImportRouteReplacementPreviewOffer.CompleteOwnTransfer ->
                     DarkRouteReplacementTransferPicker(
@@ -181,6 +195,70 @@ internal fun DarkRouteReplacementSheet(
                     onClick = { controller.reloadPreview(scope) },
                 )
             }
+        }
+    }
+}
+
+/**
+ * Recovery-only sheet rendered directly from the frozen request when no preview is available:
+ * the user still sees the frozen target and can trigger the read-only 「核对状态」 recheck.
+ */
+@Composable
+private fun DarkRouteReplacementFrozenRecoverySheet(
+    controller: DarkRouteReplacementController,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    val scope = rememberCoroutineScope()
+    val canClose = controller.canDismiss
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(colors.bgDeep.copy(alpha = 0.72f)),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .clip(ROUTE_SHEET_RADIUS)
+                    .background(colors.surface)
+                    .border(1.dp, colors.line2, ROUTE_SHEET_RADIUS)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "入账方式修改待核对",
+                    color = colors.ink,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "关闭",
+                    color = if (canClose) colors.accentText else colors.faint,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = canClose, role = Role.Button, onClick = onDismiss)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+            controller.frozenRequestIdText?.let { requestId ->
+                Text(text = "请求编号：$requestId", color = colors.ink2, fontSize = 12.sp)
+            }
+            controller.frozenTargetLines.forEach { line ->
+                Text(text = line, color = colors.ink, fontSize = 13.sp)
+            }
+            DarkRouteReplacementStatus(controller = controller, scope = scope)
         }
     }
 }
@@ -241,6 +319,23 @@ private fun DarkRouteReplacementRefundPicker(
 ) {
     val colors = DarkLedgerTheme.colors
     val preview = controller.preview ?: return
+    val frozenTarget = controller.frozenRequest?.target as? ImportRouteReplacementTarget.LinkedRefund
+    if (frozenTarget != null && (controller.submitUnknown || controller.submitting)) {
+        // Render the frozen original expense target directly from the frozen request instead
+        // of staying on the initial "加载中" copy waiting for a candidate page that never loads.
+        Text(
+            text = "冻结的原支出：${frozenTarget.originalTransactionId.value}",
+            color = colors.ink,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = "冻结的到账账户：${frozenTarget.destinationAccountId.value}",
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        return
+    }
     val page = controller.refundCandidates
     val candidates = routeReplacementRefundCandidates(preview, page.rows)
     Text(
@@ -311,11 +406,14 @@ private fun DarkRouteReplacementStatus(
     }
     if (controller.submitUnknown) {
         Text(
-            text = controller.commitMessage ?: DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE,
+            text = DARK_IMPORT_UNKNOWN_SAFETY_WARNING,
             color = colors.signal,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )
+        controller.commitDiagnostic?.let { diagnostic ->
+            Text(text = diagnostic, color = colors.muted, fontSize = 12.sp)
+        }
         controller.recheckMessage?.let { message ->
             Text(text = message, color = colors.muted, fontSize = 12.sp)
         }

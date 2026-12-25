@@ -12,6 +12,7 @@ import com.unifiedledger.application.ImportRouteReplacementPreviewOffer
 import com.unifiedledger.application.ImportRouteReplacementReceipt
 import com.unifiedledger.application.ImportRouteReplacementRequest
 import com.unifiedledger.application.ImportRouteReplacementResult
+import com.unifiedledger.application.ImportRouteReplacementTarget
 import com.unifiedledger.application.PaymentAccountOption
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.TransactionId
@@ -60,6 +61,7 @@ internal data class DarkRouteReplacementFrozenOperationSnapshot(
     val transferAccountsUnavailable: Boolean = false,
     val previewGeneration: Generation? = null,
     val message: String? = null,
+    val diagnostic: String? = null,
 )
 
 /** Lifecycle-stable holder Wave 2 can host in the shell/saved state for the route controller. */
@@ -119,6 +121,8 @@ internal class DarkRouteReplacementController(
         private set
     var commitMessage by mutableStateOf<String?>(null)
         private set
+    var commitDiagnostic by mutableStateOf<String?>(null)
+        private set
     var previewGeneration by mutableStateOf<Generation?>(null)
         private set
     var refundCandidatesLoaded by mutableStateOf(false)
@@ -138,8 +142,37 @@ internal class DarkRouteReplacementController(
     val preview: ImportRouteReplacementPreview?
         get() = previewData?.preview
 
+    /**
+     * An unresolved frozen request always renders recovery directly from the frozen request even
+     * when the preview is absent (or only the frozen request carries the target).
+     */
     val entryVisible: Boolean
-        get() = preview != null
+        get() = preview != null || submitUnknown || frozenRequest != null
+
+    val frozenRecoveryVisible: Boolean
+        get() = frozenRequest != null && (submitUnknown || !canDismiss)
+
+    /** Display-only facts of the frozen target for the recovery UI (never used as authority). */
+    val frozenTargetLines: List<String>
+        get() =
+            when (val target = frozenRequest?.target) {
+                is ImportRouteReplacementTarget.CompleteOwnTransfer ->
+                    listOf(
+                        "固定转出账户：${target.fromAccountId.value}",
+                        "固定转入账户：${target.toAccountId.value}",
+                    )
+
+                is ImportRouteReplacementTarget.LinkedRefund ->
+                    listOf(
+                        "冻结的原支出：${target.originalTransactionId.value}",
+                        "冻结的到账账户：${target.destinationAccountId.value}",
+                    )
+
+                null -> emptyList()
+            }
+
+    val frozenRequestIdText: String?
+        get() = frozenRequest?.identity.requestId?.value
 
     val isBusy: Boolean
         get() = loading || refundCandidates.loading || submitting || rechecking
@@ -165,13 +198,14 @@ internal class DarkRouteReplacementController(
             transferAccountsUnavailable = data?.transferAccountsUnavailable == true,
             previewGeneration = previewGeneration,
             message = commitMessage,
+            diagnostic = commitDiagnostic,
         )
     }
 
     /** Restore hook for an unresolved frozen operation from Activity/Compose recreation. */
     fun restoreFrozenOperation(snapshot: DarkRouteReplacementFrozenOperationSnapshot?) {
         if (snapshot == null) return
-        transactionId = snapshot.transactionId
+        transactionId = snapshot.transactionId ?: snapshot.preview?.transactionId
         previewGeneration = snapshot.previewGeneration
         if (snapshot.preview != null) {
             previewOutcome =
@@ -190,9 +224,23 @@ internal class DarkRouteReplacementController(
                             RouteReplacementTargetOptions.Loaded(snapshot.transferAccounts)
                         }
 
-                    is ImportRouteReplacementPreviewOffer.LinkedRefund -> RouteReplacementTargetOptions.NotLoaded
+                    is ImportRouteReplacementPreviewOffer.LinkedRefund -> RouteReplacementTargetOptions.Loaded(emptyList())
                 }
+        } else {
+            previewOutcome = null
+            targetOptions = RouteReplacementTargetOptions.NotLoaded
         }
+        // Populate the display target/candidate state directly from the frozen request so the
+        // LinkedRefund recovery UI shows the frozen original expense instead of staying in loading.
+        targetDraft =
+            when (val target = snapshot.request.target) {
+                is ImportRouteReplacementTarget.CompleteOwnTransfer ->
+                    RouteReplacementTargetDraft.Transfer(target.toAccountId)
+
+                is ImportRouteReplacementTarget.LinkedRefund ->
+                    RouteReplacementTargetDraft.LinkedRefund(target.originalTransactionId)
+            }
+        refundCandidatesLoaded = snapshot.preview?.offer is ImportRouteReplacementPreviewOffer.LinkedRefund
         frozenRequest = snapshot.request
         submitUnknown = true
         submitting = false
@@ -200,14 +248,20 @@ internal class DarkRouteReplacementController(
         stale = false
         notice = null
         checkOutcome = RouteReplacementCheckOutcome.NONE
-        commitMessage = snapshot.message?.takeIf { it.isNotBlank() } ?: DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
-        operationStore?.snapshot = snapshot
+        commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+        commitDiagnostic =
+            snapshot.diagnostic?.takeIf { it.isNotBlank() && it != DARK_IMPORT_UNKNOWN_SAFETY_WARNING }
+                ?: snapshot.message?.takeIf { it.isNotBlank() && it != DARK_IMPORT_UNKNOWN_SAFETY_WARNING }
+        operationStore?.snapshot = snapshot.copy(message = commitMessage, diagnostic = commitDiagnostic)
         refreshBusy()
     }
 
-    private fun persistFrozenOperation(message: String?) {
+    private fun persistFrozenOperation(
+        message: String?,
+        diagnostic: String? = commitDiagnostic,
+    ) {
         val snapshot = frozenOperationSnapshot() ?: return
-        operationStore?.snapshot = snapshot.copy(message = message)
+        operationStore?.snapshot = snapshot.copy(message = message, diagnostic = diagnostic)
     }
 
     private fun clearFrozenOperation() {
@@ -289,6 +343,7 @@ internal class DarkRouteReplacementController(
         receipt = null
         frozenRequest = null
         commitMessage = null
+        commitDiagnostic = null
         stale = false
         clearFrozenOperation()
         refreshBusy()
@@ -553,36 +608,52 @@ internal class DarkRouteReplacementController(
             targetError = DARK_ROUTE_REPLACEMENT_INVALID_TARGET_MESSAGE
             return
         }
+        val dispatch = DarkDispatchTracker()
         frozenRequest = request
         submitting = true
         submitUnknown = false
         targetError = null
         commitMessage = null
+        commitDiagnostic = null
         notice = null
         stale = false
         checkOutcome = RouteReplacementCheckOutcome.NONE
-        persistFrozenOperation(DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE)
+        persistFrozenOperation(DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE, diagnostic = null)
         refreshBusy()
         try {
             val outcome =
                 try {
-                    active.executeRouteReplacementAt(request, previewGeneration)
+                    active.executeRouteReplacementAt(
+                        request,
+                        previewGeneration,
+                        onDispatched = dispatch::markDispatched,
+                    )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     DarkRouteReplacementExecutionResult.UnknownCommit(request, DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE)
                 }
-            handleExecutionOutcome(outcome, request)
+            handleExecutionOutcome(outcome, request, active)
         } catch (cancelled: CancellationException) {
             if (submitting && !submitUnknown) {
-                // Dispatch may already have committed: cancellation after dispatch stays unresolved
-                // with the exact frozen request, never a clean READY state or a fresh request id.
                 submitting = false
-                submitUnknown = true
-                frozenRequest = request
-                checkOutcome = RouteReplacementCheckOutcome.NONE
-                commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
-                persistFrozenOperation(DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE)
+                if (dispatch.dispatched) {
+                    // Dispatch already ran: cancellation stays unresolved with the exact frozen request.
+                    submitUnknown = true
+                    frozenRequest = request
+                    checkOutcome = RouteReplacementCheckOutcome.NONE
+                    commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+                    commitDiagnostic = null
+                    persistFrozenOperation(DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE, diagnostic = null)
+                } else {
+                    // Proven pre-dispatch: release the temporary freeze so dismiss/retry stay safe.
+                    submitUnknown = false
+                    frozenRequest = null
+                    checkOutcome = RouteReplacementCheckOutcome.NONE
+                    commitMessage = DARK_ROUTE_REPLACEMENT_CANCELLED_MESSAGE
+                    commitDiagnostic = null
+                    clearFrozenOperation()
+                }
             }
             throw cancelled
         } finally {
@@ -591,23 +662,47 @@ internal class DarkRouteReplacementController(
         }
     }
 
+    private fun enterRouteUnknown(
+        request: ImportRouteReplacementRequest,
+        diagnostic: String?,
+    ) {
+        submitting = false
+        submitUnknown = true
+        frozenRequest = request
+        checkOutcome = RouteReplacementCheckOutcome.NONE
+        commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+        commitDiagnostic = diagnostic?.takeIf { it.isNotBlank() && it != DARK_IMPORT_UNKNOWN_SAFETY_WARNING }
+        persistFrozenOperation(commitMessage, commitDiagnostic)
+    }
+
     private fun handleExecutionOutcome(
         outcome: DarkRouteReplacementExecutionResult,
         request: ImportRouteReplacementRequest,
+        active: DarkImportGateway? = null,
     ) {
         when (outcome) {
             is DarkRouteReplacementExecutionResult.Completed -> {
+                val executionGeneration = outcome.executionGeneration
+                if (
+                    executionGeneration != null &&
+                    active != null &&
+                    !active.isCurrentGeneration(executionGeneration)
+                ) {
+                    // Main-thread landing guard: never clear the frozen request or apply stale state
+                    // to the new ledger after a post-dispatch generation change.
+                    enterRouteUnknown(request, diagnostic = DARK_IMPORT_GENERATION_CHANGED_MESSAGE)
+                    refreshBusy()
+                    return
+                }
                 submitting = false
                 applyReplacementResult(outcome.result, request)
             }
 
             is DarkRouteReplacementExecutionResult.UnknownCommit -> {
-                submitting = false
-                submitUnknown = true
-                frozenRequest = request
-                checkOutcome = RouteReplacementCheckOutcome.NONE
-                commitMessage = outcome.message.ifBlank { DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE }
-                persistFrozenOperation(commitMessage)
+                val diagnostic =
+                    outcome.diagnostic
+                        ?: outcome.message.takeIf { it.isNotBlank() && it != DARK_IMPORT_UNKNOWN_SAFETY_WARNING }
+                enterRouteUnknown(request, diagnostic)
             }
 
             is DarkRouteReplacementExecutionResult.NotSent -> {
@@ -617,6 +712,19 @@ internal class DarkRouteReplacementController(
                 notice = RouteReplacementNotice.NotSent
                 checkOutcome = RouteReplacementCheckOutcome.NONE
                 commitMessage = outcome.message.ifBlank { DARK_ROUTE_REPLACEMENT_CONFIRM_FAILED_MESSAGE }
+                commitDiagnostic = null
+                clearFrozenOperation()
+            }
+
+            is DarkRouteReplacementExecutionResult.StalePreview -> {
+                submitting = false
+                submitUnknown = false
+                frozenRequest = null
+                stale = true
+                notice = RouteReplacementNotice.GraphChanged
+                checkOutcome = RouteReplacementCheckOutcome.NONE
+                commitMessage = null
+                commitDiagnostic = null
                 clearFrozenOperation()
             }
         }
@@ -638,6 +746,7 @@ internal class DarkRouteReplacementController(
                 frozenRequest = null
                 checkOutcome = RouteReplacementCheckOutcome.NONE
                 commitMessage = null
+                commitDiagnostic = null
                 clearFrozenOperation()
                 val code = result.diagnostic.code
                 when {
@@ -674,6 +783,7 @@ internal class DarkRouteReplacementController(
         notice = null
         checkOutcome = RouteReplacementCheckOutcome.NONE
         commitMessage = null
+        commitDiagnostic = null
         stale = false
         clearFrozenOperation()
         if (lastNotifiedReceiptRequestId != receipt.requestId) {
@@ -694,6 +804,8 @@ internal class DarkRouteReplacementController(
         val retained = frozenRequest ?: return
         if (!submitUnknown || submitting || rechecking) return
         rechecking = true
+        val previousDiagnostic = commitDiagnostic
+        commitDiagnostic = null
         checkOutcome = RouteReplacementCheckOutcome.NONE
         refreshBusy()
         try {
@@ -708,6 +820,15 @@ internal class DarkRouteReplacementController(
             if (frozenRequest != retained || !submitUnknown) return
             when (resolution) {
                 is ImportRouteReplacementCommitResolution.MatchingReceipt -> {
+                    // Recheck landing guard: a different ledger must never receive this receipt.
+                    val currentLedger = active.ledgerId
+                    if (currentLedger != null && currentLedger != retained.identity.ledgerId) {
+                        checkOutcome = RouteReplacementCheckOutcome.UNAVAILABLE
+                        commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+                        commitDiagnostic = DARK_IMPORT_LEDGER_CHANGED_MESSAGE
+                        refreshBusy()
+                        return
+                    }
                     landReplacementReceipt(resolution.receipt, retained)
                 }
 
@@ -719,26 +840,31 @@ internal class DarkRouteReplacementController(
                     notice = RouteReplacementNotice.RequestIdentityConflict(retained.identity.requestId)
                     checkOutcome = RouteReplacementCheckOutcome.NONE
                     commitMessage = null
+                    commitDiagnostic = null
                     clearFrozenOperation()
                     refreshBusy()
                 }
 
                 ImportRouteReplacementCommitResolution.Absent -> {
                     checkOutcome = RouteReplacementCheckOutcome.ABSENT
-                    commitMessage = null
+                    commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+                    commitDiagnostic = previousDiagnostic
                     refreshBusy()
                 }
 
                 ImportRouteReplacementCommitResolution.Unavailable -> {
                     checkOutcome = RouteReplacementCheckOutcome.UNAVAILABLE
-                    commitMessage = null
+                    commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+                    commitDiagnostic = previousDiagnostic
                     refreshBusy()
                 }
             }
         } catch (cancelled: CancellationException) {
             submitUnknown = true
             frozenRequest = retained
-            persistFrozenOperation(commitMessage ?: DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE)
+            commitMessage = DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE
+            commitDiagnostic = previousDiagnostic
+            persistFrozenOperation(commitMessage, commitDiagnostic)
             throw cancelled
         } finally {
             rechecking = false
