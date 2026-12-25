@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -61,7 +62,9 @@ import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.refundCandidateRowText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
@@ -87,7 +90,7 @@ private val KEY_ROW_SPACING = 6.dp
 private val KEY_HEIGHT = 42.dp
 private val SHEET_CONTROL_SIZE = 36.dp
 
-internal fun capDarkEntryNote(text: String): String = if (text.length <= DARK_ENTRY_NOTE_MAX_LENGTH) text else text.take(DARK_ENTRY_NOTE_MAX_LENGTH)
+internal fun capDarkEntryNote(text: String): String = darkLimitCodePoints(text, DARK_ENTRY_NOTE_MAX_LENGTH)
 
 data class DarkQuickEntryActivityState(
     val hasUnsavedInput: Boolean = false,
@@ -155,6 +158,69 @@ internal data class DarkQuickEntrySelection(
     val destinationAccountId: String?,
 )
 
+internal data class DarkQuickEntryTypeScopedFields(
+    val selectedCounterpartyId: String? = null,
+    val selectedOriginalTransactionId: String? = null,
+    val destinationAccountId: String? = null,
+    val selectedInterestCategoryId: String? = null,
+    val interestText: String = "",
+)
+
+/**
+ * Applies the type-switch clearing matrix: transfer destination account, lending counterparty,
+ * refund source transaction and collect interest fields are type-specific and are cleared when
+ * the user switches away (and never restored by switching back). Category/account revalidation
+ * and notes/amounts stay on their existing cross-type rules.
+ */
+internal fun darkQuickEntryClearTypeScopedFields(
+    previousKind: DarkEntryKind,
+    nextKind: DarkEntryKind,
+    selectedCounterpartyId: String?,
+    selectedOriginalTransactionId: String?,
+    destinationAccountId: String?,
+    selectedInterestCategoryId: String?,
+    interestText: String,
+): DarkQuickEntryTypeScopedFields {
+    if (previousKind == nextKind) {
+        return DarkQuickEntryTypeScopedFields(
+            selectedCounterpartyId = selectedCounterpartyId,
+            selectedOriginalTransactionId = selectedOriginalTransactionId,
+            destinationAccountId = destinationAccountId,
+            selectedInterestCategoryId = selectedInterestCategoryId,
+            interestText = interestText,
+        )
+    }
+    val leftLending =
+        previousKind == DarkEntryKind.LEND || previousKind == DarkEntryKind.COLLECT
+    val touchesCollect = previousKind == DarkEntryKind.COLLECT || nextKind == DarkEntryKind.COLLECT
+    return DarkQuickEntryTypeScopedFields(
+        selectedCounterpartyId = if (leftLending) null else selectedCounterpartyId,
+        selectedOriginalTransactionId =
+            if (previousKind == DarkEntryKind.REFUND && nextKind != DarkEntryKind.REFUND) {
+                null
+            } else {
+                selectedOriginalTransactionId
+            },
+        destinationAccountId =
+            if (previousKind == DarkEntryKind.TRANSFER && nextKind != DarkEntryKind.TRANSFER) {
+                null
+            } else {
+                destinationAccountId
+            },
+        selectedInterestCategoryId = if (touchesCollect) null else selectedInterestCategoryId,
+        interestText = if (touchesCollect) "" else interestText,
+    )
+}
+
+internal fun darkRefundRemainingCaption(
+    candidate: ManualRefundCandidate?,
+    masked: Boolean,
+): String =
+    candidate?.let {
+        val raw = "剩余可退 ¥${formatMinorUnits(it.remaining.minorUnits, it.remaining.currency.precision)}"
+        if (masked) maskAmountText(raw) else raw
+    } ?: "请选择原支出"
+
 /** Re-validates the selected category and accounts against the options for the current kind. */
 internal fun darkQuickEntryRevalidateSelection(
     options: DarkEntryOptions,
@@ -196,13 +262,17 @@ fun DarkQuickEntrySheet(
     prefillOriginalTransactionId: TransactionId? = null,
     prefillCounterpartyId: CounterpartyId? = null,
     frozenSnapshotStore: DarkEntryFrozenSnapshotStore? = null,
+    ledgerGenerationKey: String = "",
+    onBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
-    var savedFrozenSnapshot by rememberSaveable(stateSaver = DARK_FROZEN_SNAPSHOT_SAVER) {
+    val scope = rememberCoroutineScope()
+    val creatingCounterpartyState = remember { mutableStateOf(false) }
+    var savedFrozenSnapshot by rememberSaveable(ledgerGenerationKey, stateSaver = DARK_FROZEN_SNAPSHOT_SAVER) {
         mutableStateOf<DarkEntryFrozenSnapshot?>(null)
     }
     val controller =
-        remember(gateway, prefillOriginalTransactionId, prefillCounterpartyId) {
+        remember(gateway, prefillOriginalTransactionId, prefillCounterpartyId, frozenSnapshotStore, ledgerGenerationKey) {
             gateway?.let {
                 DarkEntryController(
                     gateway = it,
@@ -211,6 +281,10 @@ fun DarkQuickEntrySheet(
                     initialFrozenSnapshot = savedFrozenSnapshot,
                     frozenSnapshotStore = frozenSnapshotStore,
                     onFrozenSnapshotChanged = { snapshot -> savedFrozenSnapshot = snapshot },
+                    ledgerGenerationKey = ledgerGenerationKey,
+                    onBusyChanged = { busy ->
+                        onBusyChanged?.invoke(busy || creatingCounterpartyState.value)
+                    },
                 )
             }
         }
@@ -232,6 +306,24 @@ fun DarkQuickEntrySheet(
             onDismiss = { if (canDismiss) onDismiss() },
             canDismiss = canDismiss,
         )
+        if (controller != null && controller.hasUnknownCommit) {
+            // Rendered outside the options branch so frozen recovery (recheck) stays reachable
+            // even while options are loading or failed to load.
+            DarkUnknownCommitBanner(
+                message = controller.unknownCommitMessage ?: UNKNOWN_COMMIT_MESSAGE,
+                recheckMessage = controller.recheckMessage,
+                canRecheck = controller.frozenUnknown != null,
+                rechecking = controller.rechecking,
+                onRecheck = {
+                    scope.launch {
+                        val outcome = controller.recheckUnknown()
+                        if (outcome == DarkEntryRecheckOutcome.Confirmed) onSaved()
+                    }
+                },
+                onDismiss = { controller.dismissUnknownCommit() },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
         if (gateway == null || controller == null) {
             DarkSheetMessage(
                 text = NOT_READY_MESSAGE,
@@ -245,8 +337,9 @@ fun DarkQuickEntrySheet(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else if (options == null) {
-                DarkSheetMessage(
-                    text = controller.loadError ?: "暂时读不到账户和分类，请稍后再试",
+                DarkEntryLoadError(
+                    message = controller.loadError ?: "暂时读不到账户和分类，请稍后再试",
+                    onRetry = { scope.launch { controller.load() } },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
@@ -258,6 +351,8 @@ fun DarkQuickEntrySheet(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         initialKind = initialKind,
                         onActivityChange = onActivityChange,
+                        onBusyChanged = onBusyChanged,
+                        creatingCounterpartyState = creatingCounterpartyState,
                     )
                 }
             }
@@ -343,6 +438,29 @@ private fun DarkSheetMessage(
 }
 
 @Composable
+private fun DarkEntryLoadError(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    Column(
+        modifier = modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = message,
+            color = colors.muted,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(12.dp))
+        DarkEntryActionText(text = "重试", enabled = true, onClick = onRetry)
+    }
+}
+
+@Composable
 private fun DarkQuickEntryContent(
     controller: DarkEntryController,
     options: DarkEntryOptions,
@@ -350,9 +468,11 @@ private fun DarkQuickEntryContent(
     modifier: Modifier = Modifier,
     initialKind: DarkEntryKind = DarkEntryKind.EXPENSE,
     onActivityChange: (DarkQuickEntryActivityState) -> Unit = {},
+    onBusyChanged: ((Boolean) -> Unit)? = null,
+    creatingCounterpartyState: MutableState<Boolean> = remember { mutableStateOf(false) },
 ) {
-    val colors = DarkLedgerTheme.colors
     val scope = rememberCoroutineScope()
+    val masked = LocalAppearancePreferences.current.amountMasked()
     val availableKinds = remember(options) { darkQuickEntryAvailableKinds(options) }
     val resolvedInitialKind = if (initialKind in availableKinds) initialKind else availableKinds.first()
     var kind by rememberSaveable(initialKind) { mutableStateOf(darkQuickEntryInitialKind(initialKind = resolvedInitialKind)) }
@@ -370,7 +490,7 @@ private fun DarkQuickEntryContent(
     var associationExpanded by rememberSaveable { mutableStateOf(false) }
     var counterpartyExpanded by rememberSaveable { mutableStateOf(false) }
     var newCounterpartyName by rememberSaveable { mutableStateOf("") }
-    var creatingCounterparty by remember { mutableStateOf(false) }
+    val creatingCounterparty = creatingCounterpartyState.value
     var counterpartyMessage by remember { mutableStateOf<String?>(null) }
     var refundCandidates by remember { mutableStateOf<List<ManualRefundCandidate>>(emptyList()) }
     var refundHasMore by remember { mutableStateOf(false) }
@@ -385,6 +505,14 @@ private fun DarkQuickEntryContent(
     var counterpartyEdited by rememberSaveable { mutableStateOf(false) }
     var associationEdited by rememberSaveable { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+
+    val writeLocked = controller.submitting || controller.rechecking || controller.hasUnknownCommit
+    val writeBusy = writeLocked || creatingCounterparty
+    fun setCreatingCounterparty(active: Boolean) {
+        creatingCounterpartyState.value = active
+        onBusyChanged?.invoke(active || controller.isBusy)
+    }
+
     val activity =
         DarkQuickEntryActivityState(
             hasUnsavedInput =
@@ -399,11 +527,7 @@ private fun DarkQuickEntryContent(
                     associationEdited = associationEdited,
                     pendingCounterpartyName = newCounterpartyName,
                 ),
-            busy =
-                controller.isSubmitting ||
-                    controller.hasUnknownCommit ||
-                    controller.rechecking ||
-                    creatingCounterparty,
+            busy = controller.isBusy || creatingCounterparty,
             hasUnknownCommit = controller.hasUnknownCommit,
         )
     SideEffect {
@@ -424,11 +548,14 @@ private fun DarkQuickEntryContent(
     val interestError =
         if (kind == DarkEntryKind.COLLECT) (interestPreview as? DarkEntryAmountPreview.Invalid)?.message else null
     val inlineMessage = message ?: previewError
-    val submitEnabled =
-        controller.canDismiss &&
-            !controller.rechecking &&
-            !creatingCounterparty
     val selectedRefundCandidate = refundCandidates.firstOrNull { it.transactionId.value == selectedOriginalTransactionId }
+    val amountCaption =
+        when (kind) {
+            DarkEntryKind.REFUND -> darkRefundRemainingCaption(selectedRefundCandidate, masked)
+            DarkEntryKind.LEND -> "借出本金"
+            DarkEntryKind.COLLECT -> "收回本金"
+            else -> null
+        }
 
     fun loadRefundPage(
         pageOffset: Int,
@@ -475,7 +602,11 @@ private fun DarkQuickEntryContent(
                 destinationAccountId = destinationAccountId,
             )
         if (sourceAccountId != selection.sourceAccountId) sourceAccountId = selection.sourceAccountId
-        if (destinationAccountId != selection.destinationAccountId) destinationAccountId = selection.destinationAccountId
+        if (kind == DarkEntryKind.TRANSFER) {
+            if (destinationAccountId != selection.destinationAccountId) destinationAccountId = selection.destinationAccountId
+        } else if (destinationAccountId != null) {
+            destinationAccountId = null
+        }
         if (selectedCategoryId != selection.categoryId) selectedCategoryId = selection.categoryId
         if (kind == DarkEntryKind.COLLECT) {
             val nextInterest =
@@ -493,21 +624,21 @@ private fun DarkQuickEntryContent(
 
     val createCounterparty: () -> Unit = {
         val trimmed = newCounterpartyName.trim()
-        if (!creatingCounterparty) {
+        if (!writeBusy && !creatingCounterparty) {
             if (trimmed.isEmpty()) {
                 counterpartyMessage = "名称不能为空"
             } else {
-                creatingCounterparty = true
+                setCreatingCounterparty(true)
                 counterpartyMessage = null
                 scope.launch {
                     val result =
                         try {
                             controller.createCounterparty(trimmed)
                         } catch (cancelled: CancellationException) {
-                            creatingCounterparty = false
+                            setCreatingCounterparty(false)
                             throw cancelled
                         }
-                    creatingCounterparty = false
+                    setCreatingCounterparty(false)
                     when (result) {
                         is DarkCounterpartyCreateResult.Created -> {
                             selectedCounterpartyId = result.counterpartyId.value
@@ -529,40 +660,73 @@ private fun DarkQuickEntryContent(
         message = null
     }
     val onSubmit: () -> Unit = {
-        message = null
-        scope.launch {
-            val outcome =
-                controller.submit(
-                    kind = kind,
-                    draft = draft,
-                    categoryId = selectedCategoryId?.let { CategoryId(it) },
-                    accountId = sourceAccountId?.let { AccountId(it) },
-                    destinationAccountId =
-                        if (kind == DarkEntryKind.TRANSFER) {
-                            destinationAccountId?.let { AccountId(it) }
-                        } else {
-                            null
-                        },
-                    note = note,
-                    originalTransactionId =
-                        selectedOriginalTransactionId?.let { TransactionId(it) }
-                            ?: controller.prefillOriginalTransactionId,
-                    arrivedAt = null,
-                    counterpartyId =
-                        selectedCounterpartyId?.let { CounterpartyId(it) }
-                            ?: controller.prefillCounterpartyId,
-                    interestDraft = DarkExpressionDraft(interestText),
-                    interestCategoryId = selectedInterestCategoryId?.let { CategoryId(it) },
-                    tagIds = selectedTagIds.map { TagId(it) }.toSet(),
-                    merchantId = selectedMerchantId?.let { MerchantId(it) },
-                    refundRemainingMinorUnits = selectedRefundCandidate?.remaining?.minorUnits,
-                )
-            when (outcome) {
-                DarkEntrySubmitOutcome.Success -> onSaved()
-                is DarkEntrySubmitOutcome.Rejected -> message = outcome.message
-                is DarkEntrySubmitOutcome.UnknownCommit -> message = outcome.message
-                DarkEntrySubmitOutcome.Busy -> Unit
+        if (!writeBusy) {
+            message = null
+            scope.launch {
+                val outcome =
+                    controller.submit(
+                        kind = kind,
+                        draft = draft,
+                        categoryId = selectedCategoryId?.let { CategoryId(it) },
+                        accountId = sourceAccountId?.let { AccountId(it) },
+                        destinationAccountId =
+                            if (kind == DarkEntryKind.TRANSFER) {
+                                destinationAccountId?.let { AccountId(it) }
+                            } else {
+                                null
+                            },
+                        note = note,
+                        originalTransactionId = selectedOriginalTransactionId?.let { TransactionId(it) },
+                        arrivedAt = null,
+                        counterpartyId = selectedCounterpartyId?.let { CounterpartyId(it) },
+                        interestDraft = DarkExpressionDraft(interestText),
+                        interestCategoryId = selectedInterestCategoryId?.let { CategoryId(it) },
+                        tagIds = selectedTagIds.map { TagId(it) }.toSet(),
+                        merchantId = selectedMerchantId?.let { MerchantId(it) },
+                        refundRemainingMinorUnits = selectedRefundCandidate?.remaining?.minorUnits,
+                    )
+                when (outcome) {
+                    DarkEntrySubmitOutcome.Success -> onSaved()
+                    is DarkEntrySubmitOutcome.Rejected -> message = outcome.message
+                    is DarkEntrySubmitOutcome.UnknownCommit -> message = outcome.message
+                    DarkEntrySubmitOutcome.Busy -> Unit
+                }
             }
+        }
+    }
+    val onSelectKind: (DarkEntryKind) -> Unit = { next ->
+        val previous = kind
+        if (previous != next && !writeBusy) {
+            val cleared =
+                darkQuickEntryClearTypeScopedFields(
+                    previousKind = previous,
+                    nextKind = next,
+                    selectedCounterpartyId = selectedCounterpartyId,
+                    selectedOriginalTransactionId = selectedOriginalTransactionId,
+                    destinationAccountId = destinationAccountId,
+                    selectedInterestCategoryId = selectedInterestCategoryId,
+                    interestText = interestText,
+                )
+            controller.onEntryKindChanged(previous, next)
+            selectedCounterpartyId = cleared.selectedCounterpartyId
+            selectedOriginalTransactionId = cleared.selectedOriginalTransactionId
+            destinationAccountId = cleared.destinationAccountId
+            selectedInterestCategoryId = cleared.selectedInterestCategoryId
+            interestText = cleared.interestText
+            kind = next
+            kindEdited = true
+            val selection =
+                darkQuickEntryRevalidateSelection(
+                    options = options,
+                    kind = next,
+                    selectedCategoryId = selectedCategoryId,
+                    sourceAccountId = sourceAccountId,
+                    destinationAccountId = cleared.destinationAccountId,
+                )
+            selectedCategoryId = selection.categoryId
+            sourceAccountId = selection.sourceAccountId
+            destinationAccountId = if (next == DarkEntryKind.TRANSFER) selection.destinationAccountId else null
+            message = null
         }
     }
 
@@ -570,264 +734,351 @@ private fun DarkQuickEntryContent(
         DarkEntrySegmented(
             selected = kind,
             kinds = availableKinds,
-            onSelect = { next ->
-                val selection =
-                    darkQuickEntryRevalidateSelection(
-                        options = options,
-                        kind = next,
-                        selectedCategoryId = selectedCategoryId,
-                        sourceAccountId = sourceAccountId,
-                        destinationAccountId = destinationAccountId,
-                    )
-                kind = next
-                kindEdited = true
-                selectedCategoryId = selection.categoryId
-                sourceAccountId = selection.sourceAccountId
-                destinationAccountId = selection.destinationAccountId
-                message = null
-            },
+            onSelect = onSelectKind,
         )
         Spacer(Modifier.height(8.dp))
-        when (kind) {
-            DarkEntryKind.EXPENSE, DarkEntryKind.INCOME ->
-                DarkCategoryGrid(
-                    categories = categories,
-                    selectedId = selectedCategoryId,
-                    onSelect = {
-                        selectedCategoryId = it
-                        categoryEdited = true
-                        message = null
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+        DarkQuickEntryKindSection(
+            kind = kind,
+            options = options,
+            categories = categories,
+            selectedCategoryId = selectedCategoryId,
+            onSelectCategory = {
+                selectedCategoryId = it
+                categoryEdited = true
+                message = null
+            },
+            sourceAccountId = sourceAccountId,
+            destinationAccountId = destinationAccountId,
+            onSelectSourceAccount = {
+                sourceAccountId = it
+                accountEdited = true
+                message = null
+            },
+            onSelectDestinationAccount = {
+                destinationAccountId = it
+                accountEdited = true
+                message = null
+            },
+            onSwapAccounts = {
+                val previous = sourceAccountId
+                sourceAccountId = destinationAccountId
+                destinationAccountId = previous
+                accountEdited = true
+                message = null
+            },
+            selectedRefundCandidate = selectedRefundCandidate,
+            selectedOriginalTransactionId = selectedOriginalTransactionId,
+            refundCandidates = refundCandidates,
+            refundHasMore = refundHasMore,
+            refundLoading = refundLoading,
+            refundLoaded = refundLoaded,
+            refundError = refundError,
+            refundPickerExpanded = refundPickerExpanded,
+            onToggleRefundPicker = { refundPickerExpanded = !refundPickerExpanded },
+            onSelectRefundCandidate = {
+                selectedOriginalTransactionId = it.transactionId.value
+                refundPickerExpanded = false
+                message = null
+            },
+            onLoadMoreRefund = { loadRefundPage(pageOffset = refundNextOffset, append = true) },
+            onRetryRefund = {
+                loadRefundPage(
+                    pageOffset = if (refundCandidates.isEmpty()) 0 else refundNextOffset,
+                    append = refundCandidates.isNotEmpty(),
                 )
-            DarkEntryKind.TRANSFER ->
-                DarkTransferSection(
-                    options = options,
-                    sourceAccountId = sourceAccountId,
-                    destinationAccountId = destinationAccountId,
-                    onSourceSelect = {
-                        sourceAccountId = it
-                        accountEdited = true
-                        message = null
-                    },
-                    onDestinationSelect = {
-                        destinationAccountId = it
-                        accountEdited = true
-                        message = null
-                    },
-                    onSwap = {
-                        val previous = sourceAccountId
-                        sourceAccountId = destinationAccountId
-                        destinationAccountId = previous
-                        accountEdited = true
-                        message = null
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            DarkEntryKind.REFUND ->
-                DarkRefundSection(
-                    selectedCandidate = selectedRefundCandidate,
-                    selectedTransactionId = selectedOriginalTransactionId,
-                    candidates = refundCandidates,
-                    hasMore = refundHasMore,
-                    loading = refundLoading,
-                    loaded = refundLoaded,
-                    error = refundError,
-                    pickerExpanded = refundPickerExpanded,
-                    onTogglePicker = { refundPickerExpanded = !refundPickerExpanded },
-                    onSelectCandidate = {
-                        selectedOriginalTransactionId = it.transactionId.value
-                        refundPickerExpanded = false
-                        message = null
-                    },
-                    onLoadMore = { loadRefundPage(pageOffset = refundNextOffset, append = true) },
-                    onRetry = {
-                        loadRefundPage(
-                            pageOffset = if (refundCandidates.isEmpty()) 0 else refundNextOffset,
-                            append = refundCandidates.isNotEmpty(),
-                        )
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            DarkEntryKind.LEND ->
-                DarkLendingCounterpartySection(
-                    options = options,
-                    selectedId = selectedCounterpartyId,
-                    onSelect = {
-                        selectedCounterpartyId = it
-                        counterpartyEdited = true
-                        message = null
-                    },
-                    newExpanded = counterpartyExpanded,
-                    newName = newCounterpartyName,
-                    onToggleNew = {
-                        counterpartyExpanded = !counterpartyExpanded
-                        counterpartyMessage = null
-                    },
-                    onChangeNewName = { newCounterpartyName = it },
-                    onCreateNew = createCounterparty,
-                    creating = creatingCounterparty,
-                    message = counterpartyMessage,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            DarkEntryKind.COLLECT ->
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "利息分类",
-                        color = colors.muted,
-                        fontSize = 12.sp,
-                    )
-                    DarkCategoryGrid(
-                        categories = options.interestCategories,
-                        selectedId = selectedInterestCategoryId,
-                        onSelect = {
-                            selectedInterestCategoryId = it
-                            message = null
-                        },
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    )
-                    DarkLendingCounterpartySection(
-                        options = options,
-                        selectedId = selectedCounterpartyId,
-                        onSelect = {
-                            selectedCounterpartyId = it
-                            counterpartyEdited = true
-                            message = null
-                        },
-                        newExpanded = counterpartyExpanded,
-                        newName = newCounterpartyName,
-                        onToggleNew = {
-                            counterpartyExpanded = !counterpartyExpanded
-                            counterpartyMessage = null
-                        },
-                        onChangeNewName = { newCounterpartyName = it },
-                        onCreateNew = createCounterparty,
-                        creating = creatingCounterparty,
-                        message = counterpartyMessage,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-        }
-        if (kind != DarkEntryKind.TRANSFER) {
-            Spacer(Modifier.height(8.dp))
-            DarkAccountPickerRow(
-                title =
-                    when (kind) {
-                        DarkEntryKind.REFUND -> "到账"
-                        DarkEntryKind.LEND -> "借出"
-                        DarkEntryKind.COLLECT -> "收回"
-                        else -> "账户"
-                    },
-                accounts = darkQuickEntryAccounts(options, kind),
-                selectedId = sourceAccountId,
-                onSelect = {
-                    sourceAccountId = it
-                    accountEdited = true
-                    message = null
-                },
-            )
-        }
-        if (kind == DarkEntryKind.COLLECT) {
-            Spacer(Modifier.height(6.dp))
-            DarkInterestInput(
-                value = interestText,
-                error = interestError,
-                onValueChange = {
-                    interestText = it
-                    message = null
-                },
-            )
-        }
-        if (kind != DarkEntryKind.TRANSFER && kind != DarkEntryKind.REFUND) {
-            Spacer(Modifier.height(6.dp))
-            DarkAssociationSection(
-                options = options,
-                expanded = associationExpanded,
-                onToggleExpanded = { associationExpanded = !associationExpanded },
-                selectedTagIds = selectedTagIds,
-                onToggleTag = { id ->
-                    selectedTagIds = if (id in selectedTagIds) selectedTagIds - id else selectedTagIds + id
-                    associationEdited = true
-                    message = null
-                },
-                selectedMerchantId = selectedMerchantId,
-                onSelectMerchant = { id ->
-                    selectedMerchantId = id
-                    associationEdited = true
-                    message = null
-                },
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (kind == DarkEntryKind.REFUND) "到账日期 · ${options.todayText}" else "日期 · ${options.todayText}",
-            color = colors.muted,
-            fontSize = 12.sp,
+            },
+            selectedCounterpartyId = selectedCounterpartyId,
+            onSelectCounterparty = {
+                selectedCounterpartyId = it
+                counterpartyEdited = true
+                message = null
+            },
+            counterpartyExpanded = counterpartyExpanded,
+            newCounterpartyName = newCounterpartyName,
+            onToggleNewCounterparty = {
+                counterpartyExpanded = !counterpartyExpanded
+                counterpartyMessage = null
+            },
+            onChangeNewCounterpartyName = { newCounterpartyName = it },
+            onCreateCounterparty = createCounterparty,
+            creatingCounterparty = creatingCounterparty,
+            counterpartyWriteEnabled = !writeLocked,
+            counterpartyMessage = counterpartyMessage,
+            selectedInterestCategoryId = selectedInterestCategoryId,
+            onSelectInterestCategory = {
+                selectedInterestCategoryId = it
+                message = null
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         )
-        Spacer(Modifier.height(4.dp))
-        val amountCaption =
-            when (kind) {
-                DarkEntryKind.REFUND ->
-                    selectedRefundCandidate?.let {
-                        "剩余可退 ¥${formatMinorUnits(it.remaining.minorUnits, it.remaining.currency.precision)}"
-                    } ?: "请选择原支出"
-                DarkEntryKind.LEND -> "借出本金"
-                DarkEntryKind.COLLECT -> "收回本金"
-                else -> null
-            }
-        DarkAmountDisplay(
-            expression = draft.displayExpression,
+        DarkQuickEntryDetailsSection(
+            kind = kind,
+            options = options,
+            sourceAccountId = sourceAccountId,
+            onSelectSourceAccount = {
+                sourceAccountId = it
+                accountEdited = true
+                message = null
+            },
+            interestText = interestText,
+            interestError = interestError,
+            onInterestTextChange = {
+                interestText = it
+                message = null
+            },
+            associationExpanded = associationExpanded,
+            onToggleAssociation = { associationExpanded = !associationExpanded },
+            selectedTagIds = selectedTagIds,
+            onToggleTag = { id ->
+                selectedTagIds = if (id in selectedTagIds) selectedTagIds - id else selectedTagIds + id
+                associationEdited = true
+                message = null
+            },
+            selectedMerchantId = selectedMerchantId,
+            onSelectMerchant = { id ->
+                selectedMerchantId = id
+                associationEdited = true
+                message = null
+            },
+            expressionText = draft.displayExpression,
             amountText = amountText,
-            isInvalid = preview is DarkEntryAmountPreview.Invalid,
-            message = inlineMessage,
-            caption = amountCaption,
-        )
-        if (controller.unknownCommitMessage != null) {
-            Spacer(Modifier.height(4.dp))
-            DarkUnknownCommitBanner(
-                message = controller.unknownCommitMessage.orEmpty(),
-                recheckMessage = controller.recheckMessage,
-                canRecheck = controller.frozenUnknown != null,
-                rechecking = controller.rechecking,
-                onRecheck = {
-                    scope.launch {
-                        val outcome = controller.recheckUnknown()
-                        if (outcome == DarkEntryRecheckOutcome.Confirmed) onSaved()
-                    }
-                },
-                onDismiss = {
-                    controller.dismissUnknownCommit()
-                    message = null
-                },
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        if (kind != DarkEntryKind.REFUND) {
-            DarkNoteField(
-                note = note,
-                onNoteChange = {
-                    note = capDarkEntryNote(it)
-                    message = null
-                },
-            )
-            Spacer(Modifier.height(8.dp))
-        }
-        DarkEntryKeypad(
-            onKey = { key -> if (controller.canDismiss) onKey(key) },
-            onClear = {
-                if (controller.canDismiss) {
-                    expression = ""
-                    message = null
-                }
+            isAmountInvalid = preview is DarkEntryAmountPreview.Invalid,
+            inlineMessage = inlineMessage,
+            amountCaption = amountCaption,
+            note = note,
+            onNoteChange = {
+                note = capDarkEntryNote(it)
+                message = null
+            },
+            canDismiss = controller.canDismiss,
+            onKey = onKey,
+            onClearInput = {
+                expression = ""
+                message = null
             },
             onSubmit = onSubmit,
             submitting = controller.submitting,
-            submitEnabled = submitEnabled,
+            submitEnabled = !writeBusy,
         )
         Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun DarkQuickEntryDetailsSection(
+    kind: DarkEntryKind,
+    options: DarkEntryOptions,
+    sourceAccountId: String?,
+    onSelectSourceAccount: (String) -> Unit,
+    interestText: String,
+    interestError: String?,
+    onInterestTextChange: (String) -> Unit,
+    associationExpanded: Boolean,
+    onToggleAssociation: () -> Unit,
+    selectedTagIds: Set<String>,
+    onToggleTag: (String) -> Unit,
+    selectedMerchantId: String?,
+    onSelectMerchant: (String?) -> Unit,
+    expressionText: String,
+    amountText: String,
+    isAmountInvalid: Boolean,
+    inlineMessage: String?,
+    amountCaption: String?,
+    note: String,
+    onNoteChange: (String) -> Unit,
+    canDismiss: Boolean,
+    onKey: (DarkExpressionKey) -> Unit,
+    onClearInput: () -> Unit,
+    onSubmit: () -> Unit,
+    submitting: Boolean,
+    submitEnabled: Boolean,
+) {
+    val colors = DarkLedgerTheme.colors
+    if (kind != DarkEntryKind.TRANSFER) {
+        Spacer(Modifier.height(8.dp))
+        DarkAccountPickerRow(
+            title =
+                when (kind) {
+                    DarkEntryKind.REFUND -> "到账"
+                    DarkEntryKind.LEND -> "借出"
+                    DarkEntryKind.COLLECT -> "收回"
+                    else -> "账户"
+                },
+            accounts = darkQuickEntryAccounts(options, kind),
+            selectedId = sourceAccountId,
+            onSelect = onSelectSourceAccount,
+        )
+    }
+    if (kind == DarkEntryKind.COLLECT) {
+        Spacer(Modifier.height(6.dp))
+        DarkInterestInput(
+            value = interestText,
+            error = interestError,
+            onValueChange = onInterestTextChange,
+        )
+    }
+    if (kind != DarkEntryKind.TRANSFER && kind != DarkEntryKind.REFUND) {
+        Spacer(Modifier.height(6.dp))
+        DarkAssociationSection(
+            options = options,
+            expanded = associationExpanded,
+            onToggleExpanded = onToggleAssociation,
+            selectedTagIds = selectedTagIds,
+            onToggleTag = onToggleTag,
+            selectedMerchantId = selectedMerchantId,
+            onSelectMerchant = onSelectMerchant,
+        )
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = if (kind == DarkEntryKind.REFUND) "到账日期 · ${options.todayText}" else "日期 · ${options.todayText}",
+        color = colors.muted,
+        fontSize = 12.sp,
+    )
+    Spacer(Modifier.height(4.dp))
+    DarkAmountDisplay(
+        expression = expressionText,
+        amountText = amountText,
+        isInvalid = isAmountInvalid,
+        message = inlineMessage,
+        caption = amountCaption,
+    )
+    Spacer(Modifier.height(6.dp))
+    if (kind != DarkEntryKind.REFUND) {
+        DarkNoteField(
+            note = note,
+            onNoteChange = onNoteChange,
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+    DarkEntryKeypad(
+        onKey = { key -> if (canDismiss) onKey(key) },
+        onClear = { if (canDismiss) onClearInput() },
+        onSubmit = onSubmit,
+        submitting = submitting,
+        submitEnabled = submitEnabled,
+    )
+}
+
+@Composable
+private fun DarkQuickEntryKindSection(
+    kind: DarkEntryKind,
+    options: DarkEntryOptions,
+    categories: List<DarkEntryCategoryOption>,
+    selectedCategoryId: String?,
+    onSelectCategory: (String) -> Unit,
+    sourceAccountId: String?,
+    destinationAccountId: String?,
+    onSelectSourceAccount: (String) -> Unit,
+    onSelectDestinationAccount: (String) -> Unit,
+    onSwapAccounts: () -> Unit,
+    selectedRefundCandidate: ManualRefundCandidate?,
+    selectedOriginalTransactionId: String?,
+    refundCandidates: List<ManualRefundCandidate>,
+    refundHasMore: Boolean,
+    refundLoading: Boolean,
+    refundLoaded: Boolean,
+    refundError: String?,
+    refundPickerExpanded: Boolean,
+    onToggleRefundPicker: () -> Unit,
+    onSelectRefundCandidate: (ManualRefundCandidate) -> Unit,
+    onLoadMoreRefund: () -> Unit,
+    onRetryRefund: () -> Unit,
+    selectedCounterpartyId: String?,
+    onSelectCounterparty: (String) -> Unit,
+    counterpartyExpanded: Boolean,
+    newCounterpartyName: String,
+    onToggleNewCounterparty: () -> Unit,
+    onChangeNewCounterpartyName: (String) -> Unit,
+    onCreateCounterparty: () -> Unit,
+    creatingCounterparty: Boolean,
+    counterpartyWriteEnabled: Boolean,
+    counterpartyMessage: String?,
+    selectedInterestCategoryId: String?,
+    onSelectInterestCategory: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    when (kind) {
+        DarkEntryKind.EXPENSE, DarkEntryKind.INCOME ->
+            DarkCategoryGrid(
+                categories = categories,
+                selectedId = selectedCategoryId,
+                onSelect = onSelectCategory,
+                modifier = modifier,
+            )
+        DarkEntryKind.TRANSFER ->
+            DarkTransferSection(
+                options = options,
+                sourceAccountId = sourceAccountId,
+                destinationAccountId = destinationAccountId,
+                onSourceSelect = onSelectSourceAccount,
+                onDestinationSelect = onSelectDestinationAccount,
+                onSwap = onSwapAccounts,
+                modifier = modifier,
+            )
+        DarkEntryKind.REFUND ->
+            DarkRefundSection(
+                selectedCandidate = selectedRefundCandidate,
+                selectedTransactionId = selectedOriginalTransactionId,
+                candidates = refundCandidates,
+                hasMore = refundHasMore,
+                loading = refundLoading,
+                loaded = refundLoaded,
+                error = refundError,
+                pickerExpanded = refundPickerExpanded,
+                onTogglePicker = onToggleRefundPicker,
+                onSelectCandidate = onSelectRefundCandidate,
+                onLoadMore = onLoadMoreRefund,
+                onRetry = onRetryRefund,
+                modifier = modifier,
+            )
+        DarkEntryKind.LEND ->
+            DarkLendingCounterpartySection(
+                options = options,
+                selectedId = selectedCounterpartyId,
+                onSelect = onSelectCounterparty,
+                newExpanded = counterpartyExpanded,
+                newName = newCounterpartyName,
+                onToggleNew = onToggleNewCounterparty,
+                onChangeNewName = onChangeNewCounterpartyName,
+                onCreateNew = onCreateCounterparty,
+                creating = creatingCounterparty,
+                enabled = counterpartyWriteEnabled && !creatingCounterparty,
+                message = counterpartyMessage,
+                modifier = modifier,
+            )
+        DarkEntryKind.COLLECT ->
+            Column(
+                modifier = modifier,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "利息分类",
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                )
+                DarkCategoryGrid(
+                    categories = options.interestCategories,
+                    selectedId = selectedInterestCategoryId,
+                    onSelect = onSelectInterestCategory,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+                DarkLendingCounterpartySection(
+                    options = options,
+                    selectedId = selectedCounterpartyId,
+                    onSelect = onSelectCounterparty,
+                    newExpanded = counterpartyExpanded,
+                    newName = newCounterpartyName,
+                    onToggleNew = onToggleNewCounterparty,
+                    onChangeNewName = onChangeNewCounterpartyName,
+                    onCreateNew = onCreateCounterparty,
+                    creating = creatingCounterparty,
+                    enabled = counterpartyWriteEnabled && !creatingCounterparty,
+                    message = counterpartyMessage,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
     }
 }
 
@@ -850,6 +1101,11 @@ private fun DarkRefundSection(
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAppearancePreferences.current.amountMasked()
+    fun refundRowText(candidate: ManualRefundCandidate): String {
+        val raw = refundCandidateRowText(candidate)
+        return if (masked) maskAmountText(raw) else raw
+    }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = "原支出",
@@ -858,7 +1114,7 @@ private fun DarkRefundSection(
         )
         val selectedText =
             when {
-                selectedCandidate != null -> refundCandidateRowText(selectedCandidate)
+                selectedCandidate != null -> refundRowText(selectedCandidate)
                 selectedTransactionId != null -> "已选原交易（不在当前页，可加载更多）"
                 else -> "请选择原支出"
             }
@@ -927,7 +1183,7 @@ private fun DarkRefundSection(
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                             ) {
                                 Text(
-                                    text = refundCandidateRowText(candidate),
+                                    text = refundRowText(candidate),
                                     color = if (selected) colors.accentText else colors.ink,
                                     fontSize = 12.sp,
                                     maxLines = 2,
@@ -967,10 +1223,12 @@ private fun DarkLendingCounterpartySection(
     onChangeNewName: (String) -> Unit,
     onCreateNew: () -> Unit,
     creating: Boolean,
+    enabled: Boolean = true,
     message: String?,
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
+    val canInteract = enabled && !creating
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = "往来对象",
@@ -983,6 +1241,7 @@ private fun DarkLendingCounterpartySection(
                     text = counterparty.label,
                     selected = counterparty.counterpartyId.value == selectedId,
                     onClick = { onSelect(counterparty.counterpartyId.value) },
+                    enabled = canInteract,
                 )
             }
             item(key = "new-counterparty") {
@@ -990,6 +1249,7 @@ private fun DarkLendingCounterpartySection(
                     text = "+ 新建往来对象",
                     selected = newExpanded,
                     onClick = onToggleNew,
+                    enabled = canInteract,
                 )
             }
         }
@@ -1009,13 +1269,13 @@ private fun DarkLendingCounterpartySection(
                 DarkInlineTextField(
                     value = newName,
                     placeholder = "往来对象名称",
-                    enabled = !creating,
+                    enabled = canInteract,
                     onValueChange = onChangeNewName,
                     modifier = Modifier.weight(1f),
                 )
                 DarkEntryActionText(
                     text = if (creating) "创建中…" else "创建",
-                    enabled = !creating && newName.isNotBlank(),
+                    enabled = canInteract && newName.isNotBlank(),
                     onClick = onCreateNew,
                 )
             }
@@ -1143,12 +1403,13 @@ private fun DarkUnknownCommitBanner(
     rechecking: Boolean,
     onRecheck: () -> Unit,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(12.dp)
     Column(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.signalSoft)
@@ -1667,7 +1928,7 @@ private fun DarkNoteField(
                     innerTextField()
                 }
                 Text(
-                    text = "${note.length}/$DARK_ENTRY_NOTE_MAX_LENGTH",
+                    text = "${darkCodePointCount(note)}/$DARK_ENTRY_NOTE_MAX_LENGTH",
                     color = colors.faint,
                     fontSize = 11.sp,
                 )

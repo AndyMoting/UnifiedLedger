@@ -345,23 +345,26 @@ sealed interface DarkEntryFrozenUnknown {
 sealed interface DarkEntryFrozenSnapshot {
     val ledgerId: String?
     val requestId: String
+    val generationKey: String
 
     data class Refund(
         override val ledgerId: String?,
         override val requestId: String,
         val attemptedFingerprint: String,
+        override val generationKey: String = "",
     ) : DarkEntryFrozenSnapshot
 
     data class Lending(
         override val ledgerId: String?,
         override val requestId: String,
         val snapshot: ManualLendingRequestSnapshot,
+        override val generationKey: String = "",
     ) : DarkEntryFrozenSnapshot
 
     fun toFrozenUnknown(): DarkEntryFrozenUnknown? =
         when (this) {
             is Refund -> {
-                if (requestId.isEmpty()) {
+                if (requestId.isEmpty() || attemptedFingerprint.isEmpty()) {
                     null
                 } else {
                     DarkEntryFrozenUnknown.Refund(RequestId(requestId), attemptedFingerprint)
@@ -380,14 +383,15 @@ sealed interface DarkEntryFrozenSnapshot {
         when (this) {
             is Refund ->
                 listOf(
-                    "R1",
+                    REFUND_SNAPSHOT_VERSION,
                     encodeNullableField(ledgerId),
                     encodeField(requestId),
                     encodeField(attemptedFingerprint),
+                    encodeField(generationKey),
                 ).joinToString(SNAPSHOT_FIELD_SEPARATOR)
             is Lending ->
                 listOf(
-                    "L1",
+                    LENDING_SNAPSHOT_VERSION,
                     encodeNullableField(ledgerId),
                     encodeField(requestId),
                     encodeField(snapshot.ledgerId.value),
@@ -401,14 +405,9 @@ sealed interface DarkEntryFrozenSnapshot {
                     encodeNullableField(snapshot.interestCategoryId?.value),
                     encodeField(snapshot.occurredAt.toString()),
                     encodeField(snapshot.note),
-                    encodeField(
-                        snapshot.tagIds
-                            .map { it.value }
-                            .distinct()
-                            .sorted()
-                            .joinToString(SNAPSHOT_LIST_SEPARATOR),
-                    ),
+                    encodeField(encodeSnapshotTagSetV2(snapshot.tagIds)),
                     encodeNullableField(snapshot.merchantId?.value),
+                    encodeField(generationKey),
                 ).joinToString(SNAPSHOT_FIELD_SEPARATOR)
         }
 
@@ -417,81 +416,108 @@ sealed interface DarkEntryFrozenSnapshot {
             if (encoded.isEmpty()) return null
             val parts = encoded.split(SNAPSHOT_FIELD_SEPARATOR)
             return when (parts.firstOrNull()) {
-                "R1" -> {
-                    if (parts.size != 4) return null
-                    val ledger = decodeNullableField(parts[1]) ?: return null
-                    val requestId = decodeField(parts[2]) ?: return null
-                    val fingerprint = decodeField(parts[3]) ?: return null
-                    if (requestId.isEmpty()) return null
-                    Refund(ledgerId = ledger.value, requestId = requestId, attemptedFingerprint = fingerprint)
+                REFUND_SNAPSHOT_LEGACY_VERSION -> decodeRefund(parts, expectedParts = 4, generationKey = "")
+                REFUND_SNAPSHOT_VERSION -> {
+                    if (parts.size != 5) return null
+                    val generationKey = decodeField(parts[4]) ?: return null
+                    decodeRefund(parts, expectedParts = 5, generationKey = generationKey)
                 }
-                "L1" -> {
-                    if (parts.size != 16) return null
-                    val ledger = decodeNullableField(parts[1]) ?: return null
-                    val requestId = decodeField(parts[2]) ?: return null
-                    if (requestId.isEmpty()) return null
-                    val snapshotLedgerId = decodeField(parts[3]) ?: return null
-                    val behaviorText = decodeField(parts[4]) ?: return null
-                    val behavior =
-                        runCatching { ManualLendingBehavior.valueOf(behaviorText) }.getOrNull()
-                            ?: return null
-                    val counterpartyId = decodeField(parts[5]) ?: return null
-                    val principalAccountId = decodeField(parts[6]) ?: return null
-                    val amount = decodeSnapshotMoney(parts[7]) ?: return null
-                    val interest = decodeSnapshotMoney(parts[8]) ?: return null
-                    val fee = decodeSnapshotMoney(parts[9]) ?: return null
-                    val totalReceived =
-                        when {
-                            parts[10] == SNAPSHOT_NULL_MARKER -> null
-                            parts[10].startsWith(SNAPSHOT_PRESENT_PREFIX) ->
-                                decodeSnapshotMoney(parts[10].substring(1)) ?: return null
-                            else -> return null
-                        }
-                    val interestCategory = decodeNullableField(parts[11]) ?: return null
-                    val occurredAtText = decodeField(parts[12]) ?: return null
-                    val occurredAt = runCatching { Instant.parse(occurredAtText) }.getOrNull() ?: return null
-                    val note = decodeField(parts[13]) ?: return null
-                    val tagsRaw = decodeField(parts[14]) ?: return null
-                    val tagIds =
-                        if (tagsRaw.isEmpty()) {
-                            emptySet<TagId>()
-                        } else {
-                            tagsRaw
-                                .split(SNAPSHOT_LIST_SEPARATOR)
-                                .filter { it.isNotEmpty() }
-                                .map(::TagId)
-                                .toSet()
-                        }
-                    val merchantId = decodeNullableField(parts[15]) ?: return null
-                    Lending(
-                        ledgerId = ledger.value,
-                        requestId = requestId,
-                        snapshot =
-                            ManualLendingRequestSnapshot(
-                                ledgerId = LedgerId(snapshotLedgerId),
-                                behavior = behavior,
-                                counterpartyId = DomainCounterpartyId(counterpartyId),
-                                principalAccountId = AccountId(principalAccountId),
-                                amount = amount,
-                                interest = interest,
-                                fee = fee,
-                                totalReceived = totalReceived,
-                                interestCategoryId = interestCategory.value?.let(::CategoryId),
-                                occurredAt = occurredAt,
-                                note = note,
-                                tagIds = tagIds,
-                                merchantId = merchantId.value?.let(::MerchantId),
-                            ),
-                    )
+                LENDING_SNAPSHOT_LEGACY_VERSION ->
+                    decodeLending(parts, expectedParts = 16, legacyTags = true, generationKey = "")
+                LENDING_SNAPSHOT_VERSION -> {
+                    if (parts.size != 17) return null
+                    val generationKey = decodeField(parts[16]) ?: return null
+                    decodeLending(parts, expectedParts = 17, legacyTags = false, generationKey = generationKey)
                 }
                 else -> null
             }
+        }
+
+        private fun decodeRefund(
+            parts: List<String>,
+            expectedParts: Int,
+            generationKey: String,
+        ): DarkEntryFrozenSnapshot? {
+            if (parts.size != expectedParts) return null
+            val ledger = decodeNullableField(parts[1]) ?: return null
+            val requestId = decodeField(parts[2]) ?: return null
+            val fingerprint = decodeField(parts[3]) ?: return null
+            if (requestId.isEmpty() || fingerprint.isEmpty()) return null
+            return Refund(
+                ledgerId = ledger.value,
+                requestId = requestId,
+                attemptedFingerprint = fingerprint,
+                generationKey = generationKey,
+            )
+        }
+
+        private fun decodeLending(
+            parts: List<String>,
+            expectedParts: Int,
+            legacyTags: Boolean,
+            generationKey: String,
+        ): DarkEntryFrozenSnapshot? {
+            if (parts.size != expectedParts) return null
+            val ledger = decodeNullableField(parts[1]) ?: return null
+            val requestId = decodeField(parts[2]) ?: return null
+            if (requestId.isEmpty()) return null
+            val snapshotLedgerId = decodeField(parts[3]) ?: return null
+            if (snapshotLedgerId.isEmpty()) return null
+            val behaviorText = decodeField(parts[4]) ?: return null
+            val behavior =
+                runCatching { ManualLendingBehavior.valueOf(behaviorText) }.getOrNull()
+                    ?: return null
+            val counterpartyId = decodeField(parts[5]) ?: return null
+            val principalAccountId = decodeField(parts[6]) ?: return null
+            val amount = decodeSnapshotMoney(parts[7]) ?: return null
+            val interest = decodeSnapshotMoney(parts[8]) ?: return null
+            val fee = decodeSnapshotMoney(parts[9]) ?: return null
+            val totalReceived =
+                when {
+                    parts[10] == SNAPSHOT_NULL_MARKER -> null
+                    parts[10].startsWith(SNAPSHOT_PRESENT_PREFIX) ->
+                        decodeSnapshotMoney(parts[10].substring(1)) ?: return null
+                    else -> return null
+                }
+            val interestCategory = decodeNullableField(parts[11]) ?: return null
+            val occurredAtText = decodeField(parts[12]) ?: return null
+            val occurredAt = runCatching { Instant.parse(occurredAtText) }.getOrNull() ?: return null
+            val note = decodeField(parts[13]) ?: return null
+            val tagsRaw = decodeField(parts[14]) ?: return null
+            val tagIds =
+                if (legacyTags) decodeLegacyTagSetV1(tagsRaw) ?: return null else decodeTagSetV2(tagsRaw) ?: return null
+            val merchantId = decodeNullableField(parts[15]) ?: return null
+            return Lending(
+                ledgerId = ledger.value,
+                requestId = requestId,
+                snapshot =
+                    ManualLendingRequestSnapshot(
+                        ledgerId = LedgerId(snapshotLedgerId),
+                        behavior = behavior,
+                        counterpartyId = DomainCounterpartyId(counterpartyId),
+                        principalAccountId = AccountId(principalAccountId),
+                        amount = amount,
+                        interest = interest,
+                        fee = fee,
+                        totalReceived = totalReceived,
+                        interestCategoryId = interestCategory.value?.let(::CategoryId),
+                        occurredAt = occurredAt,
+                        note = note,
+                        tagIds = tagIds,
+                        merchantId = merchantId.value?.let(::MerchantId),
+                    ),
+                generationKey = generationKey,
+            )
         }
     }
 }
 
 internal const val SNAPSHOT_FIELD_SEPARATOR = "|"
 internal const val SNAPSHOT_LIST_SEPARATOR = "\u001F"
+private const val REFUND_SNAPSHOT_VERSION = "R2"
+private const val REFUND_SNAPSHOT_LEGACY_VERSION = "R1"
+private const val LENDING_SNAPSHOT_VERSION = "L2"
+private const val LENDING_SNAPSHOT_LEGACY_VERSION = "L1"
 private const val SNAPSHOT_NULL_MARKER = "0"
 private const val SNAPSHOT_PRESENT_PREFIX = "1"
 private const val HEX_DIGITS = "0123456789ABCDEF"
@@ -519,6 +545,58 @@ private fun encodeField(value: String): String =
         }
     }
 
+/** Encodes one component of the internal money representation; unlike [encodeField], `:` is escaped. */
+private fun encodeMoneyComponent(value: String): String =
+    buildString {
+        for (byte in value.encodeToByteArray()) {
+            val code = byte.toInt() and 0xFF
+            val ch = code.toChar()
+            val safe =
+                ch in 'A'..'Z' ||
+                    ch in 'a'..'z' ||
+                    ch in '0'..'9' ||
+                    ch == '-' ||
+                    ch == '_' ||
+                    ch == '.'
+            if (safe) {
+                append(ch)
+            } else {
+                append('%')
+                append(HEX_DIGITS[code ushr 4])
+                append(HEX_DIGITS[code and 0x0F])
+            }
+        }
+    }
+
+private fun encodeSnapshotTagSetV2(tagIds: Set<TagId>): String =
+    tagIds
+        .map { it.value }
+        .distinct()
+        .sorted()
+        .joinToString(SNAPSHOT_LIST_SEPARATOR) { encodeField(it) }
+
+private fun decodeTagSetV2(raw: String): Set<TagId>? {
+    if (raw.isEmpty()) return emptySet()
+    val result = LinkedHashSet<TagId>()
+    for (segment in raw.split(SNAPSHOT_LIST_SEPARATOR)) {
+        if (segment.isEmpty()) return null
+        val decoded = decodeField(segment) ?: return null
+        if (decoded.isEmpty()) return null
+        result.add(TagId(decoded))
+    }
+    return result
+}
+
+private fun decodeLegacyTagSetV1(raw: String): Set<TagId>? {
+    if (raw.isEmpty()) return emptySet()
+    val result = LinkedHashSet<TagId>()
+    for (segment in raw.split(SNAPSHOT_LIST_SEPARATOR)) {
+        if (segment.isEmpty()) return null
+        result.add(TagId(segment))
+    }
+    return result
+}
+
 private fun decodeField(text: String): String? {
     val bytes = ArrayList<Byte>()
     var index = 0
@@ -537,11 +615,62 @@ private fun decodeField(text: String): String? {
             index += 1
         }
     }
-    return runCatching {
-        val result = ByteArray(bytes.size)
-        for (index in bytes.indices) result[index] = bytes[index]
-        result.decodeToString()
-    }.getOrNull()
+    return decodeUtf8Strict(bytes)
+}
+
+/**
+ * Strict RFC 3629 UTF-8 decoding. Unlike `ByteArray.decodeToString()` this rejects invalid,
+ * overlong, surrogate and truncated byte sequences instead of silently substituting U+FFFD.
+ */
+private fun decodeUtf8Strict(bytes: List<Byte>): String? {
+    val out = StringBuilder(bytes.size)
+    var index = 0
+    while (index < bytes.size) {
+        val b0 = bytes[index].toInt() and 0xFF
+        when {
+            b0 < 0x80 -> {
+                out.append(b0.toChar())
+                index += 1
+            }
+            b0 in 0xC2..0xDF -> {
+                if (index + 1 >= bytes.size) return null
+                val b1 = bytes[index + 1].toInt() and 0xFF
+                if (b1 !in 0x80..0xBF) return null
+                val codePoint = ((b0 and 0x1F) shl 6) or (b1 and 0x3F)
+                out.append(codePoint.toChar())
+                index += 2
+            }
+            b0 in 0xE0..0xEF -> {
+                if (index + 2 >= bytes.size) return null
+                val b1 = bytes[index + 1].toInt() and 0xFF
+                val b2 = bytes[index + 2].toInt() and 0xFF
+                if (b1 !in 0x80..0xBF || b2 !in 0x80..0xBF) return null
+                if (b0 == 0xE0 && b1 < 0xA0) return null
+                if (b0 == 0xED && b1 >= 0xA0) return null
+                val codePoint = ((b0 and 0x0F) shl 12) or ((b1 and 0x3F) shl 6) or (b2 and 0x3F)
+                out.append(codePoint.toChar())
+                index += 3
+            }
+            b0 in 0xF0..0xF4 -> {
+                if (index + 3 >= bytes.size) return null
+                val b1 = bytes[index + 1].toInt() and 0xFF
+                val b2 = bytes[index + 2].toInt() and 0xFF
+                val b3 = bytes[index + 3].toInt() and 0xFF
+                if (b1 !in 0x80..0xBF || b2 !in 0x80..0xBF || b3 !in 0x80..0xBF) return null
+                if (b0 == 0xF0 && b1 < 0x90) return null
+                if (b0 == 0xF4 && b1 >= 0x90) return null
+                val codePoint =
+                    ((b0 and 0x07) shl 18) or ((b1 and 0x3F) shl 12) or ((b2 and 0x3F) shl 6) or (b3 and 0x3F)
+                if (codePoint !in 0x10000..0x10FFFF) return null
+                val offset = codePoint - 0x10000
+                out.append(((offset shr 10) + 0xD800).toChar())
+                out.append(((offset and 0x3FF) + 0xDC00).toChar())
+                index += 4
+            }
+            else -> return null
+        }
+    }
+    return out.toString()
 }
 
 private fun hexValue(ch: Char): Int =
@@ -575,7 +704,8 @@ private fun decodeNullableField(text: String): DecodedNullableField? =
         else -> null
     }
 
-private fun encodeSnapshotMoney(money: Money): String = "${money.minorUnits}:${money.currency.code}:${money.currency.precision}"
+private fun encodeSnapshotMoney(money: Money): String =
+    "${encodeMoneyComponent(money.minorUnits.toString())}:${encodeMoneyComponent(money.currency.code)}:${encodeMoneyComponent(money.currency.precision.toString())}"
 
 private fun encodeSnapshotNullableMoney(money: Money?): String =
     if (money == null) {
@@ -588,31 +718,51 @@ private fun decodeSnapshotMoney(encoded: String): Money? {
     val raw = decodeField(encoded) ?: return null
     val parts = raw.split(':')
     if (parts.size != 3) return null
-    val minorUnits = parts[0].toLongOrNull() ?: return null
-    val precision = parts[2].toIntOrNull() ?: return null
-    val currency = runCatching { CurrencyUnit(parts[1], precision) }.getOrNull() ?: return null
+    val minorText = decodeMoneyComponent(parts[0]) ?: return null
+    val currencyCode = decodeMoneyComponent(parts[1]) ?: return null
+    val precisionText = decodeMoneyComponent(parts[2]) ?: return null
+    if (minorText.isEmpty() || currencyCode.isEmpty() || precisionText.isEmpty()) return null
+    val minorUnits = minorText.toLongOrNull() ?: return null
+    val precision = precisionText.toIntOrNull() ?: return null
+    val currency = runCatching { CurrencyUnit(currencyCode, precision) }.getOrNull() ?: return null
     return Money.ofMinor(minorUnits, currency)
 }
 
-internal fun DarkEntryFrozenUnknown.toSnapshot(ledgerId: LedgerId? = null): DarkEntryFrozenSnapshot =
+private fun decodeMoneyComponent(text: String): String? =
+    if (text.indexOf('%') >= 0) decodeField(text) else text
+
+internal fun DarkEntryFrozenUnknown.toSnapshot(
+    ledgerId: LedgerId? = null,
+    generationKey: String = "",
+): DarkEntryFrozenSnapshot =
     when (this) {
         is DarkEntryFrozenUnknown.Refund ->
             DarkEntryFrozenSnapshot.Refund(
                 ledgerId = ledgerId?.value,
                 requestId = requestId.value,
                 attemptedFingerprint = attemptedFingerprint,
+                generationKey = generationKey,
             )
         is DarkEntryFrozenUnknown.Lending ->
             DarkEntryFrozenSnapshot.Lending(
                 ledgerId = (ledgerId ?: snapshot.ledgerId).value,
                 requestId = requestId.value,
                 snapshot = snapshot,
+                generationKey = generationKey,
             )
     }
 
 /** Optional ledger-scoped external store for the frozen UnknownCommit snapshot. */
 interface DarkEntryFrozenSnapshotStore {
     fun read(ledgerId: LedgerId?): DarkEntryFrozenSnapshot?
+
+    /**
+     * Restoration read used before the current ledger id is known (controller init or the start
+     * of `loadOptions()`), so an unresolved frozen identity stays reachable even when options
+     * loading fails. Ledger-scoped stores that can return their single pending snapshot override
+     * this; the default defers to an unscoped [read].
+     */
+    fun readPending(): DarkEntryFrozenSnapshot? = read(null)
 
     fun write(
         ledgerId: LedgerId?,
@@ -626,6 +776,9 @@ class InMemoryDarkEntryFrozenSnapshotStore : DarkEntryFrozenSnapshotStore {
 
     override fun read(ledgerId: LedgerId?): DarkEntryFrozenSnapshot? = byLedger[ledgerId?.value]
 
+    override fun readPending(): DarkEntryFrozenSnapshot? =
+        if (byLedger.containsKey(null)) byLedger[null] else byLedger.values.singleOrNull()
+
     override fun write(
         ledgerId: LedgerId?,
         snapshot: DarkEntryFrozenSnapshot?,
@@ -636,6 +789,88 @@ class InMemoryDarkEntryFrozenSnapshotStore : DarkEntryFrozenSnapshotStore {
             byLedger[ledgerId?.value] = snapshot
         }
     }
+}
+
+/** Dispatch phase of one prepared refund/lending write. */
+enum class DarkEntryDispatchPhase {
+    PREPARED,
+    WAITING_FOR_LEASE,
+    VALIDATED,
+    DISPATCHED,
+}
+
+/**
+ * Explicit dispatch boundary shared by the controller and the gateway for one prepared write.
+ * Only [DarkEntryDispatchPhase.DISPATCHED] commits the frozen identity: cancellation or a failure
+ * before it releases the temporary freeze; from that point on the frozen request id is retained.
+ */
+class DarkEntryDispatchTracker {
+    var phase: DarkEntryDispatchPhase = DarkEntryDispatchPhase.PREPARED
+        private set
+
+    val dispatched: Boolean
+        get() = phase == DarkEntryDispatchPhase.DISPATCHED
+
+    fun markWaitingForLease() {
+        advanceTo(DarkEntryDispatchPhase.WAITING_FOR_LEASE)
+    }
+
+    fun markValidated() {
+        advanceTo(DarkEntryDispatchPhase.VALIDATED)
+    }
+
+    fun markDispatched() {
+        advanceTo(DarkEntryDispatchPhase.DISPATCHED)
+    }
+
+    private fun advanceTo(next: DarkEntryDispatchPhase) {
+        if (phase == DarkEntryDispatchPhase.DISPATCHED) return
+        if (next.ordinal > phase.ordinal) phase = next
+    }
+}
+
+/** Gateway-private write payload built and frozen during the prepare step. */
+sealed interface DarkEntryPreparedWrite {
+    data class Refund(
+        val refundRequest: ManualRefundReceiptRequest,
+        val fingerprint: String,
+    ) : DarkEntryPreparedWrite
+
+    data class Lend(
+        val input: ManualLendSaveInput,
+        val snapshot: ManualLendingRequestSnapshot,
+    ) : DarkEntryPreparedWrite
+
+    data class Collect(
+        val input: ManualCollectSaveInput,
+        val snapshot: ManualLendingRequestSnapshot,
+    ) : DarkEntryPreparedWrite
+}
+
+/**
+ * Exact request identity minted and frozen before any write is dispatched. The controller writes
+ * [frozen] to its snapshot store before calling `executePreparedSubmission`, so a cancellation or
+ * unknown failure on the far side of the dispatch boundary can never lose the request id.
+ */
+data class DarkEntryPreparedSubmission(
+    val request: DarkEntrySubmitRequest,
+    val frozen: DarkEntryFrozenUnknown,
+    val ledgerId: LedgerId,
+    val generation: Int? = null,
+    val write: DarkEntryPreparedWrite? = null,
+)
+
+sealed interface DarkEntryPrepareOutcome {
+    /** Gateway has no prepare/execute seam for this request; the controller uses plain submit. */
+    data object Fallback : DarkEntryPrepareOutcome
+
+    data class Prepared(
+        val submission: DarkEntryPreparedSubmission,
+    ) : DarkEntryPrepareOutcome
+
+    data class Rejected(
+        val message: String,
+    ) : DarkEntryPrepareOutcome
 }
 
 /** Result of one explicit manual unknown-commit re-check. */
@@ -688,9 +923,34 @@ interface DarkEntryGateway {
     val refundEntryAvailable: Boolean
         get() = false
 
+    /** Current ledger id when the gateway can expose it without a read; fakes default to null. */
+    val currentLedgerId: LedgerId?
+        get() = null
+
     suspend fun loadOptions(): DarkEntryOptionsResult
 
     suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult
+
+    /**
+     * Optional prepare phase for request kinds that must freeze their identity before dispatch.
+     * The default returns [DarkEntryPrepareOutcome.Fallback] so existing gateways stay compatible.
+     */
+    suspend fun prepareSubmission(request: DarkEntrySubmitRequest): DarkEntryPrepareOutcome =
+        DarkEntryPrepareOutcome.Fallback
+
+    /**
+     * Executes a submission returned by [prepareSubmission], updating [tracker] as it moves from
+     * waiting for a lease through validation to actual write dispatch. Legacy implementations may
+     * inherit the default which marks the boundary immediately before delegating to [submit].
+     */
+    suspend fun executePreparedSubmission(
+        prepared: DarkEntryPreparedSubmission,
+        tracker: DarkEntryDispatchTracker,
+    ): DarkEntrySubmitResult {
+        tracker.markValidated()
+        tracker.markDispatched()
+        return submit(prepared.request)
+    }
 
     suspend fun loadRefundCandidates(
         pageSize: Int = 20,
@@ -710,15 +970,16 @@ interface DarkEntryGateway {
     suspend fun createCounterparty(name: String): DarkCounterpartyCreateResult = DarkCounterpartyCreateResult.Failed("当前暂不支持新建往来对象")
 }
 
-internal const val UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请到账本里核对这笔记录，不要重复提交"
+/** Fixed safety warning shown whenever a submission outcome is unknown and dismissal is blocked. */
+internal const val UNKNOWN_COMMIT_MESSAGE = "提交结果尚未确认，请先点「核对状态」，不要重复提交。"
 
 internal const val NOT_READY_MESSAGE = "账本还没准备好，请稍后再试"
 
 internal const val DARK_RECHECK_CONFIRMED_MESSAGE = "已核对：记录已确认"
 
-internal const val DARK_RECHECK_CONFLICT_MESSAGE = "请求记录与提交内容不一致，请到账本核对"
+internal const val DARK_RECHECK_CONFLICT_MESSAGE = "请求记录与提交内容不一致，请稍后再核对"
 
-internal const val DARK_RECHECK_ABSENT_MESSAGE = "还没查到这笔记录，稍后再核对或回账本看看"
+internal const val DARK_RECHECK_ABSENT_MESSAGE = "还没查到这笔记录，稍后再核对"
 
 internal const val DARK_RECHECK_UNAVAILABLE_MESSAGE = "暂时无法核对状态，请稍后再试"
 
@@ -734,48 +995,129 @@ class LedgerLeaseDarkEntryGateway(
                     facade.resolveManualRefundCommitStatus != null
             } == true
 
+    override val currentLedgerId: LedgerId?
+        get() = runCatching { leaseScope.ledgerId }.getOrNull()
+
     override suspend fun loadOptions(): DarkEntryOptionsResult =
-        withContext(Dispatchers.IO) {
-            try {
-                when (val outcome = leaseScope.leased { facade, generation -> readOptions(facade, generation) }) {
-                    is LeaseOutcome.Completed -> outcome.value
-                    LeaseOutcome.NotReady -> DarkEntryOptionsResult.Unavailable(NOT_READY_MESSAGE)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                DarkEntryOptionsResult.Unavailable("暂时读不到账户和分类，请稍后再试")
-            }
-        }
+        leasedRead(
+            notReady = { DarkEntryOptionsResult.Unavailable(NOT_READY_MESSAGE) },
+            failed = { DarkEntryOptionsResult.Unavailable("暂时读不到账户和分类，请稍后再试") },
+        ) { facade, generation -> readOptions(facade, generation) }
 
     override suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult {
         if (request is DarkEntrySubmitRequest.Transfer && request.sourceAccountId == request.destinationAccountId) {
             return DarkEntrySubmitResult.Rejected("转出和转入账户不能是同一个")
         }
-        val result =
+        if (request is DarkEntrySubmitRequest.Refund ||
+            request is DarkEntrySubmitRequest.Lend ||
+            request is DarkEntrySubmitRequest.Collect
+        ) {
+            return when (val prepared = prepareSubmission(request)) {
+                is DarkEntryPrepareOutcome.Prepared ->
+                    executePreparedSubmission(prepared.submission, DarkEntryDispatchTracker())
+                is DarkEntryPrepareOutcome.Rejected -> DarkEntrySubmitResult.Rejected(prepared.message)
+                DarkEntryPrepareOutcome.Fallback -> DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
+            }
+        }
+        val result = submitPlain(request)
+        if (result == DarkEntrySubmitResult.Success) onWriteSuccess()
+        return result
+    }
+
+    override suspend fun prepareSubmission(request: DarkEntrySubmitRequest): DarkEntryPrepareOutcome {
+        if (request !is DarkEntrySubmitRequest.Refund &&
+            request !is DarkEntrySubmitRequest.Lend &&
+            request !is DarkEntrySubmitRequest.Collect
+        ) {
+            return DarkEntryPrepareOutcome.Fallback
+        }
+        val outcome =
             try {
                 withContext(Dispatchers.IO) {
-                    when (
-                        val outcome =
-                            leaseScope.leased { facade, generation ->
-                                if (!leaseScope.isCurrentGeneration(generation)) {
-                                    DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
-                                } else {
-                                    submitInLease(facade, request)
-                                }
-                            }
-                    ) {
-                        is LeaseOutcome.Completed -> outcome.value
-                        LeaseOutcome.NotReady -> DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
+                    leaseScope.leasedCurrentGraph { facade, generation ->
+                        if (!leaseScope.isCurrentGeneration(generation)) {
+                            DarkEntryPrepareOutcome.Rejected(NOT_READY_MESSAGE)
+                        } else {
+                            prepareInLease(facade, generation, request)
+                        }
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                DarkEntrySubmitResult.Rejected("这笔账没有保存成功，请稍后再试")
+                return DarkEntryPrepareOutcome.Rejected("这笔账没有保存成功，请稍后再试")
             }
-        if (result == DarkEntrySubmitResult.Success) onWriteSuccess()
-        return result
+        return when (outcome) {
+            is LeaseOutcome.Completed ->
+                if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                    outcome.value
+                } else {
+                    DarkEntryPrepareOutcome.Rejected(NOT_READY_MESSAGE)
+                }
+            LeaseOutcome.NotReady -> DarkEntryPrepareOutcome.Rejected(NOT_READY_MESSAGE)
+        }
+    }
+
+    override suspend fun executePreparedSubmission(
+        prepared: DarkEntryPreparedSubmission,
+        tracker: DarkEntryDispatchTracker,
+    ): DarkEntrySubmitResult {
+        val write = prepared.write
+            ?: return DarkEntrySubmitResult.Rejected("这笔账没有保存成功，请稍后再试")
+        tracker.markWaitingForLease()
+        val outcome =
+            try {
+                withContext(Dispatchers.IO) {
+                    leaseScope.leasedCurrentGraph { facade, generation ->
+                        val sameGraph =
+                            leaseScope.isCurrentGeneration(generation) &&
+                                (prepared.generation == null || prepared.generation == generation) &&
+                                facade.ledgerId == prepared.ledgerId
+                        if (!sameGraph) {
+                            LeasePreparedOutcome.StaleBeforeDispatch
+                        } else {
+                            tracker.markValidated()
+                            LeasePreparedOutcome.Completed(
+                                generation = generation,
+                                result = executePreparedWrite(facade, prepared, write, tracker),
+                            )
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                return if (tracker.dispatched) {
+                    DarkEntrySubmitResult.UnknownCommit(UNKNOWN_COMMIT_MESSAGE, prepared.frozen)
+                } else {
+                    DarkEntrySubmitResult.Rejected("这笔账没有保存成功，请稍后再试")
+                }
+            }
+        val landed =
+            when (outcome) {
+                is LeaseOutcome.Completed -> outcome.value
+                LeaseOutcome.NotReady -> LeasePreparedOutcome.StaleBeforeDispatch
+            }
+        return when (landed) {
+            LeasePreparedOutcome.StaleBeforeDispatch ->
+                if (tracker.dispatched) {
+                    DarkEntrySubmitResult.UnknownCommit(UNKNOWN_COMMIT_MESSAGE, prepared.frozen)
+                } else {
+                    DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
+                }
+            is LeasePreparedOutcome.Completed -> {
+                if (!leaseScope.isCurrentGeneration(landed.generation)) {
+                    if (tracker.dispatched) {
+                        DarkEntrySubmitResult.UnknownCommit(UNKNOWN_COMMIT_MESSAGE, prepared.frozen)
+                    } else {
+                        DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
+                    }
+                } else {
+                    if (landed.result == DarkEntrySubmitResult.Success) onWriteSuccess()
+                    landed.result
+                }
+            }
+        }
     }
 
     override suspend fun loadRefundCandidates(
@@ -783,29 +1125,14 @@ class LedgerLeaseDarkEntryGateway(
         pageOffset: Int,
     ): ManualRefundCandidatesResult {
         if (pageSize <= 0 || pageOffset < 0) return ManualRefundCandidatesResult.Unavailable
-        return try {
-            withContext(Dispatchers.IO) {
-                when (
-                    val outcome =
-                        leaseScope.leased { facade, generation ->
-                            if (!leaseScope.isCurrentGeneration(generation)) {
-                                ManualRefundCandidatesResult.Unavailable
-                            } else {
-                                val port =
-                                    facade.readManualRefundCandidates
-                                        ?: return@leased ManualRefundCandidatesResult.Unavailable
-                                port.readPage(facade.ledgerId, pageSize, pageOffset)
-                            }
-                        }
-                ) {
-                    is LeaseOutcome.Completed -> outcome.value
-                    LeaseOutcome.NotReady -> ManualRefundCandidatesResult.Unavailable
-                }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            ManualRefundCandidatesResult.Unavailable
+        return leasedRead(
+            notReady = { ManualRefundCandidatesResult.Unavailable },
+            failed = { ManualRefundCandidatesResult.Unavailable },
+        ) { facade, _ ->
+            val port =
+                facade.readManualRefundCandidates
+                    ?: return@leasedRead ManualRefundCandidatesResult.Unavailable
+            port.readPage(facade.ledgerId, pageSize, pageOffset)
         }
     }
 
@@ -814,37 +1141,22 @@ class LedgerLeaseDarkEntryGateway(
         attemptedFingerprint: String,
     ): DarkEntryRecheckResult {
         val result =
-            try {
-                withContext(Dispatchers.IO) {
-                    when (
-                        val outcome =
-                            leaseScope.leased { facade, generation ->
-                                if (!leaseScope.isCurrentGeneration(generation)) {
-                                    DarkEntryRecheckResult.Unavailable
-                                } else {
-                                    val resolver =
-                                        facade.resolveManualRefundCommitStatus
-                                            ?: return@leased DarkEntryRecheckResult.Unavailable
-                                    when (resolver.resolve(facade.ledgerId, requestId, attemptedFingerprint)) {
-                                        is ManualRefundReceiptCommitResolution.MatchingReceipt ->
-                                            DarkEntryRecheckResult.Confirmed
-                                        ManualRefundReceiptCommitResolution.SnapshotConflict ->
-                                            DarkEntryRecheckResult.SnapshotConflict
-                                        ManualRefundReceiptCommitResolution.Absent -> DarkEntryRecheckResult.Absent
-                                        ManualRefundReceiptCommitResolution.Unavailable ->
-                                            DarkEntryRecheckResult.Unavailable
-                                    }
-                                }
-                            }
-                    ) {
-                        is LeaseOutcome.Completed -> outcome.value
-                        LeaseOutcome.NotReady -> DarkEntryRecheckResult.Unavailable
-                    }
+            leasedRead(
+                notReady = { DarkEntryRecheckResult.Unavailable },
+                failed = { DarkEntryRecheckResult.Unavailable },
+            ) { facade, _ ->
+                val resolver =
+                    facade.resolveManualRefundCommitStatus
+                        ?: return@leasedRead DarkEntryRecheckResult.Unavailable
+                when (resolver.resolve(facade.ledgerId, requestId, attemptedFingerprint)) {
+                    is ManualRefundReceiptCommitResolution.MatchingReceipt ->
+                        DarkEntryRecheckResult.Confirmed
+                    ManualRefundReceiptCommitResolution.SnapshotConflict ->
+                        DarkEntryRecheckResult.SnapshotConflict
+                    ManualRefundReceiptCommitResolution.Absent -> DarkEntryRecheckResult.Absent
+                    ManualRefundReceiptCommitResolution.Unavailable ->
+                        DarkEntryRecheckResult.Unavailable
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                DarkEntryRecheckResult.Unavailable
             }
         if (result == DarkEntryRecheckResult.Confirmed) onWriteSuccess()
         return result
@@ -855,36 +1167,21 @@ class LedgerLeaseDarkEntryGateway(
         snapshot: ManualLendingRequestSnapshot,
     ): DarkEntryRecheckResult {
         val result =
-            try {
-                withContext(Dispatchers.IO) {
-                    when (
-                        val outcome =
-                            leaseScope.leased { facade, generation ->
-                                if (!leaseScope.isCurrentGeneration(generation)) {
-                                    DarkEntryRecheckResult.Unavailable
-                                } else {
-                                    val resolver =
-                                        facade.resolveLendingCommitStatus
-                                            ?: return@leased DarkEntryRecheckResult.Unavailable
-                                    when (resolver.resolve(facade.ledgerId, requestId, snapshot)) {
-                                        is ManualLendingCommitResolution.MatchingReceipt ->
-                                            DarkEntryRecheckResult.Confirmed
-                                        ManualLendingCommitResolution.SnapshotConflict ->
-                                            DarkEntryRecheckResult.SnapshotConflict
-                                        ManualLendingCommitResolution.Absent -> DarkEntryRecheckResult.Absent
-                                        ManualLendingCommitResolution.Unavailable -> DarkEntryRecheckResult.Unavailable
-                                    }
-                                }
-                            }
-                    ) {
-                        is LeaseOutcome.Completed -> outcome.value
-                        LeaseOutcome.NotReady -> DarkEntryRecheckResult.Unavailable
-                    }
+            leasedRead(
+                notReady = { DarkEntryRecheckResult.Unavailable },
+                failed = { DarkEntryRecheckResult.Unavailable },
+            ) { facade, _ ->
+                val resolver =
+                    facade.resolveLendingCommitStatus
+                        ?: return@leasedRead DarkEntryRecheckResult.Unavailable
+                when (resolver.resolve(facade.ledgerId, requestId, snapshot)) {
+                    is ManualLendingCommitResolution.MatchingReceipt ->
+                        DarkEntryRecheckResult.Confirmed
+                    ManualLendingCommitResolution.SnapshotConflict ->
+                        DarkEntryRecheckResult.SnapshotConflict
+                    ManualLendingCommitResolution.Absent -> DarkEntryRecheckResult.Absent
+                    ManualLendingCommitResolution.Unavailable -> DarkEntryRecheckResult.Unavailable
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                DarkEntryRecheckResult.Unavailable
             }
         if (result == DarkEntryRecheckResult.Confirmed) onWriteSuccess()
         return result
@@ -894,48 +1191,89 @@ class LedgerLeaseDarkEntryGateway(
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return DarkCounterpartyCreateResult.Failed("名称不能为空")
         val result =
+            leasedRead(
+                notReady = { DarkCounterpartyCreateResult.Failed(NOT_READY_MESSAGE) },
+                failed = { DarkCounterpartyCreateResult.Failed("新建往来对象失败，请稍后再试") },
+            ) { facade, _ ->
+                val commands =
+                    facade.counterpartyCommands
+                        ?: return@leasedRead DarkCounterpartyCreateResult.Failed("当前暂不支持新建往来对象")
+                when (val commandResult = commands.create.execute(facade.ledgerId, trimmed)) {
+                    is CounterpartyCommandResult.Created ->
+                        DarkCounterpartyCreateResult.Created(
+                            commandResult.counterparty.id,
+                            commandResult.counterparty.name,
+                        )
+                    is CounterpartyCommandResult.NoChange ->
+                        DarkCounterpartyCreateResult.Created(
+                            commandResult.counterparty.id,
+                            commandResult.counterparty.name,
+                        )
+                    is CounterpartyCommandResult.Rejected ->
+                        DarkCounterpartyCreateResult.Failed(domainViolationMessage(commandResult.violation))
+                    is CounterpartyCommandResult.Renamed,
+                    is CounterpartyCommandResult.ActiveChanged,
+                    -> DarkCounterpartyCreateResult.Failed("新建往来对象失败，请稍后再试")
+                }
+            }
+        if (result is DarkCounterpartyCreateResult.Created) onWriteSuccess()
+        return result
+    }
+
+    /**
+     * Acquire-first operation lease on [Dispatchers.IO] with cancellation propagation and a
+     * generation re-check on the caller side before the result is allowed to land.
+     */
+    private suspend fun <T> leasedRead(
+        notReady: () -> T,
+        failed: () -> T,
+        block: (P503LedgerFacade, Int) -> T,
+    ): T {
+        val outcome =
             try {
                 withContext(Dispatchers.IO) {
-                    when (
-                        val outcome =
-                            leaseScope.leased { facade, generation ->
-                                if (!leaseScope.isCurrentGeneration(generation)) {
-                                    DarkCounterpartyCreateResult.Failed(NOT_READY_MESSAGE)
-                                } else {
-                                    val commands =
-                                        facade.counterpartyCommands
-                                            ?: return@leased DarkCounterpartyCreateResult.Failed("当前暂不支持新建往来对象")
-                                    when (val commandResult = commands.create.execute(facade.ledgerId, trimmed)) {
-                                        is CounterpartyCommandResult.Created ->
-                                            DarkCounterpartyCreateResult.Created(
-                                                commandResult.counterparty.id,
-                                                commandResult.counterparty.name,
-                                            )
-                                        is CounterpartyCommandResult.NoChange ->
-                                            DarkCounterpartyCreateResult.Created(
-                                                commandResult.counterparty.id,
-                                                commandResult.counterparty.name,
-                                            )
-                                        is CounterpartyCommandResult.Rejected ->
-                                            DarkCounterpartyCreateResult.Failed(domainViolationMessage(commandResult.violation))
-                                        is CounterpartyCommandResult.Renamed,
-                                        is CounterpartyCommandResult.ActiveChanged,
-                                        -> DarkCounterpartyCreateResult.Failed("新建往来对象失败，请稍后再试")
-                                    }
-                                }
-                            }
-                    ) {
-                        is LeaseOutcome.Completed -> outcome.value
-                        LeaseOutcome.NotReady -> DarkCounterpartyCreateResult.Failed(NOT_READY_MESSAGE)
+                    leaseScope.leasedCurrentGraph { facade, generation ->
+                        if (!leaseScope.isCurrentGeneration(generation)) notReady() else block(facade, generation)
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                DarkCounterpartyCreateResult.Failed("新建往来对象失败，请稍后再试")
+                return failed()
             }
-        if (result is DarkCounterpartyCreateResult.Created) onWriteSuccess()
-        return result
+        return when (outcome) {
+            is LeaseOutcome.Completed ->
+                if (leaseScope.isCurrentGeneration(outcome.generation)) outcome.value else notReady()
+            LeaseOutcome.NotReady -> notReady()
+        }
+    }
+
+    private suspend fun submitPlain(request: DarkEntrySubmitRequest): DarkEntrySubmitResult {
+        val outcome =
+            try {
+                withContext(Dispatchers.IO) {
+                    leaseScope.leasedCurrentGraph { facade, generation ->
+                        if (!leaseScope.isCurrentGeneration(generation)) {
+                            DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
+                        } else {
+                            submitInLease(facade, request)
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                return DarkEntrySubmitResult.Rejected("这笔账没有保存成功，请稍后再试")
+            }
+        return when (outcome) {
+            is LeaseOutcome.Completed ->
+                if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                    outcome.value
+                } else {
+                    DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
+                }
+            LeaseOutcome.NotReady -> DarkEntrySubmitResult.Rejected(NOT_READY_MESSAGE)
+        }
     }
 
     private fun readOptions(
@@ -1074,9 +1412,26 @@ class LedgerLeaseDarkEntryGateway(
                     )
                 mapEntryResult(submit.submit(ManualEntrySaveInput.Transfer(input)))
             }
+            is DarkEntrySubmitRequest.Refund,
+            is DarkEntrySubmitRequest.Lend,
+            is DarkEntrySubmitRequest.Collect,
+            -> DarkEntrySubmitResult.Rejected("当前暂不支持该记账类型，请稍后再试")
+        }
+    }
+
+    private fun prepareInLease(
+        facade: P503LedgerFacade,
+        generation: Int,
+        request: DarkEntrySubmitRequest,
+    ): DarkEntryPrepareOutcome {
+        val submit =
+            facade.submitEntry
+                ?: return DarkEntryPrepareOutcome.Rejected("当前暂不支持记账，请稍后再试")
+        val now = facade.ledgerClock.now()
+        return when (request) {
             is DarkEntrySubmitRequest.Refund -> {
                 if (!submit.hasRefundDelegate) {
-                    return DarkEntrySubmitResult.Rejected("当前暂不支持退款到账，请稍后再试")
+                    return DarkEntryPrepareOutcome.Rejected("当前暂不支持退款到账，请稍后再试")
                 }
                 val requestId = facade.requestIdSource.next()
                 val refundRequest =
@@ -1090,107 +1445,177 @@ class LedgerLeaseDarkEntryGateway(
                         confirmedAt = now,
                     )
                 val fingerprint = manualRefundRequestFingerprint(refundRequest)
+                DarkEntryPrepareOutcome.Prepared(
+                    DarkEntryPreparedSubmission(
+                        request = request,
+                        frozen = DarkEntryFrozenUnknown.Refund(requestId, fingerprint),
+                        ledgerId = facade.ledgerId,
+                        generation = generation,
+                        write = DarkEntryPreparedWrite.Refund(refundRequest, fingerprint),
+                    ),
+                )
+            }
+            is DarkEntrySubmitRequest.Lend -> prepareLendInLease(facade, generation, request, now)
+            is DarkEntrySubmitRequest.Collect -> prepareCollectInLease(facade, generation, request, now)
+            else -> DarkEntryPrepareOutcome.Rejected("当前暂不支持预提交该记账类型")
+        }
+    }
+
+    private fun prepareLendInLease(
+        facade: P503LedgerFacade,
+        generation: Int,
+        request: DarkEntrySubmitRequest.Lend,
+        now: Instant,
+    ): DarkEntryPrepareOutcome {
+        val requestIdSource =
+            facade.lendingRequestIdSource
+                ?: return DarkEntryPrepareOutcome.Rejected("当前暂不支持借贷记账，请稍后再试")
+        val requestId = requestIdSource.next()
+        val occurredAt = request.occurredAt ?: now
+        val input =
+            ManualLendSaveInput(
+                ledgerId = facade.ledgerId,
+                requestId = requestId,
+                counterpartyId = request.counterpartyId,
+                fundingAccountId = request.fundingAccountId,
+                amount = request.amount,
+                occurredAt = occurredAt,
+                note = request.note,
+                createdAt = now,
+                tagIds = request.tagIds,
+                merchantId = request.merchantId,
+                confirmation = ExplicitManualSave,
+            )
+        val zero = Money.ofMinor(0L, request.amount.currency)
+        val snapshot =
+            ManualLendingRequestSnapshot(
+                ledgerId = facade.ledgerId,
+                behavior = ManualLendingBehavior.LEND,
+                counterpartyId = request.counterpartyId,
+                principalAccountId = request.fundingAccountId,
+                amount = request.amount,
+                interest = zero,
+                fee = zero,
+                totalReceived = null,
+                interestCategoryId = null,
+                occurredAt = occurredAt,
+                note = request.note,
+                tagIds = request.tagIds,
+                merchantId = request.merchantId,
+            )
+        return DarkEntryPrepareOutcome.Prepared(
+            DarkEntryPreparedSubmission(
+                request = request,
+                frozen = DarkEntryFrozenUnknown.Lending(requestId, snapshot),
+                ledgerId = facade.ledgerId,
+                generation = generation,
+                write = DarkEntryPreparedWrite.Lend(input, snapshot),
+            ),
+        )
+    }
+
+    private fun prepareCollectInLease(
+        facade: P503LedgerFacade,
+        generation: Int,
+        request: DarkEntrySubmitRequest.Collect,
+        now: Instant,
+    ): DarkEntryPrepareOutcome {
+        val requestIdSource =
+            facade.lendingRequestIdSource
+                ?: return DarkEntryPrepareOutcome.Rejected("当前暂不支持借贷记账，请稍后再试")
+        val interestCategoryId =
+            request.interestCategoryId
+                ?: return DarkEntryPrepareOutcome.Rejected("请选择利息分类")
+        val totalMinor =
+            checkedAddMinor(request.principal.minorUnits, request.interest.minorUnits)
+                ?: return DarkEntryPrepareOutcome.Rejected("金额太大了")
+        val totalReceived = Money.ofMinor(totalMinor, request.principal.currency)
+        val requestId = requestIdSource.next()
+        val occurredAt = request.occurredAt ?: now
+        val input =
+            ManualCollectSaveInput(
+                ledgerId = facade.ledgerId,
+                requestId = requestId,
+                counterpartyId = request.counterpartyId,
+                destinationAccountId = request.destinationAccountId,
+                totalReceived = totalReceived,
+                principal = request.principal,
+                interest = request.interest,
+                interestCategoryId = interestCategoryId,
+                occurredAt = occurredAt,
+                note = request.note,
+                createdAt = now,
+                tagIds = request.tagIds,
+                merchantId = request.merchantId,
+                confirmation = ExplicitManualSave,
+            )
+        val snapshot =
+            ManualLendingRequestSnapshot(
+                ledgerId = facade.ledgerId,
+                behavior = ManualLendingBehavior.COLLECT,
+                counterpartyId = request.counterpartyId,
+                principalAccountId = request.destinationAccountId,
+                amount = request.principal,
+                interest = request.interest,
+                fee = Money.ofMinor(0L, request.principal.currency),
+                totalReceived = totalReceived,
+                interestCategoryId = interestCategoryId,
+                occurredAt = occurredAt,
+                note = request.note,
+                tagIds = request.tagIds,
+                merchantId = request.merchantId,
+            )
+        return DarkEntryPrepareOutcome.Prepared(
+            DarkEntryPreparedSubmission(
+                request = request,
+                frozen = DarkEntryFrozenUnknown.Lending(requestId, snapshot),
+                ledgerId = facade.ledgerId,
+                generation = generation,
+                write = DarkEntryPreparedWrite.Collect(input, snapshot),
+            ),
+        )
+    }
+
+    private fun executePreparedWrite(
+        facade: P503LedgerFacade,
+        prepared: DarkEntryPreparedSubmission,
+        write: DarkEntryPreparedWrite,
+        tracker: DarkEntryDispatchTracker,
+    ): DarkEntrySubmitResult =
+        when (write) {
+            is DarkEntryPreparedWrite.Refund -> {
+                val submit = facade.submitEntry
+                if (submit == null || !submit.hasRefundDelegate) {
+                    return DarkEntrySubmitResult.Rejected("当前暂不支持退款到账，请稍后再试")
+                }
+                tracker.markDispatched()
                 mapRefundResult(
-                    submit.submit(ManualEntrySaveInput.RefundReceipt(refundRequest)),
-                    requestId = requestId,
-                    attemptedFingerprint = fingerprint,
+                    submit.submit(ManualEntrySaveInput.RefundReceipt(write.refundRequest)),
+                    requestId = write.refundRequest.requestId,
+                    attemptedFingerprint = write.fingerprint,
                 )
             }
-            is DarkEntrySubmitRequest.Lend -> {
-                val requestIdSource =
-                    facade.lendingRequestIdSource
-                        ?: return DarkEntrySubmitResult.Rejected("当前暂不支持借贷记账，请稍后再试")
-                val requestId = requestIdSource.next()
-                val occurredAt = request.occurredAt ?: now
-                val input =
-                    ManualLendSaveInput(
-                        ledgerId = facade.ledgerId,
-                        requestId = requestId,
-                        counterpartyId = request.counterpartyId,
-                        fundingAccountId = request.fundingAccountId,
-                        amount = request.amount,
-                        occurredAt = occurredAt,
-                        note = request.note,
-                        createdAt = now,
-                        tagIds = request.tagIds,
-                        merchantId = request.merchantId,
-                        confirmation = ExplicitManualSave,
-                    )
-                val zero = Money.ofMinor(0L, request.amount.currency)
-                val snapshot =
-                    ManualLendingRequestSnapshot(
-                        ledgerId = facade.ledgerId,
-                        behavior = ManualLendingBehavior.LEND,
-                        counterpartyId = request.counterpartyId,
-                        principalAccountId = request.fundingAccountId,
-                        amount = request.amount,
-                        interest = zero,
-                        fee = zero,
-                        totalReceived = null,
-                        interestCategoryId = null,
-                        occurredAt = occurredAt,
-                        note = request.note,
-                        tagIds = request.tagIds,
-                        merchantId = request.merchantId,
-                    )
+            is DarkEntryPreparedWrite.Lend -> {
+                val submit =
+                    facade.submitEntry
+                        ?: return DarkEntrySubmitResult.Rejected("当前暂不支持记账，请稍后再试")
+                tracker.markDispatched()
                 mapLendingResult(
-                    result = submit.submit(ManualEntrySaveInput.Lend(input)),
-                    frozen = DarkEntryFrozenUnknown.Lending(requestId, snapshot),
+                    result = submit.submit(ManualEntrySaveInput.Lend(write.input)),
+                    frozen = prepared.frozen,
                 )
             }
-            is DarkEntrySubmitRequest.Collect -> {
-                val requestIdSource =
-                    facade.lendingRequestIdSource
-                        ?: return DarkEntrySubmitResult.Rejected("当前暂不支持借贷记账，请稍后再试")
-                val interestCategoryId =
-                    request.interestCategoryId
-                        ?: return DarkEntrySubmitResult.Rejected("请选择利息分类")
-                val totalMinor =
-                    checkedAddMinor(request.principal.minorUnits, request.interest.minorUnits)
-                        ?: return DarkEntrySubmitResult.Rejected("金额太大了")
-                val totalReceived = Money.ofMinor(totalMinor, request.principal.currency)
-                val requestId = requestIdSource.next()
-                val occurredAt = request.occurredAt ?: now
-                val input =
-                    ManualCollectSaveInput(
-                        ledgerId = facade.ledgerId,
-                        requestId = requestId,
-                        counterpartyId = request.counterpartyId,
-                        destinationAccountId = request.destinationAccountId,
-                        totalReceived = totalReceived,
-                        principal = request.principal,
-                        interest = request.interest,
-                        interestCategoryId = interestCategoryId,
-                        occurredAt = occurredAt,
-                        note = request.note,
-                        createdAt = now,
-                        tagIds = request.tagIds,
-                        merchantId = request.merchantId,
-                        confirmation = ExplicitManualSave,
-                    )
-                val snapshot =
-                    ManualLendingRequestSnapshot(
-                        ledgerId = facade.ledgerId,
-                        behavior = ManualLendingBehavior.COLLECT,
-                        counterpartyId = request.counterpartyId,
-                        principalAccountId = request.destinationAccountId,
-                        amount = request.principal,
-                        interest = request.interest,
-                        fee = Money.ofMinor(0L, request.principal.currency),
-                        totalReceived = totalReceived,
-                        interestCategoryId = interestCategoryId,
-                        occurredAt = occurredAt,
-                        note = request.note,
-                        tagIds = request.tagIds,
-                        merchantId = request.merchantId,
-                    )
+            is DarkEntryPreparedWrite.Collect -> {
+                val submit =
+                    facade.submitEntry
+                        ?: return DarkEntrySubmitResult.Rejected("当前暂不支持记账，请稍后再试")
+                tracker.markDispatched()
                 mapLendingResult(
-                    result = submit.submit(ManualEntrySaveInput.Collect(input)),
-                    frozen = DarkEntryFrozenUnknown.Lending(requestId, snapshot),
+                    result = submit.submit(ManualEntrySaveInput.Collect(write.input)),
+                    frozen = prepared.frozen,
                 )
             }
         }
-    }
 
     private fun mapEntryResult(result: ManualEntrySubmissionResult): DarkEntrySubmitResult =
         when (result) {
@@ -1356,6 +1781,15 @@ class LedgerLeaseDarkEntryGateway(
         }
 }
 
+private sealed interface LeasePreparedOutcome {
+    data object StaleBeforeDispatch : LeasePreparedOutcome
+
+    data class Completed(
+        val generation: Int,
+        val result: DarkEntrySubmitResult,
+    ) : LeasePreparedOutcome
+}
+
 private fun checkedAddMinor(
     left: Long,
     right: Long,
@@ -1425,6 +1859,8 @@ class DarkEntryController(
     initialFrozenSnapshot: DarkEntryFrozenSnapshot? = null,
     private val frozenSnapshotStore: DarkEntryFrozenSnapshotStore? = null,
     private val onFrozenSnapshotChanged: (DarkEntryFrozenSnapshot?) -> Unit = {},
+    private val ledgerGenerationKey: String = "",
+    private val onBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
     var options by mutableStateOf<DarkEntryOptions?>(null)
         private set
@@ -1436,6 +1872,8 @@ class DarkEntryController(
         private set
     var rechecking by mutableStateOf(false)
         private set
+    var creatingCounterparty by mutableStateOf(false)
+        private set
     var unknownCommitMessage by mutableStateOf<String?>(null)
         private set
     var frozenUnknown by mutableStateOf<DarkEntryFrozenUnknown?>(null)
@@ -1445,14 +1883,34 @@ class DarkEntryController(
 
     private val submitMutex = Mutex()
     private val recheckMutex = Mutex()
+    private val createCounterpartyMutex = Mutex()
     private var frozenLedgerId: LedgerId? = null
+    private var frozenFromSnapshot: Boolean = false
+    private var temporaryFrozen: DarkEntryFrozenUnknown? = null
+    private var temporaryFrozenLedgerId: LedgerId? = null
+    private var activePrefillOriginalTransactionId: TransactionId? = prefillOriginalTransactionId
+    private var activePrefillCounterpartyId: DomainCounterpartyId? = prefillCounterpartyId
 
     init {
         restoreFrozenSnapshot(initialFrozenSnapshot)
+        if (frozenUnknown == null) {
+            frozenSnapshotStore?.readPending()?.let { snapshot ->
+                restoreFrozenSnapshotInternal(
+                    snapshot = snapshot,
+                    currentLedgerId = resolveCurrentLedgerId(),
+                    requireLedgerMatch = false,
+                )
+            }
+        }
+        notifyBusy()
     }
 
     val isSubmitting: Boolean
         get() = submitting
+
+    /** True whenever any controller write operation (submit, recheck, counterparty create, frozen) is active. */
+    val isBusy: Boolean
+        get() = submitting || rechecking || creatingCounterparty || hasUnknownCommit
 
     /** True whenever an unresolved submission must block dismissal and reset. */
     val hasUnknownCommit: Boolean
@@ -1460,27 +1918,86 @@ class DarkEntryController(
 
     /** Unified dismissal predicate for toolbar close, cancel and reset affordances. */
     val canDismiss: Boolean
-        get() = !submitting && !hasUnknownCommit
+        get() = !submitting && !creatingCounterparty && !hasUnknownCommit
 
     val frozenSnapshot: DarkEntryFrozenSnapshot?
-        get() = frozenUnknown?.toSnapshot(frozenLedgerId)
+        get() =
+            frozenUnknown?.toSnapshot(frozenLedgerId, ledgerGenerationKey)
+                ?: temporaryFrozen?.toSnapshot(temporaryFrozenLedgerId, ledgerGenerationKey)
 
     /**
      * Rehydrates a filtered frozen snapshot without minting any request id. Idempotent: an existing
      * frozen identity is never overwritten by a late restore.
      */
     fun restoreFrozenSnapshot(snapshot: DarkEntryFrozenSnapshot?) {
-        val frozen = snapshot?.toFrozenUnknown() ?: return
-        if (frozenUnknown != null) return
+        restoreFrozenSnapshotInternal(
+            snapshot = snapshot,
+            currentLedgerId = resolveCurrentLedgerId(),
+            requireLedgerMatch = false,
+        )
+    }
+
+    private fun resolveCurrentLedgerId(): LedgerId? = options?.ledgerId ?: gateway.currentLedgerId
+
+    /**
+     * Strict restore validation order: parse/validate version and fields, verify the current
+     * ledger id (when known or required), verify the outer/inner ledger ids agree, verify the
+     * ledger generation, and only then activate the frozen recovery lock.
+     */
+    private fun restoreFrozenSnapshotInternal(
+        snapshot: DarkEntryFrozenSnapshot?,
+        currentLedgerId: LedgerId?,
+        requireLedgerMatch: Boolean,
+    ): Boolean {
+        if (snapshot == null) return false
+        if (frozenUnknown != null) return true
+        // 1. Parse & validate version/fields before trusting any identity.
+        val frozen = snapshot.toFrozenUnknown() ?: return false
+        val storedLedger = snapshot.ledgerId ?: return false
+        if (storedLedger.isEmpty()) return false
+        // 2. Verify the current ledger id is non-null when known/required, and matches the snapshot.
+        if (requireLedgerMatch || currentLedgerId != null) {
+            val current = currentLedgerId ?: return false
+            if (storedLedger != current.value) return false
+        }
+        // 3. Verify outer and inner ledger ids match (lending carries its own ledger id).
+        if (snapshot is DarkEntryFrozenSnapshot.Lending) {
+            if (storedLedger != snapshot.snapshot.ledgerId.value) return false
+        }
+        // 4. Verify the ledger generation key matches this controller's generation.
+        if (snapshot.generationKey != ledgerGenerationKey) return false
+        // 5. Activate the frozen recovery lock.
         frozenUnknown = frozen
-        frozenLedgerId = snapshot.ledgerId?.let(::LedgerId)
+        frozenLedgerId = LedgerId(storedLedger)
+        frozenFromSnapshot = true
         unknownCommitMessage = UNKNOWN_COMMIT_MESSAGE
         recheckMessage = null
+        notifyBusy()
+        return true
+    }
+
+    private fun validateRestoredSnapshotAgainstCurrentLedger(currentLedgerId: LedgerId?) {
+        if (frozenUnknown == null || !frozenFromSnapshot) return
+        val storedLedger = frozenSnapshot?.ledgerId
+        if (currentLedgerId == null || storedLedger == null || storedLedger != currentLedgerId.value) {
+            clearFrozenState()
+        }
     }
 
     suspend fun load(): DarkEntryOptionsResult {
         loading = true
         loadError = null
+        // Restore the frozen identity before touching options: recovery must stay reachable even
+        // when loadOptions() fails.
+        if (frozenUnknown == null) {
+            frozenSnapshotStore?.readPending()?.let { snapshot ->
+                restoreFrozenSnapshotInternal(
+                    snapshot = snapshot,
+                    currentLedgerId = resolveCurrentLedgerId(),
+                    requireLedgerMatch = false,
+                )
+            }
+        }
         val result =
             try {
                 gateway.loadOptions()
@@ -1495,11 +2012,20 @@ class DarkEntryController(
             is DarkEntryOptionsResult.Loaded -> {
                 options = result.options
                 if (frozenUnknown == null) {
-                    frozenSnapshotStore?.read(result.options.ledgerId)?.let(::restoreFrozenSnapshot)
+                    frozenSnapshotStore?.read(result.options.ledgerId)?.let { snapshot ->
+                        restoreFrozenSnapshotInternal(
+                            snapshot = snapshot,
+                            currentLedgerId = result.options.ledgerId,
+                            requireLedgerMatch = true,
+                        )
+                    }
+                } else {
+                    validateRestoredSnapshotAgainstCurrentLedger(result.options.ledgerId)
                 }
             }
             is DarkEntryOptionsResult.Unavailable -> loadError = result.message
         }
+        notifyBusy()
         return result
     }
 
@@ -1516,6 +2042,25 @@ class DarkEntryController(
         loading = false
         loadError = null
         clearFrozenState()
+    }
+
+    /**
+     * Notification from the form when the entry type changes. One-shot navigation prefill values
+     * belong to the type that opened the sheet: once the user switches away they are consumed and
+     * never resurrected by switching back.
+     */
+    fun onEntryKindChanged(
+        previousKind: DarkEntryKind,
+        nextKind: DarkEntryKind,
+    ) {
+        val leftLending =
+            previousKind == DarkEntryKind.LEND || previousKind == DarkEntryKind.COLLECT
+        if (leftLending) {
+            activePrefillCounterpartyId = null
+        }
+        if (previousKind == DarkEntryKind.REFUND && nextKind != DarkEntryKind.REFUND) {
+            activePrefillOriginalTransactionId = null
+        }
     }
 
     fun preview(draft: DarkExpressionDraft): DarkEntryAmountPreview {
@@ -1560,6 +2105,10 @@ class DarkEntryController(
     ): DarkEntrySubmitOutcome {
         if (!submitMutex.tryLock()) return DarkEntrySubmitOutcome.Busy
         try {
+            if (creatingCounterparty) return DarkEntrySubmitOutcome.Busy
+            frozenUnknown?.let {
+                return DarkEntrySubmitOutcome.UnknownCommit(unknownCommitMessage ?: UNKNOWN_COMMIT_MESSAGE)
+            }
             unknownCommitMessage?.let { return DarkEntrySubmitOutcome.UnknownCommit(it) }
             if (rechecking) return DarkEntrySubmitOutcome.Busy
             val currentOptions = options ?: return DarkEntrySubmitOutcome.Rejected(NOT_READY_MESSAGE)
@@ -1601,7 +2150,7 @@ class DarkEntryController(
                     }
                     DarkEntryKind.REFUND -> {
                         val original =
-                            originalTransactionId ?: prefillOriginalTransactionId
+                            originalTransactionId ?: activePrefillOriginalTransactionId
                                 ?: return DarkEntrySubmitOutcome.Rejected("请选择要退款的支出")
                         val destination =
                             destinationAccountId ?: accountId
@@ -1621,7 +2170,7 @@ class DarkEntryController(
                     }
                     DarkEntryKind.LEND -> {
                         val counterparty =
-                            counterpartyId ?: prefillCounterpartyId
+                            counterpartyId ?: activePrefillCounterpartyId
                                 ?: return DarkEntrySubmitOutcome.Rejected("请选择往来对象")
                         val funding =
                             accountId
@@ -1641,7 +2190,7 @@ class DarkEntryController(
                     }
                     DarkEntryKind.COLLECT -> {
                         val counterparty =
-                            counterpartyId ?: prefillCounterpartyId
+                            counterpartyId ?: activePrefillCounterpartyId
                                 ?: return DarkEntrySubmitOutcome.Rejected("请选择往来对象")
                         val destination =
                             destinationAccountId ?: accountId
@@ -1680,30 +2229,133 @@ class DarkEntryController(
                     }
                 }
             submitting = true
-            val result =
-                try {
-                    gateway.submit(request)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    DarkEntrySubmitResult.Rejected("这笔账没有保存成功，请稍后再试")
-                } finally {
-                    submitting = false
-                }
-            return when (result) {
-                DarkEntrySubmitResult.Success -> DarkEntrySubmitOutcome.Success
-                is DarkEntrySubmitResult.Rejected -> DarkEntrySubmitOutcome.Rejected(result.message)
-                is DarkEntrySubmitResult.UnknownCommit -> {
-                    result.frozen?.let { frozen ->
-                        recordFrozen(frozen = frozen, ledgerId = currentOptions.ledgerId)
-                    }
-                    unknownCommitMessage = result.message
-                    DarkEntrySubmitOutcome.UnknownCommit(result.message)
-                }
+            notifyBusy()
+            return try {
+                submitRequest(request, currentOptions)
+            } finally {
+                submitting = false
+                notifyBusy()
             }
         } finally {
             submitMutex.unlock()
         }
+    }
+
+    private suspend fun submitRequest(
+        request: DarkEntrySubmitRequest,
+        currentOptions: DarkEntryOptions,
+    ): DarkEntrySubmitOutcome {
+        val preparedOutcome =
+            try {
+                when (request) {
+                    is DarkEntrySubmitRequest.Refund,
+                    is DarkEntrySubmitRequest.Lend,
+                    is DarkEntrySubmitRequest.Collect,
+                    -> gateway.prepareSubmission(request)
+                    else -> DarkEntryPrepareOutcome.Fallback
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkEntryPrepareOutcome.Rejected("这笔账没有保存成功，请稍后再试")
+            }
+        return when (preparedOutcome) {
+            is DarkEntryPrepareOutcome.Rejected ->
+                DarkEntrySubmitOutcome.Rejected(preparedOutcome.message)
+            DarkEntryPrepareOutcome.Fallback -> submitLegacy(request, currentOptions)
+            is DarkEntryPrepareOutcome.Prepared ->
+                submitPrepared(preparedOutcome.submission)
+        }
+    }
+
+    private suspend fun submitLegacy(
+        request: DarkEntrySubmitRequest,
+        currentOptions: DarkEntryOptions,
+    ): DarkEntrySubmitOutcome {
+        val result =
+            try {
+                gateway.submit(request)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkEntrySubmitResult.Rejected("这笔账没有保存成功，请稍后再试")
+            }
+        return when (result) {
+            DarkEntrySubmitResult.Success -> DarkEntrySubmitOutcome.Success
+            is DarkEntrySubmitResult.Rejected -> DarkEntrySubmitOutcome.Rejected(result.message)
+            is DarkEntrySubmitResult.UnknownCommit -> {
+                result.frozen?.let { frozen ->
+                    recordFrozen(frozen = frozen, ledgerId = currentOptions.ledgerId)
+                }
+                unknownCommitMessage = result.message
+                notifyBusy()
+                DarkEntrySubmitOutcome.UnknownCommit(result.message)
+            }
+        }
+    }
+
+    private suspend fun submitPrepared(prepared: DarkEntryPreparedSubmission): DarkEntrySubmitOutcome {
+        val tracker = DarkEntryDispatchTracker()
+        recordTemporaryFreeze(prepared)
+        val result =
+            try {
+                gateway.executePreparedSubmission(prepared, tracker)
+            } catch (cancelled: CancellationException) {
+                if (tracker.dispatched) {
+                    promoteTemporaryFreezeToUnknown(prepared)
+                } else {
+                    releaseTemporaryFreeze()
+                }
+                throw cancelled
+            } catch (failure: Exception) {
+                if (tracker.dispatched) {
+                    promoteTemporaryFreezeToUnknown(prepared)
+                    return DarkEntrySubmitOutcome.UnknownCommit(UNKNOWN_COMMIT_MESSAGE)
+                }
+                releaseTemporaryFreeze()
+                return DarkEntrySubmitOutcome.Rejected("这笔账没有保存成功，请稍后再试")
+            }
+        return when (result) {
+            DarkEntrySubmitResult.Success -> {
+                releaseTemporaryFreeze()
+                DarkEntrySubmitOutcome.Success
+            }
+            is DarkEntrySubmitResult.Rejected -> {
+                releaseTemporaryFreeze()
+                DarkEntrySubmitOutcome.Rejected(result.message)
+            }
+            is DarkEntrySubmitResult.UnknownCommit -> {
+                promoteTemporaryFreezeToUnknown(prepared)
+                DarkEntrySubmitOutcome.UnknownCommit(UNKNOWN_COMMIT_MESSAGE)
+            }
+        }
+    }
+
+    private fun recordTemporaryFreeze(prepared: DarkEntryPreparedSubmission) {
+        val snapshot = prepared.frozen.toSnapshot(prepared.ledgerId, ledgerGenerationKey)
+        temporaryFrozen = prepared.frozen
+        temporaryFrozenLedgerId = prepared.ledgerId
+        onFrozenSnapshotChanged(snapshot)
+        frozenSnapshotStore?.write(prepared.ledgerId, snapshot)
+    }
+
+    private fun releaseTemporaryFreeze() {
+        val ledgerId = temporaryFrozenLedgerId
+        val hadTemporary = temporaryFrozen != null
+        temporaryFrozen = null
+        temporaryFrozenLedgerId = null
+        if (hadTemporary) {
+            onFrozenSnapshotChanged(null)
+            frozenSnapshotStore?.write(ledgerId, null)
+        }
+    }
+
+    private fun promoteTemporaryFreezeToUnknown(prepared: DarkEntryPreparedSubmission) {
+        temporaryFrozen = null
+        temporaryFrozenLedgerId = null
+        recordFrozen(frozen = prepared.frozen, ledgerId = prepared.ledgerId)
+        unknownCommitMessage = UNKNOWN_COMMIT_MESSAGE
+        notifyBusy()
     }
 
     /**
@@ -1713,10 +2365,11 @@ class DarkEntryController(
     suspend fun recheckUnknown(): DarkEntryRecheckOutcome {
         if (!recheckMutex.tryLock()) return DarkEntryRecheckOutcome.Busy
         try {
-            if (submitting) return DarkEntryRecheckOutcome.Busy
+            if (submitting || creatingCounterparty) return DarkEntryRecheckOutcome.Busy
             val frozen = frozenUnknown ?: return DarkEntryRecheckOutcome.Idle
             rechecking = true
             recheckMessage = null
+            notifyBusy()
             val result =
                 try {
                     when (frozen) {
@@ -1731,6 +2384,7 @@ class DarkEntryController(
                     DarkEntryRecheckResult.Unavailable
                 } finally {
                     rechecking = false
+                    notifyBusy()
                 }
             return when (result) {
                 DarkEntryRecheckResult.Confirmed -> {
@@ -1767,7 +2421,7 @@ class DarkEntryController(
      */
     fun dismissUnknownCommit() {
         if (frozenUnknown != null) return
-        if (submitting || rechecking) return
+        if (submitting || rechecking || creatingCounterparty) return
         clearFrozenState()
     }
 
@@ -1783,14 +2437,37 @@ class DarkEntryController(
             ManualRefundCandidatesResult.Unavailable
         }
 
-    suspend fun createCounterparty(name: String): DarkCounterpartyCreateResult =
-        try {
-            gateway.createCounterparty(name)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            DarkCounterpartyCreateResult.Failed("新建往来对象失败，请稍后再试")
+    /**
+     * Creates a counterparty under the unified write mutex: blocked while a formal submit, recheck,
+     * frozen identity or another creation is active, and vice versa.
+     */
+    suspend fun createCounterparty(name: String): DarkCounterpartyCreateResult {
+        if (submitting || rechecking || hasUnknownCommit || creatingCounterparty) {
+            return DarkCounterpartyCreateResult.Failed("当前正在记账，请稍后再试")
         }
+        if (!createCounterpartyMutex.tryLock()) {
+            return DarkCounterpartyCreateResult.Failed("当前正在新建往来对象，请稍后再试")
+        }
+        try {
+            if (submitting || rechecking || hasUnknownCommit || creatingCounterparty) {
+                return DarkCounterpartyCreateResult.Failed("当前正在记账，请稍后再试")
+            }
+            creatingCounterparty = true
+            notifyBusy()
+            return try {
+                gateway.createCounterparty(name)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkCounterpartyCreateResult.Failed("新建往来对象失败，请稍后再试")
+            } finally {
+                creatingCounterparty = false
+                notifyBusy()
+            }
+        } finally {
+            createCounterpartyMutex.unlock()
+        }
+    }
 
     private fun recordFrozen(
         frozen: DarkEntryFrozenUnknown,
@@ -1804,15 +2481,20 @@ class DarkEntryController(
                 }
         frozenUnknown = frozen
         frozenLedgerId = effectiveLedger
-        val snapshot = frozen.toSnapshot(effectiveLedger)
+        frozenFromSnapshot = false
+        val snapshot = frozen.toSnapshot(effectiveLedger, ledgerGenerationKey)
         onFrozenSnapshotChanged(snapshot)
         frozenSnapshotStore?.write(effectiveLedger, snapshot)
+        notifyBusy()
     }
 
     private fun clearFrozenState() {
-        val ledgerId = frozenLedgerId
-        val hadFrozen = frozenUnknown != null
+        val ledgerId = frozenLedgerId ?: temporaryFrozenLedgerId
+        val hadFrozen = frozenUnknown != null || temporaryFrozen != null
         frozenUnknown = null
+        temporaryFrozen = null
+        temporaryFrozenLedgerId = null
+        frozenFromSnapshot = false
         unknownCommitMessage = null
         recheckMessage = null
         frozenLedgerId = null
@@ -1820,6 +2502,11 @@ class DarkEntryController(
             onFrozenSnapshotChanged(null)
             frozenSnapshotStore?.write(ledgerId, null)
         }
+        notifyBusy()
+    }
+
+    private fun notifyBusy() {
+        onBusyChanged?.invoke(isBusy)
     }
 
     private fun isSelectableAccount(

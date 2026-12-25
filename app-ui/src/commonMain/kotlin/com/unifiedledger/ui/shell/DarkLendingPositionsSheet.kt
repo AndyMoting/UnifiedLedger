@@ -53,7 +53,9 @@ import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.occurredAtLocalDateText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal const val DARK_LENDING_POSITIONS_TITLE = "借贷往来"
 internal const val DARK_LENDING_POSITIONS_LOADING_TEXT = "正在读取借贷往来…"
@@ -107,15 +109,15 @@ class LedgerLeaseDarkLendingGateway(
 
     override suspend fun listPositions(): DarkLendingPositionsResult =
         try {
-            when (
-                val outcome =
-                    leaseScope.leased { facade, generation ->
+            val outcome =
+                withContext(Dispatchers.IO) {
+                    leaseScope.leasedCurrentGraph { facade, generation ->
                         if (!leaseScope.isCurrentGeneration(generation)) {
                             DarkLendingPositionsResult.Unavailable(NOT_READY_MESSAGE)
                         } else {
                             val port =
                                 facade.lendingPositions
-                                    ?: return@leased DarkLendingPositionsResult.Unavailable(DARK_LENDING_POSITIONS_UNWIRED_TEXT)
+                                    ?: return@leasedCurrentGraph DarkLendingPositionsResult.Unavailable(DARK_LENDING_POSITIONS_UNWIRED_TEXT)
                             try {
                                 DarkLendingPositionsResult.Loaded(port.listPositions(facade.ledgerId))
                             } catch (cancelled: CancellationException) {
@@ -125,8 +127,14 @@ class LedgerLeaseDarkLendingGateway(
                             }
                         }
                     }
-            ) {
-                is LeaseOutcome.Completed -> outcome.value
+                }
+            when (outcome) {
+                is LeaseOutcome.Completed ->
+                    if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                        outcome.value
+                    } else {
+                        DarkLendingPositionsResult.Unavailable(NOT_READY_MESSAGE)
+                    }
                 LeaseOutcome.NotReady -> DarkLendingPositionsResult.Unavailable(NOT_READY_MESSAGE)
             }
         } catch (cancelled: CancellationException) {
@@ -137,15 +145,15 @@ class LedgerLeaseDarkLendingGateway(
 
     override suspend fun findPosition(counterpartyId: CounterpartyId): DarkLendingPositionLookupResult =
         try {
-            when (
-                val outcome =
-                    leaseScope.leased { facade, generation ->
+            val outcome =
+                withContext(Dispatchers.IO) {
+                    leaseScope.leasedCurrentGraph { facade, generation ->
                         if (!leaseScope.isCurrentGeneration(generation)) {
                             DarkLendingPositionLookupResult.Unavailable(NOT_READY_MESSAGE)
                         } else {
                             val port =
                                 facade.lendingPositions
-                                    ?: return@leased DarkLendingPositionLookupResult.Unavailable(DARK_LENDING_POSITIONS_UNWIRED_TEXT)
+                                    ?: return@leasedCurrentGraph DarkLendingPositionLookupResult.Unavailable(DARK_LENDING_POSITIONS_UNWIRED_TEXT)
                             try {
                                 val position = port.findPosition(facade.ledgerId, counterpartyId)
                                 if (position == null) {
@@ -160,8 +168,14 @@ class LedgerLeaseDarkLendingGateway(
                             }
                         }
                     }
-            ) {
-                is LeaseOutcome.Completed -> outcome.value
+                }
+            when (outcome) {
+                is LeaseOutcome.Completed ->
+                    if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                        outcome.value
+                    } else {
+                        DarkLendingPositionLookupResult.Unavailable(NOT_READY_MESSAGE)
+                    }
                 LeaseOutcome.NotReady -> DarkLendingPositionLookupResult.Unavailable(NOT_READY_MESSAGE)
             }
         } catch (cancelled: CancellationException) {
@@ -192,7 +206,12 @@ internal class DarkLendingPositionsController(
         private set
 
     suspend fun load(): DarkLendingPositionsResult {
+        // Invalidate any in-flight detail lookup so its stale response cannot overwrite the
+        // reloaded positions. Clear detailLoading immediately so a cancelled/failed reload can
+        // never leave the expanded row spinning forever.
         detailRequestToken += 1
+        val invalidatedToken = detailRequestToken
+        detailLoading = false
         loading = true
         loadError = null
         val active = gateway
@@ -217,6 +236,11 @@ internal class DarkLendingPositionsController(
             is DarkLendingPositionsResult.Loaded -> {
                 positions = result.positions
                 loadError = null
+                val selected = selectedCounterpartyId
+                if (selected != null && detailRequestToken == invalidatedToken) {
+                    // Re-run the detail lookup for the still-expanded counterparty after reload.
+                    inspect(selected)
+                }
             }
             is DarkLendingPositionsResult.Unavailable -> {
                 positions = null
