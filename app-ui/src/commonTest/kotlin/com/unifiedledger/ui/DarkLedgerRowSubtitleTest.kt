@@ -19,7 +19,7 @@ class DarkLedgerRowSubtitleTest {
                 title = "午餐",
                 kindLabel = "支出",
                 categoryBadges = listOf("餐饮"),
-                amountLines = listOf(DarkLedgerAmountLine("微信零钱", -3500L, CurrencyUnit.CNY)),
+                amountLines = listOf(DarkLedgerAmountLine("微信零钱", -3500L, CurrencyUnit("CNY", 2))),
             )
         val subtitle = darkEntrySubtitleLine(item)
         assertEquals("餐饮 · 微信零钱", subtitle)
@@ -35,9 +35,9 @@ class DarkLedgerRowSubtitleTest {
                 categoryBadges = emptyList(),
                 amountLines =
                     listOf(
-                        DarkLedgerAmountLine("招商银行", -50000L, CurrencyUnit.CNY),
-                        DarkLedgerAmountLine("招商信用卡", 50000L, CurrencyUnit.CNY),
-                        DarkLedgerAmountLine("招商银行", -100L, CurrencyUnit.CNY),
+                        DarkLedgerAmountLine("招商银行", -50000L, CurrencyUnit("CNY", 2)),
+                        DarkLedgerAmountLine("招商信用卡", 50000L, CurrencyUnit("CNY", 2)),
+                        DarkLedgerAmountLine("招商银行", -100L, CurrencyUnit("CNY", 2)),
                     ),
             )
         assertEquals("转账 · 招商银行 / 招商信用卡", darkEntrySubtitleLine(transfer))
@@ -48,7 +48,7 @@ class DarkLedgerRowSubtitleTest {
                 kindLabel = "支出",
                 categoryBadges = emptyList(),
                 hasUnclassified = true,
-                amountLines = listOf(DarkLedgerAmountLine("现金", -1200L, CurrencyUnit.CNY)),
+                amountLines = listOf(DarkLedgerAmountLine("现金", -1200L, CurrencyUnit("CNY", 2))),
             )
         assertEquals("未分类 · 现金", darkEntrySubtitleLine(unclassified))
 
