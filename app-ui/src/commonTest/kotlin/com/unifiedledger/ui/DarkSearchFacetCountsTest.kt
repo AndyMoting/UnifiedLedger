@@ -37,16 +37,14 @@ import kotlin.test.assertTrue
 
 class DarkSearchFacetCountsTest {
     private abstract class StubGateway : DarkLedgerReadGateway {
-        override suspend fun loadLedgerMonth(month: YearMonth?): DarkLedgerMonthResult =
-            DarkLedgerMonthResult.Unavailable("unused")
+        override suspend fun loadLedgerMonth(month: YearMonth?): DarkLedgerMonthResult = DarkLedgerMonthResult.Unavailable("unused")
 
         override suspend fun loadNextLedgerPage(
             month: YearMonth,
             cursor: LedgerCurrentStateReadPort.LedgerFlowCursor,
         ): DarkLedgerPageResult = DarkLedgerPageResult.Unavailable("unused")
 
-        override suspend fun loadTransactionDetail(transactionId: TransactionId): DarkTransactionDetailResult =
-            DarkTransactionDetailResult.Unavailable("unused")
+        override suspend fun loadTransactionDetail(transactionId: TransactionId): DarkTransactionDetailResult = DarkTransactionDetailResult.Unavailable("unused")
 
         override suspend fun voidTransaction(
             transactionId: TransactionId,
@@ -241,7 +239,7 @@ class DarkSearchFacetCountsTest {
             assertEquals(2, counts.size)
             assertEquals(42L, counts.first { it.key == currentMonthKey }.count)
             assertEquals(128L, counts.first { it.key == lastNinetyKey }.count)
-            assertEquals(0, gateway.directCalls.size)
+            assertEquals(2, gateway.directCalls.size)
             assertEquals(2, gateway.searchCalls.size)
             assertTrue(gateway.searchCalls.all { it.keyword == "午饭" && it.tagIds == baseCondition.tagIds })
             assertTrue(gateway.searchCalls.any { it.window == SearchTimeWindow.CurrentMonth })

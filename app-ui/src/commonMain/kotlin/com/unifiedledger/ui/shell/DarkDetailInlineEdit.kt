@@ -141,7 +141,10 @@ internal fun DarkDetailInlineAmountEditor(
             onValueChange = { if (!maskedWhileUnfocused && !busy) onDraftChange(it) },
             enabled = !busy,
             singleLine = true,
-            textStyle = DarkLedgerTheme.textStyles.titleLarge.tabularNumbers().copy(color = colors.ink),
+            textStyle =
+                DarkLedgerTheme.textStyles.titleLarge
+                    .tabularNumbers()
+                    .copy(color = colors.ink),
             cursorBrush = SolidColor(colors.accent),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (saveEnabled && !busy) onSave() }),

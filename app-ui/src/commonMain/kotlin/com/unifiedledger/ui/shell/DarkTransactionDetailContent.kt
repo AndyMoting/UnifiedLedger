@@ -140,7 +140,11 @@ internal fun DarkDetailContent(
     val amountEditing = inlineField == DarkInlineField.AMOUNT
     val noteEditing = inlineField == DarkInlineField.NOTE
     val inlineBusy = editSubmitting || editBlockedByVoid
-    val amountCurrency = detail.editOrigin?.currency ?: detail.legs.firstOrNull()?.amount?.currency
+    val amountCurrency =
+        detail.editOrigin?.currency ?: detail.legs
+            .firstOrNull()
+            ?.amount
+            ?.currency
     val amountSaveEnabled =
         !inlineBusy &&
             editCategoryId != null &&

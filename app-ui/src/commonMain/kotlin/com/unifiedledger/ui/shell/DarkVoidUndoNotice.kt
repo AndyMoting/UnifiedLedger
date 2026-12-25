@@ -35,11 +35,9 @@ internal data class DarkVoidUndoNotice(
     val consuming: Boolean = false,
 )
 
-internal fun darkDirectVoidReason(): VoidReason =
-    VoidReason(code = VoidReasonCode.OTHER, note = DARK_DIRECT_VOID_REASON_NOTE)
+internal fun darkDirectVoidReason(): VoidReason = VoidReason(code = VoidReasonCode.OTHER, note = DARK_DIRECT_VOID_REASON_NOTE)
 
-internal fun darkDirectUndoReason(): VoidReason =
-    VoidReason(code = VoidReasonCode.OTHER, note = DARK_DIRECT_UNDO_REASON_NOTE)
+internal fun darkDirectUndoReason(): VoidReason = VoidReason(code = VoidReasonCode.OTHER, note = DARK_DIRECT_UNDO_REASON_NOTE)
 
 /** Only effective transactions the domain marks as voidable may take the direct-void path. */
 internal fun darkDirectVoidAllowed(
@@ -47,8 +45,7 @@ internal fun darkDirectVoidAllowed(
     isVoided: Boolean,
 ): Boolean = canVoid && !isVoided
 
-internal fun darkDirectVoidAllowed(detail: DarkTransactionDetailData?): Boolean =
-    detail != null && darkDirectVoidAllowed(canVoid = detail.canVoid, isVoided = detail.isVoided)
+internal fun darkDirectVoidAllowed(detail: DarkTransactionDetailData?): Boolean = detail != null && darkDirectVoidAllowed(canVoid = detail.canVoid, isVoided = detail.isVoided)
 
 internal fun darkVoidUndoNoticeShow(
     transactionId: TransactionId,

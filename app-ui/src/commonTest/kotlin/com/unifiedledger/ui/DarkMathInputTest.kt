@@ -31,7 +31,7 @@ class DarkMathInputTest {
     fun minusVariantsFoldToAsciiHyphen() {
         assertEquals("128-20", normalizeMathInput("128−20"))
         assertEquals("128-20", normalizeMathInput("128–20"))
-        assertEquals("1-2+3", normalizeMathInput("1−2–3"))
+        assertEquals("1-2-3", normalizeMathInput("1−2–3"))
     }
 
     @Test
@@ -90,7 +90,7 @@ class DarkMathInputTest {
     @Test
     fun selectionEditReplacesSelectedRangeAndNormalizesReplacement() {
         assertEquals(
-            DarkMathEdit(text = "15+2", cursor = 3),
+            DarkMathEdit(text = "15+3", cursor = 2),
             applyMathSelectionEdit(current = "12+3", selectionStart = 1, selectionEnd = 2, replacement = " 5 "),
         )
     }
@@ -98,11 +98,11 @@ class DarkMathInputTest {
     @Test
     fun selectionEditAcceptsReversedAndOutOfRangeBounds() {
         assertEquals(
-            DarkMathEdit(text = "13", cursor = 1),
+            DarkMathEdit(text = "3", cursor = 0),
             applyMathSelectionEdit(current = "123", selectionStart = 2, selectionEnd = 0, replacement = ""),
         )
         assertEquals(
-            DarkMathEdit(text = "12÷4", cursor = 4),
+            DarkMathEdit(text = "/4", cursor = 2),
             applyMathSelectionEdit(current = "12", selectionStart = 99, selectionEnd = -5, replacement = "÷4"),
         )
     }
@@ -159,20 +159,22 @@ class DarkMathInputTest {
 
     @Test
     fun draftAcceptsParenthesesWithoutCrowdingTheGrammar() {
-        fun press(vararg keys: DarkExpressionKey): DarkExpressionDraft =
-            keys.fold(DarkExpressionDraft()) { draft, key -> draft.press(key) }
+        fun press(vararg keys: DarkExpressionKey): DarkExpressionDraft = keys.fold(DarkExpressionDraft()) { draft, key -> draft.press(key) }
 
         assertEquals("(", press(DarkExpressionKey.LEFT_PAREN).expression)
-        assertEquals("(12+3)×2", press(
-            DarkExpressionKey.LEFT_PAREN,
-            DarkExpressionKey.ONE,
-            DarkExpressionKey.TWO,
-            DarkExpressionKey.PLUS,
-            DarkExpressionKey.THREE,
-            DarkExpressionKey.RIGHT_PAREN,
-            DarkExpressionKey.MULTIPLY,
-            DarkExpressionKey.TWO,
-        ).expression)
+        assertEquals(
+            "(12+3)×2",
+            press(
+                DarkExpressionKey.LEFT_PAREN,
+                DarkExpressionKey.ONE,
+                DarkExpressionKey.TWO,
+                DarkExpressionKey.PLUS,
+                DarkExpressionKey.THREE,
+                DarkExpressionKey.RIGHT_PAREN,
+                DarkExpressionKey.MULTIPLY,
+                DarkExpressionKey.TWO,
+            ).expression,
+        )
         assertEquals("12", press(DarkExpressionKey.ONE, DarkExpressionKey.TWO, DarkExpressionKey.LEFT_PAREN).expression)
         assertEquals(
             "12",

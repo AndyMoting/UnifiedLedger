@@ -78,6 +78,7 @@ class DarkDetailInlineEditTest {
             canEdit = canEdit,
             editOrigin = editOrigin,
             editCategoryOptions = categoryOptions,
+            isVoided = isVoided,
         )
 
     @Test
