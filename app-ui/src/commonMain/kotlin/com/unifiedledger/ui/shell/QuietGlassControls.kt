@@ -90,6 +90,7 @@ internal fun QuietGlassIconButton(
                     modifier =
                         Modifier
                             .fillMaxSize()
+                            .semantics { this.contentDescription = contentDescription }
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = null,
@@ -97,8 +98,7 @@ internal fun QuietGlassIconButton(
                                 role = Role.Button,
                                 onClickLabel = contentDescription,
                                 onClick = onClick,
-                            )
-                            .semantics { this.contentDescription = contentDescription },
+                            ),
                     contentAlignment = Alignment.Center,
                 ) {
                     icon(if (enabled) iconColor else iconColor.copy(alpha = 0.5f))

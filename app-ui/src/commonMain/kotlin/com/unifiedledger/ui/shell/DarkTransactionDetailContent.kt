@@ -128,16 +128,13 @@ internal fun DarkDetailContent(
     val scrollState = rememberScrollState()
     val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     val topInset = statusBarTop + DETAIL_TOP_BAR_HEIGHT.dp
+    val edgeAlpha = { (scrollState.value / QuietGlassDefaults.scrollEdgeRampPx).coerceIn(0f, 1f) }
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .quietScrollEdge(
-                    enabled = true,
-                    top = topInset,
-                    alpha = { (scrollState.value / QuietGlassDefaults.scrollEdgeRampPx).coerceIn(0f, 1f) },
-                )
+                .quietScrollEdge(enabled = true, top = topInset, alpha = edgeAlpha)
                 .padding(horizontal = 16.dp)
                 .padding(top = topInset, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -3,7 +3,6 @@ package com.unifiedledger.ui.shell
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
 import ui.feice.mochi.effect.mask.mochiScrollEdgeBlur

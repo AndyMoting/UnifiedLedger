@@ -91,16 +91,13 @@ internal fun DarkMineHubScreen(
     val scrollState = rememberScrollState()
     val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     val topInset = statusBarTop + MINE_HUB_TOP_BAR_HEIGHT
+    val edgeAlpha = { (scrollState.value / QuietGlassDefaults.scrollEdgeRampPx).coerceIn(0f, 1f) }
     Column(
         modifier =
             modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .quietScrollEdge(
-                    enabled = true,
-                    top = topInset,
-                    alpha = { (scrollState.value / QuietGlassDefaults.scrollEdgeRampPx).coerceIn(0f, 1f) },
-                )
+                .quietScrollEdge(enabled = true, top = topInset, alpha = edgeAlpha)
                 .padding(horizontal = 16.dp)
                 .padding(top = topInset + 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
