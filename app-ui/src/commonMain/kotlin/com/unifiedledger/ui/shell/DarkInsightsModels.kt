@@ -46,7 +46,7 @@ internal const val DARK_INSIGHTS_REPORT_UNAVAILABLE_MESSAGE = "当前暂不支�
 internal const val DARK_INSIGHTS_REPORT_FAILED_MESSAGE = "洞察读取失败，请稍后再试"
 internal const val DARK_INSIGHTS_REPORT_INVALID_MESSAGE = "洞察数据不一致，暂时无法展示"
 internal const val DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE = "账目目录已更新，请重试"
-internal const val DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE = "账本状态已切换，请重试"
+internal const val DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
 internal const val DARK_INSIGHTS_TREND_FAILED_MESSAGE = "近月趋势读取失败，请稍后再试"
 internal const val DARK_INSIGHTS_TREND_UNAVAILABLE_MESSAGE = "近月趋势暂不可用"
 
@@ -274,7 +274,7 @@ internal fun darkInsightsTransactionCountText(data: DarkInsightsReportData): Str
 
 internal fun darkInsightsEmptyText(data: DarkInsightsReportData): String =
     if (data.hasNoPeriod) {
-        "该账本还没有可归属的统计期间，暂不呈现金额与日均。"
+        "还没有可统计的账目记录，暂无法展示金额与日均。"
     } else {
         "该期间暂无普通收支记录。"
     }
@@ -292,7 +292,7 @@ internal fun darkInsightsCategoryAccessibilityText(
     level: Int,
 ): String = "${if (level <= 1) "一级分类" else "二级分类"} ${node.name}，合计 ${darkInsightsCategoryTotalsText(node.totals)}"
 
-internal fun darkInsightsUncategorizedLabel(): String = "无分类"
+internal fun darkInsightsUncategorizedLabel(): String = "未分类"
 
 internal fun darkInsightsUncategorizedRowText(totals: List<DarkInsightsCategoryAmount>): String? = if (totals.isEmpty()) null else "${darkInsightsUncategorizedLabel()}：${darkInsightsCategoryTotalsText(totals)}"
 
@@ -436,11 +436,11 @@ internal fun darkInsightsSectionScale(
 internal const val DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE = "当前暂不支持设置预算"
 internal const val DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE = "预算设置读取失败，请稍后再试"
 internal const val DARK_BUDGET_EDITOR_INVALID_MESSAGE = "预算数据不一致，暂时无法设置"
-internal const val DARK_BUDGET_GENERATION_CHANGED_MESSAGE = "账本状态已切换，请重试"
-internal const val DARK_BUDGET_WRITE_UNKNOWN_MESSAGE = "提交结果未知（本地数据库无响应）；上次是否已保存未确认。"
+internal const val DARK_BUDGET_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
+internal const val DARK_BUDGET_WRITE_UNKNOWN_MESSAGE = "提交结果未确认，请刷新预算查看上次修改是否已保存，暂勿重复提交。"
 internal const val DARK_BUDGET_LIMIT_INVALID_MESSAGE = "请输入有效额度（非负数，最多两位小数）"
 internal const val DARK_BUDGET_INACTIVE_CATEGORY_MESSAGE = "已停用的分类不能新增预算"
-internal const val DARK_BUDGET_CLOSE_UNAVAILABLE_MESSAGE = "当前没有可关闭的监控预算"
+internal const val DARK_BUDGET_CLOSE_UNAVAILABLE_MESSAGE = "当前没有可关闭的预算"
 
 /**
  * The three distinct configuration states of one scope. A configured monitored zero limit is
@@ -551,12 +551,23 @@ internal fun darkBudgetUsedText(
     return if (masked) maskAmountText(text) else text
 }
 
+internal fun darkBudgetFailureMessage(code: BudgetFailureCode): String =
+    when (code) {
+        BudgetFailureCode.BUDGET_LIMIT_NEGATIVE -> "预算额度不能为负数"
+        BudgetFailureCode.BUDGET_SCOPE_UNSUPPORTED -> "当前不支持该预算范围"
+        BudgetFailureCode.BUDGET_SCOPE_CATEGORY_INVALID -> "所选分类不可设置预算，请刷新后重试"
+        BudgetFailureCode.BUDGET_CURRENCY_UNSUPPORTED -> "当前币种暂不支持设置预算"
+        BudgetFailureCode.BUDGET_REVISION_CONFLICT -> "预算刚被更新，已刷新最新设置，请核对后重试"
+        BudgetFailureCode.REQUEST_IDENTITY_CONFLICT -> "提交信息与原操作不一致，请刷新后重试"
+        BudgetFailureCode.BUDGET_CONSTRAINT_VIOLATION -> "预算未能保存，请检查填写内容后重试"
+    }
+
 internal fun darkBudgetWriteNoticeText(result: DarkBudgetWriteResult): String =
     when (result) {
-        is DarkBudgetWriteResult.Accepted -> "已保存（新 revision ${result.newRevision}）。"
-        is DarkBudgetWriteResult.NoChange -> "已确认（重复请求，返回原回执）。"
-        is DarkBudgetWriteResult.Conflict -> "保存冲突：${result.failureCode.code}。"
-        is DarkBudgetWriteResult.Rejected -> "未能保存：${result.failureCode.code}。"
+        is DarkBudgetWriteResult.Accepted -> "预算已保存"
+        is DarkBudgetWriteResult.NoChange -> "预算已保存，无需重复提交"
+        is DarkBudgetWriteResult.Conflict -> darkBudgetFailureMessage(result.failureCode)
+        is DarkBudgetWriteResult.Rejected -> darkBudgetFailureMessage(result.failureCode)
         is DarkBudgetWriteResult.Unavailable -> result.message
     }
 

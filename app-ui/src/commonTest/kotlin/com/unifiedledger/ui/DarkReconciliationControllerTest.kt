@@ -524,7 +524,7 @@ class DarkReconciliationControllerTest {
             assertTrue(controller.selectCandidate(0, 0))
             val linked = controller.confirm()
             assertIs<DarkReconciliationConfirmResult.Linked>(linked)
-            assertEquals("已核对，审计已刷新。", controller.detailNotice)
+            assertEquals("已核对，对账记录已刷新。", controller.detailNotice)
             assertFalse(controller.detailNoticeIsError)
             assertEquals(1, changedCount)
             assertNull(controller.selectedPair)
@@ -533,7 +533,7 @@ class DarkReconciliationControllerTest {
             assertTrue(controller.selectCandidate(0, 0))
             val noChange = controller.confirm()
             assertIs<DarkReconciliationConfirmResult.NoChange>(noChange)
-            assertTrue(assertNotNull(controller.detailNotice).contains("未重复写入"))
+            assertTrue(assertNotNull(controller.detailNotice).contains("无需重复操作"))
             assertEquals(2, changedCount)
             assertEquals(2, gateway.confirmIdentities.size)
             assertEquals(2, gateway.identityMints)
@@ -547,7 +547,7 @@ class DarkReconciliationControllerTest {
             val results =
                 ArrayDeque(
                     listOf(
-                        DarkReconciliationConfirmResult.Unavailable("结果未知，重新进入核对"),
+                        DarkReconciliationConfirmResult.Unavailable("核对结果未确认，请重新进入查看状态，暂勿重复操作"),
                         DarkReconciliationConfirmResult.Linked(receipt()),
                     ),
                 )
@@ -559,7 +559,7 @@ class DarkReconciliationControllerTest {
 
             val uncertain = controller.confirm()
             assertIs<DarkReconciliationConfirmResult.Unavailable>(uncertain)
-            assertEquals("结果未知，重新进入核对", controller.detailNotice)
+            assertEquals("核对结果未确认，请重新进入查看状态，暂勿重复操作", controller.detailNotice)
             assertTrue(controller.detailNoticeIsError)
             assertEquals(fixedIdentity, controller.pendingConfirmIdentity)
             assertNotNull(controller.selectedPair)

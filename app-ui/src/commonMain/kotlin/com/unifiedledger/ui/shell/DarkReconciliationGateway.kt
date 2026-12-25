@@ -38,10 +38,10 @@ import kotlin.time.Instant
 internal const val DARK_RECONCILIATION_UNAVAILABLE_MESSAGE = "当前暂不支持账户对账"
 internal const val DARK_RECONCILIATION_NOT_READY_MESSAGE = "账本还没准备好，请稍后再试"
 internal const val DARK_RECONCILIATION_READ_FAILED_MESSAGE = "对账数据读取失败，请稍后再试"
-internal const val DARK_RECONCILIATION_AUDIT_FAILED_MESSAGE = "审计读取失败。"
+internal const val DARK_RECONCILIATION_AUDIT_FAILED_MESSAGE = "对账记录读取失败，请稍后再试"
 internal const val DARK_RECONCILIATION_BIND_FAILED_MESSAGE = "绑定结果未确认，请稍后再试"
-internal const val DARK_RECONCILIATION_CONFIRM_UNKNOWN_MESSAGE = "结果未知，重新进入核对"
-internal const val DARK_RECONCILIATION_GENERATION_CHANGED_MESSAGE = "账本状态已切换，请重试"
+internal const val DARK_RECONCILIATION_CONFIRM_UNKNOWN_MESSAGE = "核对结果未确认，请重新进入查看状态，暂勿重复操作"
+internal const val DARK_RECONCILIATION_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
 
 sealed interface DarkReconciliationPageResult {
     data class Loaded(

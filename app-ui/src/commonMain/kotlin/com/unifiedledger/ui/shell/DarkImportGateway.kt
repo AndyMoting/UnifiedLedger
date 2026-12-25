@@ -147,15 +147,15 @@ import kotlin.time.Instant
 
 internal const val DARK_IMPORT_NOT_READY_MESSAGE = "账本还没准备好，请稍后再试"
 internal const val DARK_IMPORT_UNAVAILABLE_MESSAGE = "当前版本暂不支持导入账单"
-internal const val DARK_IMPORT_READ_FAILED_MESSAGE = "待确认清单读取失败，请稍后再试"
+internal const val DARK_IMPORT_READ_FAILED_MESSAGE = "待确认明细读取失败，请稍后再试"
 internal const val DARK_IMPORT_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对状态」确认，不要重复提交"
-internal const val DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE = "修正入账路线结果未确认，请稍后再核对；在确认路线结果前不会重复提交入账"
-internal const val DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE = "未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
-internal const val DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE = "候选内容已变化，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
-internal const val DARK_IMPORT_ROUTE_MISMATCH_MESSAGE = "候选路线与原请求不一致，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
-internal const val DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE = "未找到候选行，未能确认原路线请求已落库，暂不自动入账，请核查候选详情"
+internal const val DARK_IMPORT_ROUTE_UNKNOWN_MESSAGE = "修改入账方式的结果未确认，请稍后再核对；确认前不会重复提交入账"
+internal const val DARK_IMPORT_ROUTE_UNVERIFIED_MESSAGE = "未能确认原入账方式修改已入账，暂不自动入账，请核查明细详情"
+internal const val DARK_IMPORT_ROUTE_HASH_CHANGED_MESSAGE = "明细内容已变化，未能确认原入账方式修改已入账，暂不自动入账，请核查明细详情"
+internal const val DARK_IMPORT_ROUTE_MISMATCH_MESSAGE = "入账方式与原操作不一致，未能确认修改已入账，暂不自动入账，请核查明细详情"
+internal const val DARK_IMPORT_ROUTE_ROW_MISSING_MESSAGE = "未找到该条明细，未能确认原入账方式修改已入账，暂不自动入账，请核查明细详情"
 internal const val DARK_IMPORT_CONFIRM_FAILED_MESSAGE = "暂时无法确认入账，请稍后再试"
-internal const val DARK_IMPORT_IGNORE_FAILED_MESSAGE = "暂时无法忽略这条候选，请稍后再试"
+internal const val DARK_IMPORT_IGNORE_FAILED_MESSAGE = "暂时无法忽略这条明细，请稍后再试"
 internal const val DARK_IMPORT_PENDING_PAGE_SIZE: Long = 50L
 internal const val DARK_IMPORT_PREVIEW_PAGE_SIZE: Long = 200L
 private const val DARK_IMPORT_CREATE_MAX_RETRIES = 2
@@ -166,7 +166,7 @@ internal const val DARK_IMPORT_ACCOUNT_LINK_FAILED_MESSAGE = "保存账户关联
 internal const val DARK_IMPORT_CREATE_ACCOUNT_FAILED_MESSAGE = "新建账户失败，请稍后再试"
 internal const val DARK_IMPORT_SHARE_UNAVAILABLE_MESSAGE = "分享文件已失效，请重新分享"
 internal const val DARK_IMPORT_REFUND_OPTIONS_FAILED_MESSAGE = "退款原交易列表读取失败，请稍后重试"
-internal const val DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE = "明细或入账路线已变化，请返回确认页重新选择后再入账"
+internal const val DARK_IMPORT_RESUME_REAUTH_REQUIRED_MESSAGE = "明细或入账方式已变化，请返回确认页重新选择后再入账"
 internal const val DARK_IMPORT_BATCH_SELECTION_MISMATCH_MESSAGE = "所选明细与待处理批次不一致，请重新选择后重试"
 internal const val DARK_IMPORT_MIXED_TARGET_PRECISION_MESSAGE = "无法获取目标账户精度，请检查账户设置后重试"
 
@@ -345,7 +345,7 @@ enum class DarkImportAccountSlot(
     CREDIT("信用账户", AccountKind.LIABILITY),
     FROM("转出账户", AccountKind.ASSET),
     TO("转入账户", AccountKind.ASSET),
-    ASSET("资产腿账户", AccountKind.ASSET),
+    ASSET("资产账户", AccountKind.ASSET),
 }
 
 data class DarkImportFormatOption(
@@ -770,7 +770,7 @@ public const val DARK_IMPORT_SESSION_PAGE_SIZE: Int = 20
 internal const val DARK_IMPORT_SESSION_UNAVAILABLE_MESSAGE = "当前版本暂不支持导入记录管理"
 internal const val DARK_IMPORT_SESSION_READ_FAILED_MESSAGE = "导入记录读取失败，请稍后再试"
 internal const val DARK_IMPORT_SESSION_DETAIL_READ_FAILED_MESSAGE = "导入记录详情读取失败，请稍后再试"
-internal const val DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE = "整批撤销预检失败，请稍后再试"
+internal const val DARK_IMPORT_SESSION_UNDO_PREVIEW_FAILED_MESSAGE = "整批撤销校验失败，请稍后再试"
 internal const val DARK_IMPORT_SESSION_UNDO_UNAVAILABLE_MESSAGE = "当前版本暂不支持整批撤销"
 internal const val DARK_IMPORT_SESSION_UNDO_UNKNOWN_MESSAGE = "撤销结果未确认，请点「核对状态」确认，不要重复提交"
 internal const val DARK_IMPORT_SESSION_UNDO_FAILED_MESSAGE = "整批撤销失败，请稍后再试"
@@ -828,10 +828,10 @@ sealed interface DarkImportSessionUndoExecutionResult {
 
 public const val DARK_ROUTE_REPLACEMENT_REFUND_PAGE_SIZE: Int = 50
 
-internal const val DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE = "当前版本暂不支持入账路线替换"
-internal const val DARK_ROUTE_REPLACEMENT_PREVIEW_FAILED_MESSAGE = "入账路线替换预览读取失败，请稍后再试"
+internal const val DARK_ROUTE_REPLACEMENT_UNAVAILABLE_MESSAGE = "当前版本暂不支持修改入账方式"
+internal const val DARK_ROUTE_REPLACEMENT_PREVIEW_FAILED_MESSAGE = "入账方式预览读取失败，请稍后再试"
 internal const val DARK_ROUTE_REPLACEMENT_REFUND_READ_FAILED_MESSAGE = "可退交易读取失败，请重试"
-internal const val DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE = "替换结果未确认，请点「核对状态」确认，不要重复提交"
+internal const val DARK_ROUTE_REPLACEMENT_UNKNOWN_MESSAGE = "修改结果未确认，请点「核对状态」确认，不要重复提交"
 
 sealed interface DarkRouteReplacementPreviewResult {
     data class Available(
@@ -3471,7 +3471,7 @@ class LedgerLeaseDarkImportGateway(
             summaryText = buildImportDisplayNote(row.readableFields),
             amountText = importCandidateAmountText(row),
             timeText = importLocalTimeText(row.occurredAt),
-            directionLabel = row.directionToken?.let { direction -> importDirectionLabel(row.candidateKind, direction) } ?: "方向未解",
+            directionLabel = row.directionToken?.let { direction -> importDirectionLabel(row.candidateKind, direction) } ?: "方向未知",
             candidateKindLabel = importCandidateKindLabel(row),
             status = status,
             statusLabel = statusLabel,
@@ -4080,7 +4080,7 @@ class LedgerLeaseDarkImportGateway(
                 return routeUnknownFailure(
                     snapshot = null,
                     existingRequest = existingRequest,
-                    message = "暂未读取到该候选，无法核对原确认结果；请稍后重试核对",
+                    message = "暂未读取到该条明细，无法核对上次确认结果，请稍后重试核对",
                     routePreAppendUnknown = false,
                 )
             }
@@ -4096,8 +4096,8 @@ class LedgerLeaseDarkImportGateway(
             if (!rowHashMatches || !routeMatches) {
                 val reason =
                     when {
-                        !rowHashMatches -> "候选内容已变化，暂不重放原确认请求，请核查候选详情"
-                        else -> "候选路线与原确认请求不一致，暂不重放原确认请求，请核查候选详情"
+                        !rowHashMatches -> "明细内容已变化，暂不重复提交，请核查明细详情"
+                        else -> "入账方式与原操作不一致，暂不重复提交，请核查明细详情"
                     }
                 return routeUnknownFailure(
                     snapshot = null,
@@ -4366,15 +4366,15 @@ class LedgerLeaseDarkImportGateway(
         if (routeSnapshot != null) {
             decisionFields =
                 importBatchRouteDecisionFields(routeSnapshot)
-                    ?: return DarkConfirmRequestBuild.Failed("入账路线信息不完整，请刷新后重试")
+                    ?: return DarkConfirmRequestBuild.Failed("入账方式信息不完整，请刷新后重试")
             routeSequence = routeSnapshot.sequence
         } else if (route != null) {
             val snapshot =
                 importBatchRouteSnapshot(row)
-                    ?: return DarkConfirmRequestBuild.Failed("入账路线信息不完整，请刷新后重试")
+                    ?: return DarkConfirmRequestBuild.Failed("入账方式信息不完整，请刷新后重试")
             decisionFields =
                 importBatchRouteDecisionFields(snapshot)
-                    ?: return DarkConfirmRequestBuild.Failed("入账路线信息不完整，请刷新后重试")
+                    ?: return DarkConfirmRequestBuild.Failed("入账方式信息不完整，请刷新后重试")
             routeSequence = snapshot.sequence
         } else {
             val mixedPrecision =
@@ -4482,9 +4482,9 @@ class LedgerLeaseDarkImportGateway(
         facade: P503LedgerFacade,
         item: DarkImportCandidateItem,
     ): DarkImportIgnoreResult {
-        val port = facade.importSessionSelection ?: return DarkImportIgnoreResult.Failed("当前版本暂不支持忽略这条候选")
-        val ordinal = item.sessionRecordOrdinal ?: return DarkImportIgnoreResult.Failed("找不到这条明细的会话记录，请刷新后重试")
-        if (item.sourceInputRef.isBlank()) return DarkImportIgnoreResult.Failed("找不到这条明细的会话记录，请刷新后重试")
+        val port = facade.importSessionSelection ?: return DarkImportIgnoreResult.Failed("当前版本暂不支持忽略这条明细")
+        val ordinal = item.sessionRecordOrdinal ?: return DarkImportIgnoreResult.Failed("找不到这条待确认明细，请刷新后重试")
+        if (item.sourceInputRef.isBlank()) return DarkImportIgnoreResult.Failed("找不到这条待确认明细，请刷新后重试")
         val result =
             try {
                 port.recordSelection(facade.ledgerId, item.sourceInputRef, ordinal, selected = false)
@@ -4495,7 +4495,7 @@ class LedgerLeaseDarkImportGateway(
             }
         return when (result) {
             is ImportSessionSelectionWriteResult.Recorded -> DarkImportIgnoreResult.Ignored
-            ImportSessionSelectionWriteResult.RowNotFound -> DarkImportIgnoreResult.Failed("找不到这条明细的会话记录，请刷新后重试")
+            ImportSessionSelectionWriteResult.RowNotFound -> DarkImportIgnoreResult.Failed("找不到这条待确认明细，请刷新后重试")
             ImportSessionSelectionWriteResult.ConfirmedDuplicateBlocked -> DarkImportIgnoreResult.Failed("该明细已确认为重复，不会入账")
             null -> DarkImportIgnoreResult.Failed(DARK_IMPORT_IGNORE_FAILED_MESSAGE)
         }

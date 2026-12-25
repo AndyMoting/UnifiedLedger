@@ -247,7 +247,7 @@ internal fun darkRestoreTerminalStateFor(result: BackupRestoreSwitchResult?): Da
     }
 
 internal const val DARK_RESTORE_FAIL_CLOSED_MESSAGE: String =
-    "恢复切换未能完成，账本运行时已关闭；请完全退出并重新启动应用后再试。"
+    "恢复切换未能完成，当前账本服务已关闭；请完全退出并重新启动应用后再试。"
 
 internal fun darkRestoreTerminalTitle(state: DarkRestoreTerminalState): String =
     when (state) {
@@ -280,7 +280,7 @@ internal fun darkDecodeRestoreTerminalState(encoded: String?): DarkRestoreTermin
     }
 
 internal const val DARK_BACKUP_EXPORT_INTERRUPTED_NOTICE: String = "上次备份导出已中断，请重新开始导出"
-internal const val DARK_RESTORE_PREFLIGHT_INTERRUPTED_NOTICE: String = "上次恢复预检已中断，请重新预检"
+internal const val DARK_RESTORE_PREFLIGHT_INTERRUPTED_NOTICE: String = "上次恢复校验已中断，请重新校验"
 internal const val DARK_TEMPLATE_DOWNLOAD_INTERRUPTED_NOTICE: String = "上次获取导入模板已中断，请重新获取"
 
 internal fun darkOperationInterruptedNotice(

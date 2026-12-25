@@ -3411,22 +3411,22 @@ class DarkMineScreenTest {
             controller.confirmCandidate(controller.pendingItems.single())
             assertTrue(gateway.confirmCalls.isEmpty())
             assertTrue(candidateId in controller.draftDirtyCandidateIds)
-            assertTrue(controller.itemMessages[candidateId]?.contains("草稿保存失败") == true)
+            assertTrue(controller.itemMessages[candidateId]?.contains("暂存修改保存失败") == true)
 
             controller.confirmBatch()
             assertTrue(gateway.confirmBatchCalls.isEmpty())
-            assertTrue(controller.batchMessage?.contains("草稿保存失败") == true)
+            assertTrue(controller.batchMessage?.contains("暂存修改保存失败") == true)
 
             controller.beginImportSession("session-other", format.value)
             assertEquals(sessionInputRef, controller.activeSessionInputRef)
             assertTrue(candidateId in controller.draftDirtyCandidateIds)
-            assertTrue(controller.previewNotice?.contains("草稿保存失败") == true)
+            assertTrue(controller.previewNotice?.contains("暂存修改保存失败") == true)
 
             controller.handlePickResult(ImportFilePickResult.Picked(pickedFile()))
             assertEquals(1, gateway.intakeCalls.size)
             assertEquals(sessionInputRef, controller.activeSessionInputRef)
             assertTrue(candidateId in controller.draftDirtyCandidateIds)
-            assertTrue(controller.importMessage?.contains("草稿保存失败") == true)
+            assertTrue(controller.importMessage?.contains("暂存修改保存失败") == true)
         }
 
     @Test
@@ -4025,7 +4025,7 @@ class DarkMineScreenTest {
             restored.loadPending()
             assertFalse(restored.flushPendingDecisionDrafts())
             assertTrue(candidateId in restored.draftDirtyCandidateIds)
-            assertTrue(restored.previewNotice?.contains("草稿保存失败") == true)
+            assertTrue(restored.previewNotice?.contains("暂存修改保存失败") == true)
             assertEquals(CategoryId("category-other"), restored.decisionFor(candidateId).categoryId)
         }
 

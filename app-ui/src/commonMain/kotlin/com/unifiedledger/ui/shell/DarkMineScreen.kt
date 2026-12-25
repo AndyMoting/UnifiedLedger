@@ -187,13 +187,13 @@ internal fun launchGuardedMineLeave(
     }
 }
 
-internal const val DARK_IMPORT_DRAFT_SAVE_FAILED_MESSAGE = "草稿保存失败，请稍后重试"
+internal const val DARK_IMPORT_DRAFT_SAVE_FAILED_MESSAGE = "暂存修改保存失败，请稍后重试"
 internal const val DARK_IMPORT_SELECTION_SAVE_FAILED_MESSAGE = "保存勾选状态失败，请稍后重试"
 internal const val DARK_IMPORT_LEAVE_UNKNOWN_BLOCKED_MESSAGE = "有提交结果未确认的明细，请先核对状态后再离开"
 internal const val DARK_IMPORT_LEAVE_BUSY_BLOCKED_MESSAGE = "正在处理入账请求，请稍候再离开"
 internal const val DARK_IMPORT_LEAVE_CANCELLED_MESSAGE = "已取消离开，请稍后重试"
-internal const val DARK_IMPORT_BATCH_SNAPSHOT_CHANGED_MESSAGE = "明细或草稿已变化，请重新确认入账"
-internal const val DARK_RESTORE_ENTRY_DRAFT_BLOCKED_MESSAGE = "还有未保存的草稿，请先保存或处理后再备份恢复"
+internal const val DARK_IMPORT_BATCH_SNAPSHOT_CHANGED_MESSAGE = "明细或暂存修改已变化，请重新确认入账"
+internal const val DARK_RESTORE_ENTRY_DRAFT_BLOCKED_MESSAGE = "还有未保存的暂存修改，请先保存或处理后再备份恢复"
 internal const val DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE = "有提交结果未确认的明细，请先核对状态后再备份恢复"
 internal const val DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE = "正在提交入账请求，请稍候再打开备份恢复"
 
@@ -830,11 +830,11 @@ private fun DarkMineContent(
         }
         if (controller.pendingLoading && controller.pendingItems.isEmpty()) {
             item(key = "dark-pending-loading") {
-                DarkMineNotice(text = "正在读取待确认候选…")
+                DarkMineNotice(text = "正在读取待确认明细…")
             }
         } else if (!controller.pendingLoading && controller.pendingError == null && controller.pendingItems.isEmpty()) {
             item(key = "dark-pending-empty") {
-                DarkMineNotice(text = "暂无待确认候选，先导入一份账单吧。")
+                DarkMineNotice(text = "暂无待确认明细，先导入一份账单吧。")
             }
         }
         items(controller.pendingItems, key = { it.candidateId.value }) { item ->
@@ -1067,7 +1067,7 @@ private fun DarkImportSessionEntryCard(onOpen: () -> Unit) {
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "查看历史导入批次及整批撤销预检；撤销以追加作废记录完成，不删除原始记录。",
+            text = "查看历史导入批次及整批撤销校验；撤销以追加作废记录完成，不删除原始记录。",
             color = colors.muted,
             fontSize = 12.sp,
         )
@@ -1205,7 +1205,7 @@ private fun DarkPendingHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "待确认候选（$count）",
+            text = "待确认明细（$count）",
             color = colors.ink,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
@@ -1314,7 +1314,7 @@ private fun DarkCandidateCard(
         }
         if (item.canConfirm && item.routeSequence != null) {
             Text(
-                text = "按已存路线 #${item.routeSequence} 确认",
+                text = "按已存方式 #${item.routeSequence} 确认",
                 color = colors.muted,
                 fontSize = 12.sp,
             )
@@ -4296,7 +4296,7 @@ internal class DarkMineController(
             applied += 1
         }
         if (applied == 0) {
-            previewNotice = "当前明细没有匹配「${account.label}」的可指定槽位"
+            previewNotice = "当前明细没有匹配「${account.label}」的指定位置"
             return emptySet()
         }
         drafts = updated
@@ -5036,7 +5036,7 @@ internal class DarkMineController(
                 pendingLoading = false
                 throw cancelled
             } catch (failure: Exception) {
-                DarkImportPendingPageResult.Unavailable("暂时读不到待确认候选，请稍后再试")
+                DarkImportPendingPageResult.Unavailable("暂时读不到待确认明细，请稍后再试")
             }
         pendingLoading = false
         when (result) {
@@ -5298,7 +5298,7 @@ internal class DarkMineController(
             // Re-verify the session, edit version and Unknown state after the suspension point.
             if (activeSessionInputRef != sessionRef || activeSessionFormatId != sessionFormat) return
             if ((draftEditVersions[candidateId] ?: 0L) != draftVersion) {
-                setItemMessage(candidateId, "草稿已变化，请重新确认")
+                setItemMessage(candidateId, "暂存修改已变化，请重新确认")
                 return
             }
             if (hasUnknownFor(candidateId)) {
@@ -5492,7 +5492,7 @@ internal class DarkMineController(
         val currentGateway =
             gateway
                 ?: run {
-                    setItemMessage(candidateId, "当前版本暂不支持忽略这条候选")
+                    setItemMessage(candidateId, "当前版本暂不支持忽略这条明细")
                     return
                 }
         ignoreBusyIds = ignoreBusyIds + candidateId
@@ -5504,7 +5504,7 @@ internal class DarkMineController(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    DarkImportIgnoreResult.Failed("暂时无法忽略这条候选，请稍后再试")
+                    DarkImportIgnoreResult.Failed("暂时无法忽略这条明细，请稍后再试")
                 }
             when (result) {
                 DarkImportIgnoreResult.Ignored -> removeItem(candidateId)

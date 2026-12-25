@@ -435,7 +435,7 @@ internal fun DarkSearchSheet(
                     if (controller.nextCursor != null) {
                         item(key = "search-load-more") {
                             DarkSecondaryButton(
-                                text = DARK_SEARCH_LOAD_MORE_LABEL,
+                                text = if (controller.loadingMore) "正在加载更多…" else DARK_SEARCH_LOAD_MORE_LABEL,
                                 enabled = !controller.loadingMore,
                                 onClick = { controller.loadMore(scope) },
                             )

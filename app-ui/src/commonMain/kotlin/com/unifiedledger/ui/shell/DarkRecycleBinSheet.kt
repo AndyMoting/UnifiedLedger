@@ -787,7 +787,7 @@ private fun DarkRestoreNoteField(
                 Box(modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp)) {
                     if (note.isEmpty()) {
                         Text(
-                            text = "补充说明（可选，最多 $VOID_REASON_NOTE_MAX_LENGTH 字）",
+                            text = "补充说明（选填，最多 $VOID_REASON_NOTE_MAX_LENGTH 字）",
                             color = colors.faint,
                             fontSize = 13.sp,
                         )

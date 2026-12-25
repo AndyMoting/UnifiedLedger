@@ -25,12 +25,12 @@ internal const val DARK_IMPORT_SESSION_EMPTY_MESSAGE = "当前账本还没有导
 internal const val DARK_IMPORT_SESSION_LOADING_MESSAGE = "正在读取导入记录…"
 internal const val DARK_IMPORT_SESSION_DETAIL_LOADING_MESSAGE = "正在读取导入记录详情…"
 internal const val DARK_IMPORT_SESSION_DETAIL_ABSENT_MESSAGE = "未找到该导入记录"
-internal const val DARK_IMPORT_SESSION_UNDO_PREVIEW_LOADING_MESSAGE = "正在读取整批撤销预检…"
+internal const val DARK_IMPORT_SESSION_UNDO_PREVIEW_LOADING_MESSAGE = "正在校验整批撤销…"
 internal const val DARK_IMPORT_SESSION_UNDO_UNKNOWN_PROMPT = "撤销结果未确认，请点「核对状态」确认，不要重复提交"
 internal const val DARK_IMPORT_SESSION_UNDO_REQUEST_ID_UNAVAILABLE_MESSAGE = "暂时无法生成撤销请求编号，请稍后再试"
 internal const val DARK_IMPORT_SESSION_UNDO_LEDGER_UNAVAILABLE_MESSAGE = "账本尚未就绪，请稍后再试"
 internal const val DARK_IMPORT_SESSION_UNDO_APPEND_ONLY_NOTE =
-    "撤销整批导入会为每笔已入账交易追加作废记录，不会物理删除任何账目、导入来源或审计历史。"
+    "撤销整批导入会为每笔已入账交易追加作废记录，不会删除原始账目、导入来源或对账记录。"
 internal const val DARK_IMPORT_SESSION_UNDO_CONFIRM_TITLE = "确认撤销整批导入？"
 internal const val DARK_IMPORT_SESSION_UNDO_IRREVERSIBLE_NOTE = "整批撤销后不可在本页逐条撤回，请确认后再提交。"
 
@@ -118,7 +118,7 @@ internal class DarkImportSessionController(
     val withheldNotice: String?
         get() =
             if (detail is ImportSessionDetail.Aggregated) {
-                "无会话表头，无法确定整批撤销的成员集合；上方已知事实仅作展示，不能整批撤销。"
+                "缺少完整的导入批次信息，无法确定要撤销的账目范围；以上信息仅供参考，暂不支持整批撤销。"
             } else {
                 null
             }

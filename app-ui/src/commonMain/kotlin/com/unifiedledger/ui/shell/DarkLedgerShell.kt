@@ -423,9 +423,9 @@ internal fun darkShareRejectionMessage(reason: ShareRejectionReason): String =
         ShareRejectionReason.MISSING_STREAM -> "无法接收分享：未找到可导入的账单文件"
         ShareRejectionReason.MULTIPLE_STREAMS -> "无法接收分享：一次仅支持导入单个账单文件"
         ShareRejectionReason.CONFLICTING_STREAM -> "无法接收分享：分享内容包含冲突的文件信息"
-        ShareRejectionReason.NON_CONTENT_URI -> "无法接收分享：不支持的文件来源协议"
+        ShareRejectionReason.NON_CONTENT_URI -> "无法接收分享：不支持该文件来源"
         ShareRejectionReason.STREAM_NOT_READABLE -> "无法接收分享：没有该文件的读取权限，请重新分享"
-        ShareRejectionReason.MALFORMED_EXTRAS -> "无法接收分享：分享参数异常，请重新分享"
+        ShareRejectionReason.MALFORMED_EXTRAS -> "无法接收分享：分享信息不完整，请重新分享"
         ShareRejectionReason.DECLARED_SIZE_EXCEEDS_LIMIT -> "无法接收分享：文件超过 16 MiB 上限"
         ShareRejectionReason.NOT_A_SHARE -> "无法接收分享：未识别到有效的分享文件"
     }
@@ -873,7 +873,7 @@ fun DarkLedgerShell(
                 },
                 onRouteReplacementSuccess = {
                     dataVersion += 1
-                    toastMessage = "已修正入账路线"
+                    toastMessage = "已修改入账方式"
                 },
                 onEditSuccess = {
                     dataVersion += 1

@@ -896,7 +896,7 @@ private fun DarkRefundSection(
                         }
                     }
                     if (hasMore) {
-                        DarkEntryActionText(text = if (loading) "加载中…" else "加载更多", enabled = !loading, onClick = onLoadMore)
+                        DarkEntryActionText(text = if (loading) "正在加载更多…" else "加载更多", enabled = !loading, onClick = onLoadMore)
                     }
                     if (error != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1042,7 +1042,7 @@ private fun DarkAssociationSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "标签 / 商家（可选）",
+                text = "标签 / 商家（选填）",
                 color = colors.ink2,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,

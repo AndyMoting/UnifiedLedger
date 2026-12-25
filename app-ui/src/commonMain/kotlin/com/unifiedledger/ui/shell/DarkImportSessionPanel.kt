@@ -320,7 +320,7 @@ private fun DarkImportSessionUndoArea(
         when (val preview = controller.undoPreview) {
             is ImportSessionUndoPreviewResult.Available -> {
                 Text(
-                    text = "权威成员快照：共 ${preview.members.size} 条已入账交易",
+                    text = "本次导入共 ${preview.members.size} 条已入账交易",
                     color = colors.ink2,
                     fontSize = 13.sp,
                 )
@@ -340,7 +340,7 @@ private fun DarkImportSessionUndoArea(
                 }
                 if (preview.blocks.isNotEmpty()) {
                     Text(
-                        text = "以下依赖阻止整批撤销（整批零写入）：",
+                        text = "存在以下关联记录，暂无法整批撤销（不会影响已有账目）：",
                         color = colors.signal,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -360,7 +360,7 @@ private fun DarkImportSessionUndoArea(
                     )
                 } else {
                     Text(
-                        text = "预检通过：整批作废这 ${preview.members.size} 条账目后不可逐条撤回。",
+                        text = "校验通过：整批作废这 ${preview.members.size} 条账目后不可逐条撤回。",
                         color = colors.ink2,
                         fontSize = 12.sp,
                     )
@@ -406,7 +406,7 @@ private fun DarkImportSessionUndoArea(
                     Text(text = message, color = colors.signal, fontSize = 12.sp)
                 }
                 DarkSecondaryButton(
-                    text = "重新预检",
+                    text = "重新校验",
                     enabled = controller.canRepreviewUndo,
                     onClick = onRepreview,
                 )
@@ -439,7 +439,7 @@ private fun DarkImportSessionUndoArea(
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = "作废以追加记录完成，记录未物理删除。",
+                    text = "作废以追加记录完成，原始记录仍会保留。",
                     color = colors.muted,
                     fontSize = 12.sp,
                 )

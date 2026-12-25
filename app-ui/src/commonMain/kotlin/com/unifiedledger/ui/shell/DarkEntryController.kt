@@ -907,7 +907,7 @@ class LedgerLeaseDarkEntryGateway(
     ): DarkEntrySubmitResult {
         val refund =
             (result as? ManualEntrySubmissionResult.RefundReceipt)?.result
-                ?: return DarkEntrySubmitResult.Rejected("退款提交结果异常，请稍后重试")
+                ?: return DarkEntrySubmitResult.Rejected("退款提交未成功，请稍后重试")
         return when (refund) {
             is ManualRefundReceiptSubmissionResult.Created,
             is ManualRefundReceiptSubmissionResult.Replayed,

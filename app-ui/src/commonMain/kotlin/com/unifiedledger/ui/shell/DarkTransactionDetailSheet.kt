@@ -1223,7 +1223,7 @@ private fun DarkDetailActionsSection(
         }
         if (routeReplacementVisible) {
             DarkDetailActionButton(
-                text = "修正入账路线",
+                text = "修改入账方式",
                 enabled = enabled,
                 primary = false,
                 onClick = onOpenRouteReplacement,
@@ -1600,7 +1600,7 @@ private fun DarkEditNoteField(
                 Box(modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp)) {
                     if (note.isEmpty()) {
                         Text(
-                            text = "备注（可选，最多 $ENTRY_NOTE_MAX_CODE_POINTS 字）",
+                            text = "备注（选填，最多 $ENTRY_NOTE_MAX_CODE_POINTS 字）",
                             color = colors.faint,
                             fontSize = 13.sp,
                         )
@@ -1855,7 +1855,7 @@ private fun DarkVoidNoteField(
                 Box(modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp)) {
                     if (note.isEmpty()) {
                         Text(
-                            text = "补充说明（可选，最多 $VOID_REASON_NOTE_MAX_LENGTH 字）",
+                            text = "补充说明（选填，最多 $VOID_REASON_NOTE_MAX_LENGTH 字）",
                             color = colors.faint,
                             fontSize = 13.sp,
                         )

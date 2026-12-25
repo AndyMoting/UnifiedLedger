@@ -71,7 +71,7 @@ internal fun DarkBackupRestoreEntryCard(
         Text(
             text =
                 if (available) {
-                    "导出加密备份文件，或从加密备份预检并替换恢复账本。"
+                    "导出加密备份文件，或从加密备份校验并替换恢复账本。"
                 } else {
                     "当前版本暂未开放加密备份与恢复。"
                 },
@@ -318,7 +318,7 @@ private fun DarkBackupRestoreSectionCard(
         }
         if (controller.restoreAvailable) {
             DarkSecondaryButton(
-                text = if (controller.preflightRunning) "正在预检…" else "选择备份文件并预检",
+                text = if (controller.preflightRunning) "正在校验…" else "选择备份文件并校验",
                 enabled = controller.preflightConfirmEnabled,
                 onClick = onStartPreflight,
             )

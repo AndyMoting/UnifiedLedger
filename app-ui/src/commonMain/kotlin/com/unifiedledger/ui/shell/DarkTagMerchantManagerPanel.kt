@@ -558,7 +558,7 @@ private fun DarkManagerCatalogTab(
         }
         if (tombstonedItems.isNotEmpty()) {
             Text(
-                text = "已删除（只读）",
+                text = "已删除（仅查看）",
                 color = colors.muted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,

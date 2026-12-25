@@ -28,7 +28,7 @@ import com.unifiedledger.ui.reconciliationRefusalText
 import kotlinx.coroutines.CancellationException
 import kotlin.time.Instant
 
-internal const val DARK_RECONCILIATION_NO_SELECTION_MESSAGE = "请选择要确认的候选分录"
+internal const val DARK_RECONCILIATION_NO_SELECTION_MESSAGE = "请选择要确认的记录"
 internal const val DARK_RECONCILIATION_NO_BIND_EVIDENCE_MESSAGE = "请选择要绑定的导入证据"
 internal const val DARK_RECONCILIATION_NO_TIME_MESSAGE = "暂时无法确定绑定时间"
 internal const val DARK_RECONCILIATION_BUSY_MESSAGE = "正在处理，请稍候"
@@ -535,7 +535,7 @@ internal class DarkReconciliationController(
         detailNotice =
             when (result) {
                 is DarkReconciliationBindResult.Bound -> "已绑定，该导入行现在可用于核对。"
-                is DarkReconciliationBindResult.NoChange -> "绑定已存在，未重复写入。"
+                is DarkReconciliationBindResult.NoChange -> "绑定已存在，无需重复操作。"
                 is DarkReconciliationBindResult.Rejected -> reconciliationFailureText(result.code)
                 is DarkReconciliationBindResult.Refused -> reconciliationBindRefusalText(result.reason)
                 is DarkReconciliationBindResult.Unavailable -> result.message
@@ -556,8 +556,8 @@ internal class DarkReconciliationController(
     ) {
         detailNotice =
             when (result) {
-                is DarkReconciliationConfirmResult.Linked -> "已核对，审计已刷新。"
-                is DarkReconciliationConfirmResult.NoChange -> "已核对（未重复写入）。"
+                is DarkReconciliationConfirmResult.Linked -> "已核对，对账记录已刷新。"
+                is DarkReconciliationConfirmResult.NoChange -> "之前已确认过，无需重复操作。"
                 is DarkReconciliationConfirmResult.Rejected -> reconciliationFailureText(result.code)
                 is DarkReconciliationConfirmResult.Refused ->
                     reconciliationRefusalText(result.reason, proposal.evidence.projection?.rejectionCode)

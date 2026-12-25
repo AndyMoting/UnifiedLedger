@@ -475,7 +475,7 @@ internal fun DarkCategoryManagementEntryCard(
         Text(
             text =
                 if (available) {
-                    "管理支出与收入一级分组及二级子分类，支持新建、重命名、停启用与删除。"
+                    "管理支出与收入一级分组及二级子分类，支持新建、重命名、停用、启用与删除。"
                 } else {
                     "当前版本暂未开放分类管理。"
                 },

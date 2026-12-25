@@ -234,7 +234,7 @@ internal class DarkAnnotationEditController(
                         retainedTagIds = selectedTagIds,
                         retainedMerchantId = selectedMerchantId,
                     )
-                feedbackMessage = "已保存（修订 ${result.newAnnotationRevision}）"
+                feedbackMessage = "已保存"
                 feedbackIsError = false
             }
             is DarkAnnotationUpdateOutcome.NoChange -> {
@@ -246,7 +246,7 @@ internal class DarkAnnotationEditController(
                         retainedTagIds = selectedTagIds,
                         retainedMerchantId = selectedMerchantId,
                     )
-                feedbackMessage = "没有变化（修订 ${result.newAnnotationRevision}）"
+                feedbackMessage = "没有变化"
                 feedbackIsError = false
             }
             is DarkAnnotationUpdateOutcome.Rejected -> {
@@ -284,7 +284,7 @@ internal class DarkAnnotationEditController(
         feedbackMessage =
             when (code) {
                 AnnotationFailureCode.ANNOTATION_REVISION_CONFLICT -> "标签/商家已被修改，已刷新，请重试"
-                AnnotationFailureCode.ANNOTATION_CURRENT_VERSION_CONFLICT -> "交易金额或分录已变更，已刷新，请重试"
+                AnnotationFailureCode.ANNOTATION_CURRENT_VERSION_CONFLICT -> "交易金额或明细已变更，已刷新，请重试"
                 else -> "${darkAnnotationFailureMessage(code)}，已刷新，请重试"
             }
         feedbackIsError = true
@@ -359,7 +359,7 @@ internal fun DarkAnnotationEditSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "本次选择会整体替换该交易的标签与商家；修改不影响金额、分录与余额。",
+                        text = "本次选择会替换该交易的标签与商家，不影响金额与余额。",
                         color = colors.muted,
                         fontSize = 12.sp,
                     )
@@ -371,7 +371,7 @@ internal fun DarkAnnotationEditSheet(
                         )
                     }
                     Text(
-                        text = "标签（可选，可多选）",
+                        text = "标签（选填，可多选）",
                         color = colors.ink,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -397,7 +397,7 @@ internal fun DarkAnnotationEditSheet(
                         }
                     }
                     Text(
-                        text = "商家（可选，最多一个）",
+                        text = "商家（选填，最多一个）",
                         color = colors.ink,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,

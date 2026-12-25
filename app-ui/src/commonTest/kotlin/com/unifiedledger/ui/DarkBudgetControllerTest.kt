@@ -363,7 +363,8 @@ class DarkBudgetControllerTest {
             assertEquals(2, loadCount)
             assertEquals(2L, assertNotNull(controller.state).total.revision)
             assertEquals(2L, assertNotNull(controller.editing).revision)
-            assertTrue(assertNotNull(controller.notice).contains("BudgetRevisionConflict"))
+            assertTrue(assertNotNull(controller.notice).contains("预算刚被更新"))
+            assertFalse(assertNotNull(controller.notice).contains("BudgetRevisionConflict"))
             assertTrue(controller.noticeIsError)
             assertEquals(0, changedCount)
         }

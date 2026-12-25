@@ -325,7 +325,7 @@ internal fun darkCounterpartyCommandOutcome(result: CounterpartyCommandResult): 
 internal fun darkAnnotationFailureMessage(code: AnnotationFailureCode): String =
     when (code) {
         AnnotationFailureCode.ANNOTATION_REVISION_CONFLICT -> "该交易的标签/商家已被修改，请刷新后重试"
-        AnnotationFailureCode.ANNOTATION_CURRENT_VERSION_CONFLICT -> "该交易金额或分录已变更，请刷新后重试"
+        AnnotationFailureCode.ANNOTATION_CURRENT_VERSION_CONFLICT -> "该交易金额或明细已变更，请刷新后重试"
         AnnotationFailureCode.ANNOTATION_VOIDED_TRANSACTION -> "已作废的交易不能修改标签或商家"
         AnnotationFailureCode.ANNOTATION_TOO_MANY_TAGS -> "标签最多 $MAX_ANNOTATION_TAGS 个"
         AnnotationFailureCode.ANNOTATION_UNKNOWN_TAG -> "所选标签不存在，请刷新后重试"
@@ -355,7 +355,7 @@ internal fun darkTagMerchantFilterFailureMessage(code: TagMerchantFilterFailureC
         TagMerchantFilterFailureCode.FILTER_UNAVAILABLE -> "暂时无法读取数据，请稍后再试"
         TagMerchantFilterFailureCode.FILTER_MISSING_PROJECTION -> "消费统计尚未就绪，暂时无法读取"
         TagMerchantFilterFailureCode.FILTER_CATALOG_GENERATION_MISMATCH -> "目录已变化，请刷新后重试"
-        TagMerchantFilterFailureCode.FILTER_BAD_CATALOG -> "目录数据异常，暂时无法读取"
+        TagMerchantFilterFailureCode.FILTER_BAD_CATALOG -> "目录数据不一致，暂时无法读取"
     }
 
 internal fun darkTagMerchantFilterResultFromRead(

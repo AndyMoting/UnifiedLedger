@@ -299,7 +299,7 @@ private fun DarkBudgetEntryCard(
             )
             if (entry.isMonitored) {
                 DarkBudgetActionButton(
-                    text = "关闭监控",
+                    text = "关闭预算",
                     onClick = onClose,
                     modifier = Modifier.weight(1f),
                 )
@@ -430,7 +430,7 @@ private fun DarkBudgetEditorPanel(
                 ) {
                     if (entry.isMonitored) {
                         DarkBudgetActionButton(
-                            text = if (controller.submitting) "提交中…" else "关闭监控",
+                            text = if (controller.submitting) "提交中…" else "关闭预算",
                             onClick = onCloseBudget,
                             enabled = controller.closeEnabled,
                             modifier = Modifier.weight(1f),

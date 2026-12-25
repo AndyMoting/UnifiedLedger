@@ -917,11 +917,11 @@ class DarkRefundAndLendingControllerTest {
         runBlocking<Unit> {
             val controller = DarkLendingPositionsController(null)
             assertEquals(
-                DarkLendingPositionsResult.Unavailable("借贷往来不可用（本版本未接线）"),
+                DarkLendingPositionsResult.Unavailable("当前版本暂不支持借贷往来"),
                 controller.load(),
             )
             assertNull(controller.positions)
-            assertEquals("借贷往来不可用（本版本未接线）", controller.loadError)
+            assertEquals("当前版本暂不支持借贷往来", controller.loadError)
             assertIs<DarkLendingPositionLookupResult.Unavailable>(controller.inspect(counterpartyId))
             assertNull(controller.detail)
         }

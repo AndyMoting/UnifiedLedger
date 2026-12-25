@@ -303,7 +303,7 @@ class DarkImportSessionUndoTest {
             assertTrue(controller.detail is ImportSessionDetail.Aggregated)
             assertFalse(controller.undoOffered)
             assertNotNull(controller.withheldNotice)
-            assertTrue(controller.withheldNotice!!.contains("无法确定整批撤销的成员集合"))
+            assertTrue(controller.withheldNotice!!.contains("暂不支持整批撤销"))
             assertFalse(controller.canConfirmUndo)
         }
 
@@ -312,7 +312,7 @@ class DarkImportSessionUndoTest {
         runBlocking<Unit> {
             val gateway = ScriptedSessionGateway()
             gateway.detailResult = DarkImportSessionDetailResult.Found(recordedDetail("session-a", listOf("tx-1", "tx-2")))
-            gateway.previewResult = DarkImportSessionUndoPreviewResult.Unavailable("整批撤销预检失败，请稍后再试")
+            gateway.previewResult = DarkImportSessionUndoPreviewResult.Unavailable("整批撤销校验失败，请稍后再试")
             val controller = DarkImportSessionController(gateway)
 
             controller.openSession("session-a")

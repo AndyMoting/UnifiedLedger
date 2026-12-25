@@ -72,7 +72,7 @@ internal fun DarkRouteReplacementSheet(
                 modifier = modifier.fillMaxSize().background(colors.bgDeep.copy(alpha = 0.72f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = "正在读取路线替换预览…", color = colors.ink, fontSize = 14.sp)
+                Text(text = "正在读取入账方式预览…", color = colors.ink, fontSize = 14.sp)
             }
         }
         return
@@ -131,7 +131,7 @@ internal fun DarkRouteReplacementSheet(
             )
             val fixedLeg =
                 routeReplacementFixedLegText(preview) { accountId ->
-                    accountLabels[accountId] ?: "已观察账户"
+                    accountLabels[accountId] ?: "当前账户"
                 }
             if (fixedLeg.isNotBlank()) {
                 Text(
@@ -142,7 +142,7 @@ internal fun DarkRouteReplacementSheet(
                 )
             }
             Text(
-                text = "预览仅用于显示，不构成提交授权；提交时服务端会重新校验账户、分类与退款额度。",
+                text = "预览仅供参考，提交时会重新校验账户、分类与剩余可退额度。",
                 color = colors.muted,
                 fontSize = 12.sp,
             )
@@ -213,7 +213,7 @@ private fun DarkRouteReplacementTransferPicker(
 
         is RouteReplacementTransferChoices.Available -> {
             Text(
-                text = "转入/转出账户（同币种、非观察账户）",
+                text = "转入/转出账户（同币种、非当前账户）",
                 color = colors.ink2,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
@@ -286,7 +286,7 @@ private fun DarkRouteReplacementStatus(
     val receipt = controller.receipt
     if (receipt != null) {
         Text(
-            text = "路线替换已完成，账目已写入新的路线版本。",
+            text = "入账方式已修改，账目已按新方式更新。",
             color = colors.green,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,

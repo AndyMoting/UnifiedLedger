@@ -228,7 +228,7 @@ private fun DarkReconciliationQueueBody(
         when {
             controller.loading && controller.rows.isEmpty() ->
                 item(key = "rec-loading") {
-                    DarkReconciliationMessage("正在读取对账队列…")
+                    DarkReconciliationMessage("正在读取待对账列表…")
                 }
             controller.rowsError != null && controller.rows.isEmpty() ->
                 item(key = "rec-queue-error") {
@@ -286,7 +286,7 @@ private fun DarkReconciliationQueueBody(
                     item(key = "rec-rows-inline-error") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DarkReconciliationNotice(text = controller.rowsError.orEmpty(), isError = true)
-                            DarkReconciliationActionButton(text = "重试读取队列", onClick = onRetry)
+                            DarkReconciliationActionButton(text = "重试读取列表", onClick = onRetry)
                         }
                     }
                 }
@@ -497,7 +497,7 @@ private fun DarkReconciliationAuditCard(controller: DarkReconciliationController
             )
         } else if (audit == null) {
             Text(
-                text = if (controller.detailLoading) "正在读取审计…" else "—",
+                text = if (controller.detailLoading) "正在读取对账记录…" else "—",
                 color = colors.muted,
                 fontSize = 13.sp,
             )
@@ -538,7 +538,7 @@ private fun DarkReconciliationAuditLines(audit: P801ReconciledLegAudit) {
             }
             if (link.history.isEmpty()) {
                 Text(
-                    text = "—（尚无链接历史）",
+                    text = "—（尚无关联记录）",
                     color = colors.muted,
                     fontSize = 11.sp,
                 )

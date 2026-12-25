@@ -112,7 +112,7 @@ internal fun DarkSearchTagMerchantFilterSection(
                         }
                     }
                 }
-                Text(text = "商家（可选）", color = colors.ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(text = "商家（选填）", color = colors.ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 val merchants = darkSearchCatalogMerchants(catalog)
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -360,7 +360,7 @@ internal fun LazyListScope.darkSearchTagMerchantResults(
     if (controller.nextCursor != null) {
         item(key = "tag-search-load-more") {
             DarkSecondaryButton(
-                text = DARK_SEARCH_TAG_MERCHANT_LOAD_MORE_TEXT,
+                text = if (controller.loadingMore) "正在加载更多…" else DARK_SEARCH_TAG_MERCHANT_LOAD_MORE_TEXT,
                 enabled = !controller.loadingMore,
                 onClick = { controller.loadMore(scope) },
             )
