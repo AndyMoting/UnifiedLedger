@@ -193,7 +193,7 @@ private fun WalletDeckCard(
         )
     val elevation by
         animateDpAsState(
-            targetValue = (MAX_VISIBLE_CARDS - position).coerceAtLeast(1) * 3.dp,
+            targetValue = 3.dp * (MAX_VISIBLE_CARDS - position).coerceAtLeast(1),
             animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
             label = "wallet-card-elevation",
         )
