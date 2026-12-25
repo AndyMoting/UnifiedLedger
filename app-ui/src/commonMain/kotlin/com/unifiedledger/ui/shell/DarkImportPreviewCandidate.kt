@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,13 +20,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.importCandidateReadableTitle
+import com.unifiedledger.ui.maskAmountText
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -57,23 +60,33 @@ internal fun DarkPreviewSelectableCard(
     val ready = darkPendingCandidateReady(item, decision, accounts)
     val mixedTargetPrecision = darkMixedTargetPrecision(accounts, decision)
     var expanded by rememberSaveable(item.candidateId.value) { mutableStateOf(!ready) }
-    val metaLine =
-        darkPreviewItemMetaLine(
+    val subtitle =
+        formatDarkImportPreviewSubtitle(
             item = item,
             decision = decision,
             accounts = accounts,
             expenseCategories = expenseCategories,
             incomeCategories = incomeCategories,
         )
+    val chips =
+        darkPreviewSemanticChips(
+            duplicateStatusLabel = item.duplicateStatusLabel,
+            needsRoutePreAppend = item.needsRoutePreAppend,
+            status = item.status,
+            statusLabel = item.statusLabel,
+            sameMinuteTransferHint = sameMinuteTransferHint,
+            ready = ready,
+        )
+    val masked = LocalAmountMask.current
+    val amountDisplay = if (masked) maskAmountText(item.amountText) else item.amountText
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, if (selected) colors.accent else colors.line2, shape)
+                .background(if (selected) colors.accentSoft else colors.surface2)
                 .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -90,28 +103,32 @@ internal fun DarkPreviewSelectableCard(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = item.amountText,
+                text = amountDisplay,
                 color = colors.ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = metaLine,
+                text = subtitle,
                 color = colors.muted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (item.needsRoutePreAppend) {
+            chips.forEach { chip ->
                 Spacer(Modifier.width(6.dp))
-                DarkBadge(text = "默认入普通收支", color = colors.teal)
-            }
-            item.duplicateStatusLabel?.let { label ->
-                Spacer(Modifier.width(6.dp))
-                DarkBadge(text = label, color = colors.amber)
+                val chipColor =
+                    when (chip.tone) {
+                        DarkPreviewChipTone.NEUTRAL -> colors.muted
+                        DarkPreviewChipTone.ACCENT -> colors.teal
+                        DarkPreviewChipTone.WARNING -> colors.amber
+                        DarkPreviewChipTone.ALERT -> colors.signal
+                    }
+                DarkBadge(text = chip.text, color = chipColor)
             }
             Spacer(Modifier.width(8.dp))
             Text(
@@ -124,13 +141,6 @@ internal fun DarkPreviewSelectableCard(
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(role = Role.Button) { expanded = !expanded }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
-            )
-        }
-        if (sameMinuteTransferHint) {
-            Text(
-                text = DARK_IMPORT_SAME_MINUTE_TRANSFER_HINT,
-                color = colors.amber,
-                fontSize = 11.sp,
             )
         }
         if (expanded) {

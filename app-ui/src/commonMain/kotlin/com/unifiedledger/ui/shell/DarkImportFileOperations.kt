@@ -15,6 +15,7 @@ import com.unifiedledger.ui.PickedImportFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 internal fun darkImportAvailableFormats(leaseScope: LedgerLeaseScope): List<DarkImportFormatOption> {
     val platform = leaseScope.importPlatformKind ?: return emptyList()
@@ -88,19 +89,31 @@ internal suspend fun darkImportIntakePickedFile(
     leaseScope: LedgerLeaseScope,
     format: ImportFormatId,
     file: PickedImportFile,
-): DarkImportIntakeResult =
-    withContext(Dispatchers.IO) {
-        try {
-            when (val outcome = leaseScope.leased { facade, _ -> darkImportIntakeInLease(facade, format, file) }) {
-                is LeaseOutcome.Completed -> outcome.value
-                LeaseOutcome.NotReady -> DarkImportIntakeResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
+    onProgress: (DarkImportProgress) -> Unit = {},
+): DarkImportIntakeResult {
+    // Stage 1 is announced on the caller's dispatcher and yields so the intake card can repaint
+    // before the bounded file read starts on the IO dispatcher.
+    onProgress(DarkImportProgress(DarkImportParseStage.READING_FILE))
+    yield()
+    val outcome =
+        withContext(Dispatchers.IO) {
+            try {
+                leaseScope.leased { facade, _ -> darkImportIntakeInLease(facade, format, file, onProgress) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            DarkImportIntakeResult.Unavailable("导入失败，请稍后再试")
         }
+    // Yield once more so a staged transition (dedup / preview) can land before the result is
+    // folded into the controller state on the caller's dispatcher.
+    yield()
+    return when (outcome) {
+        is LeaseOutcome.Completed -> outcome.value
+        LeaseOutcome.NotReady -> DarkImportIntakeResult.Unavailable(DARK_IMPORT_NOT_READY_MESSAGE)
+        null -> DarkImportIntakeResult.Unavailable("导入失败，请稍后再试")
     }
+}
 
 internal suspend fun darkImportTakeSharedImportFile(
     leaseScope: LedgerLeaseScope,
@@ -135,9 +148,10 @@ private fun darkImportIntakeInLease(
     facade: P503LedgerFacade,
     format: ImportFormatId,
     file: PickedImportFile,
+    onProgress: (DarkImportProgress) -> Unit,
 ): DarkImportIntakeResult =
     when (val read = file.readBoundedBytes()) {
-        is BoundedFileRead.Bytes -> darkImportIntakeBytesInLease(facade, format, read.bytes)
+        is BoundedFileRead.Bytes -> darkImportIntakeBytesInLease(facade, format, read.bytes, onProgress)
         is BoundedFileRead.ExceedsLimit -> DarkImportIntakeResult.ExceedsLimit(read.actualBytes)
         is BoundedFileRead.ReadFailed -> DarkImportIntakeResult.ReadFailed(read.reason)
     }
@@ -146,10 +160,12 @@ private fun darkImportIntakeBytesInLease(
     facade: P503LedgerFacade,
     format: ImportFormatId,
     bytes: ByteArray,
+    onProgress: (DarkImportProgress) -> Unit,
 ): DarkImportIntakeResult {
     val intake = facade.importFileIntake ?: return DarkImportIntakeResult.Unavailable(DARK_IMPORT_UNAVAILABLE_MESSAGE)
     val platform = facade.importPlatformKind ?: return DarkImportIntakeResult.Unavailable(DARK_IMPORT_UNAVAILABLE_MESSAGE)
     val session = facade.importIntakeSessionFactory() ?: return DarkImportIntakeResult.Unavailable(DARK_IMPORT_UNAVAILABLE_MESSAGE)
+    onProgress(DarkImportProgress(DarkImportParseStage.PARSING_ROWS))
     val outcome =
         try {
             intake.intake(
@@ -166,6 +182,8 @@ private fun darkImportIntakeBytesInLease(
         } catch (failure: Exception) {
             return DarkImportIntakeResult.Unavailable("导入失败，请稍后再试")
         }
+    // Parsing produced the rows; the accepted intake has already recorded duplicate/status facts.
+    onProgress(DarkImportProgress(DarkImportParseStage.MATCHING_DUPLICATES))
     try {
         facade.importIntakeStatisticsRefresh()
     } catch (cancelled: CancellationException) {
@@ -173,5 +191,6 @@ private fun darkImportIntakeBytesInLease(
     } catch (_: Exception) {
         // Best-effort statistics refresh after an accepted intake.
     }
+    onProgress(DarkImportProgress(DarkImportParseStage.PREPARING_PREVIEW))
     return DarkImportIntakeResult.Intaken(outcome = outcome, sessionInputRef = session.inputRef)
 }

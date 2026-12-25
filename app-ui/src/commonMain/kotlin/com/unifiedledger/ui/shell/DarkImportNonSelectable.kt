@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -24,7 +24,10 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ImportCompleteness
 import com.unifiedledger.application.ImportFundingState
 import com.unifiedledger.application.ImportReviewRow
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.importCandidateReadableTitle
+import com.unifiedledger.ui.maskAmountText
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
@@ -57,14 +60,15 @@ internal fun DarkNonSelectableHeader(
 @Composable
 internal fun DarkPreviewNonSelectableCard(item: DarkImportCandidateItem) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
+    val masked = LocalAmountMask.current
+    val amountDisplay = if (masked) maskAmountText(item.amountText) else item.amountText
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line, shape)
+                .background(colors.surface2)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -79,17 +83,23 @@ internal fun DarkPreviewNonSelectableCard(item: DarkImportCandidateItem) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${item.timeText} · ${item.directionLabel}",
+                    text = formatDarkImportPreviewSubtitle(
+                        timeText = item.timeText,
+                        channelText = item.directionLabel,
+                    ),
                     color = colors.muted,
                     fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = item.amountText,
+                text = amountDisplay,
                 color = colors.ink2,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
+                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
