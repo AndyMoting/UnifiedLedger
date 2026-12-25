@@ -18,8 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ManualRefundCandidate
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.LocalAppearancePreferences
-import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineScope
 
@@ -132,16 +132,9 @@ internal fun DarkQuickEntryContent(
     val categories = activeCategories(options, draftState.kind)
     val preview = controller.preview(draft)
     val interestPreview = controller.previewInterest(DarkExpressionDraft(draftState.interestText))
-    val amountText =
-        when (preview) {
-            is DarkEntryAmountPreview.Valid ->
-                formatMinorUnits(preview.money.minorUnits, options.currency.precision)
-            else -> formatMinorUnits(0L, options.currency.precision)
-        }
-    val previewError = (preview as? DarkEntryAmountPreview.Invalid)?.message
     val interestError =
         if (draftState.kind == DarkEntryKind.COLLECT) (interestPreview as? DarkEntryAmountPreview.Invalid)?.message else null
-    val inlineMessage = message.value ?: previewError
+    val inlineMessage = message.value
     val selectedRefundCandidate =
         refundState.candidates.firstOrNull { it.transactionId.value == draftState.selectedOriginalTransactionId }
     val amountCaption =
@@ -204,7 +197,6 @@ internal fun DarkQuickEntryContent(
         refundState = refundState,
         selectedRefundCandidate = selectedRefundCandidate,
         preview = preview,
-        amountText = amountText,
         inlineMessage = inlineMessage,
         amountCaption = amountCaption,
         interestError = interestError,
@@ -233,7 +225,6 @@ private fun DarkQuickEntryBody(
     refundState: DarkRefundCandidateState,
     selectedRefundCandidate: ManualRefundCandidate?,
     preview: DarkEntryAmountPreview,
-    amountText: String,
     inlineMessage: String?,
     amountCaption: String?,
     interestError: String?,
@@ -358,14 +349,18 @@ private fun DarkQuickEntryBody(
                 draftState.associationEdited = true
                 message.value = null
             },
-            expressionText = draft.displayExpression,
-            amountText = amountText,
-            isAmountInvalid = preview is DarkEntryAmountPreview.Invalid,
+            expressionText = draft.expression,
+            preview = preview,
+            currency = options.currency,
             inlineMessage = inlineMessage,
             amountCaption = amountCaption,
             note = draftState.note,
             onNoteChange = {
                 draftState.note = capDarkEntryNote(it)
+                message.value = null
+            },
+            onExpressionChange = {
+                draftState.expression = it
                 message.value = null
             },
             canDismiss = controller.canDismiss,
@@ -376,7 +371,10 @@ private fun DarkQuickEntryBody(
             },
             onSubmit = onSubmit,
             submitting = controller.submitting,
-            submitEnabled = !writeBusy,
+            submitEnabled =
+                !writeBusy &&
+                    preview is DarkEntryAmountPreview.Valid &&
+                    preview.money.minorUnits > 0L,
         )
         Spacer(Modifier.height(6.dp))
     }
@@ -398,12 +396,13 @@ internal fun DarkQuickEntryDetailsSection(
     selectedMerchantId: String?,
     onSelectMerchant: (String?) -> Unit,
     expressionText: String,
-    amountText: String,
-    isAmountInvalid: Boolean,
+    preview: DarkEntryAmountPreview,
+    currency: CurrencyUnit,
     inlineMessage: String?,
     amountCaption: String?,
     note: String,
     onNoteChange: (String) -> Unit,
+    onExpressionChange: (String) -> Unit,
     canDismiss: Boolean,
     onKey: (DarkExpressionKey) -> Unit,
     onClearInput: () -> Unit,
@@ -454,12 +453,14 @@ internal fun DarkQuickEntryDetailsSection(
         fontSize = 12.sp,
     )
     Spacer(Modifier.height(4.dp))
-    DarkAmountDisplay(
+    DarkMathField(
         expression = expressionText,
-        amountText = amountText,
-        isInvalid = isAmountInvalid,
-        message = inlineMessage,
+        onExpressionChange = onExpressionChange,
+        preview = preview,
+        currency = currency,
+        enabled = canDismiss,
         caption = amountCaption,
+        message = inlineMessage,
     )
     Spacer(Modifier.height(6.dp))
     if (kind != DarkEntryKind.REFUND) {

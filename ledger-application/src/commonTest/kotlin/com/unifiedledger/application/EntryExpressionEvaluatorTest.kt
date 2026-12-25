@@ -176,4 +176,27 @@ class EntryExpressionEvaluatorTest {
         val second = evaluator.evaluate("12.5+8", cny)
         assertEquals(first, second)
     }
+
+    @Test
+    fun mathFieldVectorsEvaluateInExactMinorUnits() {
+        // 12*3 -> 36.00
+        valid("12*3", 3600L)
+        // 128-20 -> 108.00
+        valid("128-20", 10800L)
+        // (12+3)*2 -> 30.00
+        valid("(12+3)*2", 3000L)
+        // 0.1+0.2 -> 0.30; binary floating point would drift here.
+        valid("0.1+0.2", 30L)
+        // 10/4 -> 2.50
+        valid("10/4", 250L)
+    }
+
+    @Test
+    fun mathFieldRejectionsAreTyped() {
+        invalid("10/3", EntryExpressionCode.NonCurrencyPrecision)
+        invalid("1/0", EntryExpressionCode.DivideByZero)
+        invalid("1-2", EntryExpressionCode.NegativeResult)
+        invalid("10000000000*10000000000", EntryExpressionCode.Overflow)
+        invalid("99999999999999999.99", EntryExpressionCode.Overflow)
+    }
 }
