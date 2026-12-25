@@ -1,6 +1,5 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,10 +18,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.TransactionId
-import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.launch
 
 @Composable
@@ -42,8 +40,8 @@ fun DarkQuickEntrySheet(
     ledgerGenerationKey: String = "",
     onBusyChanged: ((Boolean) -> Unit)? = null,
 ) {
-    val colors = DarkLedgerTheme.colors
     val scope = rememberCoroutineScope()
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     val creatingCounterpartyState = remember { mutableStateOf(false) }
     var savedFrozenSnapshot by rememberSaveable(ledgerGenerationKey, stateSaver = DARK_FROZEN_SNAPSHOT_SAVER) {
         mutableStateOf<DarkEntryFrozenSnapshot?>(null)
@@ -71,68 +69,81 @@ fun DarkQuickEntrySheet(
         }
     }
     val canDismiss = controller?.canDismiss ?: true
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        DarkQuickEntryTopBar(
-            onDismiss = { if (canDismiss) onDismiss() },
-            canDismiss = canDismiss,
-        )
-        if (controller != null && controller.hasUnknownCommit) {
-            // Rendered outside the options branch so frozen recovery (recheck) stays reachable
-            // even while options are loading or failed to load.
-            DarkUnknownCommitBanner(
-                message = controller.unknownCommitMessage ?: UNKNOWN_COMMIT_MESSAGE,
-                recheckMessage = controller.recheckMessage,
-                canRecheck = controller.frozenUnknown != null,
-                rechecking = controller.rechecking,
-                onRecheck = {
-                    scope.launch {
-                        val outcome = controller.recheckUnknown()
-                        if (outcome == DarkEntryRecheckOutcome.Confirmed) onSaved()
-                    }
-                },
-                onDismiss = { controller.dismissUnknownCommit() },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-        }
-        if (gateway == null || controller == null) {
-            DarkSheetMessage(
-                text = NOT_READY_MESSAGE,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-        } else {
-            val options = controller.options
-            if (options == null && controller.loading) {
-                DarkSheetMessage(
-                    text = "正在读取账户和分类…",
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+    QuietGlassSheetScaffold(
+        modifier = modifier,
+        topBar = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                DarkQuickEntryTopBar(
+                    onDismiss = { if (canDismiss) onDismiss() },
+                    canDismiss = canDismiss,
                 )
-            } else if (options == null) {
-                DarkEntryLoadError(
-                    message = controller.loadError ?: "暂时读不到账户和分类，请稍后再试",
-                    onRetry = { scope.launch { controller.load() } },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            } else {
-                key(navigationRequestKey) {
-                    DarkQuickEntryContent(
-                        controller = controller,
-                        options = options,
-                        onSaved = onSaved,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        initialKind = initialKind,
-                        onActivityChange = onActivityChange,
-                        onBusyChanged = onBusyChanged,
-                        creatingCounterpartyState = creatingCounterpartyState,
+            }
+        },
+        body = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(top = statusBarTop + QUICK_ENTRY_TOP_BAR_HEIGHT),
+            ) {
+                if (controller != null && controller.hasUnknownCommit) {
+                    // Rendered outside the options branch so frozen recovery (recheck) stays reachable
+                    // even while options are loading or failed to load.
+                    DarkUnknownCommitBanner(
+                        message = controller.unknownCommitMessage ?: UNKNOWN_COMMIT_MESSAGE,
+                        recheckMessage = controller.recheckMessage,
+                        canRecheck = controller.frozenUnknown != null,
+                        rechecking = controller.rechecking,
+                        onRecheck = {
+                            scope.launch {
+                                val outcome = controller.recheckUnknown()
+                                if (outcome == DarkEntryRecheckOutcome.Confirmed) onSaved()
+                            }
+                        },
+                        onDismiss = { controller.dismissUnknownCommit() },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                 }
+                if (gateway == null || controller == null) {
+                    DarkSheetMessage(
+                        text = NOT_READY_MESSAGE,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                } else {
+                    val options = controller.options
+                    if (options == null && controller.loading) {
+                        DarkSheetMessage(
+                            text = "正在读取账户和分类…",
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    } else if (options == null) {
+                        DarkEntryLoadError(
+                            message = controller.loadError ?: "暂时读不到账户和分类，请稍后再试",
+                            onRetry = { scope.launch { controller.load() } },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    } else {
+                        key(navigationRequestKey) {
+                            DarkQuickEntryContent(
+                                controller = controller,
+                                options = options,
+                                onSaved = onSaved,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                initialKind = initialKind,
+                                onActivityChange = onActivityChange,
+                                onBusyChanged = onBusyChanged,
+                                creatingCounterpartyState = creatingCounterpartyState,
+                            )
+                        }
+                    }
+                }
             }
-        }
-    }
+        },
+    )
 }

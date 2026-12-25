@@ -18,14 +18,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.theme.DarkLedgerTheme
-import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiToastHost
 import ui.feice.mochi.basic.rememberMochiToastState
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 
 internal const val TOAST_DURATION_MILLIS = 1600L
 
@@ -110,16 +112,33 @@ private fun DarkShellUnknownIndicator(
 ) {
     val colors = DarkLedgerTheme.colors
     val typography = DarkLedgerTheme.typography
-    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
-    MochiSurface(
+    val cornerRadius = DarkLedgerTheme.style.controlCornerRadius
+    val shape = RoundedCornerShape(cornerRadius)
+    val glass = shouldUseGlassSurface(LocalUiStylePreset.current, LocalMochiBackdrop.current != null)
+    val dark = colors.bg.luminance() < 0.5f
+    val messageColor = if (glass) quietGlassLabelTint(dark = dark, ink = colors.ink) else colors.ink
+    val actionColor =
+        if (glass) {
+            quietGlassAccentTint(accent = colors.signal, dark = dark, ink = colors.ink)
+        } else {
+            colors.signalText
+        }
+    QuietGlassFeedbackSurface(
         modifier =
             modifier
                 .fillMaxWidth()
-                .border(BORDER_STROKE, colors.signal, shape),
-        shape = shape,
-        color = colors.surface2,
-        contentColor = colors.ink,
-        onClick = onOpen,
+                .border(BORDER_STROKE, colors.signal, shape)
+                .then(
+                    if (glass) {
+                        Modifier.clickable(role = Role.Button, onClick = onOpen)
+                    } else {
+                        Modifier
+                    },
+                ),
+        cornerRadius = cornerRadius,
+        fallbackColor = colors.surface2,
+        fallbackContentColor = colors.ink,
+        onClick = if (glass) null else onOpen,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -128,13 +147,13 @@ private fun DarkShellUnknownIndicator(
         ) {
             Text(
                 text = "有 $count 笔提交结果未确认",
-                color = colors.ink,
+                color = messageColor,
                 style = typography.bodySmall,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = "去核对",
-                color = colors.signalText,
+                color = actionColor,
                 style = typography.labelMedium,
                 modifier =
                     Modifier
@@ -153,15 +172,25 @@ private fun DarkShareRejectionBanner(
 ) {
     val colors = DarkLedgerTheme.colors
     val typography = DarkLedgerTheme.typography
-    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
-    MochiSurface(
+    val cornerRadius = DarkLedgerTheme.style.controlCornerRadius
+    val shape = RoundedCornerShape(cornerRadius)
+    val glass = shouldUseGlassSurface(LocalUiStylePreset.current, LocalMochiBackdrop.current != null)
+    val dark = colors.bg.luminance() < 0.5f
+    val messageColor = if (glass) quietGlassLabelTint(dark = dark, ink = colors.ink) else colors.ink
+    val actionColor =
+        if (glass) {
+            quietGlassAccentTint(accent = colors.signal, dark = dark, ink = colors.ink)
+        } else {
+            colors.signalText
+        }
+    QuietGlassFeedbackSurface(
         modifier =
             modifier
                 .fillMaxWidth()
                 .border(BORDER_STROKE, colors.signal, shape),
-        shape = shape,
-        color = colors.surface2,
-        contentColor = colors.ink,
+        cornerRadius = cornerRadius,
+        fallbackColor = colors.surface2,
+        fallbackContentColor = colors.ink,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -170,13 +199,13 @@ private fun DarkShareRejectionBanner(
         ) {
             Text(
                 text = message,
-                color = colors.ink,
+                color = messageColor,
                 style = typography.bodySmall,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = "知道了",
-                color = colors.signalText,
+                color = actionColor,
                 style = typography.labelMedium,
                 modifier =
                     Modifier
