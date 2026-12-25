@@ -14986,7 +14986,7 @@ WITH parsed AS (
     posting.amount_minor AS amount_minor,
     posting.currency_code AS currency_code,
     posting.currency_precision AS currency_precision,
-    CASE WHEN 1 = 0 THEN NULL ELSE (
+    (
       SELECT COALESCE(
         (
           SELECT name_history.name
@@ -14998,7 +14998,7 @@ WITH parsed AS (
           ORDER BY name_history.version_number DESC
           LIMIT 1
         ),
-        category_account.name
+        NULLIF(category_account.name, '')
       )
       FROM posting AS category_posting
       JOIN catalog_account AS category_account
@@ -15012,7 +15012,7 @@ WITH parsed AS (
         AND category_account.kind IN ('EXPENSE', 'INCOME')
       ORDER BY category_posting.posting_id ASC
       LIMIT 1
-    ) END AS category_name,
+    ) AS category_name,
       CASE
         WHEN strftime('%s', version.occurred_at) IS NULL THEN NULL
         WHEN substr(version.occurred_at, length(version.occurred_at), 1) NOT IN ('Z', 'z')
