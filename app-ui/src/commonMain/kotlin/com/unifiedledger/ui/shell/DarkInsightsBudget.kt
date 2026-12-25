@@ -37,10 +37,7 @@ internal fun DarkInsightsBudgetSection(
                 onManageBudget = onManageBudget,
             )
         budgetLoading ->
-            DarkInsightsMessageCard(
-                text = "正在读取预算进度…",
-                barColor = DarkLedgerTheme.colors.accent,
-            )
+            DarkInsightsMessageCard(text = "正在读取预算进度…")
         budgetAvailable -> DarkInsightsBudgetUnconfiguredCard(onManageBudget = onManageBudget)
         else -> Unit
     }
@@ -49,7 +46,7 @@ internal fun DarkInsightsBudgetSection(
 @Composable
 private fun DarkInsightsBudgetUnconfiguredCard(onManageBudget: () -> Unit) {
     val colors = DarkLedgerTheme.colors
-    DarkInsightsStripedCard(barColor = colors.accent) {
+    DarkInsightsCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "月度预算",
@@ -100,7 +97,7 @@ private fun DarkInsightsBudgetCard(
         } else {
             darkInsightsBudgetUsedWeight(budget.netExpenseMinorUnits, budget.limitMinorUnits)
         }
-    DarkInsightsStripedCard(barColor = if (overspent) colors.signal else colors.accent) {
+    DarkInsightsCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "月度预算",

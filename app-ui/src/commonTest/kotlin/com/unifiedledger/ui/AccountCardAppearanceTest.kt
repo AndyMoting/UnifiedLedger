@@ -122,24 +122,23 @@ class AccountCardAppearanceTest {
     }
 
     @Test
-    fun cardInkChoosesHigherContrastBetweenWhiteAndDeepInk() {
+    fun cardInkPrefersWhiteOnSaturatedFacesAndDeepInkOnPaleFaces() {
         val white = Color(0xFFFFFFFF)
         val deepInk = Color(0xFF101828)
         assertEquals(white, chooseCardInk(0xFF000000L))
         assertEquals(white, chooseCardInk(0xFFC8161DL))
-        assertEquals(deepInk, chooseCardInk(0xFF07C160L))
+        // Alipay blue (#1677FF, L~0.206) and WeChat green (#07C160, L~0.390) must render white ink.
+        assertEquals(white, chooseCardInk(0xFF1677FFL))
+        assertEquals(white, chooseCardInk(0xFF07C160L))
         assertEquals(deepInk, chooseCardInk(0xFFF5F5F5L))
-        assertEquals(deepInk, chooseCardInk(0xFF1677FFL))
+        assertEquals(deepInk, chooseCardInk(0xFFE8EEF5L))
 
-        val deepInkLuminance = relativeLuminance(0xFF101828L)
+        assertTrue(relativeLuminance(0xFF1677FFL) < 0.56)
+        assertTrue(relativeLuminance(0xFF07C160L) < 0.56)
+        assertTrue(relativeLuminance(0xFFE8EEF5L) >= 0.56)
         for (preset in ACCOUNT_CARD_PRESETS) {
-            val ink = chooseCardInk(preset.primaryArgb)
-            val inkLuminance = if (ink == white) relativeLuminance(0xFFFFFFFFL) else deepInkLuminance
-            val primaryLuminance = relativeLuminance(preset.primaryArgb)
-            val contrast =
-                (maxOf(primaryLuminance, inkLuminance) + 0.05) /
-                    (minOf(primaryLuminance, inkLuminance) + 0.05)
-            assertTrue(contrast >= 4.0, "${preset.id} ink contrast $contrast below 4.0:1")
+            assertTrue(relativeLuminance(preset.primaryArgb) < 0.56, "${preset.id} should be a saturated face")
+            assertEquals(white, chooseCardInk(preset.primaryArgb), "${preset.id} must use white ink")
         }
     }
 

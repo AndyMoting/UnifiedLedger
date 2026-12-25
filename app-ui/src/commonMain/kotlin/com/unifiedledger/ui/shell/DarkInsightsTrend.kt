@@ -23,33 +23,24 @@ internal fun DarkInsightsTrendSection(
     trendSurfaceAvailable: Boolean,
     onRetryTrend: () -> Unit,
 ) {
-    val colors = DarkLedgerTheme.colors
     when {
         trendResult is DarkInsightsTrendResult.Ready -> DarkInsightsTrendCard(trendResult.data)
         trendResult is DarkInsightsTrendResult.Failed ->
             DarkInsightsFailedCard(
                 message = trendResult.message,
-                barColor = colors.signal,
                 onRetry = onRetryTrend,
             )
         trendResult is DarkInsightsTrendResult.Unavailable ->
             if (trendSurfaceAvailable) {
                 DarkInsightsFailedCard(
                     message = DARK_INSIGHTS_TREND_UNAVAILABLE_MESSAGE,
-                    barColor = colors.accent,
                     onRetry = onRetryTrend,
                 )
             } else {
-                DarkInsightsMessageCard(
-                    text = DARK_INSIGHTS_TREND_UNAVAILABLE_MESSAGE,
-                    barColor = colors.accent,
-                )
+                DarkInsightsMessageCard(text = DARK_INSIGHTS_TREND_UNAVAILABLE_MESSAGE)
             }
         trendLoading ->
-            DarkInsightsMessageCard(
-                text = "正在读取近月趋势…",
-                barColor = colors.accent,
-            )
+            DarkInsightsMessageCard(text = "正在读取近月趋势…")
         else -> Unit
     }
 }
@@ -58,7 +49,7 @@ internal fun DarkInsightsTrendSection(
 private fun DarkInsightsTrendCard(data: DarkInsightsTrendData) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
-    DarkInsightsStripedCard(barColor = colors.accent) {
+    DarkInsightsCard {
         Text(
             text = "近月趋势",
             color = colors.muted,
