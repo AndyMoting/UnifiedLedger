@@ -696,12 +696,12 @@ class SqlDelightBudgetStoreTest {
     ) : SqlDriver by delegate {
         var triggered = 0
 
-        override fun <R> execute(
+        override fun execute(
             identifier: Int?,
             sql: String,
             parameters: Int,
             binders: (SqlPreparedStatement.() -> Unit)?,
-        ): QueryResult<R> {
+        ): QueryResult<Long> {
             if (shouldFail(sql)) {
                 triggered += 1
                 throw failure
