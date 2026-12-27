@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,11 +17,13 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.HIG_AMOUNT_MASK_TOKEN
 import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
@@ -33,6 +36,23 @@ internal const val QUIET_AMOUNT_MASK_PLACEHOLDER: String = HIG_AMOUNT_MASK_TOKEN
 
 /** Duration of the integer rolling transition, in milliseconds. */
 internal const val QUIET_AMOUNT_ROLL_DURATION_MILLIS: Int = 420
+
+/** Opacity of the softened fractional digits relative to the integer part. */
+internal const val QUIET_AMOUNT_DECIMAL_ALPHA: Float = 0.78f
+
+/**
+ * Stable identity of one rolling amount surface. Amounts roll only while the ledger, restore
+ * generation, logical object (account/card/row) and currency (code + precision) stay the same; any
+ * change snaps to the target. Reporting month is carried in [objectKey] where relevant.
+ */
+@Immutable
+internal data class QuietAmountKey(
+    val ledgerId: String = "",
+    val objectKey: String = "",
+    val currencyCode: String = "",
+    val currencyPrecision: Int = 0,
+    val ledgerGenerationKey: Int = 0,
+)
 
 /**
  * Pure, exact minor-unit display decomposition. All money arithmetic stays in [Long] / [ULong];
@@ -106,7 +126,8 @@ internal fun quietCurrencySymbol(currencyCode: String): String =
 
 /**
  * Integer interpolation between two exact minor-unit values driven by a visual `0f..1f` progress.
- * The progress is quantized to thousandths before touching the money value, and the settled
+ * Money is only ever stored or computed as [Long] minor units; the [Float] progress is quantized
+ * to thousandths before touching the money value and is never used to store an amount. The settled
  * `progress >= 1f` value is returned verbatim so the final rendered amount is always exact.
  */
 internal fun quietInterpolateMinorUnits(
@@ -115,7 +136,7 @@ internal fun quietInterpolateMinorUnits(
     progress: Float,
 ): Long {
     if (progress >= 1f || from == to) return to
-    if (progress <= 0f) return from
+    if (!(progress > 0f)) return from
     val steps = QUIET_AMOUNT_ROLL_STEPS
     val step = (progress * steps).toInt().coerceIn(1, steps - 1).toULong()
     val stepsU = steps.toULong()
@@ -132,14 +153,117 @@ internal fun quietInterpolateMinorUnits(
 }
 
 /**
- * Renders an exact [Long] minor-unit amount with tabular integer typography, a baseline-aligned
- * smaller decimal suffix and one coherent [AnnotatedString] so screen readers announce a single
- * monetary string.
+ * Immutable rolling state for one amount surface. Money lives only in exact [Long] minor units;
+ * [progress] is the visual `0f..1f` interpolation weight. A null [key] means the state was wiped.
+ */
+@Immutable
+internal data class QuietAmountRollState(
+    val key: QuietAmountKey? = null,
+    val fromMinor: Long = 0L,
+    val toMinor: Long = 0L,
+    val progress: Float = 1f,
+) {
+    val isRolling: Boolean get() = key != null && progress < 1f && fromMinor != toMinor
+
+    /** Exact minor units currently visible; null while wiped by privacy mode. */
+    fun visibleMinor(): Long? {
+        if (key == null) return null
+        return if (isRolling) quietInterpolateMinorUnits(fromMinor, toMinor, progress) else toMinor
+    }
+
+    /** Test/state helper: advances the visual progress without ever touching the money endpoints. */
+    fun withProgress(value: Float): QuietAmountRollState {
+        if (!isRolling) return this
+        val safe =
+            if (value > 1f) {
+                1f
+            } else if (value > 0f) {
+                value
+            } else {
+                0f
+            }
+        return copy(progress = safe)
+    }
+
+    /**
+     * Advances the state after the surface observed [minorUnits] for [key].
+     *
+     * - `hidden` wipes all digits immediately (privacy mode).
+     * - First load, a different ledger/object/currency, `animate == false`, reduced motion or a
+     *   return from privacy all snap straight to [minorUnits] (never rolling from zero).
+     * - A same-object value change starts from the currently displayed minor-unit value
+     *   ([currentlyDisplayed] lets the caller pass the live visual value of an in-flight roll).
+     */
+    fun updated(
+        key: QuietAmountKey,
+        minorUnits: Long,
+        animate: Boolean,
+        reducedMotion: Boolean = false,
+        hidden: Boolean = false,
+        currentlyDisplayed: Long? = null,
+    ): QuietAmountRollState {
+        if (hidden) return WIPED
+        if (this.key == null || this.key != key || !animate || reducedMotion) {
+            return settled(key, minorUnits)
+        }
+        if (minorUnits == toMinor && !isRolling) return this
+        val current = currentlyDisplayed ?: visibleMinor() ?: toMinor
+        if (current == minorUnits) return settled(key, minorUnits)
+        return rolling(key = key, fromMinor = current, toMinor = minorUnits)
+    }
+
+    companion object {
+        /** State with no key and no digits: privacy mode wipes the roll immediately to this. */
+        val WIPED = QuietAmountRollState(key = null, fromMinor = 0L, toMinor = 0L, progress = 1f)
+
+        fun settled(
+            key: QuietAmountKey,
+            minorUnits: Long,
+        ): QuietAmountRollState = QuietAmountRollState(key = key, fromMinor = minorUnits, toMinor = minorUnits, progress = 1f)
+
+        fun rolling(
+            key: QuietAmountKey,
+            fromMinor: Long,
+            toMinor: Long,
+        ): QuietAmountRollState =
+            QuietAmountRollState(
+                key = key,
+                fromMinor = fromMinor,
+                toMinor = toMinor,
+                progress = if (fromMinor == toMinor) 1f else 0f,
+            )
+    }
+}
+
+/**
+ * Pure display text for a roll state: masked surfaces (or a wiped state) return only the four
+ * bullets, so an in-flight roll can never leak an old digit once privacy mode turns on.
+ */
+internal fun quietRolledAmountText(
+    state: QuietAmountRollState,
+    masked: Boolean,
+    precision: Int,
+    currencyCode: String = "CNY",
+    signed: Boolean = false,
+    showSymbol: Boolean = true,
+): String {
+    if (masked) return QUIET_AMOUNT_MASK_PLACEHOLDER
+    val minorUnits = state.visibleMinor() ?: return QUIET_AMOUNT_MASK_PLACEHOLDER
+    val parts = splitQuietAmount(minorUnits, precision, currencyCode, signed, showSymbol)
+    return parts.sign + parts.symbol + parts.integerPart + parts.decimalPart
+}
+
+/**
+ * Renders an exact [Long] minor-unit amount with tabular numerals, a smaller softened decimal
+ * suffix and one coherent [AnnotatedString] so screen readers announce a single monetary string.
  *
  * When [masked] is true (defaulting to [LocalAmountMask]) only [QUIET_AMOUNT_MASK_PLACEHOLDER] is
- * rendered: the rolling animation is skipped and no digit reaches the composition. When [animate]
- * is true the integer part rolls over [QUIET_AMOUNT_ROLL_DURATION_MILLIS] and settles on the exact
- * [minorUnits] value.
+ * rendered: composition leaves the rolling branch entirely, so an in-flight animation and its
+ * digits disappear at once. When [animate] is true the displayed integer part rolls over
+ * [QUIET_AMOUNT_ROLL_DURATION_MILLIS] only while [ledgerId] + [ledgerGenerationKey] + [objectKey] +
+ * [currencyCode] + [precision] stay stable and the value changes; first load, ledger replacement or
+ * restore, account/object or currency switches, unmasking and reduced motion snap straight to the
+ * exact final value.
  */
 @Composable
 internal fun QuietAmountText(
@@ -154,10 +278,16 @@ internal fun QuietAmountText(
     integerFontSize: TextUnit = 28.sp,
     decimalFontSize: TextUnit = integerFontSize * 0.70f,
     color: Color = DarkLedgerTheme.colors.ink,
-    decimalColor: Color = color,
+    decimalColor: Color = color.copy(alpha = QUIET_AMOUNT_DECIMAL_ALPHA),
     fontWeight: FontWeight = FontWeight.SemiBold,
+    ledgerId: String = "",
+    objectKey: String = "",
+    ledgerGenerationKey: Int = 0,
+    reducedMotion: Boolean = false,
 ) {
     if (masked) {
+        // Privacy takes the placeholder branch before any roll state is remembered, so stale
+        // digits and their accessibility semantics are dropped immediately, mid-animation included.
         Text(
             text = QUIET_AMOUNT_MASK_PLACEHOLDER,
             modifier = modifier,
@@ -169,18 +299,38 @@ internal fun QuietAmountText(
         return
     }
 
-    var fromMinor by remember { mutableStateOf(if (animate) 0L else minorUnits) }
-    val progress = remember { Animatable(if (animate) 0f else 1f) }
-    LaunchedEffect(minorUnits, animate) {
-        if (!animate) {
-            fromMinor = minorUnits
+    val effectiveReducedMotion = reducedMotion || LocalFeedbackPolicy.current.reducedMotionActive
+    val identity =
+        QuietAmountKey(
+            ledgerId = ledgerId,
+            objectKey = objectKey,
+            currencyCode = currencyCode,
+            currencyPrecision = precision,
+            ledgerGenerationKey = ledgerGenerationKey,
+        )
+    var roll by remember { mutableStateOf(QuietAmountRollState.settled(identity, minorUnits)) }
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(identity, minorUnits, animate, effectiveReducedMotion) {
+        val displayedNow =
+            if (roll.key == identity && roll.isRolling) {
+                quietInterpolateMinorUnits(roll.fromMinor, roll.toMinor, progress.value)
+            } else {
+                roll.visibleMinor()
+            }
+        val next =
+            roll.updated(
+                key = identity,
+                minorUnits = minorUnits,
+                animate = animate,
+                reducedMotion = effectiveReducedMotion,
+                currentlyDisplayed = displayedNow,
+            )
+        if (!next.isRolling) {
+            roll = next
             progress.snapTo(1f)
             return@LaunchedEffect
         }
-        if (fromMinor == minorUnits) {
-            progress.snapTo(1f)
-            return@LaunchedEffect
-        }
+        roll = next
         progress.snapTo(0f)
         progress.animateTo(
             targetValue = 1f,
@@ -190,12 +340,16 @@ internal fun QuietAmountText(
                     easing = FastOutSlowInEasing,
                 ),
         )
-        fromMinor = minorUnits
+        roll = QuietAmountRollState.settled(identity, next.toMinor)
     }
 
-    val rollout = progress.value
     val displayedMinor =
-        if (!animate || rollout >= 1f) minorUnits else quietInterpolateMinorUnits(fromMinor, minorUnits, rollout)
+        when {
+            !animate || effectiveReducedMotion -> minorUnits
+            roll.key != identity -> minorUnits
+            roll.isRolling -> quietInterpolateMinorUnits(roll.fromMinor, roll.toMinor, progress.value)
+            else -> roll.toMinor
+        }
     val parts =
         splitQuietAmount(
             minorUnits = displayedMinor,
@@ -241,7 +395,11 @@ internal fun QuietAmountText(
                 fontWeight = fontWeight,
                 fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE,
             ),
-        maxLines = 1,
+        // Long values and large font scales wrap instead of drawing past their bounds or losing
+        // digits to an ellipsis; the wallet card also fits the type size to its available width.
+        maxLines = Int.MAX_VALUE,
+        softWrap = true,
+        overflow = TextOverflow.Clip,
     )
 }
 

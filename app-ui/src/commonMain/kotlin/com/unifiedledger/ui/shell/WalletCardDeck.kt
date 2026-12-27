@@ -1,10 +1,20 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,11 +43,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -47,6 +62,8 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalFeedbackPolicy
+import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import com.unifiedledger.ui.theme.readableInk
 
@@ -59,6 +76,11 @@ internal data class WalletCardAccount(
 private val CARD_HEIGHT = WALLET_DECK_MAIN_CARD_HEIGHT_DP.dp
 private val CARD_HEADER_PEEK = WALLET_DECK_HEADER_PEEK_DP.dp
 private val BADGE_SIZE = 34.dp
+private const val CARD_PRESS_SCALE: Float = 0.985f
+private const val WALLET_AMOUNT_BASE_FONT_SIZE_SP: Float = 28f
+private const val WALLET_AMOUNT_MIN_FONT_SIZE_SP: Float = 8f
+private const val WALLET_INLINE_MIN_FONT_SIZE_SP: Float = 15f
+private const val WALLET_AMOUNT_DECIMAL_SCALE: Float = 0.68f
 
 /** Combined highlight strength the scrim must defend against, including the metallic sheen bands. */
 internal const val SCRIM_HIGHLIGHT_ALPHA_PLAIN: Float = 0.24f
@@ -89,6 +111,8 @@ internal fun WalletCardDeck(
     onOpenAccountFlow: (AccountId) -> Unit,
     modifier: Modifier = Modifier,
     availableHeightDp: Int? = null,
+    ledgerId: String = "",
+    ledgerGenerationKey: Int = 0,
 ) {
     if (accounts.isEmpty()) return
     val preferences = LocalAppearancePreferences.current
@@ -128,6 +152,8 @@ internal fun WalletCardDeck(
         WalletDeckMainCard(
             item = main,
             masked = masked,
+            ledgerId = ledgerId,
+            ledgerGenerationKey = ledgerGenerationKey,
             storedEncoded = preferences.accountCardFace(mainId.value),
             headersExpanded = headersExpanded,
             onToggleHeaders = { headersExpanded = !headersExpanded },
@@ -235,6 +261,8 @@ internal fun AccountCardBadge(
 private fun WalletDeckMainCard(
     item: WalletCardAccount,
     masked: Boolean,
+    ledgerId: String,
+    ledgerGenerationKey: Int,
     storedEncoded: String?,
     headersExpanded: Boolean,
     onToggleHeaders: () -> Unit,
@@ -251,12 +279,45 @@ private fun WalletDeckMainCard(
     val bodyTarget = walletDeckMainBodyTarget(item, masked)
     val activeHeaderTarget = walletDeckActiveHeaderTarget(item, headersExpanded)
     val customizeTarget = walletDeckCustomizeTarget(item)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
+    val elevationAnimationSpec: AnimationSpec<Dp> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        }
+    val pressAnimationSpec: AnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+        }
+    val elevation by
+        animateDpAsState(
+            targetValue = if (pressed) 2.dp else 10.dp,
+            animationSpec = elevationAnimationSpec,
+            label = "wallet-card-elevation",
+        )
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (pressed) CARD_PRESS_SCALE else 1f,
+            animationSpec = pressAnimationSpec,
+            label = "wallet-card-press-scale",
+        )
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(CARD_HEIGHT)
-                .clip(cardShape)
+                .graphicsLayer {
+                    shadowElevation = elevation.toPx()
+                    shape = cardShape
+                    clip = true
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }.clip(cardShape)
                 .background(Color(face.primaryArgb)),
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
@@ -271,12 +332,15 @@ private fun WalletDeckMainCard(
             ink = ink,
             badgeInk = badgeInk,
             masked = masked,
+            ledgerId = ledgerId,
+            ledgerGenerationKey = ledgerGenerationKey,
             bodyTarget = bodyTarget,
             activeHeaderTarget = activeHeaderTarget,
             customizeTarget = customizeTarget,
             headersExpanded = headersExpanded,
             onOpenFlow = onOpenFlow,
             onToggleHeaders = onToggleHeaders,
+            interactionSource = interactionSource,
             onCustomize = onCustomize,
         )
     }
@@ -464,12 +528,15 @@ private fun ActiveCardContent(
     ink: Color,
     badgeInk: Color,
     masked: Boolean,
+    ledgerId: String,
+    ledgerGenerationKey: Int,
     bodyTarget: WalletDeckHitTarget,
     activeHeaderTarget: WalletDeckHitTarget,
     customizeTarget: WalletDeckHitTarget,
     headersExpanded: Boolean,
     onOpenFlow: () -> Unit,
     onToggleHeaders: () -> Unit,
+    interactionSource: MutableInteractionSource,
     onCustomize: () -> Unit,
 ) {
     val activeHeaderActionLabel = if (headersExpanded) "收起其他账户卡头" else "展开其他账户卡头"
@@ -541,6 +608,8 @@ private fun ActiveCardContent(
                     .fillMaxWidth()
                     .weight(1f)
                     .clickable(
+                        interactionSource = interactionSource,
+                        indication = LocalIndication.current,
                         role = Role.Button,
                         onClickLabel = "查看账户流水",
                         onClick = onOpenFlow,
@@ -548,23 +617,72 @@ private fun ActiveCardContent(
                     .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.Bottom,
         ) {
+            WalletBalanceRow(
+                item = item,
+                ink = ink,
+                masked = masked,
+                ledgerId = ledgerId,
+                ledgerGenerationKey = ledgerGenerationKey,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WalletBalanceRow(
+    item: WalletCardAccount,
+    ink: Color,
+    masked: Boolean,
+    ledgerId: String,
+    ledgerGenerationKey: Int,
+) {
+    val previewText =
+        if (masked) {
+            QUIET_AMOUNT_MASK_PLACEHOLDER
+        } else {
+            splitQuietAmount(
+                minorUnits = item.account.minorUnits,
+                precision = item.account.currency.precision,
+                currencyCode = item.account.currency.code,
+            ).let { parts -> parts.sign + parts.symbol + parts.integerPart + parts.decimalPart }
+        }
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val probeStyle =
+        remember(density) {
+            TextStyle(
+                fontSize = WALLET_AMOUNT_BASE_FONT_SIZE_SP.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE,
+            )
+        }
+    val actionStyle =
+        remember(density) {
+            TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        }
+    val actionWidth =
+        remember(textMeasurer, density, actionStyle) {
+            (textMeasurer.measure(AnnotatedString("查看流水 >"), style = actionStyle).size.width / density.density).dp
+        }
+    val baseAmountWidth =
+        remember(previewText, textMeasurer, density, probeStyle) {
+            (textMeasurer.measure(AnnotatedString(previewText), style = probeStyle).size.width / density.density).dp
+        }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val spacing = 8.dp
+        val inlineAvailable = (maxWidth - actionWidth - spacing).coerceAtLeast(0.dp)
+        val inlineFontSize = walletFittedFontSize(baseAmountWidth, inlineAvailable)
+        if (inlineAvailable > 0.dp && inlineFontSize >= WALLET_INLINE_MIN_FONT_SIZE_SP) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "余额",
-                        color = ink,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                    )
-                    QuietAmountText(
-                        minorUnits = item.account.minorUnits,
-                        precision = item.account.currency.precision,
-                        currencyCode = item.account.currency.code,
+                    WalletBalanceLabel(ink = ink)
+                    WalletAmount(
+                        item = item,
+                        ink = ink,
                         masked = masked,
-                        integerFontSize = 28.sp,
-                        decimalFontSize = 19.sp,
-                        color = ink,
-                        fontWeight = FontWeight.SemiBold,
+                        ledgerId = ledgerId,
+                        ledgerGenerationKey = ledgerGenerationKey,
+                        fontSizeSp = inlineFontSize,
                     )
                 }
                 Text(
@@ -573,11 +691,77 @@ private fun ActiveCardContent(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    modifier = Modifier.padding(bottom = 4.dp, start = 8.dp),
+                    modifier = Modifier.padding(bottom = 4.dp, start = spacing),
+                )
+            }
+        } else {
+            val stackedFontSize = walletFittedFontSize(baseAmountWidth, maxWidth)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                WalletBalanceLabel(ink = ink)
+                WalletAmount(
+                    item = item,
+                    ink = ink,
+                    masked = masked,
+                    ledgerId = ledgerId,
+                    ledgerGenerationKey = ledgerGenerationKey,
+                    fontSizeSp = stackedFontSize,
+                )
+                Text(
+                    text = "查看流水 >",
+                    color = ink,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
                 )
             }
         }
     }
+}
+
+@Composable
+private fun WalletBalanceLabel(ink: Color) {
+    Text(
+        text = "余额",
+        color = ink,
+        fontSize = 12.sp,
+        maxLines = 1,
+    )
+}
+
+@Composable
+private fun WalletAmount(
+    item: WalletCardAccount,
+    ink: Color,
+    masked: Boolean,
+    ledgerId: String,
+    ledgerGenerationKey: Int,
+    fontSizeSp: Float,
+) {
+    QuietAmountText(
+        minorUnits = item.account.minorUnits,
+        precision = item.account.currency.precision,
+        currencyCode = item.account.currency.code,
+        masked = masked,
+        animate = true,
+        ledgerId = ledgerId,
+        objectKey = item.account.accountId.value,
+        ledgerGenerationKey = ledgerGenerationKey,
+        integerFontSize = fontSizeSp.sp,
+        decimalFontSize = (fontSizeSp * WALLET_AMOUNT_DECIMAL_SCALE).sp,
+        color = ink,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
+private fun walletFittedFontSize(
+    baseWidth: Dp,
+    availableWidth: Dp,
+): Float {
+    if (availableWidth <= 0.dp || baseWidth <= 0.dp) return WALLET_AMOUNT_MIN_FONT_SIZE_SP
+    if (baseWidth <= availableWidth) return WALLET_AMOUNT_BASE_FONT_SIZE_SP
+    return (WALLET_AMOUNT_BASE_FONT_SIZE_SP * (availableWidth.value / baseWidth.value))
+        .coerceAtLeast(WALLET_AMOUNT_MIN_FONT_SIZE_SP)
 }
 
 /** Protect white lettering over the gradient, including the sheen and crossing texture lines. */

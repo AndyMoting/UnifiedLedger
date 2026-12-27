@@ -79,6 +79,24 @@ interface AppearancePreferences {
         accountId: String,
         encoded: String?,
     ) {}
+
+    /**
+     * Reduced-motion user preference (default off). Combined with the platform animation-scale
+     * signal by [FeedbackPolicy]; buttons keep their static pressed state when active.
+     */
+    fun reducedMotion(): Boolean = false
+
+    fun setReducedMotion(reduced: Boolean) {}
+
+    /** Haptic confirmation preference (default on). No-op on platforms without haptics. */
+    fun hapticFeedback(): Boolean = true
+
+    fun setHapticFeedback(enabled: Boolean) {}
+
+    /** Sound confirmation preference (default off). No-op on platforms without a sound channel. */
+    fun soundFeedback(): Boolean = false
+
+    fun setSoundFeedback(enabled: Boolean) {}
 }
 
 /**
@@ -89,12 +107,18 @@ class InMemoryAppearancePreferences(
     appearance: AppearanceMode = AppearanceMode.FollowSystem,
     amountMasked: Boolean = false,
     stylePreset: UiStylePreset = UiStylePreset.IOS,
+    reducedMotion: Boolean = false,
+    hapticFeedback: Boolean = true,
+    soundFeedback: Boolean = false,
 ) : AppearancePreferences {
     // Snapshot state, not plain fields (D-374 决定 11): a settings surface reads these through the port
     // inside composition, so a setter must invalidate the reader.
     private var appearanceMode: AppearanceMode by mutableStateOf(appearance)
     private var masked: Boolean by mutableStateOf(amountMasked)
     private var stylePresetValue: UiStylePreset by mutableStateOf(resolveUnifiedTheme(stylePreset))
+    private var reducedMotionValue: Boolean by mutableStateOf(reducedMotion)
+    private var hapticFeedbackValue: Boolean by mutableStateOf(hapticFeedback)
+    private var soundFeedbackValue: Boolean by mutableStateOf(soundFeedback)
     private val cardFaces = mutableStateMapOf<String, String>()
 
     override fun appearance(): AppearanceMode = appearanceMode
@@ -113,6 +137,24 @@ class InMemoryAppearancePreferences(
 
     override fun setStylePreset(preset: UiStylePreset) {
         stylePresetValue = resolveUnifiedTheme(preset)
+    }
+
+    override fun reducedMotion(): Boolean = reducedMotionValue
+
+    override fun setReducedMotion(reduced: Boolean) {
+        reducedMotionValue = reduced
+    }
+
+    override fun hapticFeedback(): Boolean = hapticFeedbackValue
+
+    override fun setHapticFeedback(enabled: Boolean) {
+        hapticFeedbackValue = enabled
+    }
+
+    override fun soundFeedback(): Boolean = soundFeedbackValue
+
+    override fun setSoundFeedback(enabled: Boolean) {
+        soundFeedbackValue = enabled
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]

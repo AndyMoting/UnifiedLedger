@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.P806PeriodKind
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 private val DARK_INSIGHTS_SEGMENT_WIDTH = 128.dp
@@ -48,12 +50,18 @@ internal fun DarkInsightsPeriodSelector(
     onSelectKind: (P806PeriodKind) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
     val items = listOf("月", "年")
     val selectedIndex = if (selectedKind == P806PeriodKind.YEAR) 1 else 0
     val pillPosition by
         animateFloatAsState(
             targetValue = selectedIndex.toFloat(),
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+            animationSpec =
+                if (reducedMotion) {
+                    snap()
+                } else {
+                    spring(dampingRatio = 0.82f, stiffness = 480f)
+                },
             label = "dark-insights-period-pill",
         )
     BoxWithConstraints(

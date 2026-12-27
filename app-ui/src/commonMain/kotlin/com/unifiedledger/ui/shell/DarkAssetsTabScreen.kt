@@ -57,6 +57,7 @@ fun DarkAssetsTabScreen(
     onDataChanged: () -> Unit = {},
     onSelectAccount: (DarkAssetAccountItem) -> Unit = {},
     onOpenTransaction: (TransactionId) -> Unit = {},
+    ledgerId: String = "",
     ledgerGenerationKey: Int = 0,
     catalogGateway: DarkCatalogGateway? = null,
     onCatalogChanged: () -> Unit = {},
@@ -180,7 +181,7 @@ fun DarkAssetsTabScreen(
             )
         }
 
-    LaunchedEffect(readGateway, ledgerScope, dataVersion, reloadNonce) {
+    LaunchedEffect(readGateway, ledgerScope, dataVersion, reloadNonce, ledgerGenerationKey) {
         val active = readGateway
         if (active == null) {
             loadedSnapshot = null
@@ -266,6 +267,8 @@ fun DarkAssetsTabScreen(
             currentSnapshot != null -> {
                 DarkAssetsLoaded(
                     data = currentSnapshot.data,
+                    ledgerId = ledgerId,
+                    ledgerGenerationKey = ledgerGenerationKey,
                     createExpanded = createExpanded,
                     createName = createName,
                     createKind = createKind,
@@ -300,6 +303,8 @@ fun DarkAssetsTabScreen(
 @Composable
 private fun DarkAssetsLoaded(
     data: DarkAssetsData,
+    ledgerId: String = "",
+    ledgerGenerationKey: Int = 0,
     createExpanded: Boolean,
     createName: String,
     createKind: AccountKind,
@@ -425,6 +430,8 @@ private fun DarkAssetsLoaded(
                     DarkAssetCurrencyCard(
                         block = block,
                         accountCount = if (index == 0) walletAccounts.size else null,
+                        ledgerId = ledgerId,
+                        ledgerGenerationKey = ledgerGenerationKey,
                     )
                 }
             }
@@ -434,6 +441,8 @@ private fun DarkAssetsLoaded(
                         accounts = walletAccounts,
                         activeAccountId = activeAccountId,
                         onSelectAccount = onSelectDeckAccount,
+                        ledgerId = ledgerId,
+                        ledgerGenerationKey = ledgerGenerationKey,
                         onOpenAccountFlow = { accountId ->
                             val target = walletAccounts.firstOrNull { it.account.accountId == accountId }?.account
                             if (target != null) darkOpenAssetAccountFlow(target, onSelectAccount)

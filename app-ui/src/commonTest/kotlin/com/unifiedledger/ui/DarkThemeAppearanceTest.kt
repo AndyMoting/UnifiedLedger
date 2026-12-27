@@ -3,19 +3,32 @@ package com.unifiedledger.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.ui.shell.ACCOUNT_CARD_PRESETS
 import com.unifiedledger.ui.shell.DARK_APPEARANCE_LABELS
 import com.unifiedledger.ui.shell.DARK_APPEARANCE_MODES
+import com.unifiedledger.ui.shell.DarkEntryKind
 import com.unifiedledger.ui.shell.accountCardFaceFromPreset
 import com.unifiedledger.ui.shell.applyDarkAppearanceSelection
 import com.unifiedledger.ui.shell.darkAppearanceLabel
 import com.unifiedledger.ui.shell.darkAppearanceModeIndex
+import com.unifiedledger.ui.shell.darkLedgerRowAmountColor
+import com.unifiedledger.ui.shell.darkLedgerSignedRowAmount
+import com.unifiedledger.ui.shell.quietGlassAccentTint
+import com.unifiedledger.ui.shell.quietGlassIconTint
+import com.unifiedledger.ui.shell.quietGlassLabelTint
+import com.unifiedledger.ui.shell.quietGlassSecondaryTint
+import com.unifiedledger.ui.shell.quietGlassSurfaceTone
 import com.unifiedledger.ui.shell.walletCardScrim
 import com.unifiedledger.ui.theme.DarkLedgerColors
+import com.unifiedledger.ui.theme.LedgerAmountKind
 import com.unifiedledger.ui.theme.darkLedgerColorScheme
 import com.unifiedledger.ui.theme.darkLedgerColors
+import com.unifiedledger.ui.theme.ledgerAmountColor
 import com.unifiedledger.ui.theme.lightLedgerColorScheme
 import com.unifiedledger.ui.theme.lightLedgerColors
+import com.unifiedledger.ui.theme.primaryButtonLabelColor
+import com.unifiedledger.ui.theme.unifiedMochiColorScheme
 import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -140,6 +153,93 @@ class DarkThemeAppearanceTest {
     }
 
     @Test
+    fun warmPaperBodyMutedPrimaryButtonAndGlassIconContrastMeetsWcagAa() {
+        val light = lightLedgerColors()
+        val dark = darkLedgerColors()
+        assertEquals(Color(0xFFFAF9F5), light.bg)
+        assertEquals(Color(0xFF1C1C1A), dark.bg)
+        for ((themeName, colors) in listOf("light" to light, "dark" to dark)) {
+            val darkTheme = themeName == "dark"
+            // Normal body text on the light #FAF9F5 / dark #1C1C1A surface.
+            assertTrue(
+                contrastRatio(colors.ink, colors.bg) >= 4.5,
+                "$themeName body text on bg contrast ${contrastRatio(colors.ink, colors.bg)}",
+            )
+            assertTrue(
+                contrastRatio(colors.ink, colors.surface) >= 4.5,
+                "$themeName body text on surface contrast ${contrastRatio(colors.ink, colors.surface)}",
+            )
+            // Muted / secondary text on every tonal surface.
+            for (surface in listOf(colors.bg, colors.surface, colors.surface2, colors.surface3)) {
+                assertTrue(contrastRatio(colors.muted, surface) >= 4.5, "$themeName muted on $surface")
+                assertTrue(contrastRatio(colors.ink2, surface) >= 4.5, "$themeName ink2 on $surface")
+            }
+            // Primary terracotta button label on its fill, and terracotta text on its soft container.
+            assertTrue(contrastRatio(colors.accentOn, colors.accent) >= 4.5, "$themeName primary button")
+            assertTrue(
+                contrastRatio(colors.accentText, colors.accentSoft.compositeOver(colors.bg)) >= 4.5,
+                "$themeName terracotta accent text on soft container",
+            )
+            // Regular and prominent icons plus label/secondary/accent tints on the glass tone.
+            val glass = quietGlassSurfaceTone(darkTheme)
+            val glassTints =
+                listOf(
+                    quietGlassIconTint(darkTheme, prominent = false, ink = colors.ink, surface = glass),
+                    quietGlassIconTint(darkTheme, prominent = true, ink = colors.ink, surface = glass),
+                    quietGlassLabelTint(darkTheme, ink = colors.ink, surface = glass),
+                    quietGlassSecondaryTint(darkTheme, ink2 = colors.ink2, surface = glass),
+                    quietGlassAccentTint(colors.accent, darkTheme, ink = colors.ink, surface = glass),
+                )
+            for (tint in glassTints) {
+                assertTrue(contrastRatio(tint.compositeOver(glass), glass) >= 4.5, "$themeName glass tint $tint")
+            }
+        }
+    }
+
+    @Test
+    fun incomeExpenseAndTransferKeepSignsAndLabelsWhenColourIsUnavailable() {
+        assertEquals("+", LedgerAmountKind.Income.sign)
+        assertEquals("-", LedgerAmountKind.Expense.sign)
+        assertEquals(listOf("收入", "支出", "转账"), LedgerAmountKind.entries.map { it.label })
+        assertEquals(DarkEntryKind.INCOME.label, LedgerAmountKind.Income.label)
+        assertEquals(DarkEntryKind.EXPENSE.label, LedgerAmountKind.Expense.label)
+        assertEquals(DarkEntryKind.TRANSFER.label, LedgerAmountKind.Transfer.label)
+        for (colors in listOf(lightLedgerColors(), darkLedgerColors())) {
+            assertEquals(colors.green, colors.ledgerAmountColor(LedgerAmountKind.Income))
+            assertEquals(colors.ink, colors.ledgerAmountColor(LedgerAmountKind.Expense))
+            assertEquals(colors.transfer, colors.ledgerAmountColor(LedgerAmountKind.Transfer))
+            assertNotEquals(colors.signal, colors.ledgerAmountColor(LedgerAmountKind.Expense))
+        }
+        // The explicit sign is part of the text, so it survives both masking and grayscale rendering.
+        assertEquals("+12.34", darkLedgerSignedRowAmount(1_234L, "12.34", masked = false))
+        assertEquals("-12.34", darkLedgerSignedRowAmount(-1_234L, "-12.34", masked = false))
+        assertEquals("+" + HIG_AMOUNT_MASK_TOKEN, darkLedgerSignedRowAmount(1_234L, "12.34", masked = true))
+        assertEquals("-" + HIG_AMOUNT_MASK_TOKEN, darkLedgerSignedRowAmount(-1_234L, "-12.34", masked = true))
+    }
+
+    @Test
+    fun mochiBridgeStaysSynchronizedWithLedgerTokensInBothModes() {
+        for (darkTheme in listOf(false, true)) {
+            val colors = if (darkTheme) darkLedgerColors() else lightLedgerColors()
+            val mochi = unifiedMochiColorScheme(darkTheme)
+            assertEquals(colors.bg, mochi.background)
+            assertEquals(colors.ink, mochi.onBackground)
+            assertEquals(colors.surface, mochi.surface)
+            assertEquals(colors.ink, mochi.onSurface)
+            assertEquals(colors.surface2, mochi.surfaceVariant)
+            assertEquals(colors.ink2, mochi.onSurfaceVariant)
+            assertEquals(colors.accent, mochi.primary)
+            assertEquals(colors.accentOn, mochi.onPrimary)
+            assertEquals(colors.accentSoft, mochi.primaryContainer)
+            assertEquals(colors.transfer, mochi.secondary)
+            assertEquals(colors.amber, mochi.tertiary)
+            assertEquals(colors.signal, mochi.error)
+            assertEquals(colors.signalSoft, mochi.errorContainer)
+            assertEquals(colors.signalText, mochi.onErrorContainer)
+        }
+    }
+
+    @Test
     fun lightPalettePreservesEverySemanticRoleAndDiffersFromDark() {
         val light = lightLedgerColors()
         val dark = darkLedgerColors()
@@ -193,6 +293,47 @@ class DarkThemeAppearanceTest {
         assertEquals(listOf("跟随系统", "浅色", "深色"), DARK_APPEARANCE_LABELS)
         assertEquals(DARK_APPEARANCE_LABELS, DARK_APPEARANCE_MODES.map(::darkAppearanceLabel))
         assertEquals(listOf(0, 1, 2), DARK_APPEARANCE_MODES.map(::darkAppearanceModeIndex))
+    }
+
+    @Test
+    fun primaryButtonLabelKeepsEnabledAndDisabledLabelsAtWcagAa() {
+        for ((themeName, colors) in listOf("light" to lightLedgerColors(), "dark" to darkLedgerColors())) {
+            val enabledLabel = primaryButtonLabelColor(colors, enabled = true)
+            assertEquals(colors.accentOn, enabledLabel)
+            assertTrue(
+                contrastRatio(enabledLabel, colors.accent) >= 4.5,
+                "$themeName enabled primary label contrast",
+            )
+
+            val disabledLabel = primaryButtonLabelColor(colors, enabled = false)
+            assertEquals(colors.ink, disabledLabel)
+            // Mochi's filled button renders a disabled container using onSurface at 12% alpha.
+            val disabledContainer = colors.ink.copy(alpha = 0.12f)
+            for (surface in listOf(colors.bg, colors.surface, colors.surface2, colors.surface3)) {
+                val container = disabledContainer.compositeOver(surface)
+                assertTrue(
+                    contrastRatio(disabledLabel, container) >= 4.5,
+                    "$themeName disabled primary label on $surface",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun ledgerRowAmountColourUsesTransactionSemanticsBeforeSignFallback() {
+        for ((themeName, colors) in listOf("light" to lightLedgerColors(), "dark" to darkLedgerColors())) {
+            assertEquals(
+                colors.transfer,
+                darkLedgerRowAmountColor(colors, TransactionKind.ACCOUNT_TRANSFER, 1_000L),
+                "$themeName transfer rows stay slate regardless of sign",
+            )
+            assertEquals(colors.transfer, darkLedgerRowAmountColor(colors, TransactionKind.ACCOUNT_TRANSFER, -1_000L))
+            assertEquals(colors.green, darkLedgerRowAmountColor(colors, TransactionKind.INCOME, -1_000L))
+            assertEquals(colors.ink, darkLedgerRowAmountColor(colors, TransactionKind.EXPENSE, 1_000L))
+            assertEquals(colors.green, darkLedgerRowAmountColor(colors, TransactionKind.OPENING_BALANCE, 1_000L))
+            assertEquals(colors.red, darkLedgerRowAmountColor(colors, TransactionKind.OPENING_BALANCE, -1_000L))
+            assertEquals(colors.ink, darkLedgerRowAmountColor(colors, TransactionKind.OPENING_BALANCE, 0L))
+        }
     }
 
     private fun contrastRatio(

@@ -2,6 +2,7 @@ package com.unifiedledger.ui.shell
 
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 /** Basis-point threshold where a budget bar shifts from calm accent to warning. */
@@ -60,6 +62,7 @@ internal fun QuietBudgetBar(
 ) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
+    val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
     val clampedBasisPoints = basisPoints.coerceIn(0, QUIET_BUDGET_DESTRUCTIVE_BASIS_POINTS)
     val targetFraction =
         if (masked) {
@@ -71,10 +74,14 @@ internal fun QuietBudgetBar(
         animateFloatAsState(
             targetValue = targetFraction,
             animationSpec =
-                tween(
-                    durationMillis = QUIET_BUDGET_BAR_FILL_DURATION_MILLIS,
-                    easing = FastOutSlowInEasing,
-                ),
+                if (reducedMotion) {
+                    snap()
+                } else {
+                    tween(
+                        durationMillis = QUIET_BUDGET_BAR_FILL_DURATION_MILLIS,
+                        easing = FastOutSlowInEasing,
+                    )
+                },
             label = "quiet-budget-bar",
         )
     val fillColor =
@@ -84,7 +91,7 @@ internal fun QuietBudgetBar(
             when (tone) {
                 QuietBudgetBarTone.Accent -> colors.accent
                 QuietBudgetBarTone.Warning -> colors.amber
-                QuietBudgetBarTone.Destructive -> colors.red
+                QuietBudgetBarTone.Destructive -> colors.signal
             }
         }
     val shape = RoundedCornerShape(percent = 50)

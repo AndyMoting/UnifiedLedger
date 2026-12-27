@@ -34,6 +34,8 @@ import com.unifiedledger.ui.theme.DarkLedgerTheme
 internal fun DarkAssetCurrencyCard(
     block: DarkAssetCurrencyBlock,
     accountCount: Int? = null,
+    ledgerId: String = "",
+    ledgerGenerationKey: Int = 0,
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
@@ -77,6 +79,10 @@ internal fun DarkAssetCurrencyCard(
             precision = block.currency.precision,
             currencyCode = block.currency.code,
             masked = masked,
+            animate = true,
+            ledgerId = ledgerId,
+            objectKey = "asset-net",
+            ledgerGenerationKey = ledgerGenerationKey,
             integerFontSize = 32.sp,
             decimalFontSize = 22.sp,
             color = if (block.netMinorUnits < 0L) colors.red else colors.ink,

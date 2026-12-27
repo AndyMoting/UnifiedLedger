@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import com.unifiedledger.ui.theme.primaryButtonLabelColor
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
 
@@ -20,6 +21,7 @@ internal fun DarkPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = DarkLedgerTheme.colors
     MochiButton(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
@@ -30,6 +32,7 @@ internal fun DarkPrimaryButton(
     ) {
         Text(
             text = text,
+            color = primaryButtonLabelColor(colors, enabled),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

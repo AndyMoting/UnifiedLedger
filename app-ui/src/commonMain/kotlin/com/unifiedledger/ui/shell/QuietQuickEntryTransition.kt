@@ -9,10 +9,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.LocalFeedbackPolicy
+import com.unifiedledger.ui.rememberSystemReducedMotion
 
 /** Upward offset, in dp, the Quick Entry sheet rises from when it opens. */
 internal const val QUIET_QUICK_ENTRY_SLIDE_DP = 20
@@ -51,23 +52,24 @@ internal fun quietQuickEntryEntranceState(progress: Float): QuietQuickEntryEntra
  * Calm spring entrance for the Quick Entry sheet: a 20dp rise, a `0.985f -> 1f` scale and a
  * `0f -> 1f` fade driven by a low-bounce spring. The entrance runs once when the sheet first
  * enters composition; the started flag is saved so rotation/configuration changes and restored
- * drafts resume at rest instead of replaying. When the platform's animation scale is off the
- * entrance snaps straight to its resting state.
+ * drafts resume at rest instead of replaying. When the platform's animation scale is off or the
+ * user's reduced-motion preference is on, the entrance snaps straight to its resting state.
  */
 @Composable
 internal fun QuietQuickEntryEntrance(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val policyReducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
+    val systemReducedMotion = rememberSystemReducedMotion()
+    val reducedMotion = policyReducedMotion || systemReducedMotion
     val started = rememberSaveable { mutableStateOf(false) }
-    val progress = remember { Animatable(if (started.value) 1f else 0f) }
-    LaunchedEffect(Unit) {
-        val animationScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
-        val reducedMotion = animationScale <= 0f || !animationScale.isFinite()
-        if (started.value || reducedMotion) {
+    val progress = remember { Animatable(if (started.value || reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
             started.value = true
             progress.snapTo(1f)
-        } else {
+        } else if (!started.value) {
             started.value = true
             progress.animateTo(
                 targetValue = 1f,

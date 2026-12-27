@@ -6,8 +6,11 @@ import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.domain.VoidReasonCode
 import com.unifiedledger.ui.AppearanceMode
+import com.unifiedledger.ui.FeedbackCapabilities
+import com.unifiedledger.ui.FeedbackPolicy
 import com.unifiedledger.ui.P503StartupState
 import com.unifiedledger.ui.UiStylePreset
+import com.unifiedledger.ui.resolveDarkMode
 import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
 import java.nio.file.Files
 import java.util.prefs.AbstractPreferences
@@ -29,6 +32,9 @@ class DesktopShellMigrationTest {
         assertEquals(AppearanceMode.FollowSystem, preferences.appearance())
         assertFalse(preferences.amountMasked())
         assertEquals(UiStylePreset.IOS, preferences.stylePreset())
+        assertFalse(preferences.reducedMotion())
+        assertTrue(preferences.hapticFeedback())
+        assertFalse(preferences.soundFeedback())
     }
 
     @Test
@@ -79,6 +85,108 @@ class DesktopShellMigrationTest {
         store.put(DesktopAppearancePreferences.KEY_STYLE_PRESET, "Fluent")
         assertEquals(UiStylePreset.IOS, DesktopAppearancePreferences(store).stylePreset())
         assertEquals(UiStylePreset.IOS, DesktopAppearancePreferences.readStylePreset("Fluent"))
+    }
+
+    @Test
+    fun legacyBlankAndUnknownStyleValuesAllResolveToIosAcrossInstances() {
+        for (stored in listOf(null, "", " ", "DEFAULT", "NOTHING", "IOS", "Fluent", "ios", "unknown")) {
+            val store = InMemoryPreferences()
+            if (stored != null) {
+                store.put(DesktopAppearancePreferences.KEY_STYLE_PRESET, stored)
+            }
+            val preferences = DesktopAppearancePreferences(store)
+            assertEquals(UiStylePreset.IOS, preferences.stylePreset(), "stored token $stored")
+            assertEquals(UiStylePreset.IOS, DesktopAppearancePreferences.readStylePreset(stored))
+            assertEquals(AppearanceMode.FollowSystem, preferences.appearance())
+        }
+    }
+
+    @Test
+    fun followSystemAndManualLightDarkChoicesPersistAcrossInstances() {
+        for (mode in AppearanceMode.entries) {
+            val store = InMemoryPreferences()
+            DesktopAppearancePreferences(store).setAppearance(mode)
+            val restored = DesktopAppearancePreferences(store)
+            assertEquals(mode, restored.appearance())
+            assertEquals(mode.name, store.get(DesktopAppearancePreferences.KEY_APPEARANCE, null))
+            assertEquals(resolveDarkMode(mode, systemDark = true), resolveDarkMode(restored.appearance(), systemDark = true))
+            assertEquals(resolveDarkMode(mode, systemDark = false), resolveDarkMode(restored.appearance(), systemDark = false))
+        }
+        // Manual light/dark never follow later system changes.
+        assertFalse(resolveDarkMode(AppearanceMode.Light, systemDark = true))
+        assertTrue(resolveDarkMode(AppearanceMode.Dark, systemDark = false))
+    }
+
+    @Test
+    fun reducedMotionHapticAndSoundPreferencesPersistAcrossInstances() {
+        val store = InMemoryPreferences()
+        val first = DesktopAppearancePreferences(store)
+        first.setReducedMotion(true)
+        first.setHapticFeedback(false)
+        first.setSoundFeedback(true)
+
+        val second = DesktopAppearancePreferences(store)
+        assertTrue(second.reducedMotion())
+        assertFalse(second.hapticFeedback())
+        assertTrue(second.soundFeedback())
+        assertTrue(store.getBoolean(DesktopAppearancePreferences.KEY_REDUCED_MOTION, false))
+        assertFalse(store.getBoolean(DesktopAppearancePreferences.KEY_HAPTIC_FEEDBACK, true))
+        assertTrue(store.getBoolean(DesktopAppearancePreferences.KEY_SOUND_FEEDBACK, false))
+        // Each flag flips back independently and still round-trips.
+        second.setReducedMotion(false)
+        second.setHapticFeedback(true)
+        second.setSoundFeedback(false)
+        val third = DesktopAppearancePreferences(store)
+        assertFalse(third.reducedMotion())
+        assertTrue(third.hapticFeedback())
+        assertFalse(third.soundFeedback())
+    }
+
+    @Test
+    fun privacyMaskStaysIndependentFromAppearanceStyleAndFeedbackPreferences() {
+        val store = InMemoryPreferences()
+        val first = DesktopAppearancePreferences(store)
+        first.setAmountMasked(true)
+        first.setAppearance(AppearanceMode.Light)
+        first.setStylePreset(UiStylePreset.DEFAULT)
+        first.setReducedMotion(true)
+        first.setHapticFeedback(false)
+        first.setSoundFeedback(true)
+
+        val restored = DesktopAppearancePreferences(store)
+        assertTrue(restored.amountMasked())
+        assertEquals(AppearanceMode.Light, restored.appearance())
+        assertEquals(UiStylePreset.IOS, restored.stylePreset())
+        assertTrue(restored.reducedMotion())
+        assertFalse(restored.hapticFeedback())
+        assertTrue(restored.soundFeedback())
+        restored.setAmountMasked(false)
+        assertEquals(AppearanceMode.Light, restored.appearance())
+        assertEquals(UiStylePreset.IOS, restored.stylePreset())
+        assertTrue(restored.reducedMotion())
+        assertFalse(DesktopAppearancePreferences(store).amountMasked())
+    }
+
+    @Test
+    fun desktopFeedbackPolicyIsACleanNoOpWithoutHardwareCapabilities() {
+        assertFalse(FeedbackCapabilities.None.haptics)
+        assertFalse(FeedbackCapabilities.None.sound)
+        val store = InMemoryPreferences()
+        val preferences = DesktopAppearancePreferences(store)
+        preferences.setHapticFeedback(true)
+        preferences.setSoundFeedback(true)
+        val policy = FeedbackPolicy.resolve(preferences = preferences, capabilities = FeedbackCapabilities.None)
+        assertFalse(policy.reducedMotionActive)
+        assertFalse(policy.hapticActive)
+        assertFalse(policy.soundActive)
+        var hapticCalls = 0
+        var soundCalls = 0
+        assertEquals(0, policy.emitConfirmation(onHaptic = { hapticCalls++ }, onSound = { soundCalls++ }))
+        assertEquals(0, hapticCalls)
+        assertEquals(0, soundCalls)
+        assertTrue(policy.staticPressedStateVisible)
+        // The system reduced-motion signal still combines cleanly on desktop.
+        assertTrue(policy.withSystemReducedMotion(true).reducedMotionActive)
     }
 
     @Test

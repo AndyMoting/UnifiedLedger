@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -55,12 +56,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.MonthStepEdges
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
+import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import com.unifiedledger.ui.theme.LedgerAmountKind
+import com.unifiedledger.ui.theme.ledgerAmountColor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
@@ -79,6 +84,8 @@ fun DarkLedgerTabScreen(
     onOpenRecycleBin: (() -> Unit)? = null,
     onSwipeVoid: (TransactionId) -> Unit = {},
     onOpenBudget: (YearMonth) -> Unit = {},
+    ledgerId: String = "",
+    ledgerGenerationKey: Int = 0,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -92,7 +99,7 @@ fun DarkLedgerTabScreen(
     val scope = rememberCoroutineScope()
     val runtimeGeneration = readGateway?.runtimeGeneration
 
-    LaunchedEffect(readGateway, dataVersion, requestedMonth, reloadNonce, runtimeGeneration) {
+    LaunchedEffect(readGateway, dataVersion, requestedMonth, reloadNonce, runtimeGeneration, ledgerGenerationKey) {
         val requestSequence = loadSequence + 1L
         loadSequence = requestSequence
         val gateway = readGateway
@@ -223,6 +230,8 @@ fun DarkLedgerTabScreen(
                 if (data != null) {
                     DarkLedgerLoadedContent(
                         data = data,
+                        ledgerId = ledgerId,
+                        ledgerGenerationKey = ledgerGenerationKey,
                         loadingMore = loadingMore,
                         loadMoreError = loadMoreError,
                         onPreviousMonth = onRequestedMonthChange,
@@ -244,6 +253,8 @@ fun DarkLedgerTabScreen(
 @Composable
 private fun DarkLedgerLoadedContent(
     data: DarkLedgerMonthData,
+    ledgerId: String,
+    ledgerGenerationKey: Int,
     loadingMore: Boolean,
     loadMoreError: String?,
     onPreviousMonth: (YearMonth) -> Unit,
@@ -299,6 +310,8 @@ private fun DarkLedgerLoadedContent(
                 data = data,
                 onOpenBudget = onOpenBudget,
                 onRetryBudget = onRetryBudget,
+                ledgerId = ledgerId,
+                ledgerGenerationKey = ledgerGenerationKey,
             )
         }
         if (data.isEmptyMonth) {
@@ -490,6 +503,8 @@ private fun DarkLedgerSummaryCard(
     data: DarkLedgerMonthData,
     onOpenBudget: () -> Unit,
     onRetryBudget: () -> Unit,
+    ledgerId: String,
+    ledgerGenerationKey: Int,
 ) {
     val colors = DarkLedgerTheme.colors
     QuietTonalCard(
@@ -519,7 +534,12 @@ private fun DarkLedgerSummaryCard(
                 if (index > 0) {
                     Spacer(Modifier.height(2.dp))
                 }
-                DarkCurrencySummaryBlock(summary = summary)
+                DarkCurrencySummaryBlock(
+                    summary = summary,
+                    month = data.month,
+                    ledgerId = ledgerId,
+                    ledgerGenerationKey = ledgerGenerationKey,
+                )
             }
         }
         DarkBudgetProgressLine(
@@ -531,7 +551,12 @@ private fun DarkLedgerSummaryCard(
 }
 
 @Composable
-private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
+private fun DarkCurrencySummaryBlock(
+    summary: DarkMonthlyCurrencySummary,
+    month: YearMonth,
+    ledgerId: String,
+    ledgerGenerationKey: Int,
+) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
     val heroStyle = DarkLedgerTheme.textStyles.displaySmall
@@ -550,6 +575,10 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
                 precision = summary.currency.precision,
                 currencyCode = summary.currency.code,
                 masked = masked,
+                animate = true,
+                ledgerId = ledgerId,
+                objectKey = "ledger-monthly-balance:$month",
+                ledgerGenerationKey = ledgerGenerationKey,
                 integerFontSize = heroStyle.fontSize,
                 decimalFontSize = 23.sp,
                 color = colors.heroInk,
@@ -867,12 +896,7 @@ internal fun DarkLedgerEntryRow(
                                 text = darkLedgerSignedRowAmount(line.minorUnits, line.text, masked),
                                 style = tabularStyle,
                                 textAlign = TextAlign.End,
-                                color =
-                                    when {
-                                        line.minorUnits > 0L -> colors.green
-                                        line.minorUnits < 0L -> colors.red
-                                        else -> colors.ink
-                                    },
+                                color = darkLedgerRowAmountColor(colors, item.kind, line.minorUnits),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -897,6 +921,30 @@ internal fun darkLedgerSignedRowAmount(
             formatted
         }
     return darkDisplayAmount(signed, masked)
+}
+
+/**
+ * Transaction-level semantics take precedence over the posting sign: transfers stay slate, income
+ * sage and expense ink. Other kinds keep the explicit posting-sign fallback.
+ */
+internal fun darkLedgerRowAmountColor(
+    colors: DarkLedgerColors,
+    kind: TransactionKind?,
+    minorUnits: Long,
+): Color {
+    val semantic =
+        when (kind) {
+            TransactionKind.ACCOUNT_TRANSFER -> LedgerAmountKind.Transfer
+            TransactionKind.INCOME -> LedgerAmountKind.Income
+            TransactionKind.EXPENSE -> LedgerAmountKind.Expense
+            else -> null
+        }
+    if (semantic != null) return colors.ledgerAmountColor(semantic)
+    return when {
+        minorUnits > 0L -> colors.green
+        minorUnits < 0L -> colors.red
+        else -> colors.ink
+    }
 }
 
 internal fun darkNormalizeCategoryBadge(badge: String): String? {

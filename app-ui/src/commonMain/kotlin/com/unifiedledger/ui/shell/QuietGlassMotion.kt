@@ -152,6 +152,11 @@ internal class QuietGlassSpring(
             velocity += acceleration * h
             value += velocity * h
         }
+        if (isSettled()) {
+            // Land on the exact target with zero residual velocity; callers can then rely on
+            // settled scale/pressure being bit-exact and on release/cancel at rest being a no-op.
+            snapTo(target)
+        }
     }
 
     fun isSettled(): Boolean =
@@ -260,6 +265,17 @@ internal class QuietGlassButtonMotion(
         publish()
     }
 
+    /**
+     * Drops any spring travel immediately: snaps to full press while [isPressed], or to rest
+     * otherwise. Used when reduced motion turns on mid-gesture so the static pressed state remains
+     * visible without any bounce.
+     */
+    fun snapForReducedMotion() {
+        pendingQuickRelease = false
+        spring.snapTo(if (isPressed) 1.0 else 0.0)
+        publish()
+    }
+
     fun advance(dtSeconds: Double) {
         if (!isAnimating) return
         spring.step(dtSeconds)
@@ -283,7 +299,8 @@ internal class QuietGlassButtonMotion(
  * Remembers a [QuietGlassButtonMotion] driven only by [PressInteraction] events from
  * [interactionSource]. A frame loop runs via `withFrameNanos` only while the spring is moving and
  * exits as soon as it settles, so an idle button ticks no frames. When [reduced] is true presses
- * and releases snap to their targets without spring motion.
+ * and releases snap to their targets without spring motion, and turning reduced motion on
+ * mid-gesture snaps to the static pressed state.
  */
 @Composable
 internal fun rememberQuietGlassButtonMotion(
@@ -294,6 +311,9 @@ internal fun rememberQuietGlassButtonMotion(
     val profile = if (prominent) QuietGlassProminentProfile else QuietGlassStandardProfile
     val motion = remember(profile) { QuietGlassButtonMotion(profile) }
     val reducedMotion = rememberUpdatedState(reduced)
+    LaunchedEffect(reduced) {
+        if (reduced) motion.snapForReducedMotion()
+    }
     LaunchedEffect(interactionSource, profile) {
         coroutineScope {
             var frameJob: Job? = null

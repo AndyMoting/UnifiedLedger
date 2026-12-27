@@ -1,5 +1,7 @@
 package com.unifiedledger.ui
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.CurrencyUnit
@@ -17,11 +19,16 @@ import com.unifiedledger.ui.shell.DarkInsightsGateway
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
 import com.unifiedledger.ui.shell.DarkShellTab
 import com.unifiedledger.ui.shell.darkBudgetShouldAutoOpenTotal
+import com.unifiedledger.ui.shell.quietGlassIconTint
+import com.unifiedledger.ui.shell.quietGlassSurfaceTone
+import com.unifiedledger.ui.theme.darkLedgerColors
+import com.unifiedledger.ui.theme.lightLedgerColors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.YearMonth
+import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -173,5 +180,68 @@ class DarkBudgetAndLightThemeTest {
         assertFalse(darkBudgetShouldAutoOpenTotal(autoOpenTotal = true, autoOpenConsumed = false, statePresent = false, editingPresent = false))
         assertFalse(darkBudgetShouldAutoOpenTotal(autoOpenTotal = true, autoOpenConsumed = false, statePresent = true, editingPresent = true))
         assertFalse(darkBudgetShouldAutoOpenTotal(autoOpenTotal = false, autoOpenConsumed = false, statePresent = true, editingPresent = false))
+    }
+
+    @Test
+    fun budgetSheetAndImportPreviewSurfacesKeepWarmPaperContrastInBothModes() {
+        val light = lightLedgerColors()
+        val dark = darkLedgerColors()
+        assertEquals(Color(0xFFFAF9F5), light.bg)
+        assertEquals(Color(0xFF1C1C1A), dark.bg)
+        for ((themeName, colors) in listOf("light" to light, "dark" to dark)) {
+            val darkTheme = themeName == "dark"
+            val surfaces =
+                listOf(
+                    "bg" to colors.bg,
+                    "surface" to colors.surface,
+                    "surface2" to colors.surface2,
+                    "surface3" to colors.surface3,
+                )
+            for ((surfaceName, surface) in surfaces) {
+                val roles =
+                    listOf(
+                        "body" to colors.ink,
+                        "muted" to colors.muted,
+                        "income" to colors.green,
+                        "expense" to colors.ink,
+                        "transfer" to colors.transfer,
+                        "danger" to colors.signal,
+                        "warning" to colors.amber,
+                    )
+                for ((roleName, role) in roles) {
+                    val ratio = contrastRatio(role, surface)
+                    assertTrue(
+                        ratio >= 4.5,
+                        "$themeName $roleName on $surfaceName contrast $ratio is below WCAG AA 4.5:1",
+                    )
+                }
+            }
+            assertTrue(contrastRatio(colors.accentOn, colors.accent) >= 4.5, "$themeName primary button")
+            val glass = quietGlassSurfaceTone(darkTheme)
+            val icon = quietGlassIconTint(dark = darkTheme, prominent = false, ink = colors.ink, surface = glass)
+            assertTrue(contrastRatio(icon.compositeOver(glass), glass) >= 4.5, "$themeName glass icon contrast")
+            assertEquals(colors.ink, colors.red, "$themeName expense uses primary ink")
+        }
+    }
+
+    private fun contrastRatio(
+        foreground: Color,
+        background: Color,
+    ): Double {
+        val lighter = maxOf(relativeLuminance(foreground), relativeLuminance(background))
+        val darker = minOf(relativeLuminance(foreground), relativeLuminance(background))
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private fun relativeLuminance(color: Color): Double {
+        fun linearize(component: Float): Double {
+            val value = component.toDouble()
+            return if (value <= 0.03928) {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).pow(2.4)
+            }
+        }
+        return 0.2126 * linearize(color.red) + 0.7152 * linearize(color.green) + 0.0722 * linearize(color.blue)
     }
 }

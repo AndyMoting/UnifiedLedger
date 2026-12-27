@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
@@ -208,12 +210,18 @@ private fun DarkInsightsCategoryRow(
 ) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
+    val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressScale by
         animateFloatAsState(
             targetValue = if (pressed) QUIET_CATEGORY_ROW_PRESS_SCALE else 1f,
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+            animationSpec =
+                if (reducedMotion) {
+                    snap()
+                } else {
+                    spring(dampingRatio = 0.82f, stiffness = 480f)
+                },
             label = "dark-insights-category-press",
         )
     val baseModifier =
