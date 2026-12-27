@@ -3,6 +3,7 @@ package com.unifiedledger.ui.shell
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,17 +20,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
@@ -38,6 +44,11 @@ import kotlinx.coroutines.launch
 import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListRow
 
+private val ASSET_LIST_TOP_PADDING = 16.dp
+private val ASSET_LIST_SPACING = 12.dp
+
+private fun assetCurrencyBlockKey(block: DarkAssetCurrencyBlock): String = "${block.currency.code}-${block.currency.precision}"
+
 @Composable
 fun DarkAssetsTabScreen(
     readGateway: DarkLedgerReadGateway?,
@@ -45,6 +56,8 @@ fun DarkAssetsTabScreen(
     modifier: Modifier = Modifier,
     onDataChanged: () -> Unit = {},
     onSelectAccount: (DarkAssetAccountItem) -> Unit = {},
+    onOpenTransaction: (TransactionId) -> Unit = {},
+    ledgerGenerationKey: Int = 0,
     catalogGateway: DarkCatalogGateway? = null,
     onCatalogChanged: () -> Unit = {},
     lendingAvailable: Boolean = false,
@@ -55,8 +68,20 @@ fun DarkAssetsTabScreen(
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
-    var assets by remember { mutableStateOf<DarkAssetsData?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    val ledgerScope =
+        WalletDeckScope(
+            ledgerId = readGateway?.ledgerId,
+            recoveryGeneration = ledgerGenerationKey,
+        )
+    var loadedSnapshot by remember { mutableStateOf<DarkAssetsSnapshot?>(null) }
+    var deckState by
+        rememberSaveable(
+            ledgerScope.ledgerId?.value,
+            ledgerScope.recoveryGeneration,
+            stateSaver = walletDeckStateSaver(ledgerScope),
+        ) {
+            mutableStateOf(WalletDeckState(scope = ledgerScope))
+        }
     var loadError by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableStateOf(0) }
     var localCreateExpanded by remember { mutableStateOf(false) }
@@ -72,7 +97,8 @@ fun DarkAssetsTabScreen(
     var createKind by remember { mutableStateOf(AccountKind.ASSET) }
     var creating by remember { mutableStateOf(false) }
     var createMessage by remember { mutableStateOf<String?>(null) }
-    val canCreate = loadError == null && assets != null
+    val currentSnapshot = loadedSnapshot?.takeIf { darkAssetsSnapshotIsCurrent(it, ledgerScope, dataVersion) }
+    val canCreate = loadError == null && currentSnapshot != null
     val latestOnCreateAvailableChange = rememberUpdatedState(onCreateAvailableChange)
     val latestSetCreateExpanded = rememberUpdatedState(setCreateExpanded)
     LaunchedEffect(canCreate) {
@@ -89,6 +115,59 @@ fun DarkAssetsTabScreen(
         }
     }
     val scope = rememberCoroutineScope()
+    val walletAccounts = currentSnapshot?.let { darkWalletCardAccounts(it.data) }.orEmpty()
+    val reconciledDeckState =
+        walletDeckReconcileAssetsSnapshot(
+            state = deckState,
+            scope = ledgerScope,
+            dataVersion = dataVersion,
+            snapshot = loadedSnapshot,
+        )
+    LaunchedEffect(reconciledDeckState) {
+        val latest =
+            walletDeckReconcileAssetsSnapshot(
+                state = deckState,
+                scope = ledgerScope,
+                dataVersion = dataVersion,
+                snapshot = loadedSnapshot,
+            )
+        if (latest != deckState) deckState = latest
+    }
+    val activeAccountId = reconciledDeckState.activeAccountId
+    val activeWalletAccount = walletAccounts.firstOrNull { it.account.accountId == activeAccountId }
+    val recentController = remember(readGateway) { DarkAssetRecentActivityController(readGateway) }
+    LaunchedEffect(readGateway, ledgerScope, activeAccountId, dataVersion, currentSnapshot) {
+        val accountId = activeAccountId ?: return@LaunchedEffect
+        if (activeWalletAccount == null) return@LaunchedEffect
+        recentController.load(
+            ledgerId = ledgerScope.ledgerId,
+            accountId = accountId,
+            recoveryGeneration = ledgerScope.recoveryGeneration,
+            dataVersion = dataVersion,
+        )
+    }
+    val recentState =
+        darkRecentActivityVisibleState(
+            state = recentController.state,
+            key = recentController.key,
+            ledgerId = ledgerScope.ledgerId,
+            accountId = activeAccountId,
+            recoveryGeneration = ledgerScope.recoveryGeneration,
+            dataVersion = dataVersion,
+        )
+    val retryRecent: () -> Unit = {
+        val accountId = activeAccountId
+        if (accountId != null) {
+            scope.launch {
+                recentController.load(
+                    ledgerId = ledgerScope.ledgerId,
+                    accountId = accountId,
+                    recoveryGeneration = ledgerScope.recoveryGeneration,
+                    dataVersion = dataVersion,
+                )
+            }
+        }
+    }
     val latestOnCatalogChanged = rememberUpdatedState(onCatalogChanged)
     val manageController =
         remember(catalogGateway) {
@@ -101,16 +180,15 @@ fun DarkAssetsTabScreen(
             )
         }
 
-    LaunchedEffect(readGateway, dataVersion, reloadNonce) {
+    LaunchedEffect(readGateway, ledgerScope, dataVersion, reloadNonce) {
         val active = readGateway
         if (active == null) {
-            loading = false
-            assets = null
+            loadedSnapshot = null
             loadError = DARK_LEDGER_NOT_READY_MESSAGE
             return@LaunchedEffect
         }
-        loading = true
         loadError = null
+        val requestedDataVersion = dataVersion
         val result =
             try {
                 active.loadAssets()
@@ -119,13 +197,16 @@ fun DarkAssetsTabScreen(
             } catch (failure: Exception) {
                 DarkAssetsResult.Unavailable(DARK_ASSETS_READ_FAILED_MESSAGE)
             }
-        loading = false
         when (result) {
             is DarkAssetsResult.Loaded -> {
-                assets = result.data
+                loadedSnapshot =
+                    DarkAssetsSnapshot(
+                        scope = ledgerScope,
+                        dataVersion = requestedDataVersion,
+                        data = result.data,
+                    )
             }
             is DarkAssetsResult.Unavailable -> {
-                assets = null
                 loadError = result.message
             }
         }
@@ -176,22 +257,15 @@ fun DarkAssetsTabScreen(
                 ),
     ) {
         when {
-            loading && assets == null -> DarkAssetsMessage(text = "正在读取资产…")
             loadError != null -> {
                 DarkAssetsErrorState(
                     message = loadError.orEmpty(),
                     onRetry = { reloadNonce += 1 },
                 )
             }
-            assets == null -> {
-                DarkAssetsErrorState(
-                    message = DARK_ASSETS_READ_FAILED_MESSAGE,
-                    onRetry = { reloadNonce += 1 },
-                )
-            }
-            else -> {
+            currentSnapshot != null -> {
                 DarkAssetsLoaded(
-                    data = assets ?: DarkAssetsData(emptyList(), emptyList(), emptyList()),
+                    data = currentSnapshot.data,
                     createExpanded = createExpanded,
                     createName = createName,
                     createKind = createKind,
@@ -205,12 +279,20 @@ fun DarkAssetsTabScreen(
                     onSelectKind = { createKind = it },
                     onSubmitCreate = submitCreate,
                     onSelectAccount = onSelectAccount,
+                    activeAccountId = activeAccountId,
+                    recentState = recentState,
+                    onSelectDeckAccount = { accountId ->
+                        deckState = walletDeckSelectAccount(reconciledDeckState, accountId)
+                    },
+                    onRetryRecent = retryRecent,
+                    onOpenTransaction = onOpenTransaction,
                     manageController = manageController,
                     scope = scope,
                     lendingAvailable = lendingAvailable,
                     onOpenLendingPositions = onOpenLendingPositions,
                 )
             }
+            else -> DarkAssetsMessage(text = "正在读取资产…")
         }
     }
 }
@@ -228,18 +310,59 @@ private fun DarkAssetsLoaded(
     onSelectKind: (AccountKind) -> Unit,
     onSubmitCreate: () -> Unit,
     onSelectAccount: (DarkAssetAccountItem) -> Unit = {},
+    activeAccountId: AccountId? = null,
+    recentState: RecentActivityState = RecentActivityState.Loading,
+    onSelectDeckAccount: (AccountId) -> Unit = {},
+    onRetryRecent: () -> Unit = {},
+    onOpenTransaction: (TransactionId) -> Unit = {},
     manageController: DarkAssetAccountManageController? = null,
     scope: CoroutineScope? = null,
     lendingAvailable: Boolean = false,
     onOpenLendingPositions: (() -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
-    val walletAccounts =
-        data.assetAccounts.map { WalletCardAccount(it, AccountKind.ASSET) } +
-            data.liabilityAccounts.map { WalletCardAccount(it, AccountKind.LIABILITY) }
+    val walletAccounts = darkWalletCardAccounts(data)
+    val activeWalletAccount = walletAccounts.firstOrNull { it.account.accountId == activeAccountId }
     var showAccountManager by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    Box(modifier = Modifier.fillMaxSize()) {
+    val density = LocalDensity.current
+    val dockClearance = LocalDockClearance.current
+    var headerHeightPx by remember { mutableStateOf(0) }
+    var createMessageHeightPx by remember { mutableStateOf(0) }
+    val currencyCardHeightsPx = remember { mutableStateMapOf<String, Int>() }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val viewportHeightPx =
+            if (maxHeight.value.isFinite()) {
+                with(density) { maxHeight.roundToPx() }
+            } else {
+                null
+            }
+        val showCreateMessage = !createExpanded && createMessage != null
+        val aboveDeckItemCount = 1 + (if (showCreateMessage) 1 else 0) + data.currencyBlocks.size
+        val aboveDeckMeasured =
+            headerHeightPx > 0 &&
+                (!showCreateMessage || createMessageHeightPx > 0) &&
+                data.currencyBlocks.all { (currencyCardHeightsPx[assetCurrencyBlockKey(it)] ?: 0) > 0 }
+        val availableDeckHeightDp: Int? =
+            when {
+                viewportHeightPx == null -> null
+                !aboveDeckMeasured -> 0
+                else -> {
+                    val aboveDeckHeightPx =
+                        headerHeightPx +
+                            (if (showCreateMessage) createMessageHeightPx else 0) +
+                            data.currencyBlocks.sumOf { currencyCardHeightsPx[assetCurrencyBlockKey(it)] ?: 0 }
+                    val usedHeightPx =
+                        with(density) {
+                            ASSET_LIST_TOP_PADDING.roundToPx() +
+                                aboveDeckHeightPx +
+                                ASSET_LIST_SPACING.roundToPx() * aboveDeckItemCount +
+                                dockClearance.roundToPx()
+                        }
+                    val remainingHeightPx = (viewportHeightPx - usedHeightPx).coerceAtLeast(0)
+                    with(density) { remainingHeightPx.toDp().value.toInt() }
+                }
+            }
         LazyColumn(
             modifier =
                 Modifier
@@ -255,11 +378,24 @@ private fun DarkAssetsLoaded(
                         },
                     ),
             state = listState,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding =
+                PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = ASSET_LIST_TOP_PADDING,
+                    bottom = dockClearance,
+                ),
+            verticalArrangement = Arrangement.spacedBy(ASSET_LIST_SPACING),
         ) {
             item(key = "wallet-header") {
-                WalletHeader()
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { headerHeightPx = it.height },
+                ) {
+                    WalletHeader()
+                }
             }
             if (!createExpanded && createMessage != null) {
                 item(key = "create-message") {
@@ -267,44 +403,62 @@ private fun DarkAssetsLoaded(
                         text = createMessage,
                         color = colors.ink2,
                         fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp),
+                        modifier =
+                            Modifier
+                                .onSizeChanged { createMessageHeightPx = it.height }
+                                .padding(horizontal = 4.dp),
                     )
                 }
             }
             itemsIndexed(
                 items = data.currencyBlocks,
-                key = { _, block -> "${block.currency.code}-${block.currency.precision}" },
+                key = { _, block -> assetCurrencyBlockKey(block) },
             ) { index, block ->
-                DarkAssetCurrencyCard(
-                    block = block,
-                    accountCount = if (index == 0) walletAccounts.size else null,
-                )
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { size ->
+                                currencyCardHeightsPx[assetCurrencyBlockKey(block)] = size.height
+                            },
+                ) {
+                    DarkAssetCurrencyCard(
+                        block = block,
+                        accountCount = if (index == 0) walletAccounts.size else null,
+                    )
+                }
             }
             if (walletAccounts.isNotEmpty()) {
                 item(key = "wallet-deck") {
                     WalletCardDeck(
                         accounts = walletAccounts,
+                        activeAccountId = activeAccountId,
+                        onSelectAccount = onSelectDeckAccount,
                         onOpenAccountFlow = { accountId ->
-                            val target =
-                                data.assetAccounts.firstOrNull { it.accountId == accountId }
-                                    ?: data.liabilityAccounts.firstOrNull { it.accountId == accountId }
+                            val target = walletAccounts.firstOrNull { it.account.accountId == accountId }?.account
                             if (target != null) darkOpenAssetAccountFlow(target, onSelectAccount)
                         },
+                        availableHeightDp = availableDeckHeightDp,
                     )
                 }
             }
-            if (data.isEmpty) {
+            if (activeWalletAccount != null) {
+                item(key = "asset-recent-${activeWalletAccount.account.accountId.value}") {
+                    DarkAssetRecentActivitySection(
+                        account = activeWalletAccount.account,
+                        state = recentState,
+                        onOpenTransaction = onOpenTransaction,
+                        onRetry = onRetryRecent,
+                        onViewAll = { darkOpenAssetAccountFlow(activeWalletAccount.account, onSelectAccount) },
+                    )
+                }
+            }
+            if (walletAccounts.isEmpty()) {
                 item(key = "asset-empty") {
-                    Text(
-                        text = "还没有可管理的资产或负债账户，先新建一个吧。",
-                        color = colors.muted,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    )
+                    DarkAssetEmptyCreateEntry(onClick = onToggleCreate)
                 }
             }
-            if (lendingAvailable && onOpenLendingPositions != null) {
+            if (walletAccounts.isNotEmpty() && lendingAvailable && onOpenLendingPositions != null) {
                 item(key = "asset-lending") {
                     DarkLendingEntryCard(onClick = onOpenLendingPositions)
                 }
@@ -357,6 +511,27 @@ private fun DarkAssetsLoaded(
             onChangeName = onChangeName,
             onSelectKind = onSelectKind,
             onSubmit = onSubmitCreate,
+        )
+    }
+}
+
+@Composable
+private fun DarkAssetEmptyCreateEntry(onClick: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    MochiListCard(modifier = Modifier.fillMaxWidth()) {
+        MochiListRow(
+            title = "新建账户",
+            subtitle = "还没有账户，点这里创建第一个",
+            leading = {
+                Icon(
+                    imageVector = DarkShellIcons.Add,
+                    contentDescription = null,
+                    tint = colors.muted,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            chevron = true,
+            onClick = onClick,
         )
     }
 }
