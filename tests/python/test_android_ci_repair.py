@@ -94,7 +94,7 @@ class HostOrchestration(unittest.TestCase):
     def test_ready_proof_names_the_marker_that_actually_matched(self):
         # The home renders the empty-state copy or the flow header (#283), so the proof
         # records the prefix the dump carried instead of a fixed constant.
-        for copy, marker in ((EMPTY_LEDGER_COPY, "本月收支"), (FLOW_HEADER_COPY, "本月收支")):
+        for copy, marker in ((EMPTY_LEDGER_COPY, "本月结余"), (FLOW_HEADER_COPY, "本月结余")):
             xml = ready_xml(copy)
             def controlled(*args, _xml=xml, **kwargs):
                 return _xml if args[:2] == ("exec-out", "cat") else self.adb(*args, **kwargs)

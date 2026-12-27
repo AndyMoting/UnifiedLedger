@@ -21,6 +21,7 @@ import com.unifiedledger.domain.BudgetId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * P7-07 07.B budget configuration store (D-184 item 3; spec section 3.4).
@@ -212,11 +213,21 @@ class SqlDelightBudgetStore private constructor(
             }
         } catch (rejected: BudgetTypedRollback) {
             rejected.result
+        } catch (cancelled: CancellationException) {
+            // Cancellation is a control-flow signal, never a confirmed persistence rejection:
+            // the transaction may still have committed, so let the caller classify it.
+            throw cancelled
         } catch (failure: Exception) {
-            // Trigger/unique/FK fallback (spec section 3.4): the whole command transaction
-            // already rolled back above, so the identity stays retryable and no terminal row
-            // was written.
-            BudgetCommandResult.Rejected(BudgetFailureCode.BUDGET_CONSTRAINT_VIOLATION)
+            if (isBudgetPersistenceConstraintFailure(failure)) {
+                // Trigger/unique/FK/check fallback (spec section 3.4): SQLite refused the
+                // statement/transaction, so the identity stays retryable and no terminal row was
+                // written.
+                BudgetCommandResult.Rejected(BudgetFailureCode.BUDGET_CONSTRAINT_VIOLATION)
+            } else {
+                // An unexpected or ambiguous completion failure (I/O, lock, unknown commit
+                // state) must reach the write gateway so it can classify the outcome as Unknown.
+                throw failure
+            }
         }
     }
 
@@ -341,6 +352,28 @@ class SqlDelightBudgetStore private constructor(
 private class BudgetTypedRollback(
     val result: BudgetCommandResult,
 ) : RuntimeException()
+
+/**
+ * Only a SQLite constraint/guard failure is a confirmed zero-write rejection. Every other
+ * persistence failure can have an ambiguous completion state and must not be converted into a
+ * retryable typed rejection by this adapter.
+ */
+private fun isBudgetPersistenceConstraintFailure(failure: Throwable): Boolean {
+    var current: Throwable? = failure
+    while (current != null) {
+        val message = current.message.orEmpty().lowercase()
+        if (
+            message.contains("constraint failed") ||
+            message.contains("cannot update") ||
+            message.contains("cannot delete") ||
+            message.contains("budget config revision must increase by one")
+        ) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
+}
 
 private fun abortBudget(
     code: BudgetFailureCode,

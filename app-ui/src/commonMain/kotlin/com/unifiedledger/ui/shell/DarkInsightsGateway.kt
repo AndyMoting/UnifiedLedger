@@ -8,6 +8,7 @@ import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806ReportView
 import com.unifiedledger.application.P806SnapshotResult
 import com.unifiedledger.domain.BudgetScope
+import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.LeaseOutcome
 import com.unifiedledger.ui.LedgerLeaseScope
@@ -26,6 +27,14 @@ import kotlinx.datetime.YearMonth
  */
 interface DarkInsightsGateway {
     val available: Boolean get() = false
+    val ledgerId: LedgerId? get() = null
+    val recoveryGeneration: Int? get() = null
+
+    /** The active graph generation at the moment a caller lands a read result (null when unknown). */
+    val runtimeGeneration: Generation? get() = null
+
+    /** Whether [generation] still belongs to the active graph; legacy fakes accept every capture. */
+    fun isCurrentGeneration(generation: Generation?): Boolean = true
 
     /** Whether the monthly-trend surface is wired; a false value renders a permanent hint. */
     val trendAvailable: Boolean get() = available
@@ -35,25 +44,63 @@ interface DarkInsightsGateway {
 
     suspend fun loadReport(period: P806Period): DarkInsightsReportResult
 
+    suspend fun loadReportForLanding(period: P806Period): DarkInsightsReadEnvelope<DarkInsightsReportResult> = DarkInsightsReadEnvelope(generation = null, value = loadReport(period))
+
     suspend fun loadMonthlyTrend(months: List<YearMonth>): DarkInsightsTrendResult = DarkInsightsTrendResult.Unavailable
 
-    suspend fun loadMonthBudget(month: YearMonth): DarkBudgetProgress? = null
+    suspend fun loadMonthlyTrendForLanding(months: List<YearMonth>): DarkInsightsReadEnvelope<DarkInsightsTrendResult> = DarkInsightsReadEnvelope(generation = null, value = loadMonthlyTrend(months))
+
+    suspend fun loadMonthBudget(month: YearMonth): DarkBudgetReadState = DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+
+    suspend fun loadMonthBudgetForLanding(month: YearMonth): DarkInsightsReadEnvelope<DarkBudgetReadState> = DarkInsightsReadEnvelope(generation = null, value = loadMonthBudget(month))
 
     suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult = DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
 
+    suspend fun loadBudgetEditorStateForLanding(month: YearMonth): DarkInsightsReadEnvelope<DarkBudgetEditorStateResult> = DarkInsightsReadEnvelope(generation = null, value = loadBudgetEditorState(month))
+
+    suspend fun loadBudgetEditorState(target: BudgetEditTarget): DarkBudgetEditorStateResult = loadBudgetEditorState(target.month)
+
+    suspend fun loadBudgetEditorStateForLanding(target: BudgetEditTarget): DarkInsightsReadEnvelope<DarkBudgetEditorStateResult> = DarkInsightsReadEnvelope(generation = null, value = loadBudgetEditorState(target))
+
     suspend fun setBudgetLimit(
-        month: YearMonth,
+        target: BudgetEditTarget,
         scope: BudgetScope,
         limitMinorUnits: Long,
         expectedRevision: Long,
     ): DarkBudgetWriteResult = DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
 
     suspend fun closeBudget(
-        month: YearMonth,
+        target: BudgetEditTarget,
         scope: BudgetScope,
         expectedRevision: Long,
     ): DarkBudgetWriteResult = DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+
+    /**
+     * Cancellation-safe write entry point: [onDispatchUncertain] is called once when the commit
+     * may have reached the ledger but the caller never received an outcome (including coroutine
+     * cancellation after dispatch). The CancellationException is still rethrown.
+     */
+    suspend fun setBudgetLimitWithDispatch(
+        target: BudgetEditTarget,
+        scope: BudgetScope,
+        limitMinorUnits: Long,
+        expectedRevision: Long,
+        onDispatchUncertain: () -> Unit,
+    ): DarkBudgetWriteResult = setBudgetLimit(target, scope, limitMinorUnits, expectedRevision)
+
+    suspend fun closeBudgetWithDispatch(
+        target: BudgetEditTarget,
+        scope: BudgetScope,
+        expectedRevision: Long,
+        onDispatchUncertain: () -> Unit,
+    ): DarkBudgetWriteResult = closeBudget(target, scope, expectedRevision)
 }
+
+/** One leased read value together with the generation captured while its lease was held. */
+data class DarkInsightsReadEnvelope<T>(
+    val generation: Generation?,
+    val value: T,
+)
 
 internal fun <T> landInsightsAuxiliaryOutcome(
     outcome: LeaseOutcome<T>,
@@ -84,29 +131,56 @@ class LedgerLeaseDarkInsightsGateway(
     override val budgetAvailable: Boolean
         get() = leaseScope.surfaces.budget
 
+    override val ledgerId: LedgerId?
+        get() = runCatching { leaseScope.ledgerId }.getOrNull()
+
+    override val recoveryGeneration: Int?
+        get() = leaseScope.activeGenerationForLanding()
+
+    override val runtimeGeneration: Generation?
+        get() = runCatching { leaseScope.activeGenerationForLanding() }.getOrNull()
+
+    override fun isCurrentGeneration(generation: Generation?): Boolean =
+        generation == null ||
+            runCatching { leaseScope.isCurrentGeneration(generation) }.getOrDefault(false)
+
     /**
      * Reads one report snapshot through the acquire-first report lease order (D-343 section 3.7).
      * The requested period, generation, query-instance catalog version and payload identity are
      * verified around the read; a stale graph, an advanced catalog or a payload from another
      * ledger / a duplicated currency axis is a typed failure, never a displayed value.
      */
-    override suspend fun loadReport(period: P806Period): DarkInsightsReportResult {
-        if (!available) return DarkInsightsReportResult.Unavailable
+    override suspend fun loadReport(period: P806Period): DarkInsightsReportResult =
+        landLegacyRead(
+            envelope = loadReportForLanding(period),
+            stale = { DarkInsightsReportResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE) },
+        )
+
+    override suspend fun loadReportForLanding(period: P806Period): DarkInsightsReadEnvelope<DarkInsightsReportResult> {
+        if (!available) return DarkInsightsReadEnvelope(generation = null, value = DarkInsightsReportResult.Unavailable)
         return withContext(Dispatchers.IO) {
             try {
                 when (
                     val outcome =
-                        leaseScope.leasedReportRead { facade, generation ->
-                            loadReportInLease(facade, generation, period)
+                        leaseScope.leasedReportRead { facade, _ ->
+                            loadReportInLease(facade, period)
                         }
                 ) {
-                    LeaseOutcome.NotReady -> DarkInsightsReportResult.Unavailable
-                    is LeaseOutcome.Completed -> finishReport(outcome.value)
+                    LeaseOutcome.NotReady ->
+                        DarkInsightsReadEnvelope(generation = null, value = DarkInsightsReportResult.Unavailable)
+                    is LeaseOutcome.Completed ->
+                        DarkInsightsReadEnvelope(
+                            generation = outcome.generation,
+                            value = finishReport(outcome.value),
+                        )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                DarkInsightsReportResult.Failed(DARK_INSIGHTS_REPORT_FAILED_MESSAGE)
+                DarkInsightsReadEnvelope(
+                    generation = null,
+                    value = DarkInsightsReportResult.Failed(DARK_INSIGHTS_REPORT_FAILED_MESSAGE),
+                )
             }
         }
     }
@@ -116,22 +190,29 @@ class LedgerLeaseDarkInsightsGateway(
      * lease order. An unwired port is `Unavailable`; a failed or inconsistent read is `Failed`; a
      * result whose generation was superseded while landing is discarded as a typed failure.
      */
-    override suspend fun loadMonthlyTrend(months: List<YearMonth>): DarkInsightsTrendResult {
+    override suspend fun loadMonthlyTrend(months: List<YearMonth>): DarkInsightsTrendResult =
+        landLegacyRead(
+            envelope = loadMonthlyTrendForLanding(months),
+            stale = { DarkInsightsTrendResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE) },
+        )
+
+    override suspend fun loadMonthlyTrendForLanding(months: List<YearMonth>): DarkInsightsReadEnvelope<DarkInsightsTrendResult> {
         val requestedMonths = months.distinct()
-        if (requestedMonths.isEmpty()) return DarkInsightsTrendResult.Unavailable
-        return leasedOnIo<DarkInsightsTrendResult>(
+        if (requestedMonths.isEmpty()) {
+            return DarkInsightsReadEnvelope(generation = null, value = DarkInsightsTrendResult.Unavailable)
+        }
+        return leasedOnIoWithGeneration<DarkInsightsTrendResult>(
             notReady = { DarkInsightsTrendResult.Unavailable },
             failed = { DarkInsightsTrendResult.Failed(DARK_INSIGHTS_TREND_FAILED_MESSAGE) },
-            stale = { DarkInsightsTrendResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE) },
         ) { facade, _ ->
-            val query = facade.queryMonthlyActivity ?: return@leasedOnIo DarkInsightsTrendResult.Unavailable
+            val query = facade.queryMonthlyActivity ?: return@leasedOnIoWithGeneration DarkInsightsTrendResult.Unavailable
             val activities = ArrayList<MonthlyActivity>(requestedMonths.size)
             for (month in requestedMonths) {
                 when (val result = query.query(month)) {
                     is MonthlyActivityResult.Success -> activities += result.activity
                     MonthlyActivityResult.InvalidState,
                     MonthlyActivityResult.Unavailable,
-                    -> return@leasedOnIo DarkInsightsTrendResult.Failed(DARK_INSIGHTS_TREND_FAILED_MESSAGE)
+                    -> return@leasedOnIoWithGeneration DarkInsightsTrendResult.Failed(DARK_INSIGHTS_TREND_FAILED_MESSAGE)
                 }
             }
             DarkInsightsTrendResult.Ready(darkInsightsTrendDataFrom(activities))
@@ -139,24 +220,22 @@ class LedgerLeaseDarkInsightsGateway(
     }
 
     /**
-     * Reads one month's budget progress through the acquire-first lease order. Returns `null` when
-     * the budget port is unwired, the catalog version is unavailable, the read fails, or the
-     * generation was superseded while landing — the screen omits the card instead of fabricating.
+     * Reads one month's typed budget state through the acquire-first lease order. Unwired or
+     * unavailable ports and InvalidState are typed failures (never disguised as unset); a
+     * superseded generation is discarded as a generation-changed failure.
      */
-    override suspend fun loadMonthBudget(month: YearMonth): DarkBudgetProgress? =
-        leasedOnIo<DarkBudgetProgress?>(
-            notReady = { null },
-            failed = { null },
-            stale = { null },
+    override suspend fun loadMonthBudget(month: YearMonth): DarkBudgetReadState =
+        landLegacyRead(
+            envelope = loadMonthBudgetForLanding(month),
+            stale = { DarkBudgetReadState.Failed(DARK_BUDGET_GENERATION_CHANGED_MESSAGE) },
+        )
+
+    override suspend fun loadMonthBudgetForLanding(month: YearMonth): DarkInsightsReadEnvelope<DarkBudgetReadState> =
+        leasedOnIoWithGeneration<DarkBudgetReadState>(
+            notReady = { DarkBudgetReadState.Failed(DARK_LEDGER_NOT_READY_MESSAGE) },
+            failed = { DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE) },
         ) { facade, _ ->
-            val query = facade.queryBudgetMonth ?: return@leasedOnIo null
-            val expectedCatalogVersion = facade.budgetExpectedCatalogVersion() ?: return@leasedOnIo null
-            when (val result = query.queryView(facade.ledgerId, month, expectedCatalogVersion)) {
-                is BudgetMonthViewResult.Success -> darkBudgetProgressFrom(result.view)
-                BudgetMonthViewResult.InvalidState,
-                BudgetMonthViewResult.Unavailable,
-                -> null
-            }
+            readBudgetStateInLease(facade, month)
         }
 
     /**
@@ -164,76 +243,104 @@ class LedgerLeaseDarkInsightsGateway(
      * missing surface, unresolvable catalog version, invalid-month read or superseded generation is
      * a typed [DarkBudgetEditorStateResult.Unavailable] — never an empty or zero editor.
      */
-    override suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult {
-        if (!budgetAvailable) return DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
-        return leasedOnIo<DarkBudgetEditorStateResult>(
+    override suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult =
+        landLegacyRead(
+            envelope = loadBudgetEditorStateForLanding(month),
+            stale = { DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_GENERATION_CHANGED_MESSAGE) },
+        )
+
+    override suspend fun loadBudgetEditorStateForLanding(month: YearMonth): DarkInsightsReadEnvelope<DarkBudgetEditorStateResult> {
+        if (!budgetAvailable) {
+            return DarkInsightsReadEnvelope(
+                generation = null,
+                value = DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE),
+            )
+        }
+        return leasedOnIoWithGeneration<DarkBudgetEditorStateResult>(
             notReady = { DarkBudgetEditorStateResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
             failed = { DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE) },
+        ) { facade, _ -> loadBudgetEditorStateInLease(facade, month) }
+    }
+
+    /**
+     * Re-reads the editor state only while the frozen target's ledger identity and recovery
+     * generation still match the lease this read runs under. A restored ledger that happens to
+     * reuse the same ledger id cannot rebase an old editor.
+     */
+    override suspend fun loadBudgetEditorState(target: BudgetEditTarget): DarkBudgetEditorStateResult =
+        landLegacyRead(
+            envelope = loadBudgetEditorStateForLanding(target),
             stale = { DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_GENERATION_CHANGED_MESSAGE) },
-        ) { facade, _ ->
-            val query =
-                facade.queryBudgetMonth
-                    ?: return@leasedOnIo DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
-            val authorityReader =
-                facade.budgetAuthorityReader
-                    ?: return@leasedOnIo DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
-            val expectedCatalogVersion =
-                facade.budgetExpectedCatalogVersion()
-                    ?: return@leasedOnIo DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
-            val catalog = facade.currentAuthoritativeCatalog()
-            when (val viewResult = query.queryView(facade.ledgerId, month, expectedCatalogVersion)) {
-                BudgetMonthViewResult.Unavailable ->
-                    DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
-                BudgetMonthViewResult.InvalidState ->
-                    DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_INVALID_MESSAGE)
-                is BudgetMonthViewResult.Success ->
-                    (
-                        darkBudgetEditorStateFrom(
-                            ledgerId = facade.ledgerId,
-                            month = month,
-                            view = viewResult.view,
-                            catalog = catalog,
-                            authorityReader = authorityReader,
-                        )?.let { state -> DarkBudgetEditorStateResult.Loaded(state) }
-                            ?: DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_INVALID_MESSAGE)
-                    )
+        )
+
+    override suspend fun loadBudgetEditorStateForLanding(target: BudgetEditTarget): DarkInsightsReadEnvelope<DarkBudgetEditorStateResult> {
+        if (!budgetAvailable) {
+            return DarkInsightsReadEnvelope(
+                generation = null,
+                value = DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE),
+            )
+        }
+        return leasedOnIoWithGeneration<DarkBudgetEditorStateResult>(
+            notReady = { DarkBudgetEditorStateResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
+            failed = { DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE) },
+        ) { facade, generation ->
+            if (!budgetTargetIdentityMatches(target, facade.ledgerId, generation)) {
+                return@leasedOnIoWithGeneration DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_GENERATION_CHANGED_MESSAGE)
             }
+            loadBudgetEditorStateInLease(facade, target.month)
         }
     }
 
     override suspend fun setBudgetLimit(
-        month: YearMonth,
+        target: BudgetEditTarget,
         scope: BudgetScope,
         limitMinorUnits: Long,
         expectedRevision: Long,
+    ): DarkBudgetWriteResult = setBudgetLimitWithDispatch(target, scope, limitMinorUnits, expectedRevision) {}
+
+    override suspend fun setBudgetLimitWithDispatch(
+        target: BudgetEditTarget,
+        scope: BudgetScope,
+        limitMinorUnits: Long,
+        expectedRevision: Long,
+        onDispatchUncertain: () -> Unit,
     ): DarkBudgetWriteResult =
-        runBudgetWrite { facade ->
+        runBudgetWrite(target = target, onDispatchUncertain = onDispatchUncertain) { facade, markDispatched ->
             val save =
                 facade.saveBudgetConfiguration
                     ?: return@runBudgetWrite null
             save.setLimit(
                 ledgerId = facade.ledgerId,
-                month = month,
+                month = target.month,
                 scope = scope,
                 limitMinorUnits = limitMinorUnits,
                 expectedRevision = expectedRevision,
+                onCommitDispatch = markDispatched,
             )
         }
 
     override suspend fun closeBudget(
-        month: YearMonth,
+        target: BudgetEditTarget,
         scope: BudgetScope,
         expectedRevision: Long,
+    ): DarkBudgetWriteResult = closeBudgetWithDispatch(target, scope, expectedRevision) {}
+
+    override suspend fun closeBudgetWithDispatch(
+        target: BudgetEditTarget,
+        scope: BudgetScope,
+        expectedRevision: Long,
+        onDispatchUncertain: () -> Unit,
     ): DarkBudgetWriteResult =
-        runBudgetWrite { facade ->
+        runBudgetWrite(target = target, onDispatchUncertain = onDispatchUncertain) { facade, markDispatched ->
             val save =
                 facade.saveBudgetConfiguration
                     ?: return@runBudgetWrite null
             save.close(
                 ledgerId = facade.ledgerId,
-                month = month,
+                month = target.month,
                 scope = scope,
                 expectedRevision = expectedRevision,
+                onCommitDispatch = markDispatched,
             )
         }
 
@@ -243,50 +350,129 @@ class LedgerLeaseDarkInsightsGateway(
      * on the current generation. Cancellation is always rethrown (never an unknown result).
      */
     private suspend fun runBudgetWrite(
-        block: (P503LedgerFacade) -> BudgetCommandResult?,
+        target: BudgetEditTarget,
+        onDispatchUncertain: () -> Unit,
+        block: (P503LedgerFacade, markDispatched: () -> Unit) -> BudgetCommandResult?,
     ): DarkBudgetWriteResult {
         if (!budgetAvailable) return DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
-        return withContext(Dispatchers.IO) {
-            try {
-                var writeSucceeded = false
-                val outcome =
-                    leaseScope.leasedCurrentGraph<DarkBudgetWriteResult> { facade, generation ->
-                        val result =
-                            block(facade)
-                                ?: return@leasedCurrentGraph DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
-                        val currentGeneration = leaseScope.isCurrentGeneration(generation)
-                        val converted =
-                            when (result) {
-                                is BudgetCommandResult.Accepted ->
-                                    DarkBudgetWriteResult.Accepted(result.receipt.newRevision)
-                                is BudgetCommandResult.NoChange ->
-                                    DarkBudgetWriteResult.NoChange(result.receipt.newRevision)
-                                is BudgetCommandResult.Conflict ->
-                                    DarkBudgetWriteResult.Conflict(result.failureCode)
-                                is BudgetCommandResult.Rejected ->
-                                    DarkBudgetWriteResult.Rejected(result.failureCode)
+        var writeDispatched = false
+        return try {
+            withContext(Dispatchers.IO) {
+                try {
+                    var writeSucceeded = false
+                    val outcome =
+                        leaseScope.leasedCurrentGraph<DarkBudgetWriteResult> { facade, generation ->
+                            if (!budgetTargetIdentityMatches(target, facade.ledgerId, generation)) {
+                                return@leasedCurrentGraph DarkBudgetWriteResult.Unavailable(DARK_BUDGET_TARGET_MISMATCH_MESSAGE)
                             }
-                        if (currentGeneration && (converted is DarkBudgetWriteResult.Accepted || converted is DarkBudgetWriteResult.NoChange)) {
-                            writeSucceeded = true
+                            val result =
+                                block(facade) { writeDispatched = true }
+                                    ?: return@leasedCurrentGraph DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+                            val currentGeneration = leaseScope.isCurrentGeneration(generation)
+                            val converted =
+                                when (result) {
+                                    is BudgetCommandResult.Accepted ->
+                                        DarkBudgetWriteResult.Accepted(result.receipt.newRevision)
+                                    is BudgetCommandResult.NoChange ->
+                                        DarkBudgetWriteResult.NoChange(result.receipt.newRevision)
+                                    is BudgetCommandResult.Conflict ->
+                                        DarkBudgetWriteResult.Conflict(result.failureCode)
+                                    is BudgetCommandResult.Rejected ->
+                                        DarkBudgetWriteResult.Rejected(result.failureCode)
+                                }
+                            if (currentGeneration && (converted is DarkBudgetWriteResult.Accepted || converted is DarkBudgetWriteResult.NoChange)) {
+                                writeSucceeded = true
+                            }
+                            converted
                         }
-                        converted
+                    when (outcome) {
+                        LeaseOutcome.NotReady ->
+                            DarkBudgetWriteResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE)
+                        is LeaseOutcome.Completed ->
+                            if (!leaseScope.isCurrentGeneration(outcome.generation)) {
+                                DarkBudgetWriteResult.Unavailable(DARK_BUDGET_GENERATION_CHANGED_MESSAGE)
+                            } else {
+                                if (writeSucceeded) {
+                                    // A UI refresh callback can never reclassify a confirmed write as
+                                    // Unknown: isolate every callback failure from the write result.
+                                    runCatching { onWriteSuccess() }
+                                }
+                                outcome.value
+                            }
                     }
-                when (outcome) {
-                    LeaseOutcome.NotReady ->
-                        DarkBudgetWriteResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE)
-                    is LeaseOutcome.Completed ->
-                        if (!leaseScope.isCurrentGeneration(outcome.generation)) {
-                            DarkBudgetWriteResult.Unavailable(DARK_BUDGET_GENERATION_CHANGED_MESSAGE)
-                        } else {
-                            if (writeSucceeded) onWriteSuccess()
-                            outcome.value
-                        }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (writeDispatched) {
+                        DarkBudgetWriteResult.Unknown(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE)
+                    } else {
+                        DarkBudgetWriteResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+                    }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                DarkBudgetWriteResult.Unavailable(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE)
             }
+        } catch (cancelled: CancellationException) {
+            if (writeDispatched) {
+                // The caller may never learn whether the commit landed; preserve the frozen
+                // uncertainty synchronously before rethrowing cancellation.
+                runCatching { onDispatchUncertain() }
+            }
+            throw cancelled
+        }
+    }
+
+    private fun budgetTargetIdentityMatches(
+        target: BudgetEditTarget,
+        facadeLedgerId: LedgerId,
+        generation: Int,
+    ): Boolean = target.ledgerId == facadeLedgerId && target.recoveryGeneration == generation
+
+    private fun readBudgetStateInLease(
+        facade: P503LedgerFacade,
+        month: YearMonth,
+    ): DarkBudgetReadState {
+        val query =
+            facade.queryBudgetMonth
+                ?: return DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+        val expectedCatalogVersion =
+            facade.budgetExpectedCatalogVersion()
+                ?: return DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
+        return when (val result = query.queryView(facade.ledgerId, month, expectedCatalogVersion)) {
+            is BudgetMonthViewResult.Success -> darkBudgetReadFrom(result.view)
+            BudgetMonthViewResult.InvalidState -> DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_INVALID_MESSAGE)
+            BudgetMonthViewResult.Unavailable -> DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
+        }
+    }
+
+    private fun loadBudgetEditorStateInLease(
+        facade: P503LedgerFacade,
+        month: YearMonth,
+    ): DarkBudgetEditorStateResult {
+        val query =
+            facade.queryBudgetMonth
+                ?: return DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+        val authorityReader =
+            facade.budgetAuthorityReader
+                ?: return DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+        val expectedCatalogVersion =
+            facade.budgetExpectedCatalogVersion()
+                ?: return DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
+        val catalog = facade.currentAuthoritativeCatalog()
+        return when (val viewResult = query.queryView(facade.ledgerId, month, expectedCatalogVersion)) {
+            BudgetMonthViewResult.Unavailable ->
+                DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
+            BudgetMonthViewResult.InvalidState ->
+                DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_INVALID_MESSAGE)
+            is BudgetMonthViewResult.Success ->
+                (
+                    darkBudgetEditorStateFrom(
+                        ledgerId = facade.ledgerId,
+                        month = month,
+                        view = viewResult.view,
+                        catalog = catalog,
+                        authorityReader = authorityReader,
+                    )?.let { state -> DarkBudgetEditorStateResult.Loaded(state) }
+                        ?: DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_INVALID_MESSAGE)
+                )
         }
     }
 
@@ -298,7 +484,6 @@ class LedgerLeaseDarkInsightsGateway(
         ) : ReportLeaseOutcome
 
         data class Captured(
-            val generation: Generation,
             val catalogVersion: Long,
             val request: P806ReportRequestIdentity,
             val result: P806SnapshotResult<P806ReportView>,
@@ -307,7 +492,6 @@ class LedgerLeaseDarkInsightsGateway(
 
     private fun loadReportInLease(
         facade: P503LedgerFacade,
-        generation: Generation,
         period: P806Period,
     ): ReportLeaseOutcome {
         val query = facade.p806ReportQuery ?: return ReportLeaseOutcome.Unavailable
@@ -322,19 +506,16 @@ class LedgerLeaseDarkInsightsGateway(
                 period = period,
             )
         val result = query.query(period)
-        // Re-check both the catalog generation and the lease generation after the read: a graph
-        // swap or catalog advance while the read ran must not land as this screen's snapshot.
+        // Re-check the catalog generation after the read: a catalog advance while the read ran
+        // must not land as this screen's snapshot. The lease generation is validated by the
+        // caller at its landing check.
         if (facade.currentCatalogVersion != catalogVersion) {
             return ReportLeaseOutcome.Failed(DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE)
         }
         if (result is P806SnapshotResult.Success && !p806ReportPayloadAccepts(result.snapshot, request)) {
             return ReportLeaseOutcome.Failed(DARK_INSIGHTS_REPORT_INVALID_MESSAGE)
         }
-        if (!leaseScope.isCurrentGeneration(generation)) {
-            return ReportLeaseOutcome.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE)
-        }
         return ReportLeaseOutcome.Captured(
-            generation = generation,
             catalogVersion = catalogVersion,
             request = request,
             result = result,
@@ -347,8 +528,6 @@ class LedgerLeaseDarkInsightsGateway(
             is ReportLeaseOutcome.Failed -> DarkInsightsReportResult.Failed(outcome.message)
             is ReportLeaseOutcome.Captured ->
                 when {
-                    !leaseScope.isCurrentGeneration(outcome.generation) ->
-                        DarkInsightsReportResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE)
                     leaseScope.currentCatalogVersion != outcome.catalogVersion ->
                         DarkInsightsReportResult.Failed(DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE)
                     else ->
@@ -365,25 +544,33 @@ class LedgerLeaseDarkInsightsGateway(
                 }
         }
 
-    private suspend fun <T> leasedOnIo(
+    private suspend fun <T> leasedOnIoWithGeneration(
         notReady: () -> T,
         failed: () -> T,
-        stale: () -> T,
         block: (P503LedgerFacade, Generation) -> T,
-    ): T =
+    ): DarkInsightsReadEnvelope<T> =
         withContext(Dispatchers.IO) {
             try {
-                val outcome = leaseScope.leasedCurrentGraph(block)
-                landInsightsAuxiliaryOutcome(
-                    outcome = outcome,
-                    isCurrentGeneration = leaseScope::isCurrentGeneration,
-                    notReady = notReady,
-                    stale = stale,
-                )
+                when (val outcome = leaseScope.leasedCurrentGraph(block)) {
+                    LeaseOutcome.NotReady ->
+                        DarkInsightsReadEnvelope(generation = null, value = notReady())
+                    is LeaseOutcome.Completed ->
+                        DarkInsightsReadEnvelope(generation = outcome.generation, value = outcome.value)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                failed()
+                DarkInsightsReadEnvelope(generation = null, value = failed())
             }
+        }
+
+    private fun <T> landLegacyRead(
+        envelope: DarkInsightsReadEnvelope<T>,
+        stale: () -> T,
+    ): T =
+        if (envelope.generation == null || leaseScope.isCurrentGeneration(envelope.generation)) {
+            envelope.value
+        } else {
+            stale()
         }
 }

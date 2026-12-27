@@ -9,6 +9,7 @@ import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.SelectableMonthsResult
 import com.unifiedledger.application.sortLedgerEntryRowsForDisplay
 import com.unifiedledger.ui.P503LedgerFacade
+import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.YearMonth
 
 internal fun loadLedgerMonthInLease(
@@ -18,6 +19,8 @@ internal fun loadLedgerMonthInLease(
     val currentMonth =
         try {
             MonthlyBuckets.currentMonth(facade.ledgerClock)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             return DarkLedgerMonthResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
         }
@@ -63,6 +66,8 @@ internal fun loadLedgerMonthInLease(
                         ?.let(MonthlyBuckets::bucketKey)
                 LedgerFlowPageResult.Unavailable -> null
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             null
         }
@@ -110,17 +115,25 @@ internal fun loadNextLedgerPageInLease(
 internal fun readBudgetProgress(
     facade: P503LedgerFacade,
     month: YearMonth,
-): DarkBudgetProgress? {
-    val query = facade.queryBudgetMonth ?: return null
-    val expectedCatalogVersion = facade.budgetExpectedCatalogVersion() ?: return null
+): DarkBudgetReadState {
+    val query = facade.queryBudgetMonth ?: return DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
+    val expectedCatalogVersion =
+        try {
+            facade.budgetExpectedCatalogVersion()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            null
+        } ?: return DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
     return try {
         when (val result = query.queryView(facade.ledgerId, month, expectedCatalogVersion)) {
-            is BudgetMonthViewResult.Success -> darkBudgetProgressFrom(result.view)
-            BudgetMonthViewResult.InvalidState,
-            BudgetMonthViewResult.Unavailable,
-            -> null
+            is BudgetMonthViewResult.Success -> darkBudgetReadFrom(result.view)
+            BudgetMonthViewResult.InvalidState -> DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_INVALID_MESSAGE)
+            BudgetMonthViewResult.Unavailable -> DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
         }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (failure: Exception) {
-        null
+        DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE)
     }
 }

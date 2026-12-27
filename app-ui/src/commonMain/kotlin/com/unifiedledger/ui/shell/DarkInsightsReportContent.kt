@@ -7,6 +7,7 @@ internal fun LazyListScope.darkInsightsReportItems(
     data: DarkInsightsReportData,
     showMonthly: Boolean,
     onManageBudget: () -> Unit,
+    onRetryBudget: () -> Unit = {},
 ) {
     item(key = "insights-summary") {
         DarkInsightsSummaryCard(data = data)
@@ -20,9 +21,10 @@ internal fun LazyListScope.darkInsightsReportItems(
         item(key = "insights-budget") {
             DarkInsightsBudgetSection(
                 budgetLoading = controller.budgetLoading,
-                budgetProgress = controller.budgetProgress,
+                budgetState = controller.budgetState,
                 budgetAvailable = controller.budgetSurfaceAvailable,
                 onManageBudget = onManageBudget,
+                onRetryBudget = onRetryBudget,
             )
         }
         item(key = "insights-trend") {

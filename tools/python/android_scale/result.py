@@ -58,7 +58,7 @@ PACKAGE = "com.unifiedledger.android"
 # shell renders the monthly summary card as its first stable block for both an empty month
 # and a month with rows, so the set covers that copy. Every entry is home-tab copy, and the
 # guard test requires each one in DarkLedgerTabScreen.kt.
-READY_MARKERS = ("本月收支",)
+READY_MARKERS = ("本月结余",)
 
 
 def visible_app_texts(xml: str) -> list[str]:

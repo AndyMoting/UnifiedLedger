@@ -14,6 +14,7 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.VoidReason
+import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.LedgerLeaseScope
 import com.unifiedledger.ui.toRequestSnapshot
 import kotlinx.datetime.YearMonth
@@ -23,13 +24,24 @@ class LedgerLeaseDarkLedgerReadGateway(
     private val onWriteSuccess: () -> Unit = {},
 ) : DarkLedgerReadGateway {
     override suspend fun loadLedgerMonth(month: YearMonth?): DarkLedgerMonthResult =
-        darkLeasedOnIo(
+        darkLeasedOnIoWithGeneration(
             leaseScope = leaseScope,
             notReady = { DarkLedgerMonthResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
             failed = { DarkLedgerMonthResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE) },
-        ) { facade ->
-            loadLedgerMonthInLease(facade, month)
+            stale = { DarkLedgerMonthResult.Unavailable(DARK_LEDGER_GENERATION_CHANGED_MESSAGE) },
+        ) { facade, generation ->
+            when (val result = loadLedgerMonthInLease(facade, month)) {
+                is DarkLedgerMonthResult.Loaded -> result.copy(generation = generation)
+                is DarkLedgerMonthResult.Unavailable -> result
+            }
         }
+
+    override val runtimeGeneration: Generation?
+        get() = runCatching { leaseScope.activeGenerationForLanding() }.getOrNull()
+
+    override fun isCurrentGeneration(generation: Generation?): Boolean =
+        generation == null ||
+            runCatching { leaseScope.isCurrentGeneration(generation) }.getOrDefault(false)
 
     override suspend fun loadNextLedgerPage(
         month: YearMonth,

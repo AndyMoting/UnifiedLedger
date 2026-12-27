@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.BudgetAuthorityReader
 import com.unifiedledger.application.CatalogAuthority
 import com.unifiedledger.application.CatalogAuthorityReader
 import com.unifiedledger.application.CatalogConsumerSession
@@ -47,6 +48,7 @@ import com.unifiedledger.application.QueryLedgerEntryRows
 import com.unifiedledger.application.QueryManualExpenseOptions
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
+import com.unifiedledger.application.SaveBudgetConfiguration
 import com.unifiedledger.application.SummarizeLedgerActivity
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
@@ -62,8 +64,9 @@ import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
-import com.unifiedledger.ui.shell.DarkBudgetProgress
+import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkInsightsGateway
+import com.unifiedledger.ui.shell.DarkInsightsReadEnvelope
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
 import com.unifiedledger.ui.shell.DarkInsightsTrendData
 import com.unifiedledger.ui.shell.DarkInsightsTrendResult
@@ -370,6 +373,8 @@ internal fun darkInsightsBuildFacade(
     queryBudgetMonth: QueryBudgetMonth? = null,
     budgetExpectedCatalogVersion: () -> Long? = { null },
     queryLedgerEntryRows: QueryLedgerEntryRows? = null,
+    budgetAuthorityReader: BudgetAuthorityReader? = null,
+    saveBudgetConfiguration: SaveBudgetConfiguration? = null,
 ): P503LedgerFacade {
     val resolver = ResolveManualExpenseCommitStatus(readPort)
     val commitPort =
@@ -399,6 +404,8 @@ internal fun darkInsightsBuildFacade(
         baseQueryLedgerEntryRows = queryLedgerEntryRows,
         catalogSession = catalogSession,
         queryBudgetMonth = queryBudgetMonth,
+        saveBudgetConfiguration = saveBudgetConfiguration,
+        budgetAuthorityReader = budgetAuthorityReader,
         budgetExpectedCatalogVersion = budgetExpectedCatalogVersion,
     )
 }
@@ -483,13 +490,19 @@ internal class DarkInsightsFakeGateway(
     val trendMonthsCalls = mutableListOf<List<YearMonth>>()
     val budgetMonths = mutableListOf<YearMonth>()
     var trendResult: DarkInsightsTrendResult = DarkInsightsTrendResult.Ready(DarkInsightsTrendData(emptyList()))
-    var budgetResult: DarkBudgetProgress? = null
+    var budgetResult: DarkBudgetReadState = DarkBudgetReadState.Unset
     var reportFailure: Throwable? = null
     var trendFailure: Throwable? = null
     var budgetFailure: Throwable? = null
+    var readGeneration: Int? = null
+    var currentGeneration: Int? = null
     var reportHandler: (suspend (P806Period) -> DarkInsightsReportResult)? = null
     var trendHandler: (suspend (List<YearMonth>) -> DarkInsightsTrendResult)? = null
-    var budgetHandler: (suspend (YearMonth) -> DarkBudgetProgress?)? = null
+    var budgetHandler: (suspend (YearMonth) -> DarkBudgetReadState)? = null
+
+    override val runtimeGeneration: Int? get() = currentGeneration
+
+    override fun isCurrentGeneration(generation: Int?): Boolean = generation == null || currentGeneration == null || generation == currentGeneration
 
     override suspend fun loadReport(period: P806Period): DarkInsightsReportResult {
         reportPeriods += period
@@ -498,6 +511,12 @@ internal class DarkInsightsFakeGateway(
         return if (reportResults.isNotEmpty()) reportResults.removeFirst() else DarkInsightsReportResult.Unavailable
     }
 
+    override suspend fun loadReportForLanding(period: P806Period): DarkInsightsReadEnvelope<DarkInsightsReportResult> =
+        DarkInsightsReadEnvelope(
+            generation = readGeneration ?: currentGeneration,
+            value = loadReport(period),
+        )
+
     override suspend fun loadMonthlyTrend(months: List<YearMonth>): DarkInsightsTrendResult {
         trendMonthsCalls += months
         trendHandler?.let { return it(months) }
@@ -505,10 +524,22 @@ internal class DarkInsightsFakeGateway(
         return trendResult
     }
 
-    override suspend fun loadMonthBudget(month: YearMonth): DarkBudgetProgress? {
+    override suspend fun loadMonthlyTrendForLanding(months: List<YearMonth>): DarkInsightsReadEnvelope<DarkInsightsTrendResult> =
+        DarkInsightsReadEnvelope(
+            generation = readGeneration ?: currentGeneration,
+            value = loadMonthlyTrend(months),
+        )
+
+    override suspend fun loadMonthBudget(month: YearMonth): DarkBudgetReadState {
         budgetMonths += month
         budgetHandler?.let { return it(month) }
         budgetFailure?.let { throw it }
         return budgetResult
     }
+
+    override suspend fun loadMonthBudgetForLanding(month: YearMonth): DarkInsightsReadEnvelope<DarkBudgetReadState> =
+        DarkInsightsReadEnvelope(
+            generation = readGeneration ?: currentGeneration,
+            value = loadMonthBudget(month),
+        )
 }

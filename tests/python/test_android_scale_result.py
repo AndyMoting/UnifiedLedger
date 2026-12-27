@@ -49,9 +49,9 @@ from android_scale.runner import (  # noqa: E402
 SHA = "a" * 40
 # The dark shell's home card copy proves the ledger opened and the first frame rendered,
 # for both an empty month and a month with rows.
-EMPTY_LEDGER_COPY = "本月收支"
-FLOW_HEADER_COPY = "本月收支"
-CURRENT_TRANSACTION_COPY = "本月收支"
+EMPTY_LEDGER_COPY = "本月结余"
+FLOW_HEADER_COPY = "本月结余"
+CURRENT_TRANSACTION_COPY = "本月结余"
 READY_XML = f'<hierarchy rotation="0"><node package="com.unifiedledger.android" text="{EMPTY_LEDGER_COPY}" bounds="[0,0][500,80]" /></hierarchy>'
 
 
@@ -440,8 +440,8 @@ class ReducerRejectsPartialEvidence(unittest.TestCase):
 class ReadyMarkersCoverEveryHomeState(unittest.TestCase):
     """#283 deleted the home's ledger-identity line; the probe must read the copy it renders now."""
 
-    COPIES = ((EMPTY_LEDGER_COPY, "本月收支"), (FLOW_HEADER_COPY, "本月收支"),
-              (CURRENT_TRANSACTION_COPY, "本月收支"))
+    COPIES = ((EMPTY_LEDGER_COPY, "本月结余"), (FLOW_HEADER_COPY, "本月结余"),
+              (CURRENT_TRANSACTION_COPY, "本月结余"))
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

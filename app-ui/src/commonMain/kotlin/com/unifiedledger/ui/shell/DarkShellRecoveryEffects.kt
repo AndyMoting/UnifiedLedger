@@ -75,9 +75,6 @@ internal fun DarkShellRemaining6Effects(
     LaunchedEffect(selectedAccount) {
         if (selectedAccount == null) onClearAccountFlowBackHandler()
     }
-    LaunchedEffect(selectedTab, showMine) {
-        if (selectedTab != DarkShellTab.INSIGHTS || showMine) onClearInsightsBackHandler()
-    }
     LaunchedEffect(ledgerGenerationKey) {
         onResetRemaining6Busy()
     }

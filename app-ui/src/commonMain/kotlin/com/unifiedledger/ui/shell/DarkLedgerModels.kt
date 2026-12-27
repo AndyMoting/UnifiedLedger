@@ -115,6 +115,25 @@ data class DarkBudgetProgress(
     val overspentText: String? get() = overspentMinorUnits?.takeIf { it > 0L }?.let { presentationAmountText(it, currency) }
 }
 
+/**
+ * Typed budget read state shared by the Ledger month summary and the Insights budget card.
+ * Loading and read failure stay distinct from an honestly unconfigured ("unset") total budget,
+ * so a failed read can never be rendered as "设置本月预算".
+ */
+sealed interface DarkBudgetReadState {
+    data object Loading : DarkBudgetReadState
+
+    data object Unset : DarkBudgetReadState
+
+    data class Ready(
+        val progress: DarkBudgetProgress,
+    ) : DarkBudgetReadState
+
+    data class Failed(
+        val reason: String,
+    ) : DarkBudgetReadState
+}
+
 data class DarkLedgerAmountLine(
     val accountName: String,
     val minorUnits: Long,
@@ -153,7 +172,7 @@ data class DarkLedgerMonthData(
     val currentMonth: YearMonth,
     val selectableMonths: List<YearMonth>,
     val summaries: List<DarkMonthlyCurrencySummary>,
-    val budgetProgress: DarkBudgetProgress?,
+    val budgetProgress: DarkBudgetReadState,
     val dayGroups: List<DarkLedgerDayGroup>,
     val total: Int,
     val nextCursor: LedgerCurrentStateReadPort.LedgerFlowCursor?,
@@ -161,17 +180,62 @@ data class DarkLedgerMonthData(
 ) {
     val items: List<DarkLedgerEntryItem> get() = dayGroups.flatMap { it.items }
     val isEmptyMonth: Boolean get() = total <= 0
+    val budgetRead: DarkBudgetReadState get() = budgetProgress
 }
 
 sealed interface DarkLedgerMonthResult {
     data class Loaded(
         val data: DarkLedgerMonthData,
+        val generation: Int? = null,
     ) : DarkLedgerMonthResult
 
     data class Unavailable(
         val message: String,
     ) : DarkLedgerMonthResult
 }
+
+/**
+ * Landing disposition for one ledger month read: a superseded request is discarded without
+ * touching the newer request's state, a rejected generation on the latest request becomes a
+ * retryable error instead of leaving loading stuck forever, and only a current landing applies.
+ */
+internal sealed interface DarkLedgerMonthLandingOutcome {
+    data object Land : DarkLedgerMonthLandingOutcome
+
+    data object Superseded : DarkLedgerMonthLandingOutcome
+
+    data class Retryable(
+        val message: String,
+    ) : DarkLedgerMonthLandingOutcome
+}
+
+internal fun darkLedgerMonthLandingOutcome(
+    requestSequence: Long,
+    currentSequence: Long,
+    resultGeneration: Int?,
+    isCurrentGeneration: (Int?) -> Boolean,
+): DarkLedgerMonthLandingOutcome =
+    when {
+        requestSequence != currentSequence -> DarkLedgerMonthLandingOutcome.Superseded
+        resultGeneration != null && !isCurrentGeneration(resultGeneration) ->
+            DarkLedgerMonthLandingOutcome.Retryable(DARK_LEDGER_GENERATION_CHANGED_MESSAGE)
+        else -> DarkLedgerMonthLandingOutcome.Land
+    }
+
+/** Landing rule for a month read: both the request sequence and captured lease generation must
+ * still be current; a late previous-month or superseded-generation response is discarded. */
+internal fun darkLedgerMonthLandingIsCurrent(
+    requestSequence: Long,
+    currentSequence: Long,
+    resultGeneration: Int?,
+    isCurrentGeneration: (Int?) -> Boolean,
+): Boolean =
+    darkLedgerMonthLandingOutcome(
+        requestSequence = requestSequence,
+        currentSequence = currentSequence,
+        resultGeneration = resultGeneration,
+        isCurrentGeneration = isCurrentGeneration,
+    ) == DarkLedgerMonthLandingOutcome.Land
 
 sealed interface DarkLedgerPageResult {
     data class Loaded(
@@ -446,17 +510,27 @@ internal fun darkMonthlySummaries(activity: MonthlyActivity): List<DarkMonthlyCu
         )
     }
 
-internal fun darkBudgetProgressFrom(view: BudgetMonthView): DarkBudgetProgress? {
-    val total = view.total ?: return null
-    val limit = total.budgetMonth.limitMinorUnits ?: return null
-    return DarkBudgetProgress(
-        currency = total.budgetMonth.currency,
-        netExpenseMinorUnits = total.budgetMonth.netExpenseMinorUnits,
-        limitMinorUnits = limit,
-        remainingMinorUnits = total.budgetMonth.remainingMinorUnits,
-        overspentMinorUnits = total.budgetMonth.overspentMinorUnits,
+/**
+ * Maps one landed month view to the typed budget read state. A missing total observation or a
+ * total whose limit is missing (closed / not yet set, even when the configuration row and its
+ * revision still exist) is [DarkBudgetReadState.Unset]; category budgets remain untouched in the
+ * view. A monitored zero limit is a valid [DarkBudgetReadState.Ready] budget, never unset.
+ */
+internal fun darkBudgetReadFrom(view: BudgetMonthView): DarkBudgetReadState {
+    val total = view.total?.budgetMonth ?: return DarkBudgetReadState.Unset
+    val limit = total.limitMinorUnits ?: return DarkBudgetReadState.Unset
+    return DarkBudgetReadState.Ready(
+        DarkBudgetProgress(
+            currency = total.currency,
+            netExpenseMinorUnits = total.netExpenseMinorUnits,
+            limitMinorUnits = limit,
+            remainingMinorUnits = total.remainingMinorUnits,
+            overspentMinorUnits = total.overspentMinorUnits,
+        ),
     )
 }
+
+internal fun darkBudgetProgressFrom(view: BudgetMonthView): DarkBudgetProgress? = (darkBudgetReadFrom(view) as? DarkBudgetReadState.Ready)?.progress
 
 internal fun darkTransactionDetailData(
     detail: TransactionDetail,

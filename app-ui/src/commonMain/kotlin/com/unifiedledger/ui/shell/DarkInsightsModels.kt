@@ -28,7 +28,6 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.budgetConfigStatusText
 import com.unifiedledger.ui.budgetScopeLabel
 import com.unifiedledger.ui.formatMinorUnits
-import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.p806MinorUnitsText
 import com.unifiedledger.ui.p806ReportPeriodKindLabel
 import com.unifiedledger.ui.p806ReportResolvedPeriodText
@@ -470,6 +469,12 @@ internal const val DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE = "预算设置读取�
 internal const val DARK_BUDGET_EDITOR_INVALID_MESSAGE = "预算数据不一致，暂时无法设置"
 internal const val DARK_BUDGET_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
 internal const val DARK_BUDGET_WRITE_UNKNOWN_MESSAGE = "提交结果未确认，请刷新预算查看上次修改是否已保存，暂勿重复提交。"
+internal const val DARK_BUDGET_SAVED_READBACK_FAILED_MESSAGE = "预算已保存，但最新设置读取失败，请点「重试」重新读取"
+internal const val DARK_BUDGET_CONFLICT_READBACK_FAILED_MESSAGE = "预算已在别处更新，但最新设置读取失败，请点「重试」重新读取；你的输入已保留"
+internal const val DARK_BUDGET_CONFLICT_REFRESHING_MESSAGE = "预算刚被更新，正在刷新最新设置…"
+internal const val DARK_BUDGET_UNKNOWN_READBACK_FAILED_MESSAGE = "提交结果未确认，最新预算设置读取失败，请点「重试」重新读取；你的输入已保留"
+internal const val DARK_BUDGET_SUBMISSION_FROZEN_MESSAGE = "上次提交结果未确认，已暂停该预算的再次提交，请先核对当前设置。"
+internal const val DARK_BUDGET_TARGET_MISMATCH_MESSAGE = "账本已切换或恢复，本次预算编辑已失效，请重新进入预算设置"
 internal const val DARK_BUDGET_LIMIT_INVALID_MESSAGE = "请输入有效额度（非负数，最多两位小数）"
 internal const val DARK_BUDGET_INACTIVE_CATEGORY_MESSAGE = "已停用的分类不能新增预算"
 internal const val DARK_BUDGET_CLOSE_UNAVAILABLE_MESSAGE = "当前没有可关闭的预算"
@@ -556,6 +561,11 @@ sealed interface DarkBudgetWriteResult {
     data class Unavailable(
         val message: String,
     ) : DarkBudgetWriteResult
+
+    /** The write may have reached the ledger but its outcome could not be confirmed. */
+    data class Unknown(
+        val message: String,
+    ) : DarkBudgetWriteResult
 }
 
 internal fun darkBudgetConfigStateText(
@@ -563,6 +573,9 @@ internal fun darkBudgetConfigStateText(
     currency: CurrencyUnit,
     masked: Boolean = false,
 ): String {
+    // Masked surfaces must not reveal whether a scope is unset, monitored or closed through
+    // distinct copy; every state renders the same neutral line.
+    if (masked) return DARK_BUDGET_MASKED_VALUE
     val text =
         budgetConfigStatusText(
             revision = entry.revision,
@@ -570,7 +583,7 @@ internal fun darkBudgetConfigStateText(
             limitMinorUnits = entry.limitMinorUnits,
             currency = currency,
         )
-    return if (masked) maskAmountText(text) else text
+    return text
 }
 
 internal fun darkBudgetUsedText(
@@ -578,9 +591,10 @@ internal fun darkBudgetUsedText(
     currency: CurrencyUnit,
     masked: Boolean = false,
 ): String? {
+    if (masked) return null
     val net = entry.netExpenseMinorUnits ?: return null
     val text = "已用 ${formatMinorUnits(net, currency.precision)} ${currency.code}"
-    return if (masked) maskAmountText(text) else text
+    return text
 }
 
 internal fun darkBudgetFailureMessage(code: BudgetFailureCode): String =
@@ -601,6 +615,7 @@ internal fun darkBudgetWriteNoticeText(result: DarkBudgetWriteResult): String =
         is DarkBudgetWriteResult.Conflict -> darkBudgetFailureMessage(result.failureCode)
         is DarkBudgetWriteResult.Rejected -> darkBudgetFailureMessage(result.failureCode)
         is DarkBudgetWriteResult.Unavailable -> result.message
+        is DarkBudgetWriteResult.Unknown -> result.message
     }
 
 /**

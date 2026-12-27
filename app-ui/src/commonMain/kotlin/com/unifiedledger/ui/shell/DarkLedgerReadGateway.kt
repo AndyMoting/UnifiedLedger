@@ -13,6 +13,7 @@ import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.VoidReason
+import com.unifiedledger.ui.Generation
 import kotlinx.datetime.YearMonth
 
 sealed interface DarkCreateAccountResult {
@@ -29,6 +30,12 @@ sealed interface DarkCreateAccountResult {
 /** Platform-independent dark ledger read/write seam consumed by the ledger, detail and assets tabs. */
 interface DarkLedgerReadGateway {
     suspend fun loadLedgerMonth(month: YearMonth?): DarkLedgerMonthResult
+
+    /** The active lease generation at the moment a caller lands a read result (null when unknown). */
+    val runtimeGeneration: Generation? get() = null
+
+    /** Whether [generation] still belongs to the active graph; legacy fakes default to accepted. */
+    fun isCurrentGeneration(generation: Generation?): Boolean = true
 
     suspend fun loadNextLedgerPage(
         month: YearMonth,

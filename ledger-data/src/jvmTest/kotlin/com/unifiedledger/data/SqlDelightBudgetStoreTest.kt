@@ -1,5 +1,8 @@
 package com.unifiedledger.data
 
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.unifiedledger.application.BudgetCommandPayload
 import com.unifiedledger.application.BudgetCommandRequest
@@ -33,9 +36,12 @@ import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import kotlinx.datetime.YearMonth
+import java.sql.SQLException
 import java.util.Properties
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -582,6 +588,56 @@ class SqlDelightBudgetStoreTest {
         }
     }
 
+    @Test
+    fun commitPropagatesCancellationAndAmbiguousFailuresButRejectsOnlyConfirmedConstraints() {
+        val target =
+            BudgetTarget(
+                ledgerId = ledgerId,
+                monthKey = budgetMonthKey(march),
+                currency = cny,
+                scopeKey = budgetScopeKey(BudgetScope.Total),
+                scopeCategoryId = null,
+            )
+        val request =
+            setLimitRequest(
+                target = target,
+                requestId = "request-persistence-failure",
+                limitMinorUnits = 100L,
+            )
+
+        withFailingBudgetStore(CancellationException("cancelled after dispatch")) { store, driver, injector ->
+            val cancelled =
+                assertFailsWith<CancellationException> {
+                    store.commitOnce(request) { BudgetId("budget-failure") }
+                }
+            assertEquals("cancelled after dispatch", cancelled.message)
+            assertTrue(injector.triggered > 0, "the injected receipt insert must have run")
+            assertBudgetTablesEmpty(driver)
+        }
+
+        withFailingBudgetStore(
+            SQLException("UNIQUE constraint failed: budget_command_receipt.ledger_id, budget_command_receipt.request_id"),
+        ) { store, driver, injector ->
+            val rejected =
+                assertIs<BudgetCommandResult.Rejected>(
+                    store.commitOnce(request) { BudgetId("budget-failure") },
+                )
+            assertEquals(BudgetFailureCode.BUDGET_CONSTRAINT_VIOLATION, rejected.failureCode)
+            assertTrue(injector.triggered > 0, "the injected receipt insert must have run")
+            assertBudgetTablesEmpty(driver)
+        }
+
+        withFailingBudgetStore(SQLException("database is locked")) { store, driver, injector ->
+            val failure =
+                assertFailsWith<SQLException> {
+                    store.commitOnce(request) { BudgetId("budget-failure") }
+                }
+            assertEquals("database is locked", failure.message)
+            assertTrue(injector.triggered > 0, "the injected receipt insert must have run")
+            assertBudgetTablesEmpty(driver)
+        }
+    }
+
     /** The current catalog view of one category, as the persisted catalog tree resolves it. */
     private fun reloadedCategory(
         catalogStore: SqlDelightCatalogStore,
@@ -596,6 +652,61 @@ class SqlDelightBudgetStoreTest {
             block(SqlDelightBudgetStore(LedgerDatabase(driver), driver), driver)
         } finally {
             driver.close()
+        }
+    }
+
+    /**
+     * Runs a budget-store commit against a driver whose receipt INSERT throws [failure]. The
+     * failure is injected at the last write of the transaction so earlier budget rows have
+     * already been written inside the same transaction when the failure is classified.
+     */
+    private fun withFailingBudgetStore(
+        failure: Throwable,
+        block: (SqlDelightBudgetStore, JdbcSqliteDriver, BudgetFailureDriver) -> Unit,
+    ) {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, migrationProperties())
+        try {
+            LedgerDatabase.Schema.create(driver)
+            val injector =
+                BudgetFailureDriver(driver, failure) { sql ->
+                    sql.contains("budget_command_receipt") && sql.contains("INSERT", ignoreCase = true)
+                }
+            val store = SqlDelightBudgetStore(LedgerDatabase(injector), injector)
+            block(store, driver, injector)
+        } finally {
+            driver.close()
+        }
+    }
+
+    private fun assertBudgetTablesEmpty(driver: JdbcSqliteDriver) {
+        listOf(
+            "budget_config",
+            "budget_settings_history",
+            "budget_command_request",
+            "budget_command_receipt",
+        ).forEach { table ->
+            assertEquals(0L, queryLong(driver, "SELECT count(*) FROM $table"), "$table must roll back")
+        }
+    }
+
+    private class BudgetFailureDriver(
+        private val delegate: SqlDriver,
+        private val failure: Throwable,
+        private val shouldFail: (String) -> Boolean,
+    ) : SqlDriver by delegate {
+        var triggered = 0
+
+        override fun <R> execute(
+            identifier: Int?,
+            sql: String,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<R> {
+            if (shouldFail(sql)) {
+                triggered += 1
+                throw failure
+            }
+            return delegate.execute(identifier, sql, parameters, binders)
         }
     }
 

@@ -6,7 +6,7 @@ package com.unifiedledger.android
  * lists, so a home-copy edit updates both or reds.
  */
 internal object LedgerReadyCopy {
-    val PREFIXES = listOf("本月收支")
+    val PREFIXES = listOf("本月结余")
 
     fun matches(text: String): Boolean = PREFIXES.any(text::startsWith)
 }

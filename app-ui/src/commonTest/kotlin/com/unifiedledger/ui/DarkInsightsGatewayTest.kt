@@ -1,9 +1,20 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.BUDGET_CONFIGURED_CURRENCY
+import com.unifiedledger.application.BudgetAuthority
 import com.unifiedledger.application.BudgetAuthorityReader
+import com.unifiedledger.application.BudgetCommandReceipt
+import com.unifiedledger.application.BudgetCommandResult
+import com.unifiedledger.application.BudgetConfigurationCommitPort
+import com.unifiedledger.application.BudgetIdSource
 import com.unifiedledger.application.BudgetMonthConfigReader
 import com.unifiedledger.application.BudgetMonthConfigRow
+import com.unifiedledger.application.BudgetReceiptOutcome
+import com.unifiedledger.application.BudgetRequestId
+import com.unifiedledger.application.BudgetRequestIdSource
+import com.unifiedledger.application.BudgetTarget
 import com.unifiedledger.application.CatalogAuthority
+import com.unifiedledger.application.CatalogAuthorityReader
 import com.unifiedledger.application.CatalogConsumerSession
 import com.unifiedledger.application.MonthlyContributionReadFailure
 import com.unifiedledger.application.MonthlyContributionReadPort
@@ -15,11 +26,24 @@ import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.P806SnapshotResult
 import com.unifiedledger.application.QueryBudgetMonth
 import com.unifiedledger.application.QueryLedgerEntryRows
+import com.unifiedledger.application.SaveBudgetConfiguration
+import com.unifiedledger.application.budgetMonthKey
+import com.unifiedledger.application.budgetScopeKey
 import com.unifiedledger.domain.BudgetId
 import com.unifiedledger.domain.BudgetScope
+import com.unifiedledger.domain.Category
+import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CategoryKind
+import com.unifiedledger.domain.DomainResult
+import com.unifiedledger.domain.LedgerCatalog
+import com.unifiedledger.ui.shell.BudgetEditSource
+import com.unifiedledger.ui.shell.BudgetEditTarget
 import com.unifiedledger.ui.shell.DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_INSIGHTS_REPORT_INVALID_MESSAGE
 import com.unifiedledger.ui.shell.DARK_INSIGHTS_TREND_FAILED_MESSAGE
+import com.unifiedledger.ui.shell.DarkBudgetEditorStateResult
+import com.unifiedledger.ui.shell.DarkBudgetReadState
+import com.unifiedledger.ui.shell.DarkBudgetWriteResult
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
 import com.unifiedledger.ui.shell.DarkInsightsTrendResult
 import com.unifiedledger.ui.shell.LedgerLeaseDarkInsightsGateway
@@ -85,14 +109,14 @@ class DarkInsightsGatewayTest {
         }
 
     @Test
-    fun unwiredSurfaceReportsUnavailableAndNeverFabricatesZero() =
+    fun unwiredSurfaceReportsUnavailableAndNeverFabricatesZero(): Unit =
         runBlocking {
             val facade = minimalP503LedgerFacade()
             val gateway = LedgerLeaseDarkInsightsGateway(darkInsightsScopeFor(facade))
             assertFalse(gateway.available)
             assertEquals(DarkInsightsReportResult.Unavailable, gateway.loadReport(P806Period(P806PeriodKind.MONTH)))
             assertEquals(DarkInsightsTrendResult.Unavailable, gateway.loadMonthlyTrend(listOf(YearMonth(2026, 11))))
-            assertNull(gateway.loadMonthBudget(YearMonth(2026, 11)))
+            assertIs<DarkBudgetReadState.Failed>(gateway.loadMonthBudget(YearMonth(2026, 11)))
         }
 
     @Test
@@ -320,10 +344,10 @@ class DarkInsightsGatewayTest {
         }
 
     @Test
-    fun loadMonthBudgetReturnsNullWhenUnwiredAndProgressWhenWired() =
+    fun loadMonthBudgetReturnsNullWhenUnwiredAndProgressWhenWired(): Unit =
         runBlocking {
             val unwired = LedgerLeaseDarkInsightsGateway(darkInsightsScopeFor(minimalP503LedgerFacade()))
-            assertNull(unwired.loadMonthBudget(YearMonth(2026, 11)))
+            assertIs<DarkBudgetReadState.Failed>(unwired.loadMonthBudget(YearMonth(2026, 11)))
 
             val catalog = darkInsightsCatalogFor()
             val row = darkInsightsExpenseRow("t-nov-budget", Instant.parse("2026-11-10T02:00:00Z"), 3_000L)
@@ -360,9 +384,9 @@ class DarkInsightsGatewayTest {
                     budgetExpectedCatalogVersion = { 7L },
                 )
             val progress =
-                assertNotNull(
+                assertIs<DarkBudgetReadState.Ready>(
                     LedgerLeaseDarkInsightsGateway(darkInsightsScopeFor(facade)).loadMonthBudget(YearMonth(2026, 11)),
-                )
+                ).progress
             assertEquals(darkInsightsCny, progress.currency)
             assertEquals(3_000L, progress.netExpenseMinorUnits)
             assertEquals(5_000L, progress.limitMinorUnits)
@@ -386,7 +410,9 @@ class DarkInsightsGatewayTest {
                         ),
                     budgetExpectedCatalogVersion = { 7L },
                 )
-            assertNull(LedgerLeaseDarkInsightsGateway(darkInsightsScopeFor(failingFacade)).loadMonthBudget(YearMonth(2026, 11)))
+            assertIs<DarkBudgetReadState.Failed>(
+                LedgerLeaseDarkInsightsGateway(darkInsightsScopeFor(failingFacade)).loadMonthBudget(YearMonth(2026, 11)),
+            )
         }
 
     @Test
@@ -478,5 +504,438 @@ class DarkInsightsGatewayTest {
             assertNotNull(budgetGateway.loadMonthBudget(YearMonth(2026, 11)))
             assertTrue(budgetDepths.contains(1), "the budget read must resolve the facade while the lease is held")
             assertEquals(0, budgetOwner.inFlightLeaseCount)
+        }
+
+    @Test
+    fun budgetReadMatrixDistinguishesUnsetClosedZeroReadyAndFailure(): Unit =
+        runBlocking {
+            val month = YearMonth(2026, 11)
+            val foodId = CategoryId("cat-food-insights")
+            val baseCatalog = darkInsightsCatalogFor()
+            val catalog =
+                (
+                    LedgerCatalog.create(
+                        accounts = baseCatalog.accounts,
+                        categories =
+                            listOf(
+                                Category(
+                                    id = foodId,
+                                    ledgerId = darkInsightsLedgerId,
+                                    parentId = null,
+                                    postingAccountId = darkInsightsExpenseCnyId,
+                                    active = true,
+                                    kind = CategoryKind.EXPENSE,
+                                    name = "餐饮",
+                                ),
+                            ),
+                    ) as DomainResult.Success
+                ).value
+            val row = darkInsightsExpenseRow("t-budget", Instant.parse("2026-11-10T02:00:00Z"), 1L)
+            val saveConfiguration =
+                SaveBudgetConfiguration(
+                    commitPort = BudgetConfigurationCommitPort { _, _ -> error("unused budget commit") },
+                    requestIdSource = BudgetRequestIdSource { BudgetRequestId("unused-budget-request") },
+                    budgetIdSource = BudgetIdSource { BudgetId("unused-budget") },
+                    catalogReader = CatalogAuthorityReader { ledgerId -> CatalogAuthority(ledgerId, catalog, 7L) },
+                    clock = darkInsightsClock,
+                )
+
+            fun authority(
+                scope: BudgetScope,
+                revision: Long,
+                limit: Long?,
+            ): BudgetAuthority =
+                BudgetAuthority(
+                    budgetId = BudgetId("budget-${budgetScopeKey(scope)}"),
+                    target =
+                        BudgetTarget(
+                            ledgerId = darkInsightsLedgerId,
+                            monthKey = budgetMonthKey(month),
+                            currency = BUDGET_CONFIGURED_CURRENCY,
+                            scopeKey = budgetScopeKey(scope),
+                            scopeCategoryId = (scope as? BudgetScope.Category)?.categoryId,
+                        ),
+                    revision = revision,
+                    limitMinorUnits = limit,
+                )
+
+            fun gatewayFor(
+                configs: List<BudgetMonthConfigRow>,
+                authorities: Map<String, BudgetAuthority> = emptyMap(),
+                failed: MonthlyContributionReadFailure? = null,
+            ): LedgerLeaseDarkInsightsGateway {
+                val query =
+                    QueryBudgetMonth(
+                        readPort =
+                            MonthlyContributionReadPort { _, _, _, _ ->
+                                if (failed != null) {
+                                    MonthlyContributionReadResult.Failed(failed)
+                                } else {
+                                    MonthlyContributionReadResult.Success(7L, catalog, listOf(row))
+                                }
+                            },
+                        authorityReader = BudgetAuthorityReader { target -> authorities[target.scopeKey] },
+                        configReader = BudgetMonthConfigReader { _, _ -> configs },
+                    )
+                val facade =
+                    darkInsightsBuildFacade(
+                        ledger = darkInsightsLedgerId,
+                        catalog = catalog,
+                        readPort = DarkInsightsFakeReadPort(),
+                        queryBudgetMonth = query,
+                        budgetAuthorityReader = BudgetAuthorityReader { target -> authorities[target.scopeKey] },
+                        saveBudgetConfiguration = saveConfiguration,
+                        budgetExpectedCatalogVersion = { 7L },
+                    )
+                return LedgerLeaseDarkInsightsGateway(darkInsightsScopeFor(facade))
+            }
+
+            // 1. Unconfigured total with an existing category budget: total stays unset and the
+            // category budget survives in the editor state.
+            val categoryConfig =
+                BudgetMonthConfigRow(BudgetId("budget-cat"), BudgetScope.Category(foodId), revision = 2L, closed = false, limitMinorUnits = 5_000L)
+            val categoryAuthorities = mapOf(budgetScopeKey(BudgetScope.Category(foodId)) to authority(BudgetScope.Category(foodId), 2L, 5_000L))
+            val categoryGateway = gatewayFor(listOf(categoryConfig), categoryAuthorities)
+            assertEquals(DarkBudgetReadState.Unset, categoryGateway.loadMonthBudget(month))
+            val loadedEditor = assertIs<DarkBudgetEditorStateResult.Loaded>(categoryGateway.loadBudgetEditorState(month)).state
+            assertTrue(loadedEditor.total.isUnconfigured)
+            assertTrue(loadedEditor.categories.single().isMonitored)
+            assertEquals(5_000L, loadedEditor.categories.single().limitMinorUnits)
+
+            // 2. Closed total keeps its configuration row and revision, but reads unset/configurable.
+            val closedConfig =
+                BudgetMonthConfigRow(BudgetId("budget-total"), BudgetScope.Total, revision = 3L, closed = true, limitMinorUnits = null)
+            val closedAuthorities = mapOf(budgetScopeKey(BudgetScope.Total) to authority(BudgetScope.Total, 3L, null))
+            val closedGateway = gatewayFor(listOf(closedConfig), closedAuthorities)
+            assertEquals(DarkBudgetReadState.Unset, closedGateway.loadMonthBudget(month))
+            val closedEditor = assertIs<DarkBudgetEditorStateResult.Loaded>(closedGateway.loadBudgetEditorState(month)).state
+            assertTrue(closedEditor.total.isClosed)
+            assertEquals(3L, closedEditor.total.revision)
+
+            // 3. Zero limit is a valid configured Ready budget.
+            val zeroConfig =
+                BudgetMonthConfigRow(BudgetId("budget-total"), BudgetScope.Total, revision = 1L, closed = false, limitMinorUnits = 0L)
+            val zero = assertIs<DarkBudgetReadState.Ready>(gatewayFor(listOf(zeroConfig)).loadMonthBudget(month))
+            assertEquals(0L, zero.progress.limitMinorUnits)
+            assertEquals(1L, zero.progress.netExpenseMinorUnits)
+            assertEquals(-1L, zero.progress.remainingMinorUnits)
+            assertEquals(1L, zero.progress.overspentMinorUnits)
+
+            // 4/5. Unavailable and InvalidState are failures, never unset.
+            assertIs<DarkBudgetReadState.Failed>(
+                gatewayFor(emptyList(), failed = MonthlyContributionReadFailure.Unavailable).loadMonthBudget(month),
+            )
+            assertIs<DarkBudgetReadState.Failed>(
+                gatewayFor(emptyList(), failed = MonthlyContributionReadFailure.CatalogVersionMismatch).loadMonthBudget(month),
+            )
+        }
+
+    @Test
+    fun budgetWriteRejectsStaleLedgerIdentityAndRecoveryGenerationAfterLeaseAcquisition(): Unit =
+        runBlocking {
+            val month = YearMonth(2026, 11)
+            val catalog = darkInsightsCatalogFor()
+            val query =
+                QueryBudgetMonth(
+                    readPort =
+                        MonthlyContributionReadPort { _, _, _, _ ->
+                            MonthlyContributionReadResult.Success(7L, catalog, emptyList())
+                        },
+                    authorityReader = BudgetAuthorityReader { null },
+                    configReader = BudgetMonthConfigReader { _, _ -> emptyList() },
+                )
+            var commitCalls = 0
+            var failCommit: Boolean = false
+            val save =
+                SaveBudgetConfiguration(
+                    commitPort =
+                        BudgetConfigurationCommitPort { request, _ ->
+                            commitCalls += 1
+                            if (failCommit) error("commit outcome unknown")
+                            BudgetCommandResult.Accepted(
+                                BudgetCommandReceipt(
+                                    requestId = request.requestId,
+                                    outcome = BudgetReceiptOutcome.ACCEPTED,
+                                    budgetId = BudgetId("budget-total"),
+                                    newRevision = request.expectedRevision + 1L,
+                                ),
+                            )
+                        },
+                    requestIdSource = BudgetRequestIdSource { BudgetRequestId("budget-req-$commitCalls") },
+                    budgetIdSource = BudgetIdSource { BudgetId("budget-total") },
+                    catalogReader =
+                        CatalogAuthorityReader { ledgerId ->
+                            CatalogAuthority(ledgerId, catalog, 7L)
+                        },
+                    clock = darkInsightsClock,
+                )
+            val facade =
+                darkInsightsBuildFacade(
+                    ledger = darkInsightsLedgerId,
+                    catalog = catalog,
+                    readPort = DarkInsightsFakeReadPort(),
+                    queryBudgetMonth = query,
+                    budgetAuthorityReader = BudgetAuthorityReader { null },
+                    saveBudgetConfiguration = save,
+                    budgetExpectedCatalogVersion = { 7L },
+                )
+            val owner =
+                LedgerRuntimeOwner(
+                    openGeneration = { DarkInsightsGraph(facade) },
+                    closeGraph = {},
+                    facadeOf = { it.facade },
+                )
+            assertIs<LedgerStartupResult.Started>(owner.startup())
+            val firstGeneration = assertNotNull(owner.activeGeneration)
+            val gateway = LedgerLeaseDarkInsightsGateway(LedgerLeaseScope(owner))
+
+            // Restoring/reopening advances the recovery generation even though ledger id, month
+            // and revision are unchanged.
+            assertIs<ReopenResult.Reopened>(owner.reopen())
+            val secondGeneration = assertNotNull(owner.activeGeneration)
+            assertTrue(secondGeneration != firstGeneration)
+            val staleTarget =
+                BudgetEditTarget(
+                    source = BudgetEditSource.Ledger,
+                    month = month,
+                    ledgerId = darkInsightsLedgerId,
+                    recoveryGeneration = firstGeneration,
+                    openSequence = 1L,
+                )
+            val staleResult = gateway.setBudgetLimit(staleTarget, BudgetScope.Total, 1_000L, expectedRevision = 1L)
+            assertIs<DarkBudgetWriteResult.Unavailable>(staleResult)
+            assertEquals(0, commitCalls)
+
+            val foreignTarget = staleTarget.copy(ledgerId = darkInsightsOtherLedgerId, recoveryGeneration = secondGeneration)
+            assertIs<DarkBudgetWriteResult.Unavailable>(
+                gateway.setBudgetLimit(foreignTarget, BudgetScope.Total, 1_000L, expectedRevision = 1L),
+            )
+            assertEquals(0, commitCalls)
+
+            val currentTarget = staleTarget.copy(recoveryGeneration = secondGeneration)
+            val accepted = gateway.setBudgetLimit(currentTarget, BudgetScope.Total, 1_000L, expectedRevision = 1L)
+            assertIs<DarkBudgetWriteResult.Accepted>(accepted)
+            assertEquals(1, commitCalls)
+
+            // A stale/foreign target can never close a budget either.
+            assertIs<DarkBudgetWriteResult.Unavailable>(
+                gateway.closeBudget(staleTarget, BudgetScope.Total, expectedRevision = 1L),
+            )
+            assertEquals(1, commitCalls)
+            assertIs<DarkBudgetWriteResult.Unavailable>(
+                gateway.closeBudget(foreignTarget, BudgetScope.Total, expectedRevision = 1L),
+            )
+            assertEquals(1, commitCalls)
+
+            // A post-dispatch failure is Unknown, not a pre-submit Unavailable.
+            failCommit = true
+            val unknown = gateway.setBudgetLimit(currentTarget, BudgetScope.Total, 2_000L, expectedRevision = 2L)
+            assertIs<DarkBudgetWriteResult.Unknown>(unknown)
+            assertEquals(2, commitCalls)
+        }
+
+    @Test
+    fun budgetWriteOnlyMarksDispatchedAtCommitAndIsolatesSuccessCallback() =
+        runBlocking {
+            val month = YearMonth(2026, 11)
+            val catalog = darkInsightsCatalogFor()
+            val query =
+                QueryBudgetMonth(
+                    readPort =
+                        MonthlyContributionReadPort { _, _, _, _ ->
+                            MonthlyContributionReadResult.Success(7L, catalog, emptyList())
+                        },
+                    authorityReader = BudgetAuthorityReader { null },
+                    configReader = BudgetMonthConfigReader { _, _ -> emptyList() },
+                )
+            var commitCalls = 0
+            var failRequestId = false
+            var commitFailure: Exception? = null
+            val save =
+                SaveBudgetConfiguration(
+                    commitPort =
+                        BudgetConfigurationCommitPort { request, _ ->
+                            commitCalls += 1
+                            commitFailure?.let { throw it }
+                            BudgetCommandResult.Accepted(
+                                BudgetCommandReceipt(
+                                    requestId = request.requestId,
+                                    outcome = BudgetReceiptOutcome.ACCEPTED,
+                                    budgetId = BudgetId("budget-total"),
+                                    newRevision = request.expectedRevision + 1L,
+                                ),
+                            )
+                        },
+                    requestIdSource =
+                        BudgetRequestIdSource {
+                            if (failRequestId) error("request id source failed")
+                            BudgetRequestId("budget-req-$commitCalls")
+                        },
+                    budgetIdSource = BudgetIdSource { BudgetId("budget-total") },
+                    catalogReader = CatalogAuthorityReader { ledgerId -> CatalogAuthority(ledgerId, catalog, 7L) },
+                    clock = darkInsightsClock,
+                )
+            val facade =
+                darkInsightsBuildFacade(
+                    ledger = darkInsightsLedgerId,
+                    catalog = catalog,
+                    readPort = DarkInsightsFakeReadPort(),
+                    queryBudgetMonth = query,
+                    budgetAuthorityReader = BudgetAuthorityReader { null },
+                    saveBudgetConfiguration = save,
+                    budgetExpectedCatalogVersion = { 7L },
+                )
+            val owner =
+                LedgerRuntimeOwner(
+                    openGeneration = { DarkInsightsGraph(facade) },
+                    closeGraph = {},
+                    facadeOf = { it.facade },
+                )
+            assertIs<LedgerStartupResult.Started>(owner.startup())
+            val scope = LedgerLeaseScope(owner)
+            val target =
+                BudgetEditTarget(
+                    source = BudgetEditSource.Insights,
+                    month = month,
+                    ledgerId = darkInsightsLedgerId,
+                    recoveryGeneration = assertNotNull(owner.activeGeneration),
+                    openSequence = 1L,
+                )
+
+            // Failure during validation / request-id allocation / clock capture happens BEFORE
+            // the persistence commit, so it is a pre-submit Unavailable, never Unknown.
+            failRequestId = true
+            val gateway = LedgerLeaseDarkInsightsGateway(scope)
+            val preCommit =
+                assertIs<DarkBudgetWriteResult.Unavailable>(
+                    gateway.setBudgetLimit(target, BudgetScope.Total, 1_000L, expectedRevision = 1L),
+                )
+            assertEquals(0, commitCalls)
+            assertEquals("当前暂不支持设置预算", preCommit.message)
+            failRequestId = false
+
+            // A commit-port exception after dispatch is Unknown.
+            commitFailure = IllegalStateException("commit outcome unknown")
+            assertIs<DarkBudgetWriteResult.Unknown>(
+                gateway.setBudgetLimit(target, BudgetScope.Total, 1_000L, expectedRevision = 1L),
+            )
+            assertEquals(1, commitCalls)
+            commitFailure = null
+
+            // A throwing success callback cannot reclassify a confirmed Accepted write as Unknown.
+            val throwingGateway =
+                LedgerLeaseDarkInsightsGateway(
+                    leaseScope = scope,
+                    onWriteSuccess = { error("shared refresh callback failed") },
+                )
+            val accepted =
+                throwingGateway.setBudgetLimit(target, BudgetScope.Total, 1_000L, expectedRevision = 1L)
+            assertIs<DarkBudgetWriteResult.Accepted>(accepted)
+            assertEquals(2, commitCalls)
+            val closed = throwingGateway.closeBudget(target, BudgetScope.Total, expectedRevision = 2L)
+            assertIs<DarkBudgetWriteResult.Accepted>(closed)
+            assertEquals(3, commitCalls)
+        }
+
+    @Test
+    fun budgetWriteCancellationAfterCommitDispatchInvokesUncertainCallbackAndRethrows() =
+        runBlocking {
+            val month = YearMonth(2026, 11)
+            val catalog = darkInsightsCatalogFor()
+            val query =
+                QueryBudgetMonth(
+                    readPort =
+                        MonthlyContributionReadPort { _, _, _, _ ->
+                            MonthlyContributionReadResult.Success(7L, catalog, emptyList())
+                        },
+                    authorityReader = BudgetAuthorityReader { null },
+                    configReader = BudgetMonthConfigReader { _, _ -> emptyList() },
+                )
+            var commitCalls = 0
+            var commitFailure: Throwable? = null
+            var requestIdCancellation: CancellationException? = null
+            val save =
+                SaveBudgetConfiguration(
+                    commitPort =
+                        BudgetConfigurationCommitPort { request, _ ->
+                            commitCalls += 1
+                            commitFailure?.let { throw it }
+                            BudgetCommandResult.Accepted(
+                                BudgetCommandReceipt(
+                                    requestId = request.requestId,
+                                    outcome = BudgetReceiptOutcome.ACCEPTED,
+                                    budgetId = BudgetId("budget-total"),
+                                    newRevision = request.expectedRevision + 1L,
+                                ),
+                            )
+                        },
+                    requestIdSource =
+                        BudgetRequestIdSource {
+                            requestIdCancellation?.let { throw it }
+                            BudgetRequestId("budget-req-$commitCalls")
+                        },
+                    budgetIdSource = BudgetIdSource { BudgetId("budget-total") },
+                    catalogReader = CatalogAuthorityReader { ledgerId -> CatalogAuthority(ledgerId, catalog, 7L) },
+                    clock = darkInsightsClock,
+                )
+            val facade =
+                darkInsightsBuildFacade(
+                    ledger = darkInsightsLedgerId,
+                    catalog = catalog,
+                    readPort = DarkInsightsFakeReadPort(),
+                    queryBudgetMonth = query,
+                    budgetAuthorityReader = BudgetAuthorityReader { null },
+                    saveBudgetConfiguration = save,
+                    budgetExpectedCatalogVersion = { 7L },
+                )
+            val owner =
+                LedgerRuntimeOwner(
+                    openGeneration = { DarkInsightsGraph(facade) },
+                    closeGraph = {},
+                    facadeOf = { it.facade },
+                )
+            assertIs<LedgerStartupResult.Started>(owner.startup())
+            val target =
+                BudgetEditTarget(
+                    source = BudgetEditSource.Insights,
+                    month = month,
+                    ledgerId = darkInsightsLedgerId,
+                    recoveryGeneration = assertNotNull(owner.activeGeneration),
+                    openSequence = 1L,
+                )
+            val gateway = LedgerLeaseDarkInsightsGateway(LedgerLeaseScope(owner))
+            var uncertainCalls = 0
+
+            commitFailure = CancellationException("cancelled after dispatch")
+            val cancelled =
+                assertFailsWith<CancellationException> {
+                    gateway.setBudgetLimitWithDispatch(
+                        target = target,
+                        scope = BudgetScope.Total,
+                        limitMinorUnits = 1_000L,
+                        expectedRevision = 1L,
+                        onDispatchUncertain = { uncertainCalls += 1 },
+                    )
+                }
+            assertEquals("cancelled after dispatch", cancelled.message)
+            assertEquals(1, commitCalls)
+            assertEquals(1, uncertainCalls)
+
+            // Cancellation before the commit dispatch must rethrow without freezing the target.
+            commitFailure = null
+            requestIdCancellation = CancellationException("cancelled before dispatch")
+            val preDispatch =
+                assertFailsWith<CancellationException> {
+                    gateway.setBudgetLimitWithDispatch(
+                        target = target,
+                        scope = BudgetScope.Total,
+                        limitMinorUnits = 1_000L,
+                        expectedRevision = 1L,
+                        onDispatchUncertain = { uncertainCalls += 1 },
+                    )
+                }
+            assertEquals("cancelled before dispatch", preDispatch.message)
+            assertEquals(1, commitCalls)
+            assertEquals(1, uncertainCalls)
         }
 }

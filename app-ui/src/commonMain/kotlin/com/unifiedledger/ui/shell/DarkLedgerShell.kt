@@ -55,9 +55,14 @@ fun DarkLedgerShell(
     var restoreTerminalEncoded by rememberSaveable { mutableStateOf<String?>(null) }
     val restoreTerminal = darkShellRestoreTerminal(restoreConfirmHost?.terminalState, restoreTerminalEncoded)
     var ledgerRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
+    var insightsRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
     var selectedAccount by remember { mutableStateOf<DarkAssetAccountItem?>(null) }
     var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     val unresolvedOperations = remember(ledgerGenerationKey) { DarkUnresolvedOperationHolder() }
+    val budgetUnknownFreezeHolder =
+        rememberSaveable(ledgerGenerationKey, saver = DarkBudgetUnknownFreezeHolder.saver()) {
+            DarkBudgetUnknownFreezeHolder()
+        }
     var detailSubmitting by remember { mutableStateOf(false) }
     var recycleSubmitting by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -151,6 +156,7 @@ fun DarkLedgerShell(
         activePendingHost = activePendingHost,
         entryFrozenSnapshotStore = entryFrozenSnapshotStore,
         unresolvedOperations = unresolvedOperations,
+        budgetUnknownFreezeHolder = budgetUnknownFreezeHolder,
         shellLedgerIdProvider = shellLedgerIdProvider,
         remaining6 = remaining6,
         remaining6Wiring = remaining6Wiring,
@@ -164,6 +170,7 @@ fun DarkLedgerShell(
         ledgerGenerationKey = ledgerGenerationKey,
         restoreTerminal = restoreTerminal,
         ledgerRequestedMonth = ledgerRequestedMonth,
+        insightsRequestedMonth = insightsRequestedMonth,
         selectedAccount = selectedAccount,
         selectedDetailId = selectedDetailId,
         detailSubmitting = detailSubmitting,
@@ -188,6 +195,7 @@ fun DarkLedgerShell(
         onShowRecycleBinChange = { showRecycleBin = it },
         onShowEntrySheetChange = { showEntrySheet = it },
         onLedgerRequestedMonthChange = { ledgerRequestedMonth = it },
+        onInsightsRequestedMonthChange = { insightsRequestedMonth = it },
         onSelectedAccountChange = { selectedAccount = it },
         onSelectedDetailIdChange = { selectedDetailId = it },
         onDetailSubmittingChange = { detailSubmitting = it },

@@ -4,6 +4,7 @@ import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.shell.DarkAssetsData
 import com.unifiedledger.ui.shell.DarkAssetsResult
+import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkLedgerMonthData
 import com.unifiedledger.ui.shell.DarkLedgerMonthResult
 import com.unifiedledger.ui.shell.DarkTransactionDetailResult
@@ -92,7 +93,7 @@ class DarkLedgerAssetsReaderTest {
                     currentMonth = YearMonth(2026, 12),
                     selectableMonths = listOf(YearMonth(2026, 12)),
                     summaries = emptyList(),
-                    budgetProgress = null,
+                    budgetProgress = DarkBudgetReadState.Unset,
                     dayGroups = darkGroupEntryItemsByDay(listOf(item)),
                     total = 1,
                     nextCursor = null,

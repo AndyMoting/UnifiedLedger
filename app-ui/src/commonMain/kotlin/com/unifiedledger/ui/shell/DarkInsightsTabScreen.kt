@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +27,7 @@ import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.datetime.YearMonth
 import kotlin.time.Clock
 
 private const val DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE = "洞察数据暂时不可用，请稍后重试"
@@ -40,21 +40,32 @@ internal fun DarkInsightsTabScreen(
     onBudgetChanged: () -> Unit = {},
     onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
     onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
+    onOpenBudget: (YearMonth) -> Unit = {},
+    requestedMonth: YearMonth? = null,
+    onRequestedMonthChange: (YearMonth?) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
     val listState = rememberLazyListState()
-    val controller = remember(insightsGateway) { DarkInsightsController(insightsGateway) }
-    val budgetSheetLauncher = remember(controller) { DarkBudgetSheetLauncher() }
+    val controller =
+        remember(insightsGateway) {
+            DarkInsightsController(insightsGateway, initialSelectedMonth = requestedMonth)
+        }
+    val latestOnRequestedMonthChange = rememberUpdatedState(onRequestedMonthChange)
+    LaunchedEffect(controller, requestedMonth) {
+        controller.restoreSelectedMonth(requestedMonth)
+    }
+    LaunchedEffect(controller, controller.selectedMonth) {
+        latestOnRequestedMonthChange.value(controller.selectedMonth)
+    }
     val fallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
     var budgetReloadNonce by remember(controller) { mutableStateOf(0) }
-    var budgetBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
     LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce) {
         controller.loadReport()
     }
     val resolvedMonth = controller.resolvedMonth
     val openBudgetSheet: () -> Unit = {
-        resolvedMonth?.let { month -> budgetSheetLauncher.open(month) }
+        resolvedMonth?.let { month -> onOpenBudget(month) }
     }
     LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce, resolvedMonth, budgetReloadNonce) {
         controller.loadBudget()
@@ -68,49 +79,6 @@ internal fun DarkInsightsTabScreen(
         resolvedMonth,
     ) {
         controller.loadTrend()
-    }
-    val budgetSheetShown = budgetSheetLauncher.isOpen
-    val latestBudgetBackHandler = rememberUpdatedState(budgetBackHandler)
-    val nestedBudgetBackHandler =
-        if (budgetSheetShown) {
-            remember(controller, budgetSheetShown) {
-                {
-                    val inner = latestBudgetBackHandler.value
-                    if (inner != null && inner()) {
-                        true
-                    } else {
-                        budgetBackHandler = null
-                        budgetSheetLauncher.dismiss()
-                        true
-                    }
-                }
-            }
-        } else {
-            null
-        }
-    val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
-    DisposableEffect(nestedBudgetBackHandler) {
-        latestOnBackHandlerChanged.value(nestedBudgetBackHandler)
-        onDispose { latestOnBackHandlerChanged.value(null) }
-    }
-    val editingBudgetMonth = budgetSheetLauncher.editingMonth
-    if (budgetSheetShown && editingBudgetMonth != null) {
-        DarkBudgetSheet(
-            gateway = insightsGateway,
-            month = editingBudgetMonth,
-            onDismiss = {
-                budgetBackHandler = null
-                budgetSheetLauncher.dismiss()
-            },
-            modifier = Modifier.fillMaxSize(),
-            onBudgetChanged = {
-                budgetReloadNonce += 1
-                onBudgetChanged()
-            },
-            onBackHandlerChanged = { budgetBackHandler = it },
-            onBudgetBusyChanged = onBudgetBusyChanged,
-        )
-        return
     }
     val reportLoading = controller.reportLoading
     val reportResult = controller.reportResult
@@ -211,6 +179,7 @@ internal fun DarkInsightsTabScreen(
                             data = result.data,
                             showMonthly = resolvedMonth != null,
                             onManageBudget = openBudgetSheet,
+                            onRetryBudget = { budgetReloadNonce += 1 },
                         )
                     is DarkInsightsReportResult.Ready ->
                         darkInsightsReportItems(
@@ -218,6 +187,7 @@ internal fun DarkInsightsTabScreen(
                             data = result.data,
                             showMonthly = resolvedMonth != null,
                             onManageBudget = openBudgetSheet,
+                            onRetryBudget = { budgetReloadNonce += 1 },
                         )
                 }
             }

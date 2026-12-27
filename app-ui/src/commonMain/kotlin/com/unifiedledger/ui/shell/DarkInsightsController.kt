@@ -3,42 +3,26 @@ package com.unifiedledger.ui.shell
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.unifiedledger.application.LedgerClock
+import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806PeriodKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.plus
-
-/**
- * N8: freezes the month the budget sheet was opened for across report reloads. The sheet stays
- * mounted (and keeps its submission feedback) even while a data-version reload clears
- * `reportResult`; only an explicit dismiss clears the frozen month.
- */
-internal class DarkBudgetSheetLauncher {
-    var editingMonth by mutableStateOf<YearMonth?>(null)
-        private set
-
-    val isOpen: Boolean
-        get() = editingMonth != null
-
-    fun open(month: YearMonth?) {
-        if (editingMonth == null && month != null) editingMonth = month
-    }
-
-    fun dismiss() {
-        editingMonth = null
-    }
-}
+import kotlin.time.Clock
 
 internal class DarkInsightsController(
     private val gateway: DarkInsightsGateway?,
+    private val fallbackMonth: YearMonth = MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }),
+    initialSelectedMonth: YearMonth? = null,
 ) {
     var selectedKind by mutableStateOf(P806PeriodKind.MONTH)
         private set
 
     /** Explicit month anchor for the `月` stepper; `null` means "resolve the current month". */
-    var selectedMonth by mutableStateOf<YearMonth?>(null)
+    var selectedMonth by mutableStateOf<YearMonth?>(initialSelectedMonth)
         private set
 
     /** Explicit year anchor for the `年` stepper; `null` means "resolve the current year". */
@@ -60,8 +44,11 @@ internal class DarkInsightsController(
     var budgetLoading by mutableStateOf(false)
         private set
 
-    var budgetProgress by mutableStateOf<DarkBudgetProgress?>(null)
+    var budgetState by mutableStateOf<DarkBudgetReadState>(DarkBudgetReadState.Loading)
         private set
+
+    val budgetProgress: DarkBudgetProgress?
+        get() = (budgetState as? DarkBudgetReadState.Ready)?.progress
 
     var reloadNonce by mutableStateOf(0)
         private set
@@ -95,7 +82,8 @@ internal class DarkInsightsController(
     val stepperAvailable: Boolean
         get() =
             when (selectedKind) {
-                P806PeriodKind.MONTH -> selectedMonth != null || reportData?.resolvedPeriod != null
+                P806PeriodKind.MONTH ->
+                    selectedMonth != null || reportData?.resolvedPeriod != null || reportData?.hasNoPeriod == true
                 P806PeriodKind.YEAR -> selectedYear != null || reportData?.resolvedPeriod != null
                 else -> false
             }
@@ -109,7 +97,15 @@ internal class DarkInsightsController(
             }
 
     val resolvedMonth: YearMonth?
-        get() = if (selectedKind == P806PeriodKind.MONTH) reportData?.let(::darkInsightsResolvedMonth) else null
+        get() =
+            if (selectedKind == P806PeriodKind.MONTH) {
+                // An empty ledger answers NoPeriod (resolvedPeriod == null) for every kind, but the
+                // monthly budget surface still needs a concrete Shanghai target month so a budget
+                // set from Ledger on an empty ledger is immediately visible in Insights.
+                selectedMonth ?: reportData?.let(::darkInsightsResolvedMonth) ?: fallbackMonth
+            } else {
+                null
+            }
 
     val trendMonths: List<YearMonth>
         get() = resolvedMonth?.let(::darkInsightsTrendMonths).orEmpty()
@@ -138,6 +134,7 @@ internal class DarkInsightsController(
             P806PeriodKind.MONTH -> {
                 val current =
                     selectedMonth
+                        ?: resolvedMonth
                         ?: resolved?.let { period -> YearMonth(period.startDate.year, period.startDate.month) }
                         ?: return
                 val shifted = current.firstDay.plus(offset, DateTimeUnit.MONTH)
@@ -161,7 +158,7 @@ internal class DarkInsightsController(
         reportLoading = false
         trendResult = null
         trendLoading = false
-        budgetProgress = null
+        budgetState = DarkBudgetReadState.Loading
         budgetLoading = false
     }
 
@@ -175,7 +172,7 @@ internal class DarkInsightsController(
         reportLoading = true
         trendResult = null
         trendLoading = false
-        budgetProgress = null
+        budgetState = DarkBudgetReadState.Loading
         budgetLoading = false
     }
 
@@ -185,6 +182,19 @@ internal class DarkInsightsController(
         trendLoading = true
         trendResult = null
         trendReloadNonce += 1
+    }
+
+    /**
+     * Restores an explicitly requested historical month (for example when a budget sheet opened
+     * from Insights is dismissed after an external navigation recreated this controller). A null
+     * request leaves the current month anchor untouched.
+     */
+    fun restoreSelectedMonth(month: YearMonth?) {
+        if (month == null) return
+        if (selectedKind == P806PeriodKind.MONTH && selectedMonth == month) return
+        selectedKind = P806PeriodKind.MONTH
+        selectedMonth = month
+        resetSurface()
     }
 
     suspend fun loadReport() {
@@ -207,17 +217,25 @@ internal class DarkInsightsController(
             }
             return
         }
-        val result =
+        val envelope =
             try {
-                currentGateway.loadReport(requestPeriod)
+                currentGateway.loadReportForLanding(requestPeriod)
             } catch (cancelled: CancellationException) {
                 if (requestId == reportRequestId) reportLoading = false
                 throw cancelled
             } catch (failure: Exception) {
-                DarkInsightsReportResult.Failed(DARK_INSIGHTS_REPORT_FAILED_MESSAGE)
+                DarkInsightsReadEnvelope(
+                    generation = null,
+                    value = DarkInsightsReportResult.Failed(DARK_INSIGHTS_REPORT_FAILED_MESSAGE),
+                )
             }
         if (requestId != reportRequestId) return
-        reportResult = result
+        reportResult =
+            if (currentGateway.isCurrentGeneration(envelope.generation)) {
+                envelope.value
+            } else {
+                DarkInsightsReportResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE)
+            }
         reportResultPeriod = requestPeriod
         reportLoading = false
     }
@@ -234,43 +252,65 @@ internal class DarkInsightsController(
         val requestId = ++trendRequestId
         trendLoading = true
         trendResult = null
-        val result =
+        val envelope =
             try {
-                currentGateway.loadMonthlyTrend(months)
+                currentGateway.loadMonthlyTrendForLanding(months)
             } catch (cancelled: CancellationException) {
                 if (requestId == trendRequestId) trendLoading = false
                 throw cancelled
             } catch (failure: Exception) {
-                DarkInsightsTrendResult.Failed(DARK_INSIGHTS_TREND_FAILED_MESSAGE)
+                DarkInsightsReadEnvelope(
+                    generation = null,
+                    value = DarkInsightsTrendResult.Failed(DARK_INSIGHTS_TREND_FAILED_MESSAGE),
+                )
             }
         if (requestId != trendRequestId) return
-        trendResult = result
+        trendResult =
+            if (currentGateway.isCurrentGeneration(envelope.generation)) {
+                envelope.value
+            } else {
+                DarkInsightsTrendResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE)
+            }
         trendLoading = false
     }
 
     suspend fun loadBudget() {
         val currentGateway = gateway
         val month = resolvedMonth
-        if (selectedKind != P806PeriodKind.MONTH || month == null || currentGateway == null || !currentGateway.available) {
+        if (selectedKind != P806PeriodKind.MONTH) {
             budgetRequestId += 1
             budgetLoading = false
-            budgetProgress = null
+            budgetState = DarkBudgetReadState.Loading
+            return
+        }
+        if (month == null || currentGateway == null || !currentGateway.available) {
+            budgetRequestId += 1
+            budgetLoading = false
+            budgetState = DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
             return
         }
         val requestId = ++budgetRequestId
         budgetLoading = true
-        budgetProgress = null
-        val result =
+        budgetState = DarkBudgetReadState.Loading
+        val envelope =
             try {
-                currentGateway.loadMonthBudget(month)
+                currentGateway.loadMonthBudgetForLanding(month)
             } catch (cancelled: CancellationException) {
                 if (requestId == budgetRequestId) budgetLoading = false
                 throw cancelled
             } catch (failure: Exception) {
-                null
+                DarkInsightsReadEnvelope(
+                    generation = null,
+                    value = DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE),
+                )
             }
-        if (requestId != budgetRequestId) return
-        budgetProgress = result
+        if (requestId != budgetRequestId || month != resolvedMonth) return
+        budgetState =
+            if (currentGateway.isCurrentGeneration(envelope.generation)) {
+                envelope.value
+            } else {
+                DarkBudgetReadState.Failed(DARK_BUDGET_GENERATION_CHANGED_MESSAGE)
+            }
         budgetLoading = false
     }
 
