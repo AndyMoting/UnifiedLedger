@@ -15,6 +15,9 @@ import com.unifiedledger.ui.shell.QUIET_WAVE_SCALE
 import com.unifiedledger.ui.shell.QuietGlassButtonMotion
 import com.unifiedledger.ui.shell.QuietGlassProminentProfile
 import com.unifiedledger.ui.shell.QuietGlassStandardProfile
+import com.unifiedledger.ui.shell.QuietPressScrollAction
+import com.unifiedledger.ui.shell.QuietPressScrollGuard
+import com.unifiedledger.ui.shell.cancelForScroll
 import com.unifiedledger.ui.shell.quietQuickEntryEntranceState
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -415,6 +418,138 @@ class QuietGlassMotionTest {
         assertEquals(0f, over.translationFraction)
         assertEquals(1f, over.scale)
         assertEquals(1f, over.alpha)
+    }
+
+    @Test
+    fun scrollTakingOverMidPressCancelsSpringAndReleaseNeverClicks() {
+        val guard = QuietPressScrollGuard(touchSlopPx = 8f)
+        val motion = QuietGlassButtonMotion()
+        assertEquals(QuietPressScrollAction.NONE, guard.onRelease())
+        guard.onPress()
+        assertTrue(guard.isPressed)
+        motion.begin()
+        advanceFrame(motion)
+        advanceFrame(motion)
+        assertTrue(motion.pressure in 0f..1f)
+        assertTrue(motion.scale > 1f)
+
+        assertEquals(QuietPressScrollAction.CANCEL_PRESS, guard.onScrollStarted())
+        motion.cancelForScroll()
+        assertFalse(guard.isPressed)
+        assertTrue(guard.isCancelled)
+        assertEquals(
+            QuietPressScrollAction.NONE,
+            guard.onRelease(),
+            "a scroll-cancelled press can never activate a click",
+        )
+        assertTrue(stepUntilSettled(motion))
+        assertEquals(1f, motion.scale, 1e-4f)
+        assertEquals(1f, motion.iconScale, 1e-4f)
+        assertEquals(0f, motion.pressure, 1e-3f)
+        assertFalse(motion.isPressed)
+        assertFalse(motion.isAnimating)
+    }
+
+    @Test
+    fun dragBeyondSlopCancelsPressButJitterWithinSlopStillTaps() {
+        val tapGuard = QuietPressScrollGuard(touchSlopPx = 8f)
+        tapGuard.onPress()
+        assertEquals(QuietPressScrollAction.NONE, tapGuard.onMove(3f, 4f))
+        assertEquals(QuietPressScrollAction.NONE, tapGuard.onMove(2f, 1f))
+        assertEquals(QuietPressScrollAction.ACTIVATE, tapGuard.onRelease())
+        assertEquals(QuietPressScrollAction.NONE, tapGuard.onRelease(), "one click per press")
+
+        val scrollGuard = QuietPressScrollGuard(touchSlopPx = 8f)
+        scrollGuard.onPress()
+        assertEquals(QuietPressScrollAction.CANCEL_PRESS, scrollGuard.onMove(0f, 9f))
+        assertEquals(QuietPressScrollAction.NONE, scrollGuard.onMove(0f, 20f))
+        assertEquals(QuietPressScrollAction.NONE, scrollGuard.onScrollStarted())
+        assertEquals(QuietPressScrollAction.NONE, scrollGuard.onRelease())
+        // After a cancelled gesture a fresh press works again.
+        scrollGuard.onPress()
+        assertFalse(scrollGuard.isCancelled)
+        assertEquals(QuietPressScrollAction.ACTIVATE, scrollGuard.onRelease())
+
+        val cancelGuard = QuietPressScrollGuard(touchSlopPx = 8f)
+        cancelGuard.onPress()
+        assertEquals(QuietPressScrollAction.CANCEL_PRESS, cancelGuard.onCancel())
+        assertEquals(QuietPressScrollAction.NONE, cancelGuard.onCancel())
+        assertEquals(QuietPressScrollAction.NONE, cancelGuard.onRelease())
+        assertEquals(QuietPressScrollAction.CANCEL_PRESS, quietPressNoiseGuard())
+    }
+
+    @Test
+    fun reducedMotionScrollCancelSnapsToRestWithoutSpringTravel() {
+        val guard = QuietPressScrollGuard(touchSlopPx = 8f)
+        val motion = QuietGlassButtonMotion()
+        guard.onPress()
+        motion.begin(reduced = true)
+        assertEquals(1f + QUIET_PRESS_SWELL, motion.scale, 1e-6f)
+        assertFalse(motion.isAnimating)
+        assertEquals(QuietPressScrollAction.CANCEL_PRESS, guard.onScrollStarted())
+        motion.cancelForScroll(reduced = true)
+        assertEquals(QuietPressScrollAction.NONE, guard.onRelease())
+        assertFalse(motion.isAnimating)
+        assertEquals(1f, motion.scale, 1e-6f)
+        assertEquals(1f, motion.iconScale, 1e-6f)
+        assertEquals(0f, motion.pressure, 1e-6f)
+        assertFalse(motion.isPressed)
+        // Cancelling at rest is a no-op and never restarts the spring.
+        motion.cancelForScroll(reduced = true)
+        assertFalse(motion.isAnimating)
+    }
+
+    @Test
+    fun scrollCancelOfSettledPressWakesTheReturnSpring() {
+        val motion = QuietGlassButtonMotion()
+        motion.begin()
+        assertTrue(stepUntilSettled(motion))
+        assertEquals(1f, motion.pressure, 0f)
+        assertEquals(1f + QUIET_PRESS_SWELL, motion.scale, 0f)
+        assertTrue(motion.isPressed)
+        assertFalse(motion.isAnimating, "a settled press stops ticking frames")
+        val settledEpoch = motion.animationEpoch
+
+        motion.cancelForScroll()
+        assertTrue(motion.isAnimating, "cancelForScroll must restart the return spring after a settled press")
+        assertTrue(motion.animationEpoch > settledEpoch, "cancelForScroll must wake the frame loop")
+        assertFalse(motion.isPressed)
+
+        assertTrue(stepUntilSettled(motion))
+        assertEquals(0.0, motion.position, 0.0)
+        assertEquals(0.0, motion.velocity, 0.0)
+        assertEquals(0f, motion.pressure, 0f)
+        assertEquals(1f, motion.scale, 0f)
+        assertEquals(1f, motion.iconScale, 0f)
+        assertFalse(motion.isAnimating)
+
+        // Reduced motion snaps to rest immediately and still bumps the wake-up signal.
+        motion.begin()
+        assertTrue(stepUntilSettled(motion))
+        assertFalse(motion.isAnimating)
+        val reducedEpoch = motion.animationEpoch
+        motion.cancelForScroll(reduced = true)
+        assertFalse(motion.isAnimating)
+        assertTrue(motion.animationEpoch > reducedEpoch)
+        assertEquals(0f, motion.pressure, 0f)
+        assertEquals(1f, motion.scale, 0f)
+        assertEquals(0.0, motion.position, 0.0)
+
+        // Cancelling at rest stays a no-op and never bumps the wake-up signal.
+        val restEpoch = motion.animationEpoch
+        motion.cancelForScroll()
+        assertEquals(restEpoch, motion.animationEpoch)
+        assertFalse(motion.isAnimating)
+    }
+
+    private fun quietPressNoiseGuard(): QuietPressScrollAction {
+        val guard = QuietPressScrollGuard(touchSlopPx = 8f)
+        assertEquals(QuietPressScrollAction.NONE, guard.onMove(50f, 50f))
+        assertEquals(QuietPressScrollAction.NONE, guard.onScrollStarted())
+        assertEquals(QuietPressScrollAction.NONE, guard.onCancel())
+        assertEquals(QuietPressScrollAction.NONE, guard.onRelease())
+        guard.onPress()
+        return guard.onMove(10f, 0f)
     }
 
     private fun advanceFrame(motion: QuietGlassButtonMotion) {

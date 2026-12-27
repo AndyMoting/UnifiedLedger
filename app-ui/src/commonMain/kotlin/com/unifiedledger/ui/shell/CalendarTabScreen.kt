@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,9 @@ import ui.feice.mochi.basic.MochiChipGroup
 import ui.feice.mochi.basic.MochiSurface
 import kotlin.time.Clock
 
+/** The single authoritative header title for the Calendar tab (large header and compact chrome). */
+internal const val QUIET_CALENDAR_HEADER_TITLE: String = "收支日历"
+
 @Composable
 internal fun CalendarTabScreen(
     calendarGateway: CalendarReadGateway?,
@@ -69,10 +73,27 @@ internal fun CalendarTabScreen(
     onOpenTransaction: (TransactionId) -> Unit = {},
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
     privacyHidden: Boolean = LocalAmountMask.current,
+    onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
     val listState = rememberLazyListState()
+    val collapseProgress =
+        remember(listState) {
+            derivedStateOf {
+                quietHeaderCollapseProgress(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    LaunchedEffect(listState, onHeaderStateChange) {
+        val report = onHeaderStateChange ?: return@LaunchedEffect
+        report(QUIET_CALENDAR_HEADER_TITLE, collapseProgress.value)
+        snapshotFlow { collapseProgress.value }.collect { progress ->
+            report(QUIET_CALENDAR_HEADER_TITLE, progress)
+        }
+    }
     val fallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
     val savedStateScope = calendarSavedStateScope(calendarGateway?.ledgerId, ledgerGenerationKey)
     var restoredYear by rememberSaveable(savedStateScope) { mutableStateOf(fallbackMonth.year) }
@@ -196,13 +217,7 @@ internal fun CalendarTabScreen(
                     .fillMaxSize()
                     .quietScrollEdge(
                         enabled = true,
-                        top = QuietGlassDefaults.scrollEdgeTop,
-                        alpha = {
-                            quietScrollEdgeAlpha(
-                                listState.firstVisibleItemIndex,
-                                listState.firstVisibleItemScrollOffset,
-                            )
-                        },
+                        alpha = { collapseProgress.value },
                     ),
             state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
@@ -210,14 +225,17 @@ internal fun CalendarTabScreen(
         ) {
             item(key = "calendar-title") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(start = 48.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp)
+                            .padding(start = QUIET_HEADER_TITLE_SIDE_PADDING),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = "收支日历",
-                        color = colors.ink,
-                        style = DarkLedgerTheme.textStyles.headlineMedium,
+                    QuietCollapsingHeaderTitle(
+                        text = QUIET_CALENDAR_HEADER_TITLE,
+                        progress = { collapseProgress.value },
                         modifier = Modifier.weight(1f),
                     )
                     PrivacyMaskToggleButton()

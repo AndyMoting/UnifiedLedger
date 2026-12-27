@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
@@ -28,14 +30,12 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.ExternalNavigationChannel
 import com.unifiedledger.ui.ExternalNavigationRequest
-import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.delay
 import kotlinx.datetime.YearMonth
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.MochiBackdrop
-import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 
 @Composable
 internal fun DarkLedgerShellScaffold(
@@ -210,14 +210,15 @@ internal fun DarkLedgerShellScaffold(
         val colors = DarkLedgerTheme.colors
         val density = LocalDensity.current
         val navBarBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-        val dockBottomPadding = maxOf(DOCK_MIN_BOTTOM_MARGIN, navBarBottom)
-        val contentBottomClearance = dockBottomPadding + maxOf(DOCK_CONTENT_CLEARANCE, DOCK_HEIGHT + DOCK_MIN_BOTTOM_MARGIN)
-        val backdrop =
-            if (isIosLiquidGlassEnabled(LocalUiStylePreset.current)) {
-                rememberMochiBackdrop(background = colors.bg)
-            } else {
-                null
-            }
+        val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+        val dockBottomPadding = quietDockBottomPadding(navBarBottom)
+        val contentBottomClearance = quietContentBottomClearance(navBarBottom)
+        val effectiveContentBottomClearance =
+            quietEffectiveContentBottomClearance(
+                imeBottom = imeBottom,
+                contentBottomClearance = contentBottomClearance,
+            )
+        val backdrop = rememberQuietGlassBackdrop()
 
         val topOverlay =
             DarkShellOverlayBackHandler(
@@ -414,7 +415,19 @@ internal fun DarkLedgerShellScaffold(
                 LocalActiveGlassBackdrop provides backdrop,
             ) {
                 DarkShellDockOverlay(
-                    visible = !budgetSheetOpen && darkShellDockVisible(showMine, showSearch, showRecycleBin, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, selectedDetailTransactionId != null, selectedAccount != null),
+                    visible =
+                        !budgetSheetOpen &&
+                            darkShellDockVisible(
+                                showMine = showMine,
+                                showSearch = showSearch,
+                                showRecycleBin = showRecycleBin,
+                                annotationEditActive = annotationEditTransactionId != null,
+                                routeReplacementActive = routeReplacementActive,
+                                showLendingPositions = remaining6.showLendingPositions,
+                                detailActive = selectedDetailTransactionId != null,
+                                accountActive = selectedAccount != null,
+                                imeVisible = quietImeVisible(imeBottom),
+                            ),
                     selectedTab = selectedTab,
                     bottomPadding = dockBottomPadding,
                     onSelectTab = { tab ->
@@ -472,7 +485,7 @@ internal fun DarkLedgerShellScaffold(
                     shareRejection = shareRejection,
                     hoistedUnknownCount = hoistedUnknownCount,
                     toastMessage = toastMessage,
-                    contentBottomClearance = contentBottomClearance,
+                    contentBottomClearance = effectiveContentBottomClearance,
                     onDismissShareRejection = { onShareRejectionChange(null) },
                     onOpenMine = openMine,
                     swipeHost = swipeVoidHost,
@@ -666,6 +679,7 @@ internal fun DarkLedgerShellMainContent(
     var showCreateAccount by rememberSaveable { mutableStateOf(false) }
     var assetsCanCreate by rememberSaveable { mutableStateOf(false) }
     val tabStateHolder = rememberSaveableStateHolder()
+    val headerState = rememberSaveable(saver = QuietHeaderStateSaver) { QuietHeaderState() }
     val budgetSheetLauncher = remember { DarkBudgetSheetLauncher() }
     var budgetBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     val budgetTarget = budgetSheetLauncher.target
@@ -752,6 +766,13 @@ internal fun DarkLedgerShellMainContent(
             assetsCanCreate = false
         }
     }
+    val density = LocalDensity.current
+    val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+    val effectiveContentBottomClearance =
+        quietEffectiveContentBottomClearance(
+            imeBottom = imeBottom,
+            contentBottomClearance = contentBottomClearance,
+        )
     Box(modifier = Modifier.fillMaxSize()) {
         QuietGlassPage(
             backdrop = backdrop,
@@ -762,7 +783,7 @@ internal fun DarkLedgerShellMainContent(
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.statusBars),
                 ) {
-                    CompositionLocalProvider(LocalDockClearance provides contentBottomClearance) {
+                    CompositionLocalProvider(LocalDockClearance provides effectiveContentBottomClearance) {
                         tabStateHolder.SaveableStateProvider(selectedTab.name) {
                             if (tabContent != null) {
                                 tabContent(selectedTab)
@@ -780,6 +801,9 @@ internal fun DarkLedgerShellMainContent(
                                             onOpenRecycleBin = onOpenRecycleBin,
                                             onSwipeVoid = onSwipeVoid,
                                             onOpenBudget = openLedgerBudget,
+                                            onHeaderStateChange = { title, progress ->
+                                                headerState.update(DarkShellTab.LEDGER, title, progress)
+                                            },
                                         )
                                     DarkShellTab.CALENDAR ->
                                         CalendarTabScreen(
@@ -788,6 +812,9 @@ internal fun DarkLedgerShellMainContent(
                                             ledgerGenerationKey = ledgerGenerationKey,
                                             onOpenTransaction = onOpenTransaction,
                                             onOpenLedgerMonth = onOpenLedgerMonth,
+                                            onHeaderStateChange = { title, progress ->
+                                                headerState.update(DarkShellTab.CALENDAR, title, progress)
+                                            },
                                         )
                                     DarkShellTab.ASSETS ->
                                         DarkAssetsTabScreen(
@@ -805,6 +832,9 @@ internal fun DarkLedgerShellMainContent(
                                             createExpandedOverride = showCreateAccount,
                                             onCreateExpandedOverrideChange = { showCreateAccount = it },
                                             onCreateAvailableChange = { assetsCanCreate = it },
+                                            onHeaderStateChange = { title, progress ->
+                                                headerState.update(DarkShellTab.ASSETS, title, progress)
+                                            },
                                         )
                                     DarkShellTab.INSIGHTS ->
                                         DarkInsightsTabScreen(
@@ -816,6 +846,9 @@ internal fun DarkLedgerShellMainContent(
                                             onOpenBudget = openInsightsBudget,
                                             requestedMonth = insightsRequestedMonth,
                                             onRequestedMonthChange = onInsightsRequestedMonthChange,
+                                            onHeaderStateChange = { title, progress ->
+                                                headerState.update(DarkShellTab.INSIGHTS, title, progress)
+                                            },
                                         )
                                 }
                             }
@@ -831,6 +864,21 @@ internal fun DarkLedgerShellMainContent(
                             .windowInsetsPadding(WindowInsets.statusBars),
                 ) {
                     if (showMineAvatar) {
+                        if (tabContent == null) {
+                            val compactTitle = headerState.title(selectedTab)
+                            QuietCompactHeaderTitle(
+                                title = compactTitle,
+                                progress = { headerState.progress(selectedTab) },
+                                modifier =
+                                    Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(
+                                            start = QUIET_HEADER_CONTROL_MARGIN + QUIET_HEADER_CONTROL_SIZE + QUIET_HEADER_CONTROL_GAP,
+                                            end = QUIET_HEADER_CONTROL_MARGIN + QUIET_HEADER_CONTROL_SIZE + QUIET_HEADER_CONTROL_GAP,
+                                            top = QUIET_HEADER_CONTROL_MARGIN,
+                                        ).fillMaxWidth(),
+                            )
+                        }
                         if (selectedTab in darkShellMineAvatarTabs) {
                             DarkMineAvatarButton(
                                 onClick = onOpenMine,
