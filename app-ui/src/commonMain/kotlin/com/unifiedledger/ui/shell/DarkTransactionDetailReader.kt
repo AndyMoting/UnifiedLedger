@@ -10,6 +10,7 @@ import com.unifiedledger.ui.correctionCategoryOptions
 import com.unifiedledger.ui.detailCorrectionAffordancesVisible
 import com.unifiedledger.ui.transactionEditEntrance
 import com.unifiedledger.ui.transactionVersionHistoryFailureText
+import kotlinx.coroutines.CancellationException
 
 internal fun loadTransactionDetailInLease(
     facade: P503LedgerFacade,
@@ -58,7 +59,21 @@ internal fun loadTransactionDetailInLease(
                 }
             val editAccountOptions =
                 if (canEdit && snapshot != null) correctionAccountOptions(snapshot) else emptyList()
-            val historyResult = facade.queryTransactionVersionHistory?.query(transactionId)
+            // Version history is a section-local read: a failure here must never swallow the
+            // loaded transaction detail. The section surfaces its own retryable error instead.
+            val queryHistory = facade.queryTransactionVersionHistory
+            val historyResult =
+                if (queryHistory == null) {
+                    null
+                } else {
+                    try {
+                        queryHistory.query(transactionId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        TransactionVersionHistoryResult.Unavailable
+                    }
+                }
             val versionHistory =
                 (historyResult as? TransactionVersionHistoryResult.Success)
                     ?.history

@@ -293,6 +293,9 @@ data class DarkTransactionDetailData(
     val versionHistory: List<DarkVersionHistoryItem> = emptyList(),
     val versionHistoryError: String? = null,
     val isVoided: Boolean = false,
+    /** Raw persisted times for the statistics month projection; text fields stay display-only. */
+    val occurredAt: Instant? = null,
+    val statisticsAt: Instant? = null,
 )
 
 /** One read-only financial version row of the detail's `版本历史` block. */
@@ -584,6 +587,8 @@ internal fun darkTransactionDetailData(
         editAccountOptions = editAccountOptions,
         versionHistory = versionHistory,
         versionHistoryError = versionHistoryError,
+        occurredAt = detail.occurredAt,
+        statisticsAt = detail.statisticsAt,
     )
 
 internal fun darkVersionHistoryItems(history: TransactionVersionHistory): List<DarkVersionHistoryItem> =

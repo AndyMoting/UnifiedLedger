@@ -63,6 +63,8 @@ internal fun DarkLedgerShellOverlays(
     onEditSuccess: () -> Unit,
     onVoidSuccess: () -> Unit,
     onRestoreSuccess: () -> Unit,
+    ledgerGenerationKey: Int = 0,
+    onDetailBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
 ) {
     // Draw order mirrors darkShellOverlayRenderOrder (lowest top-overlay priority first), so the
     // topmost surface is always the one Back dismisses first.
@@ -137,6 +139,8 @@ internal fun DarkLedgerShellOverlays(
                 onStartRefund = onStartRefund,
                 onEditAnnotations = onEditAnnotations,
                 onOpenRouteReplacement = onOpenRouteReplacement,
+                ledgerGenerationKey = ledgerGenerationKey,
+                onBackHandlerChange = onDetailBackHandlerChanged,
             )
         }
     }

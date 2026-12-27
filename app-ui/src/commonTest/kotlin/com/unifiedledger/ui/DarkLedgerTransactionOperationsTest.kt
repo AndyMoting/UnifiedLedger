@@ -44,6 +44,41 @@ import kotlin.time.Instant
 
 class DarkLedgerTransactionOperationsTest {
     @Test
+    fun versionHistoryFailureKeepsDetailLoadedAndSurfacesSectionError() =
+        runBlocking {
+            val row =
+                darkLedgerReadExpenseRow(
+                    id = "t-history-fail",
+                    statisticsAt = Instant.parse("2026-12-10T02:00:00Z"),
+                    amountMinor = 500L,
+                    note = "午饭",
+                )
+            val port = DarkLedgerReadFakeReadPort(listOf(row))
+            port.manualCreatedIds = setOf("t-history-fail")
+            port.versionReadFailure = IllegalStateException("history unavailable")
+            val gateway =
+                LedgerLeaseDarkLedgerReadGateway(
+                    darkLedgerReadScopeFor(darkLedgerReadFacadeFor(port)),
+                )
+
+            val detail =
+                assertIs<DarkTransactionDetailResult.Loaded>(
+                    gateway.loadTransactionDetail(TransactionId("t-history-fail")),
+                ).data
+            assertEquals("午饭", detail.note)
+            assertEquals(
+                500L,
+                detail.legs
+                    .first()
+                    .amount.minorUnits,
+            )
+            assertTrue(detail.versionHistory.isEmpty())
+            assertEquals("无法读取版本历史（本地数据库不可用）。", detail.versionHistoryError)
+            assertEquals(Instant.parse("2026-12-10T02:00:00Z"), detail.statisticsAt)
+            assertEquals(Instant.parse("2026-12-10T02:00:00Z"), detail.occurredAt)
+        }
+
+    @Test
     fun loadTransactionDetailProjectsLegsTimesAndVoidEligibility() =
         runBlocking {
             val manualRow =

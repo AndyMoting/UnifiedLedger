@@ -25,7 +25,10 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 @Composable
-internal fun DarkVersionHistoryCard(detail: DarkTransactionDetailData) {
+internal fun DarkVersionHistoryCard(
+    detail: DarkTransactionDetailData,
+    onRetry: (() -> Unit)? = null,
+) {
     val colors = DarkLedgerTheme.colors
     val items = detail.versionHistory
     val shape = RoundedCornerShape(18.dp)
@@ -75,6 +78,14 @@ internal fun DarkVersionHistoryCard(detail: DarkTransactionDetailData) {
                 color = colors.signal,
                 fontSize = 12.sp,
             )
+            if (onRetry != null) {
+                DarkDetailActionButton(
+                    text = DARK_DETAIL_SECTION_RETRY_TEXT,
+                    enabled = true,
+                    primary = false,
+                    onClick = onRetry,
+                )
+            }
         }
     }
 }

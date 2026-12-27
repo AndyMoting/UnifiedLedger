@@ -130,6 +130,8 @@ internal fun DarkLedgerShellScaffold(
     onPendingExternalNavigationEncodedChange: (String?) -> Unit,
     onAccountFlowNestedBackHandlerChange: ((() -> Boolean)?) -> Unit,
     onInsightsNestedBackHandlerChange: ((() -> Boolean)?) -> Unit,
+    detailNestedBackHandler: (() -> Boolean)? = null,
+    onDetailNestedBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
 ) {
     val hoistedUnknownState =
         darkShellHoistedUnknownState(hoistedUnknownRequestsEncoded, hoistedUnknownRouteRequestsEncoded, hoistedBatchUnknownItemEncoded, hoistedBatchConfirmedAt)
@@ -231,6 +233,7 @@ internal fun DarkLedgerShellScaffold(
                 selectedTab = selectedTab,
                 accountBackHandler = accountFlowNestedBackHandler,
                 insightsBackHandler = insightsNestedBackHandler,
+                detailNestedBackHandler = detailNestedBackHandler,
                 shellBusyState = remaining6Wiring.effectiveShellBusyState,
                 routeReplacementDismissBlocked = remaining6Wiring.routeReplacementDismissBlocked,
                 detailSubmitting = detailSubmitting,
@@ -461,6 +464,7 @@ internal fun DarkLedgerShellScaffold(
                     onSelectedDetailIdChange = onSelectedDetailIdChange,
                     onDetailSubmittingChange = onDetailSubmittingChange,
                     onStartQuickEntry = openQuickEntry,
+                    onDetailNestedBackHandlerChange = onDetailNestedBackHandlerChange,
                 )
 
                 DarkShellSwipeBannersHost(
@@ -514,6 +518,7 @@ private fun DarkShellOverlaysSection(
     onSelectedDetailIdChange: (String?) -> Unit,
     onDetailSubmittingChange: (Boolean) -> Unit,
     onStartQuickEntry: (DarkEntryKind, String?, String?) -> Unit,
+    onDetailNestedBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
 ) {
     DarkLedgerShellOverlays(
         showMine = showMine,
@@ -616,6 +621,8 @@ private fun DarkShellOverlaysSection(
             onIncrementDataVersion()
             onToastMessageChange("已恢复")
         },
+        ledgerGenerationKey = ledgerGenerationKey,
+        onDetailBackHandlerChanged = onDetailNestedBackHandlerChange,
     )
 }
 

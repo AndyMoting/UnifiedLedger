@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -27,6 +29,54 @@ import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.VOID_REASON_NOTE_MAX_LENGTH
 import com.unifiedledger.domain.VoidReasonCode
+
+/** Identity-guarded slot for the active record's system-Back handler; stale disposals are no-ops. */
+private class DarkDetailNestedBackHandlerSlot {
+    private var owner: Any? = null
+    private var handler: (() -> Boolean)? = null
+
+    fun current(): (() -> Boolean)? = handler
+
+    fun register(
+        owner: Any,
+        handler: () -> Boolean,
+    ) {
+        this.owner = owner
+        this.handler = handler
+    }
+
+    fun clear(owner: Any) {
+        if (this.owner !== owner) return
+        this.owner = null
+        this.handler = null
+    }
+}
+
+@Composable
+private fun rememberDarkDetailSystemBackHandler(onBack: () -> Unit): () -> Boolean {
+    val latestOnBack = rememberUpdatedState(onBack)
+    return remember {
+        {
+            latestOnBack.value()
+            true
+        }
+    }
+}
+
+@Composable
+private fun DarkDetailNestedBackEffect(
+    isNestedRecord: Boolean,
+    handler: () -> Boolean,
+    slot: DarkDetailNestedBackHandlerSlot?,
+) {
+    val owner = remember { Any() }
+    DisposableEffect(isNestedRecord, handler, slot) {
+        if (isNestedRecord && slot != null) {
+            slot.register(owner, handler)
+        }
+        onDispose { slot?.clear(owner) }
+    }
+}
 
 @Composable
 internal fun DarkTransactionDetailSheet(
@@ -48,6 +98,94 @@ internal fun DarkTransactionDetailSheet(
     onEditAnnotations: (TransactionId) -> Unit = {},
     onOpenRouteReplacement: (TransactionId) -> Unit = {},
     openCategoryPickerOnLoad: Boolean = false,
+    ledgerGenerationKey: Int = 0,
+    onBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
+) {
+    var trail by remember(transactionId) { mutableStateOf<List<TransactionId>>(emptyList()) }
+    val recordBackHandlerSlot = remember { DarkDetailNestedBackHandlerSlot() }
+    val currentTransactionId = darkDetailNavigationCurrent(transactionId, trail)
+    val openRelated: (TransactionId) -> Unit = { target ->
+        darkDetailNavigationPush(
+            rootTransactionId = transactionId,
+            trail = trail,
+            targetTransactionId = target,
+        )?.let { next -> trail = next }
+    }
+    val dismissOrBack: () -> Unit = {
+        when (val step = darkDetailNavigationBack(trail)) {
+            is DarkDetailNavigationStep.Pop -> trail = step.trail
+            DarkDetailNavigationStep.CloseOverlay -> onDismiss()
+        }
+    }
+    val nestedBackHandler: (() -> Boolean)? =
+        if (trail.isNotEmpty()) {
+            remember(trail) {
+                {
+                    val handler = recordBackHandlerSlot.current()
+                    // Until the record sheet registers its handler, consume Back without popping.
+                    handler?.invoke() ?: true
+                }
+            }
+        } else {
+            null
+        }
+    val latestOnBackHandlerChange = rememberUpdatedState(onBackHandlerChange)
+    DisposableEffect(nestedBackHandler) {
+        latestOnBackHandlerChange.value(nestedBackHandler)
+        onDispose { latestOnBackHandlerChange.value(null) }
+    }
+    key(currentTransactionId.value) {
+        DarkTransactionRecordSheet(
+            gateway = gateway,
+            transactionId = currentTransactionId,
+            onDismiss = dismissOrBack,
+            onVoidSuccess = onVoidSuccess,
+            onEditSuccess = onEditSuccess,
+            modifier = modifier,
+            reloadKey = reloadKey,
+            newRequestId = newRequestId,
+            voidSnapshotProvider = voidSnapshotProvider,
+            unresolvedOperations = unresolvedOperations,
+            onSubmittingChange = onSubmittingChange,
+            tagMerchantGateway = tagMerchantGateway,
+            importGateway = importGateway,
+            entryRefundAvailable = entryRefundAvailable,
+            onStartRefund = onStartRefund,
+            onEditAnnotations = onEditAnnotations,
+            onOpenRouteReplacement = onOpenRouteReplacement,
+            openCategoryPickerOnLoad = openCategoryPickerOnLoad && trail.isEmpty(),
+            ledgerGenerationKey = ledgerGenerationKey,
+            onOpenRelatedTransaction = openRelated,
+            isNestedRecord = trail.isNotEmpty(),
+            backHandlerSlot = recordBackHandlerSlot,
+        )
+    }
+}
+
+@Composable
+private fun DarkTransactionRecordSheet(
+    gateway: DarkLedgerReadGateway?,
+    transactionId: TransactionId,
+    onDismiss: () -> Unit,
+    onVoidSuccess: () -> Unit = {},
+    onEditSuccess: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    reloadKey: Int = 0,
+    newRequestId: () -> RequestId = { darkRandomRequestId() },
+    voidSnapshotProvider: DarkVoidRequestSnapshotProvider? = gateway as? DarkVoidRequestSnapshotProvider,
+    unresolvedOperations: DarkUnresolvedOperationHolder? = null,
+    onSubmittingChange: (Boolean) -> Unit = {},
+    tagMerchantGateway: DarkTagMerchantGateway? = null,
+    importGateway: DarkImportGateway? = null,
+    entryRefundAvailable: Boolean = false,
+    onStartRefund: (TransactionId) -> Unit = {},
+    onEditAnnotations: (TransactionId) -> Unit = {},
+    onOpenRouteReplacement: (TransactionId) -> Unit = {},
+    openCategoryPickerOnLoad: Boolean = false,
+    ledgerGenerationKey: Int = 0,
+    onOpenRelatedTransaction: (TransactionId) -> Unit = {},
+    isNestedRecord: Boolean = false,
+    backHandlerSlot: DarkDetailNestedBackHandlerSlot? = null,
 ) {
     var detail by remember { mutableStateOf<DarkTransactionDetailData?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -113,30 +251,31 @@ internal fun DarkTransactionDetailSheet(
     val inlinePendingRecovery = unresolvedOperations?.pendingEdit(ledgerIdForStore, transactionId) != null
     val annotationAvailable = tagMerchantGateway?.annotationAvailable == true
     val loadedVersion = loadedDetail?.editOrigin?.currentVersionId ?: loadedDetail?.currentVersionId
-    val amountEditable =
+    val historyUi =
+        rememberDarkDetailHistoryUiState(
+            gateway = gateway,
+            tagMerchantGateway = tagMerchantGateway,
+            transactionId = transactionId,
+            merchantId = annotation?.merchantId,
+            ledgerGenerationKey = ledgerGenerationKey,
+            reloadKey = reloadKey,
+            reloadNonce = reloadNonce,
+            detail = loadedDetail,
+            scope = scope,
+        )
+    val retryVersionHistory: () -> Unit = { reloadNonce += 1 }
+    val inlineEditable: (DarkInlineField) -> Boolean = { field ->
         darkDetailInlineFieldEditable(
-            field = DarkInlineField.AMOUNT,
+            field = field,
             detail = loadedDetail,
             actionsEnabled = actionsEnabled,
             annotationAvailable = annotationAvailable,
             pendingRecovery = inlinePendingRecovery,
         )
-    val noteEditable =
-        darkDetailInlineFieldEditable(
-            field = DarkInlineField.NOTE,
-            detail = loadedDetail,
-            actionsEnabled = actionsEnabled,
-            annotationAvailable = annotationAvailable,
-            pendingRecovery = inlinePendingRecovery,
-        )
-    val categoryEditable =
-        darkDetailInlineFieldEditable(
-            field = DarkInlineField.CATEGORY,
-            detail = loadedDetail,
-            actionsEnabled = actionsEnabled,
-            annotationAvailable = annotationAvailable,
-            pendingRecovery = inlinePendingRecovery,
-        )
+    }
+    val amountEditable = inlineEditable(DarkInlineField.AMOUNT)
+    val noteEditable = inlineEditable(DarkInlineField.NOTE)
+    val categoryEditable = inlineEditable(DarkInlineField.CATEGORY)
     LaunchedEffect(loadedVersion) {
         if (inlineState.invalidateIfVersionChanged(loadedVersion)) {
             editController.clearMessage()
@@ -154,6 +293,7 @@ internal fun DarkTransactionDetailSheet(
         loadedVersion,
         actionsEnabled,
         inlinePendingRecovery,
+        isNestedRecord,
     ) {
         if (
             !categoryPickerOnLoadConsumed &&
@@ -162,6 +302,7 @@ internal fun DarkTransactionDetailSheet(
                 detail = loadedDetail,
                 actionsEnabled = actionsEnabled,
                 pendingRecovery = inlinePendingRecovery,
+                isNestedRecord = isNestedRecord,
             )
         ) {
             categoryPickerOnLoadConsumed = true
@@ -237,14 +378,7 @@ internal fun DarkTransactionDetailSheet(
     val startInlineEdit: (DarkInlineField) -> Unit = { field ->
         val origin = detail?.editOrigin
         val version = origin?.currentVersionId
-        val allowed =
-            darkDetailInlineFieldEditable(
-                field = field,
-                detail = detail,
-                actionsEnabled = actionsEnabled,
-                annotationAvailable = annotationAvailable,
-                pendingRecovery = inlinePendingRecovery,
-            )
+        val allowed = inlineEditable(field)
         if (origin != null && version != null && allowed) {
             val seedText =
                 when (field) {
@@ -329,19 +463,21 @@ internal fun DarkTransactionDetailSheet(
         }
     }
     val dismissDetailOrCancelInline: () -> Unit = {
-        when {
-            anySubmitting -> Unit
-            inlineState.isEditing -> {
+        when (darkDetailDismissStep(anySubmitting, inlineState.isEditing, categoryPickerOpen)) {
+            DarkDetailDismissStep.IGNORE_SUBMITTING -> Unit
+            DarkDetailDismissStep.CANCEL_INLINE_EDIT -> {
                 inlineState.cancel()
                 editController.clearMessage()
             }
-            categoryPickerOpen -> {
+            DarkDetailDismissStep.CLOSE_CATEGORY_PICKER -> {
                 categoryPickerOpen = false
                 editController.clearMessage()
             }
-            else -> onDismiss()
+            DarkDetailDismissStep.DISMISS -> onDismiss()
         }
     }
+    val nestedSystemBackHandler = rememberDarkDetailSystemBackHandler(dismissDetailOrCancelInline)
+    DarkDetailNestedBackEffect(isNestedRecord, nestedSystemBackHandler, backHandlerSlot)
     val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     val topBarInset = statusBarTop + DETAIL_TOP_BAR_HEIGHT.dp
     QuietGlassSheetScaffold(
@@ -356,11 +492,12 @@ internal fun DarkTransactionDetailSheet(
                 DarkDetailTopBar(
                     onDismiss = dismissDetailOrCancelInline,
                     enabled = !anySubmitting,
+                    isNested = isNestedRecord,
                 )
             }
         },
         body = {
-            val contentReady = !loading && loadError == null && detail != null
+            val contentReady = darkDetailContentReady(detail)
             Box(
                 modifier =
                     Modifier
@@ -376,20 +513,7 @@ internal fun DarkTransactionDetailSheet(
             ) {
                 val loaded = detail
                 when {
-                    loading -> DarkDetailPlainMessage(text = "正在读取交易详情…")
-                    loadError != null -> {
-                        DarkDetailErrorState(
-                            message = loadError.orEmpty(),
-                            onRetry = { reloadNonce += 1 },
-                        )
-                    }
-                    loaded == null -> {
-                        DarkDetailErrorState(
-                            message = DARK_DETAIL_READ_FAILED_MESSAGE,
-                            onRetry = { reloadNonce += 1 },
-                        )
-                    }
-                    else -> {
+                    loaded != null -> {
                         DarkDetailContent(
                             detail = loaded,
                             annotation = annotation,
@@ -476,6 +600,22 @@ internal fun DarkTransactionDetailSheet(
                             onConfirmInlineEdit = confirmInlineEdit,
                             onCancelInlineEdit = cancelInlineEdit,
                             onOpenCategoryPicker = openCategoryPicker,
+                            historyUi = historyUi,
+                            onRetryVersionHistory = retryVersionHistory,
+                            onOpenRelatedTransaction = onOpenRelatedTransaction,
+                        )
+                    }
+                    loading -> DarkDetailPlainMessage(text = "正在读取交易详情…")
+                    loadError != null -> {
+                        DarkDetailErrorState(
+                            message = loadError.orEmpty(),
+                            onRetry = { reloadNonce += 1 },
+                        )
+                    }
+                    else -> {
+                        DarkDetailErrorState(
+                            message = DARK_DETAIL_READ_FAILED_MESSAGE,
+                            onRetry = { reloadNonce += 1 },
                         )
                     }
                 }

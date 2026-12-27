@@ -27,6 +27,29 @@ internal fun darkDetailActionsEnabled(
     editUnresolved: Boolean,
 ): Boolean = !anySubmitting && !voidUnresolved && !editUnresolved
 
+/** Shared dismiss order for the top-bar Back button and Android system Back on a detail record. */
+internal enum class DarkDetailDismissStep {
+    IGNORE_SUBMITTING,
+    CANCEL_INLINE_EDIT,
+    CLOSE_CATEGORY_PICKER,
+    DISMISS,
+}
+
+internal fun darkDetailDismissStep(
+    anySubmitting: Boolean,
+    inlineEditing: Boolean,
+    categoryPickerOpen: Boolean,
+): DarkDetailDismissStep =
+    when {
+        anySubmitting -> DarkDetailDismissStep.IGNORE_SUBMITTING
+        inlineEditing -> DarkDetailDismissStep.CANCEL_INLINE_EDIT
+        categoryPickerOpen -> DarkDetailDismissStep.CLOSE_CATEGORY_PICKER
+        else -> DarkDetailDismissStep.DISMISS
+    }
+
+/** Detail content stays ready while a reload keeps the previous snapshot rendered. */
+internal fun darkDetailContentReady(detail: DarkTransactionDetailData?): Boolean = detail != null
+
 /** Maps one inline-edit field to its compact surface; amount/note edit in place, others open pickers. */
 internal fun darkDetailInlineRoute(field: DarkInlineField): DarkInlineEditRoute =
     when (field) {
@@ -79,8 +102,10 @@ internal fun darkDetailOpenCategoryPickerOnLoad(
     detail: DarkTransactionDetailData?,
     actionsEnabled: Boolean,
     pendingRecovery: Boolean,
+    isNestedRecord: Boolean = false,
 ): Boolean =
     openCategoryPickerOnLoad &&
+        !isNestedRecord &&
         detail != null &&
         !detail.isVoided &&
         detail.canEdit &&

@@ -73,20 +73,6 @@ internal fun DarkDetailAmountCard(
         modifier = cardModifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = detail.kindLabel,
-                color = colors.muted,
-                style = textStyles.bodySmall,
-                modifier = Modifier.weight(1f),
-            )
-            if (single != null && amountEditable && !amountEditing) {
-                DarkDetailInlineAffordance(label = "点按修改金额")
-            }
-        }
         if (single != null) {
             if (amountEditing) {
                 DarkDetailInlineAmountEditor(
@@ -140,37 +126,45 @@ internal fun DarkDetailAmountCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = detail.kindLabel,
+                    color = colors.muted,
+                    style = textStyles.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                if (amountEditable && !amountEditing) {
+                    DarkDetailInlineAffordance(label = "点按修改金额")
+                }
+            }
         } else {
             detail.legs.forEach { leg ->
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = leg.accountName,
-                            color = colors.ink,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = leg.categoryText,
-                            color = colors.muted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
                     Text(
                         text = darkDetailSignedAmount(leg, masked),
                         color = darkDetailAmountColor(leg.amount.minorUnits),
                         style = textStyles.titleMedium.tabularNumbers(),
                     )
+                    Text(
+                        text = "${leg.accountName} · ${leg.categoryText}",
+                        color = colors.ink2,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
+            Text(
+                text = detail.kindLabel,
+                color = colors.muted,
+                style = textStyles.bodySmall,
+            )
         }
     }
 }
@@ -199,19 +193,19 @@ internal fun DarkDetailInfoCard(
     onCancelNote: () -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
-    val sameTime = detail.occurredAtText == detail.statisticsAtText
     val noteValue = detail.note?.takeIf { it.isNotBlank() } ?: "无备注"
     QuietTonalCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         DarkDetailInfoRow(
-            label = if (sameTime) "时间" else "发生时间",
-            value = detail.occurredAtText,
+            label = "统计时间",
+            value = detail.statisticsAtText.ifBlank { DARK_DETAIL_TIME_MISSING_TEXT },
         )
-        if (!sameTime) {
-            DarkDetailInfoRow(label = "统计时间", value = detail.statisticsAtText)
-        }
+        DarkDetailInfoRow(
+            label = "资金发生时间",
+            value = detail.occurredAtText.ifBlank { DARK_DETAIL_TIME_MISSING_TEXT },
+        )
         DarkDetailInfoRow(label = "来源", value = detail.creationEntryLabel)
         when {
             noteEditing -> {

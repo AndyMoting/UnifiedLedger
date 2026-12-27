@@ -53,6 +53,34 @@ class DarkShellNestedBackTest {
             ).overlay,
         )
 
+        // A nested detail record consumes Back while its bounded navigation trail is non-empty;
+        // without a nested handler the root detail sheet still dismisses normally.
+        val detailNestedHandler = { true }
+        val detailNested =
+            assertIs<DarkShellAndroidBackAction.InvokeDetailNested>(
+                darkShellAndroidBackAction(
+                    topOverlay = DarkShellOverlay.DETAIL,
+                    showMine = false,
+                    selectedTab = DarkShellTab.LEDGER,
+                    accountNestedBackHandler = reconciliationBackHandler,
+                    insightsNestedBackHandler = budgetBackHandler,
+                    detailNestedBackHandler = detailNestedHandler,
+                ),
+            )
+        assertSame(detailNestedHandler, detailNested.handler)
+        assertEquals(
+            DarkShellOverlay.DETAIL,
+            assertIs<DarkShellAndroidBackAction.DismissOverlay>(
+                darkShellAndroidBackAction(
+                    topOverlay = DarkShellOverlay.DETAIL,
+                    showMine = false,
+                    selectedTab = DarkShellTab.LEDGER,
+                    accountNestedBackHandler = reconciliationBackHandler,
+                    insightsNestedBackHandler = budgetBackHandler,
+                ),
+            ).overlay,
+        )
+
         // Mine handles its own Back; the shell does not steal it for the Insights budget handler.
         assertEquals(
             DarkShellAndroidBackAction.Unhandled,

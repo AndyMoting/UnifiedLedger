@@ -7,11 +7,13 @@ import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.ui.shell.DarkDetailDismissStep
 import com.unifiedledger.ui.shell.DarkDetailInlineState
 import com.unifiedledger.ui.shell.DarkDetailLeg
 import com.unifiedledger.ui.shell.DarkInlineEditRoute
 import com.unifiedledger.ui.shell.DarkInlineField
 import com.unifiedledger.ui.shell.DarkTransactionDetailData
+import com.unifiedledger.ui.shell.darkDetailDismissStep
 import com.unifiedledger.ui.shell.darkDetailInlineAmountDisplay
 import com.unifiedledger.ui.shell.darkDetailInlineEditingAllowed
 import com.unifiedledger.ui.shell.darkDetailInlineFieldEditable
@@ -229,6 +231,15 @@ class DarkDetailInlineEditTest {
         val editable = detail()
         assertTrue(darkDetailOpenCategoryPickerOnLoad(true, editable, actionsEnabled = true, pendingRecovery = false))
         assertFalse(darkDetailOpenCategoryPickerOnLoad(false, editable, actionsEnabled = true, pendingRecovery = false))
+        assertFalse(
+            darkDetailOpenCategoryPickerOnLoad(
+                openCategoryPickerOnLoad = true,
+                detail = editable,
+                actionsEnabled = true,
+                pendingRecovery = false,
+                isNestedRecord = true,
+            ),
+        )
         assertFalse(darkDetailOpenCategoryPickerOnLoad(true, null, actionsEnabled = true, pendingRecovery = false))
         assertFalse(
             darkDetailOpenCategoryPickerOnLoad(
@@ -264,6 +275,35 @@ class DarkDetailInlineEditTest {
         )
         assertFalse(darkDetailOpenCategoryPickerOnLoad(true, editable, actionsEnabled = false, pendingRecovery = false))
         assertFalse(darkDetailOpenCategoryPickerOnLoad(true, editable, actionsEnabled = true, pendingRecovery = true))
+    }
+
+    @Test
+    fun systemBackSharesTheInlineAwareDismissOrderWithTopBarBack() {
+        assertEquals(
+            DarkDetailDismissStep.IGNORE_SUBMITTING,
+            darkDetailDismissStep(anySubmitting = true, inlineEditing = false, categoryPickerOpen = false),
+        )
+        assertEquals(
+            DarkDetailDismissStep.IGNORE_SUBMITTING,
+            darkDetailDismissStep(anySubmitting = true, inlineEditing = true, categoryPickerOpen = true),
+        )
+        assertEquals(
+            DarkDetailDismissStep.CANCEL_INLINE_EDIT,
+            darkDetailDismissStep(anySubmitting = false, inlineEditing = true, categoryPickerOpen = false),
+        )
+        // An open inline draft cancels first even when the category picker is also open.
+        assertEquals(
+            DarkDetailDismissStep.CANCEL_INLINE_EDIT,
+            darkDetailDismissStep(anySubmitting = false, inlineEditing = true, categoryPickerOpen = true),
+        )
+        assertEquals(
+            DarkDetailDismissStep.CLOSE_CATEGORY_PICKER,
+            darkDetailDismissStep(anySubmitting = false, inlineEditing = false, categoryPickerOpen = true),
+        )
+        assertEquals(
+            DarkDetailDismissStep.DISMISS,
+            darkDetailDismissStep(anySubmitting = false, inlineEditing = false, categoryPickerOpen = false),
+        )
     }
 
     @Test

@@ -17,6 +17,7 @@ internal fun DarkShellOverlayBackHandler(
     selectedTab: DarkShellTab,
     accountBackHandler: (() -> Boolean)?,
     insightsBackHandler: (() -> Boolean)?,
+    detailNestedBackHandler: (() -> Boolean)? = null,
     shellBusyState: DarkShellBusyState,
     routeReplacementDismissBlocked: Boolean,
     detailSubmitting: Boolean,
@@ -50,6 +51,7 @@ internal fun DarkShellOverlayBackHandler(
             selectedTab = selectedTab,
             accountNestedBackHandler = accountBackHandler,
             insightsNestedBackHandler = insightsBackHandler,
+            detailNestedBackHandler = detailNestedBackHandler,
         )
     backHandler(action != DarkShellAndroidBackAction.Unhandled) {
         when (action) {
@@ -65,6 +67,9 @@ internal fun DarkShellOverlayBackHandler(
             }
             is DarkShellAndroidBackAction.InvokeInsightsNested -> {
                 if (!action.handler() && !shellBusyState.budgetSubmitting) onFallbackInsightsBack()
+            }
+            is DarkShellAndroidBackAction.InvokeDetailNested -> {
+                if (!detailSubmitting && !action.handler()) onDismissDetail()
             }
             is DarkShellAndroidBackAction.DismissOverlay -> {
                 val dismissBlocked =
