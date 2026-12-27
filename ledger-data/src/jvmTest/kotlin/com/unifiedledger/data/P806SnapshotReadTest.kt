@@ -874,6 +874,7 @@ class P806SnapshotReadTest {
                 insertTransaction(driver, "tx-st-usd", "EXPENSE", null, "2026-11-05T00:00:00Z", "2026-11-05T00:00:00Z", listOf(usdExpense to 1_000L, usdCash to -1_000L), currency = usd)
             }
             val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+
             fun stats(accountId: AccountId): P806AccountStatsSnapshot =
                 assertIs<P806SnapshotResult.Success<P806AccountStatsSnapshot>>(
                     adapter.readAccountStatsSnapshot(P806AccountStatsRequest(ledgerId, accountId, expectedCatalogVersion = version)),

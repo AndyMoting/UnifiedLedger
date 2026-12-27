@@ -92,7 +92,10 @@ class DarkAccountStatsTest {
             minorUnits = 100_000L,
         )
 
-    private fun postingItem(id: String, minorUnits: Long = -3_580L): DarkAccountPostingItem =
+    private fun postingItem(
+        id: String,
+        minorUnits: Long = -3_580L,
+    ): DarkAccountPostingItem =
         DarkAccountPostingItem(
             postingId = PostingId(id),
             transactionId = TransactionId("tx-$id"),
@@ -118,16 +121,14 @@ class DarkAccountStatsTest {
         )
 
     private abstract class StatsReadGateway : DarkLedgerReadGateway {
-        override suspend fun loadLedgerMonth(month: YearMonth?): DarkLedgerMonthResult =
-            DarkLedgerMonthResult.Unavailable("unused")
+        override suspend fun loadLedgerMonth(month: YearMonth?): DarkLedgerMonthResult = DarkLedgerMonthResult.Unavailable("unused")
 
         override suspend fun loadNextLedgerPage(
             month: YearMonth,
             cursor: LedgerCurrentStateReadPort.LedgerFlowCursor,
         ): DarkLedgerPageResult = DarkLedgerPageResult.Unavailable("unused")
 
-        override suspend fun loadTransactionDetail(transactionId: TransactionId): DarkTransactionDetailResult =
-            DarkTransactionDetailResult.Unavailable("unused")
+        override suspend fun loadTransactionDetail(transactionId: TransactionId): DarkTransactionDetailResult = DarkTransactionDetailResult.Unavailable("unused")
 
         override suspend fun voidTransaction(
             transactionId: TransactionId,

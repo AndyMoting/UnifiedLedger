@@ -329,8 +329,7 @@ private fun DarkAccountStatsFailure(
     }
 }
 
-internal fun darkAccountStatsToggleLabel(expanded: Boolean): String =
-    if (expanded) "收起收支汇总" else "展开收支汇总"
+internal fun darkAccountStatsToggleLabel(expanded: Boolean): String = if (expanded) "收起收支汇总" else "展开收支汇总"
 
 @Composable
 private fun DarkAccountStatsFiguresRow(presentation: DarkAccountStatsPresentation) {

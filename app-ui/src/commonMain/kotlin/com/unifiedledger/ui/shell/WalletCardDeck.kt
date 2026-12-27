@@ -222,7 +222,8 @@ internal fun WalletCardDeck(
                     }
                 }
                 is WalletDeckGestureEvent.PointerCancel,
-                is WalletDeckGestureEvent.SecondPointerDown -> {
+                is WalletDeckGestureEvent.SecondPointerDown,
+                -> {
                     if (dragMotion.isDragging || dragMotion.isAnimating) {
                         dragMotion.release(target = 0f, reducedMotion = reducedMotion)
                     }
@@ -510,7 +511,14 @@ private fun WalletDeckMainCard(
     val effectivePressed = pressed || pressedByGesture
     val elevation by
         animateDpAsState(
-            targetValue = if (effectivePressed) 2.dp else if (hovered) 16.dp else 10.dp,
+            targetValue =
+                if (effectivePressed) {
+                    2.dp
+                } else if (hovered) {
+                    16.dp
+                } else {
+                    10.dp
+                },
             animationSpec = elevationAnimationSpec,
             label = "wallet-card-elevation",
         )
@@ -618,8 +626,7 @@ private fun WalletDeckInactiveHeader(
                     shadowElevation = CARD_HEADER_HOVER_LIFT_DP.dp.toPx() * hoverLift
                     shape = cardShape
                     clip = true
-                }
-                .clip(cardShape)
+                }.clip(cardShape)
                 .background(Color(face.primaryArgb))
                 .clickable(
                     interactionSource = interactionSource,

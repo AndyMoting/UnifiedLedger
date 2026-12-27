@@ -265,6 +265,7 @@ class P806PortDefaultsAndAxisTest {
         override fun readDrilldownSnapshot(request: P806DrilldownRequest): P806SnapshotResult<P806DrilldownSnapshot> = throw UnsupportedOperationException("unwired")
 
         override fun readAccountPostingsSnapshot(request: P806AccountRequest): P806SnapshotResult<P806AccountSnapshot> = throw IllegalStateException("unwired")
+
         override fun readAccountStatsSnapshot(request: P806AccountStatsRequest): P806SnapshotResult<P806AccountStatsSnapshot> = throw IllegalStateException("unwired stats")
     }
 

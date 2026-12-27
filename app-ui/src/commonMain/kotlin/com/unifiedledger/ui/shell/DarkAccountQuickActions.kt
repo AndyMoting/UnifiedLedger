@@ -39,8 +39,7 @@ internal data class DarkAccountFlowQuickPrefill(
 )
 
 /** Active accounts offer both entry and transfer shortcuts; disabled accounts offer none. */
-internal fun darkAccountFlowQuickActions(account: DarkAssetAccountItem): List<DarkAccountFlowQuickAction> =
-    if (account.active) DarkAccountFlowQuickAction.entries.toList() else emptyList()
+internal fun darkAccountFlowQuickActions(account: DarkAssetAccountItem): List<DarkAccountFlowQuickAction> = if (account.active) DarkAccountFlowQuickAction.entries.toList() else emptyList()
 
 /** Builds a prefill payload only for an active account; disabled accounts never pass prefill. */
 internal fun darkAccountFlowQuickPrefill(

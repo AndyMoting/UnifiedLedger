@@ -239,8 +239,7 @@ internal data class WalletDeckGestureTransition(
     val ownsPointer: Boolean = true,
 )
 
-private fun idleTransition(ownsPointer: Boolean = false): WalletDeckGestureTransition =
-    WalletDeckGestureTransition(state = WalletDeckGestureState(), ownsPointer = ownsPointer)
+private fun idleTransition(ownsPointer: Boolean = false): WalletDeckGestureTransition = WalletDeckGestureTransition(state = WalletDeckGestureState(), ownsPointer = ownsPointer)
 
 /**
  * Pure wallet-deck gesture reducer.
@@ -257,7 +256,7 @@ internal fun walletDeckGestureReduce(
     event: WalletDeckGestureEvent,
     context: WalletDeckGestureContext,
 ): WalletDeckGestureTransition {
-    when (event) {
+    return when (event) {
         is WalletDeckGestureEvent.PointerDown -> {
             if (state.isActive) {
                 if (state.pointerId == event.pointerId) return WalletDeckGestureTransition(state = state)

@@ -4,6 +4,7 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.ui.shell.DarkAssetAccountItem
 import com.unifiedledger.ui.shell.WalletCardAccount
 import com.unifiedledger.ui.shell.WalletDeckCycleDirection
 import com.unifiedledger.ui.shell.WalletDeckGestureCardZone
@@ -149,12 +150,14 @@ class WalletDeckGestureTest {
         val out = exitRecorder.dispatch(WalletDeckGestureEvent.PointerMove(1L, 500f, -1f))
         assertEquals(WalletDeckGestureMode.IDLE, out.state.mode)
         assertTrue(out.effects.isEmpty())
+        gate.cancelGesture()
         exitRecorder.dispatch(WalletDeckGestureEvent.PointerUp(1L, 500f, -1f))
         assertTrue(exitRecorder.effects.isEmpty())
         assertFalse(gate.confirm(onHaptic = { haptics += 1 }))
         assertEquals(0, haptics)
 
         // Pointer cancel with no commit.
+        gate.beginGesture()
         val cancelRecorder = Recorder(ctx)
         cancelRecorder.dispatch(WalletDeckGestureEvent.PointerDown(1L, 500f, 80f))
         cancelRecorder.dispatch(WalletDeckGestureEvent.PointerMove(1L, 180f, 80f))
@@ -162,10 +165,12 @@ class WalletDeckGestureTest {
         val cancelled = cancelRecorder.dispatch(WalletDeckGestureEvent.PointerCancel(1L))
         assertEquals(WalletDeckGestureMode.IDLE, cancelled.state.mode)
         assertTrue(cancelled.effects.isEmpty())
+        gate.cancelGesture()
         assertFalse(gate.confirm(onHaptic = { haptics += 1 }))
         assertEquals(0, haptics)
 
         // Second pointer intervention cancels the active gesture with zero effects and feedback.
+        gate.beginGesture()
         val secondRecorder = Recorder(ctx)
         secondRecorder.dispatch(WalletDeckGestureEvent.PointerDown(1L, 500f, 80f))
         secondRecorder.dispatch(WalletDeckGestureEvent.LongPress(1L))
@@ -173,15 +178,18 @@ class WalletDeckGestureTest {
         val second = secondRecorder.dispatch(WalletDeckGestureEvent.SecondPointerDown(2L))
         assertEquals(WalletDeckGestureMode.IDLE, second.state.mode)
         assertTrue(second.effects.isEmpty())
+        gate.cancelGesture()
         assertFalse(gate.confirm(onHaptic = { haptics += 1 }))
         assertEquals(0, haptics)
 
         // A different pointer down while active also cancels instead of stacking gestures.
+        gate.beginGesture()
         val otherRecorder = Recorder(ctx)
         otherRecorder.dispatch(WalletDeckGestureEvent.PointerDown(1L, 500f, 80f))
         val other = otherRecorder.dispatch(WalletDeckGestureEvent.PointerDown(2L, 500f, 200f))
         assertEquals(WalletDeckGestureMode.IDLE, other.state.mode)
         assertTrue(other.effects.isEmpty())
+        gate.cancelGesture()
         assertFalse(gate.confirm(onHaptic = { haptics += 1 }))
     }
 
@@ -270,7 +278,7 @@ class WalletDeckGestureTest {
         expand.dispatch(WalletDeckGestureEvent.PointerMove(1L, 500f, 5f))
         assertTrue(expand.effects.isEmpty())
         expand.dispatch(WalletDeckGestureEvent.PointerUp(1L, 500f, 5f))
-        assertEquals(listOf(WalletDeckGestureEffect.RequestExpandAll), expand.effects)
+        assertEquals(listOf<WalletDeckGestureEffect>(WalletDeckGestureEffect.RequestExpandAll), expand.effects)
         assertEquals(WalletDeckGestureMode.IDLE, expand.state.mode)
     }
 

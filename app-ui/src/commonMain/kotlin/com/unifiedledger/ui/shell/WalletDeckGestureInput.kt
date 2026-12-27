@@ -30,10 +30,11 @@ internal fun rememberWalletDeckGestureModifier(
             val downX = down.position.x
             val downY = down.position.y
             var currentState =
-                latestHandler.value(
-                    WalletDeckGestureEvent.PointerDown(pointerId, downX, downY),
-                    latestContext.value,
-                ).state
+                latestHandler
+                    .value(
+                        WalletDeckGestureEvent.PointerDown(pointerId, downX, downY),
+                        latestContext.value,
+                    ).state
             if (currentState.mode == WalletDeckGestureMode.IDLE) return@awaitEachGesture
             val longPressMillis = viewConfiguration.longPressTimeoutMillis
             val startedAt = TimeSource.Monotonic.markNow()
