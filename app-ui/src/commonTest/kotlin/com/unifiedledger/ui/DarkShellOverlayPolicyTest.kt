@@ -90,15 +90,17 @@ class DarkShellOverlayPolicyTest {
         state.annotationEditTransactionId = "tx-edit"
         state.routeReplacementTransactionId = "tx-route"
         state.showLendingPositions = true
-        state.prepareQuickEntry(originalTransactionId = "tx-original", counterpartyId = "cp-1")
+        state.prepareQuickEntry(originalTransactionId = "tx-original", counterpartyId = "cp-1", accountId = "account-1")
         assertNull(state.annotationEditTransactionId)
         assertNull(state.routeReplacementTransactionId)
         assertFalse(state.showLendingPositions)
         assertEquals("tx-original", state.quickEntryPrefillOriginalTransactionId)
         assertEquals("cp-1", state.quickEntryPrefillCounterpartyId)
+        assertEquals("account-1", state.quickEntryPrefillAccountId)
         state.clearQuickEntryPrefill()
         assertNull(state.quickEntryPrefillOriginalTransactionId)
         assertNull(state.quickEntryPrefillCounterpartyId)
+        assertNull(state.quickEntryPrefillAccountId)
 
         // A ledger-generation change recreates the holder, clearing every transient overlay/prefill.
         val fresh = DarkShellRemaining6State()
@@ -107,5 +109,6 @@ class DarkShellOverlayPolicyTest {
         assertFalse(fresh.showLendingPositions)
         assertNull(fresh.quickEntryPrefillOriginalTransactionId)
         assertNull(fresh.quickEntryPrefillCounterpartyId)
+        assertNull(fresh.quickEntryPrefillAccountId)
     }
 }

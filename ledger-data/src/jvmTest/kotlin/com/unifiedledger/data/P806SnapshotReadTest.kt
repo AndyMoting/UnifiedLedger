@@ -11,6 +11,8 @@ import com.unifiedledger.application.MonthlyActivityResult
 import com.unifiedledger.application.OrdinaryFlowClassification
 import com.unifiedledger.application.P806AccountRequest
 import com.unifiedledger.application.P806AccountSnapshot
+import com.unifiedledger.application.P806AccountStatsRequest
+import com.unifiedledger.application.P806AccountStatsSnapshot
 import com.unifiedledger.application.P806CalendarRequest
 import com.unifiedledger.application.P806CalendarSnapshot
 import com.unifiedledger.application.P806DrilldownRequest
@@ -860,6 +862,96 @@ class P806SnapshotReadTest {
             )
         }
     }
+
+    @Test
+    fun accountStatsAggregateWholeHistoryInExactMinorUnitsIndependentOfPagination() {
+        withDatabase { driver, database, version ->
+            seedCatalog(driver, standardAccounts() + usdAccount() + usdAssetAccount() + usdIncomeAccount(), version)
+            inFixtureTransaction(driver) {
+                insertTransaction(driver, "tx-st-expense", "EXPENSE", null, "2026-11-02T00:00:00Z", "2026-11-02T00:00:00Z", listOf(breakfast to 100L, cash to -100L))
+                insertTransaction(driver, "tx-st-income", "INCOME", null, "2026-11-03T00:00:00Z", "2026-11-03T00:00:00Z", listOf(salary to -5_000L, cash to 5_000L))
+                insertTransaction(driver, "tx-st-transfer", "ACCOUNT_TRANSFER", null, "2026-11-04T00:00:00Z", "2026-11-04T00:00:00Z", listOf(cash to -250L, savings to 250L))
+                insertTransaction(driver, "tx-st-usd", "EXPENSE", null, "2026-11-05T00:00:00Z", "2026-11-05T00:00:00Z", listOf(usdExpense to 1_000L, usdCash to -1_000L), currency = usd)
+            }
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+
+            fun stats(accountId: AccountId): P806AccountStatsSnapshot =
+                assertIs<P806SnapshotResult.Success<P806AccountStatsSnapshot>>(
+                    adapter.readAccountStatsSnapshot(P806AccountStatsRequest(ledgerId, accountId, expectedCatalogVersion = version)),
+                ).snapshot
+
+            val cashStats = stats(cash)
+            assertEquals(version, cashStats.catalogVersion)
+            val cashRow = cashStats.rows.single()
+            assertEquals(cny, cashRow.currency)
+            assertEquals(5_000L, cashRow.inflowMinorUnits)
+            assertEquals(-350L, cashRow.outflowMinorUnits)
+            assertEquals(4_650L, cashRow.netMinorUnits)
+            assertEquals(3, cashRow.postingCount)
+
+            val savingsStats = stats(savings)
+            val savingsRow = savingsStats.rows.single()
+            assertEquals(cny, savingsRow.currency)
+            assertEquals(250L, savingsRow.inflowMinorUnits)
+            assertEquals(0L, savingsRow.outflowMinorUnits)
+            assertEquals(250L, savingsRow.netMinorUnits)
+            assertEquals(1, savingsRow.postingCount)
+
+            val usdStats = stats(usdCash)
+            val usdRow = usdStats.rows.single()
+            assertEquals(usd, usdRow.currency)
+            assertEquals(0L, usdRow.inflowMinorUnits)
+            assertEquals(-1_000L, usdRow.outflowMinorUnits)
+            assertEquals(-1_000L, usdRow.netMinorUnits)
+            assertEquals(1, usdRow.postingCount)
+
+            // Non-member accounts answer an empty aggregate, never another account's totals.
+            assertTrue(stats(breakfast).rows.isEmpty())
+            assertTrue(stats(usdExpense).rows.isEmpty())
+
+            // Page size and cursor traversal never change the whole-history aggregate.
+            val firstPage =
+                assertIs<P806SnapshotResult.Success<P806AccountSnapshot>>(
+                    adapter.readAccountPostingsSnapshot(P806AccountRequest(ledgerId, cash, pageSize = 1, expectedCatalogVersion = version)),
+                ).snapshot
+            val cursor = firstPage.page.nextCursor
+            assertNotNull(cursor)
+            adapter.readAccountPostingsSnapshot(P806AccountRequest(ledgerId, cash, cursor = cursor, pageSize = 1, expectedCatalogVersion = version))
+            assertEquals(cashStats, stats(cash))
+
+            val stale =
+                adapter.readAccountStatsSnapshot(
+                    P806AccountStatsRequest(ledgerId, cash, expectedCatalogVersion = version - 1L),
+                )
+            assertEquals(P806SnapshotFailure.CatalogVersionMismatch, assertIs<P806SnapshotResult.Failed>(stale).failure)
+        }
+        withDatabase { driver, database, version ->
+            seedCatalog(driver, standardAccounts(), version)
+            inFixtureTransaction(driver) {
+                insertTransaction(driver, "tx-st-space", "EXPENSE", null, "2026-11-18T00:00:00Z", "2026-11-18 00:00:00Z", listOf(breakfast to 100L, cash to -100L))
+            }
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+            val unparseable =
+                adapter.readAccountStatsSnapshot(
+                    P806AccountStatsRequest(ledgerId, cash, expectedCatalogVersion = version),
+                )
+            assertEquals(P806SnapshotFailure.OccurredAtUnparseable, assertIs<P806SnapshotResult.Failed>(unparseable).failure)
+        }
+        withDatabase { driver, database, version ->
+            seedCatalog(driver, standardAccounts(), version)
+            inFixtureTransaction(driver) {
+                insertTransaction(driver, "tx-st-overflow-a", "EXPENSE", null, "2026-11-19T00:00:00Z", "2026-11-19T00:00:00Z", listOf(breakfast to -1L, cash to Long.MAX_VALUE))
+                insertTransaction(driver, "tx-st-overflow-b", "EXPENSE", null, "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", listOf(breakfast to -1L, cash to 1L))
+            }
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+            val overflow =
+                adapter.readAccountStatsSnapshot(
+                    P806AccountStatsRequest(ledgerId, cash, expectedCatalogVersion = version),
+                )
+            assertEquals(P806SnapshotFailure.InvalidState, assertIs<P806SnapshotResult.Failed>(overflow).failure)
+        }
+    }
+
     // ---------------------------------------------------------------- fixtures
 
     private fun reportRequest(

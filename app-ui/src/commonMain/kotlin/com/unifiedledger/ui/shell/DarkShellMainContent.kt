@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
@@ -529,6 +530,7 @@ private fun DarkShellOverlaysSection(
         entryGenerationKey = ledgerGenerationKey.toString(),
         entryPrefillOriginalTransactionId = remaining6.quickEntryPrefillOriginalTransactionId?.let(::TransactionId),
         entryPrefillCounterpartyId = remaining6.quickEntryPrefillCounterpartyId?.let(::CounterpartyId),
+        entryPrefillAccountId = remaining6.quickEntryPrefillAccountId?.let(::AccountId),
         dataVersion = dataVersion,
         selectedAccount = selectedAccount,
         readGateway = readGateway,
@@ -564,6 +566,7 @@ private fun DarkShellOverlaysSection(
             onUpdateShellBusyState { darkApplyQuickEntryActivity(it, activity) }
         },
         onDismissAccount = remaining6Wiring.dismissAccountFlow,
+        onStartAccountQuickEntry = remaining6Wiring.openAccountQuickEntry,
         onAccountFlowBackHandlerChanged = { handler -> onAccountFlowNestedBackHandlerChange(handler) },
         onReconciliationBusyChanged = { busy ->
             onUpdateShellBusyState { it.copy(reconciliationBusy = busy) }

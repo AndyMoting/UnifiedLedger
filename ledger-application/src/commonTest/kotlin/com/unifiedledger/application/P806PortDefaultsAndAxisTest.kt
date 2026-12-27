@@ -49,6 +49,9 @@ class P806PortDefaultsAndAxisTest {
         assertFailsWith<UnsupportedOperationException> {
             port.readAccountPostingsSnapshot(P806AccountRequest(ledgerId, cashId, expectedCatalogVersion = 1L))
         }
+        assertFailsWith<UnsupportedOperationException> {
+            port.readAccountStatsSnapshot(P806AccountStatsRequest(ledgerId, cashId, expectedCatalogVersion = 1L))
+        }
         assertEquals(emptyList(), port.loadCurrentRows(ledgerId))
     }
 
@@ -75,6 +78,70 @@ class P806PortDefaultsAndAxisTest {
         )
         assertIs<P806SnapshotResult.Failed>(
             P806AccountPostingsQuery(throwing, ledgerId, authority).query(cashId).also {
+                assertEquals(P806SnapshotFailure.Unavailable, (it as P806SnapshotResult.Failed).failure)
+            },
+        )
+        assertIs<P806SnapshotResult.Failed>(
+            P806AccountPostingsQuery(throwing, ledgerId, authority).accountStats(cashId).also {
+                assertEquals(P806SnapshotFailure.Unavailable, (it as P806SnapshotResult.Failed).failure)
+            },
+        )
+    }
+
+    @Test
+    fun accountStatsQueryReturnsOnlyMatchingIdentityAndRejectsAVersionMismatch() {
+        val authority = CatalogAuthority(ledgerId, catalog, 1L)
+        val rows =
+            listOf(
+                P806AccountCurrencyStats(
+                    currency = cny,
+                    inflowMinorUnits = 100L,
+                    outflowMinorUnits = -20L,
+                    netMinorUnits = 80L,
+                    postingCount = 3,
+                ),
+            )
+        val matchingPort =
+            object : P806NullLookupPort() {
+                override fun loadCurrentRows(ledgerId: LedgerId): List<CurrentVersionRow> = emptyList()
+
+                override fun readAccountStatsSnapshot(
+                    request: P806AccountStatsRequest,
+                ): P806SnapshotResult<P806AccountStatsSnapshot> =
+                    P806SnapshotResult.Success(
+                        P806AccountStatsSnapshot(
+                            catalogVersion = request.expectedCatalogVersion,
+                            rows = rows,
+                        ),
+                    )
+            }
+        val view =
+            assertIs<P806SnapshotResult.Success<P806AccountStatsView>>(
+                P806AccountPostingsQuery(matchingPort, ledgerId, authority).accountStats(cashId),
+            ).snapshot
+        assertEquals(ledgerId, view.ledgerId)
+        assertEquals(cashId, view.accountId)
+        assertEquals(rows, view.rows)
+
+        val mismatchPort =
+            object : P806NullLookupPort() {
+                override fun loadCurrentRows(ledgerId: LedgerId): List<CurrentVersionRow> = emptyList()
+
+                override fun readAccountStatsSnapshot(
+                    request: P806AccountStatsRequest,
+                ): P806SnapshotResult<P806AccountStatsSnapshot> =
+                    P806SnapshotResult.Success(
+                        P806AccountStatsSnapshot(
+                            catalogVersion = request.expectedCatalogVersion + 1L,
+                            rows = rows,
+                        ),
+                    )
+            }
+        val mismatch =
+            P806AccountPostingsQuery(mismatchPort, ledgerId, authority).accountStats(cashId)
+        assertEquals(P806SnapshotFailure.CatalogVersionMismatch, assertIs<P806SnapshotResult.Failed>(mismatch).failure)
+        assertIs<P806SnapshotResult.Failed>(
+            P806AccountPostingsQuery(MinimalPort(), ledgerId, authority).accountStats(cashId).also {
                 assertEquals(P806SnapshotFailure.Unavailable, (it as P806SnapshotResult.Failed).failure)
             },
         )
@@ -198,6 +265,8 @@ class P806PortDefaultsAndAxisTest {
         override fun readDrilldownSnapshot(request: P806DrilldownRequest): P806SnapshotResult<P806DrilldownSnapshot> = throw UnsupportedOperationException("unwired")
 
         override fun readAccountPostingsSnapshot(request: P806AccountRequest): P806SnapshotResult<P806AccountSnapshot> = throw IllegalStateException("unwired")
+
+        override fun readAccountStatsSnapshot(request: P806AccountStatsRequest): P806SnapshotResult<P806AccountStatsSnapshot> = throw IllegalStateException("unwired stats")
     }
 
     /** A port that answers a successful but empty report/calendar snapshot (no effective period). */

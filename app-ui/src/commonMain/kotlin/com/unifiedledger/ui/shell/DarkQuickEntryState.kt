@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.ManualRefundCandidate
+import com.unifiedledger.domain.AccountId
 import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.maskAmountText
 
@@ -63,6 +64,16 @@ internal fun darkQuickEntryAccounts(
         DarkEntryKind.REFUND -> darkQuickEntryRefundAccounts(options)
         else -> options.accounts
     }
+
+/** Returns the initial prefilled source account only when it is selectable for the entry kind. */
+internal fun darkQuickEntryInitialSourceAccountId(
+    options: DarkEntryOptions,
+    kind: DarkEntryKind,
+    prefillAccountId: AccountId?,
+): String? {
+    val candidate = prefillAccountId?.value ?: return null
+    return candidate.takeIf { id -> darkQuickEntryAccounts(options, kind).any { it.accountId.value == id } }
+}
 
 internal data class DarkQuickEntrySelection(
     val categoryId: String?,
@@ -145,10 +156,12 @@ internal fun darkQuickEntryRevalidateSelection(
     val source =
         sourceAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
             ?: accounts.firstOrNull()?.accountId?.value
+    val destinationFallback =
+        accounts.firstOrNull { it.accountId.value != source }?.accountId?.value
+            ?: accounts.firstOrNull()?.accountId?.value
     val destination =
         destinationAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
-            ?: accounts.getOrNull(1)?.accountId?.value
-            ?: accounts.firstOrNull()?.accountId?.value
+            ?: destinationFallback
     val categories = darkQuickEntryActiveCategories(options, kind)
     val category =
         selectedCategoryId?.takeIf { id -> categories.any { it.categoryId.value == id } }

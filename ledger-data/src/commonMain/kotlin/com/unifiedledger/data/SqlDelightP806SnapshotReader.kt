@@ -2,12 +2,15 @@ package com.unifiedledger.data
 
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.OrdinaryFlowClassification
+import com.unifiedledger.application.P806AccountCurrencyStats
 import com.unifiedledger.application.P806AccountCurrencyTotal
 import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.application.P806AccountPostingRow
 import com.unifiedledger.application.P806AccountPostingsPage
 import com.unifiedledger.application.P806AccountRequest
 import com.unifiedledger.application.P806AccountSnapshot
+import com.unifiedledger.application.P806AccountStatsRequest
+import com.unifiedledger.application.P806AccountStatsSnapshot
 import com.unifiedledger.application.P806CalendarDaySnapshot
 import com.unifiedledger.application.P806CalendarRequest
 import com.unifiedledger.application.P806CalendarSnapshot
@@ -207,6 +210,24 @@ internal class SqlDelightP806SnapshotReader(
                     catalogVersion = version,
                     page = accountPage(request.ledgerId, request),
                     totalCount = accountCount(request.ledgerId, request),
+                ),
+            )
+        }
+
+    fun accountStats(request: P806AccountStatsRequest): P806SnapshotResult<P806AccountStatsSnapshot> =
+        read {
+            val version = catalogVersion(request.ledgerId) ?: return@read failedUnavailable()
+            if (version != request.expectedCatalogVersion) return@read failed(P806SnapshotFailure.CatalogVersionMismatch)
+            // Same frozen probes as the account page, before the aggregate: ledger+window catalog
+            // consistency and the account's whole-history occurred_at parse probe.
+            val reference = occurredCatalogReference(request.ledgerId, window = null)
+            if (reference != null) return@read failed(reference)
+            val unparseable = unparseableOccurredAt(request.ledgerId, request.accountId)
+            if (unparseable > 0L) return@read failed(P806SnapshotFailure.OccurredAtUnparseable)
+            P806SnapshotResult.Success(
+                P806AccountStatsSnapshot(
+                    catalogVersion = version,
+                    rows = accountStatsRows(request.ledgerId, request.accountId),
                 ),
             )
         }
@@ -542,6 +563,29 @@ internal class SqlDelightP806SnapshotReader(
                 window_end_nanos = request.window?.endEpochNanos ?: Long.MAX_VALUE,
             ).executeAsOne()
             .countOrFail()
+
+    private fun accountStatsRows(
+        ledgerId: LedgerId,
+        accountId: AccountId,
+    ): List<P806AccountCurrencyStats> =
+        database.ledgerQueries
+            .p806AccountPostingStats(ledger_id = ledgerId.value, account_id = accountId.value)
+            .executeAsList()
+            .map { row ->
+                val inflow = row.positive_minor ?: 0L
+                val outflow = row.negative_minor ?: 0L
+                val net = row.total_minor ?: 0L
+                if (inflow < 0L || outflow > 0L || net != inflow + outflow) {
+                    throw P806InvalidProjection("account stats row is not gross positive + gross negative")
+                }
+                P806AccountCurrencyStats(
+                    currency = CurrencyUnit(row.currency_code, row.currency_precision.toInt()),
+                    inflowMinorUnits = inflow,
+                    outflowMinorUnits = outflow,
+                    netMinorUnits = net,
+                    postingCount = row.posting_count.countOrFail(),
+                )
+            }
 
     // ---------------------------------------------------------------- plumbing
 

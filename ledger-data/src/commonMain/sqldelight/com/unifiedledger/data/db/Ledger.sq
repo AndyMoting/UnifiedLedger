@@ -15157,6 +15157,44 @@ WHERE occurred_at_nanos IS NOT NULL
   AND CAST(occurred_at_nanos AS INTEGER) >= :window_start_nanos
   AND CAST(occurred_at_nanos AS INTEGER) < :window_end_nanos;
 
+p806AccountPostingStats:
+-- One bounded whole-history aggregate for one member account (owned + real + ASSET/LIABILITY),
+-- grouped by currency and summed in exact integer minor units. It has no cursor or page bound,
+-- so list pagination can never change these totals. The same read transaction already ran the
+-- occurred_at parse probe, so the rows admitted here carry a parseable fund time.
+SELECT
+  posting.currency_code AS currency_code,
+  posting.currency_precision AS currency_precision,
+  COALESCE(SUM(CASE WHEN posting.amount_minor > 0 THEN posting.amount_minor ELSE 0 END), 0) AS positive_minor,
+  COALESCE(SUM(CASE WHEN posting.amount_minor < 0 THEN posting.amount_minor ELSE 0 END), 0) AS negative_minor,
+  COALESCE(SUM(posting.amount_minor), 0) AS total_minor,
+  COUNT(*) AS posting_count
+FROM posting AS posting
+JOIN transaction_version AS version
+  ON version.ledger_id = posting.ledger_id
+ AND version.posting_set_id = posting.posting_set_id
+JOIN ledger_transaction AS tx
+  ON tx.ledger_id = version.ledger_id
+ AND tx.transaction_id = version.transaction_id
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = tx.ledger_id
+ AND current_version.transaction_id = tx.transaction_id
+ AND current_version.current_version_id = version.version_id
+JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = tx.ledger_id
+ AND effective.transaction_id = tx.transaction_id
+ AND effective.is_effective = 1
+JOIN catalog_account AS account
+  ON account.ledger_id = posting.ledger_id
+ AND account.account_id = posting.account_id
+WHERE posting.ledger_id = :ledger_id
+  AND posting.account_id = :account_id
+  AND account.owned_by_user = 1
+  AND account.real_account = 1
+  AND account.kind IN ('ASSET', 'LIABILITY')
+GROUP BY posting.currency_code, posting.currency_precision
+ORDER BY posting.currency_code, posting.currency_precision;
+
 p806OccurredAtParseFailureProbe:
 -- Same parser, same shape rules, WITHOUT any window: a malformed occurred_at must be reported
 -- before the business window can drop it (D-343 3.2.2（发生时间数值键）). The predicate tests NULL (unparseable),
