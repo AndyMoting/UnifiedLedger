@@ -23,6 +23,8 @@ import com.unifiedledger.ui.shell.DashboardTheme
 import com.unifiedledger.ui.shell.darkInsightsBudgetMonthFor
 import com.unifiedledger.ui.shell.darkInsightsReportDataFrom
 import com.unifiedledger.ui.shell.darkInsightsTrendDataFrom
+import com.unifiedledger.ui.shell.dashboardModuleSupportsPeriod
+import com.unifiedledger.ui.shell.dashboardPeriodVisibleModules
 import com.unifiedledger.ui.shell.dashboardThemeModules
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -151,6 +153,63 @@ class DarkInsightsThemesTest {
             assertEquals(P806PeriodKind.YEAR, controller.selectedKind)
             assertNull(controller.resolvedMonth)
         }
+
+    @Test
+    fun yearModeKeepsMonthlyOnlyModulesOutOfRenderAndShowsPeriodHint() {
+        assertFalse(dashboardModuleSupportsPeriod(DashboardModule.TREND, P806PeriodKind.YEAR))
+        assertFalse(dashboardModuleSupportsPeriod(DashboardModule.BUDGET, P806PeriodKind.YEAR))
+        assertTrue(dashboardModuleSupportsPeriod(DashboardModule.SUMMARY, P806PeriodKind.YEAR))
+        assertTrue(dashboardModuleSupportsPeriod(DashboardModule.CATEGORY, P806PeriodKind.YEAR))
+        assertEquals(
+            listOf(DashboardModule.SUMMARY),
+            dashboardPeriodVisibleModules(listOf(DashboardModule.SUMMARY, DashboardModule.TREND), P806PeriodKind.YEAR),
+        )
+
+        val fallback = YearMonth(2026, 12)
+        val trendOnly =
+            DarkInsightsController(
+                DarkInsightsFakeGateway(),
+                fallbackMonth = fallback,
+                initialLayout = DashboardLayout.defaults().setVisible(DashboardModule.SUMMARY, false),
+            )
+        assertEquals(listOf(DashboardModule.TREND), trendOnly.visibleModules)
+        assertEquals(listOf(DashboardModule.TREND), trendOnly.periodVisibleModules)
+        assertFalse(trendOnly.periodHintNeeded)
+        assertTrue(trendOnly.trendReadNeeded)
+
+        trendOnly.selectKind(P806PeriodKind.YEAR)
+        assertEquals(listOf(DashboardModule.TREND), trendOnly.visibleModules)
+        assertTrue(trendOnly.periodVisibleModules.isEmpty())
+        assertTrue(trendOnly.periodHintNeeded)
+        assertFalse(trendOnly.trendReadNeeded)
+
+        trendOnly.selectKind(P806PeriodKind.MONTH)
+        assertFalse(trendOnly.periodHintNeeded)
+        assertEquals(listOf(DashboardModule.TREND), trendOnly.periodVisibleModules)
+        assertTrue(trendOnly.trendReadNeeded)
+
+        val withSummary = DarkInsightsController(DarkInsightsFakeGateway(), fallbackMonth = fallback)
+        withSummary.selectKind(P806PeriodKind.YEAR)
+        assertEquals(listOf(DashboardModule.SUMMARY), withSummary.periodVisibleModules)
+        assertFalse(withSummary.periodHintNeeded)
+        assertTrue(withSummary.reportReadNeeded)
+        withSummary.selectTheme(DashboardTheme.EXPENSE)
+        assertEquals(listOf(DashboardModule.CATEGORY), withSummary.periodVisibleModules)
+        assertFalse(withSummary.periodHintNeeded)
+        assertTrue(withSummary.reportReadNeeded)
+
+        val allHidden =
+            DarkInsightsController(
+                DarkInsightsFakeGateway(),
+                fallbackMonth = fallback,
+                initialLayout =
+                    DashboardLayout.reconcile(
+                        DashboardModule.entries.map { module -> DashboardModulePreference(module.key, visible = false) },
+                    ),
+            )
+        assertTrue(allHidden.visibleModules.isEmpty())
+        assertFalse(allHidden.periodHintNeeded)
+    }
 
     @Test
     fun themeSwitchReusesLoadedIdenticalQueriesAndRefreshesOnDataVersion() =

@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -14,6 +15,7 @@ import com.unifiedledger.ui.ExternalNavigationRequest
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.isDarkAppearance
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun DarkLedgerShell(
@@ -83,6 +85,34 @@ fun DarkLedgerShell(
     var pendingExternalNavigationEncoded by rememberSaveable { mutableStateOf<String?>(null) }
     val incrementDataVersion: () -> Unit = { dataVersion += 1 }
     val bumpDataVersion: () -> Unit = { dataVersion = darkShellBumpedDataVersion(dataVersion) }
+    val latestReadGateway = rememberUpdatedState(readGateway)
+    val latestSelectedAccount = rememberUpdatedState(selectedAccount)
+    LaunchedEffect(readGateway, selectedAccount?.accountId, dataVersion, ledgerGenerationKey) {
+        val current = latestSelectedAccount.value ?: return@LaunchedEffect
+        val activeGateway = latestReadGateway.value ?: return@LaunchedEffect
+        val startLedgerId = activeGateway.ledgerId
+        val startGeneration = activeGateway.runtimeGeneration
+        val result =
+            try {
+                activeGateway.loadAssets()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        if (latestReadGateway.value !== activeGateway) return@LaunchedEffect
+        val latest = latestSelectedAccount.value ?: return@LaunchedEffect
+        if (latest.accountId != current.accountId) return@LaunchedEffect
+        val refreshed =
+            darkRefreshAccountSnapshot(
+                current = latest,
+                data = (result as? DarkAssetsResult.Loaded)?.data,
+                ledgerUnchanged =
+                    activeGateway.ledgerId == startLedgerId &&
+                        activeGateway.runtimeGeneration == startGeneration,
+            )
+        if (refreshed != latest) selectedAccount = refreshed
+    }
     LaunchedEffect(entryGateway, dataVersion, ledgerGenerationKey) {
         val activeGateway = entryGateway ?: return@LaunchedEffect
         if (dataVersion > 0 || ledgerGenerationKey > 0) {

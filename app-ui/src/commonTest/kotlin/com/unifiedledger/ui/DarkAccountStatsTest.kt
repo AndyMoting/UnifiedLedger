@@ -5,6 +5,7 @@ import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.TransactionVoidRequestSnapshot
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
@@ -26,6 +27,7 @@ import com.unifiedledger.ui.shell.DarkAccountStatsKey
 import com.unifiedledger.ui.shell.DarkAccountStatsResult
 import com.unifiedledger.ui.shell.DarkAccountStatsState
 import com.unifiedledger.ui.shell.DarkAssetAccountItem
+import com.unifiedledger.ui.shell.DarkAssetsData
 import com.unifiedledger.ui.shell.DarkAssetsResult
 import com.unifiedledger.ui.shell.DarkEntryAccountOption
 import com.unifiedledger.ui.shell.DarkEntryCategoryOption
@@ -54,7 +56,9 @@ import com.unifiedledger.ui.shell.darkAccountStatsPresentation
 import com.unifiedledger.ui.shell.darkAccountStatsVisibleState
 import com.unifiedledger.ui.shell.darkOpenAssetAccountFlow
 import com.unifiedledger.ui.shell.darkQuickEntryInitialSourceAccountId
+import com.unifiedledger.ui.shell.darkQuickEntryPrefillAccountUnavailable
 import com.unifiedledger.ui.shell.darkQuickEntryRevalidateSelection
+import com.unifiedledger.ui.shell.darkRefreshAccountSnapshot
 import com.unifiedledger.ui.shell.walletDeckState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -82,14 +86,17 @@ class DarkAccountStatsTest {
         active: Boolean = true,
         currency: CurrencyUnit = cny,
         name: String = "银行卡",
+        minorUnits: Long = 100_000L,
+        kind: AccountKind = AccountKind.ASSET,
     ): DarkAssetAccountItem =
         DarkAssetAccountItem(
             accountId = id,
             name = name,
-            kindLabel = "资产",
+            kindLabel = if (kind == AccountKind.LIABILITY) "负债" else "资产",
             active = active,
             currency = currency,
-            minorUnits = 100_000L,
+            minorUnits = minorUnits,
+            kind = kind,
         )
 
     private fun postingItem(
@@ -236,6 +243,96 @@ class DarkAccountStatsTest {
         assertNull(darkAccountFlowQuickPrefill(disabled, DarkAccountFlowQuickAction.ENTRY))
         assertNull(darkAccountFlowQuickPrefill(disabled, DarkAccountFlowQuickAction.TRANSFER))
         assertEquals("账户已停用，历史流水仅可查看", com.unifiedledger.ui.shell.DARK_ACCOUNT_FLOW_READ_ONLY_NOTICE)
+    }
+
+    @Test
+    fun liabilityAccountsOfferNoQuickActionsAndInvalidExplicitPrefillNeverFallsBack() {
+        val liability = accountItem(id = AccountId("card-1"), name = "信用卡", kind = AccountKind.LIABILITY)
+        assertTrue(darkAccountFlowQuickActions(liability).isEmpty())
+        assertNull(darkAccountFlowQuickPrefill(liability, DarkAccountFlowQuickAction.ENTRY))
+        assertNull(darkAccountFlowQuickPrefill(liability, DarkAccountFlowQuickAction.TRANSFER))
+        val labelOnlyLiability = accountItem(id = AccountId("card-2"), name = "花呗").copy(kindLabel = "负债")
+        assertTrue(darkAccountFlowQuickActions(labelOnlyLiability).isEmpty())
+
+        assertTrue(darkQuickEntryPrefillAccountUnavailable(quickOptions, DarkEntryKind.EXPENSE, AccountId("card-1")))
+        assertFalse(darkQuickEntryPrefillAccountUnavailable(quickOptions, DarkEntryKind.EXPENSE, AccountId("a2")))
+
+        val expense =
+            darkQuickEntryRevalidateSelection(
+                options = quickOptions,
+                kind = DarkEntryKind.EXPENSE,
+                selectedCategoryId = "c1",
+                sourceAccountId = null,
+                destinationAccountId = null,
+                prefillAccountId = AccountId("card-1"),
+            )
+        assertEquals("c1", expense.categoryId)
+        assertNull(expense.sourceAccountId)
+
+        val transfer =
+            darkQuickEntryRevalidateSelection(
+                options = quickOptions,
+                kind = DarkEntryKind.TRANSFER,
+                selectedCategoryId = null,
+                sourceAccountId = null,
+                destinationAccountId = null,
+                prefillAccountId = AccountId("card-1"),
+            )
+        assertNull(transfer.sourceAccountId)
+        assertNull(transfer.destinationAccountId)
+
+        val manualChoice =
+            darkQuickEntryRevalidateSelection(
+                options = quickOptions,
+                kind = DarkEntryKind.EXPENSE,
+                selectedCategoryId = "c1",
+                sourceAccountId = "a2",
+                destinationAccountId = null,
+                prefillAccountId = AccountId("card-1"),
+            )
+        assertEquals("a2", manualChoice.sourceAccountId)
+
+        val validPrefill =
+            darkQuickEntryRevalidateSelection(
+                options = quickOptions,
+                kind = DarkEntryKind.EXPENSE,
+                selectedCategoryId = "c1",
+                sourceAccountId = null,
+                destinationAccountId = null,
+                prefillAccountId = AccountId("a2"),
+            )
+        assertEquals("a2", validPrefill.sourceAccountId)
+    }
+
+    @Test
+    fun selectedAccountSnapshotRefreshesByAccountIdAndFallsBackGracefully() {
+        val original = accountItem(minorUnits = 10_000L)
+        val updated = original.copy(minorUnits = 8_000L)
+        val data =
+            DarkAssetsData(
+                currencyBlocks = emptyList(),
+                assetAccounts = listOf(accountItem(id = AccountId("other"), minorUnits = 1_000L), updated),
+                liabilityAccounts = emptyList(),
+            )
+        assertEquals(updated, darkRefreshAccountSnapshot(original, data))
+        assertEquals(original, darkRefreshAccountSnapshot(original, data, ledgerUnchanged = false))
+        assertEquals(original, darkRefreshAccountSnapshot(original, null))
+        assertEquals(
+            original,
+            darkRefreshAccountSnapshot(
+                original,
+                DarkAssetsData(currencyBlocks = emptyList(), assetAccounts = emptyList(), liabilityAccounts = emptyList()),
+            ),
+        )
+        val liability = accountItem(id = AccountId("card-1"), name = "信用卡", minorUnits = -500L, kind = AccountKind.LIABILITY)
+        val liabilityData =
+            DarkAssetsData(
+                currencyBlocks = emptyList(),
+                assetAccounts = emptyList(),
+                liabilityAccounts = listOf(liability.copy(minorUnits = -900L)),
+            )
+        assertEquals(-900L, darkRefreshAccountSnapshot(liability, liabilityData).minorUnits)
+        assertEquals(AccountKind.LIABILITY, darkRefreshAccountSnapshot(liability, liabilityData).kind)
     }
 
     @Test

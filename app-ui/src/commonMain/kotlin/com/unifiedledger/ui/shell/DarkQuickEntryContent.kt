@@ -161,6 +161,7 @@ internal fun DarkQuickEntryContent(
         refundState = refundState,
         controller = controller,
         scope = scope,
+        message = message,
     )
 
     val createCounterparty =

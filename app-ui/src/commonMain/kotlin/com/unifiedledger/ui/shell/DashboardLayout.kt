@@ -1,5 +1,6 @@
 package com.unifiedledger.ui.shell
 
+import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.ui.AppearancePreferences
 
 /**
@@ -53,6 +54,26 @@ internal fun dashboardThemeModules(theme: DashboardTheme): List<DashboardModule>
         DashboardTheme.ASSETS -> emptyList()
         DashboardTheme.BUDGET -> listOf(DashboardModule.BUDGET)
     }
+
+/** Trend reads a monthly series and budget is a natural-month limit; both only render in months. */
+internal fun dashboardModuleSupportsPeriod(
+    module: DashboardModule,
+    periodKind: P806PeriodKind,
+): Boolean =
+    when (module) {
+        DashboardModule.TREND,
+        DashboardModule.BUDGET,
+        -> periodKind == P806PeriodKind.MONTH
+        DashboardModule.SUMMARY,
+        DashboardModule.CATEGORY,
+        -> true
+    }
+
+/** Visible modules that can actually render for [periodKind]; monthly-only modules drop out of years. */
+internal fun dashboardPeriodVisibleModules(
+    visibleModules: List<DashboardModule>,
+    periodKind: P806PeriodKind,
+): List<DashboardModule> = visibleModules.filter { module -> dashboardModuleSupportsPeriod(module, periodKind) }
 
 /**
  * One persisted module preference: stable key plus explicit visibility. The list order in

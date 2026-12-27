@@ -21,6 +21,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
+import com.unifiedledger.ui.accountKindText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 internal const val DARK_ACCOUNT_FLOW_READ_ONLY_NOTICE: String = "账户已停用，历史流水仅可查看"
@@ -38,15 +40,20 @@ internal data class DarkAccountFlowQuickPrefill(
     val accountId: AccountId,
 )
 
-/** Active accounts offer both entry and transfer shortcuts; disabled accounts offer none. */
-internal fun darkAccountFlowQuickActions(account: DarkAssetAccountItem): List<DarkAccountFlowQuickAction> = if (account.active) DarkAccountFlowQuickAction.entries.toList() else emptyList()
+/** Manual expense/income and transfer accept only active owned ASSET accounts. */
+internal fun darkAccountFlowQuickActionEligible(account: DarkAssetAccountItem): Boolean =
+    account.active &&
+        account.kind == AccountKind.ASSET &&
+        account.kindLabel != accountKindText(AccountKind.LIABILITY)
 
-/** Builds a prefill payload only for an active account; disabled accounts never pass prefill. */
+/** Active asset accounts offer both entry and transfer shortcuts; disabled or liability accounts offer none. */
+internal fun darkAccountFlowQuickActions(account: DarkAssetAccountItem): List<DarkAccountFlowQuickAction> = if (darkAccountFlowQuickActionEligible(account)) DarkAccountFlowQuickAction.entries.toList() else emptyList()
+
+/** Builds a prefill payload only for a quick-entry eligible account; other accounts never pass prefill. */
 internal fun darkAccountFlowQuickPrefill(
     account: DarkAssetAccountItem,
     action: DarkAccountFlowQuickAction,
 ): DarkAccountFlowQuickPrefill? {
-    if (!account.active) return null
     if (action !in darkAccountFlowQuickActions(account)) return null
     return DarkAccountFlowQuickPrefill(entryKind = action.entryKind, accountId = account.accountId)
 }

@@ -107,6 +107,7 @@ internal fun DarkDetailTimelineCard(
     receipt: DarkDetailReceipt,
     onRetry: () -> Unit,
     onOpenRelated: (TransactionId) -> Unit,
+    navigationEnabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     val error = detail.versionHistoryError
@@ -127,7 +128,7 @@ internal fun DarkDetailTimelineCard(
             )
         }
         receipt.timeline.forEach { event ->
-            DarkTimelineEventRow(event = event, onOpenRelated = onOpenRelated)
+            DarkTimelineEventRow(event = event, onOpenRelated = onOpenRelated, navigationEnabled = navigationEnabled)
         }
         if (error != null) {
             DarkDetailSectionError(message = error, onRetry = onRetry)
@@ -139,6 +140,7 @@ internal fun DarkDetailTimelineCard(
 private fun DarkTimelineEventRow(
     event: DarkTimelineEvent,
     onOpenRelated: (TransactionId) -> Unit,
+    navigationEnabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     val target = event.target
@@ -155,16 +157,21 @@ private fun DarkTimelineEventRow(
                 modifier = Modifier.weight(1f),
             )
             if (target != null) {
-                Text(
-                    text = event.targetText,
-                    color = colors.accentText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier =
+                val targetModifier =
+                    if (navigationEnabled) {
                         Modifier
                             .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
                             .clickable(role = Role.Button, onClick = { onOpenRelated(target.transactionId) })
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    } else {
+                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    }
+                Text(
+                    text = event.targetText,
+                    color = if (navigationEnabled) colors.accentText else colors.faint,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = targetModifier,
                 )
             } else {
                 Text(
@@ -204,6 +211,7 @@ internal fun DarkDetailRelatedSection(
     onToggle: () -> Unit,
     onRetry: () -> Unit,
     onOpenRelated: (TransactionId) -> Unit,
+    navigationEnabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     val summary =
@@ -239,7 +247,7 @@ internal fun DarkDetailRelatedSection(
             }
             else -> {
                 records.forEach { record ->
-                    DarkRelatedRecordRow(record = record, onOpenRelated = onOpenRelated)
+                    DarkRelatedRecordRow(record = record, onOpenRelated = onOpenRelated, navigationEnabled = navigationEnabled)
                 }
             }
         }
@@ -250,11 +258,12 @@ internal fun DarkDetailRelatedSection(
 private fun DarkRelatedRecordRow(
     record: DarkRelatedRecord,
     onOpenRelated: (TransactionId) -> Unit,
+    navigationEnabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     val targetId = record.targetTransactionId
     val clickModifier =
-        if (targetId != null) {
+        if (targetId != null && navigationEnabled) {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
@@ -317,6 +326,7 @@ internal fun DarkDetailMerchantHistorySection(
     onLoadMore: () -> Unit,
     onRetryAccumulation: () -> Unit,
     onOpenTransaction: (TransactionId) -> Unit,
+    navigationEnabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()
@@ -399,6 +409,7 @@ internal fun DarkDetailMerchantHistorySection(
                         DarkDetailMerchantHistoryRowView(
                             row = row,
                             onClick = { onOpenTransaction(row.transactionId) },
+                            navigationEnabled = navigationEnabled,
                         )
                     }
                 }
@@ -505,10 +516,11 @@ private fun DarkDetailMerchantAccumulationBlock(
 private fun DarkDetailMerchantHistoryRowView(
     row: DarkDetailMerchantHistoryRow,
     onClick: () -> Unit,
+    navigationEnabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     val clickModifier =
-        if (darkDetailMerchantHistoryRowClickable(row.isCurrentTransaction)) {
+        if (darkDetailMerchantHistoryRowClickable(row.isCurrentTransaction, navigationEnabled)) {
             Modifier.clickable(role = Role.Button, onClick = onClick)
         } else {
             Modifier

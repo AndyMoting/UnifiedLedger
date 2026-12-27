@@ -462,6 +462,9 @@ class DarkDetailReceiptProjectionTest {
     fun currentMerchantHistoryRowDoesNotExposeAClickAction() {
         assertFalse(darkDetailMerchantHistoryRowClickable(isCurrentTransaction = true))
         assertTrue(darkDetailMerchantHistoryRowClickable(isCurrentTransaction = false))
+        assertFalse(darkDetailMerchantHistoryRowClickable(isCurrentTransaction = false, navigationEnabled = false))
+        assertFalse(darkDetailMerchantHistoryRowClickable(isCurrentTransaction = true, navigationEnabled = false))
+        assertTrue(darkDetailMerchantHistoryRowClickable(isCurrentTransaction = false, navigationEnabled = true))
     }
 
     @Test

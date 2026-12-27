@@ -18,6 +18,8 @@ import com.unifiedledger.ui.shell.QuietGlassStandardProfile
 import com.unifiedledger.ui.shell.QuietPressScrollAction
 import com.unifiedledger.ui.shell.QuietPressScrollGuard
 import com.unifiedledger.ui.shell.cancelForScroll
+import com.unifiedledger.ui.shell.quietPressScrollConsumesCancelledChange
+import com.unifiedledger.ui.shell.quietPressScrollFrameAction
 import com.unifiedledger.ui.shell.quietQuickEntryEntranceState
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -476,6 +478,55 @@ class QuietGlassMotionTest {
         assertEquals(QuietPressScrollAction.NONE, cancelGuard.onCancel())
         assertEquals(QuietPressScrollAction.NONE, cancelGuard.onRelease())
         assertEquals(QuietPressScrollAction.CANCEL_PRESS, quietPressNoiseGuard())
+    }
+
+    @Test
+    fun initialConsumedDownIsIgnoredAndScrollCancelConsumesOnlyThePointerMove() {
+        val guard = QuietPressScrollGuard(touchSlopPx = 8f)
+        guard.onPress()
+        assertEquals(
+            QuietPressScrollAction.NONE,
+            quietPressScrollFrameAction(guard, isInitialDownEvent = true, changeConsumed = true, dx = 0f, dy = 0f),
+        )
+        assertTrue(guard.isPressed)
+        assertFalse(guard.isCancelled)
+        assertEquals(
+            QuietPressScrollAction.NONE,
+            quietPressScrollFrameAction(guard, isInitialDownEvent = false, changeConsumed = false, dx = 2f, dy = 1f),
+        )
+        assertEquals(
+            QuietPressScrollAction.CANCEL_PRESS,
+            quietPressScrollFrameAction(guard, isInitialDownEvent = false, changeConsumed = false, dx = 0f, dy = 9f),
+        )
+        assertTrue(
+            quietPressScrollConsumesCancelledChange(QuietPressScrollAction.CANCEL_PRESS, changeConsumed = false),
+            "a slop-cancelled pointer move must be consumed so clickable cancels its pointer press",
+        )
+        assertFalse(
+            quietPressScrollConsumesCancelledChange(QuietPressScrollAction.CANCEL_PRESS, changeConsumed = true),
+            "a scroll-consumed move is already visible to the clickable cancellation check",
+        )
+        assertFalse(quietPressScrollConsumesCancelledChange(QuietPressScrollAction.NONE, changeConsumed = false))
+        assertFalse(quietPressScrollConsumesCancelledChange(QuietPressScrollAction.ACTIVATE, changeConsumed = false))
+        assertEquals(
+            QuietPressScrollAction.NONE,
+            guard.onRelease(),
+            "the release after a scroll-cancelled drag can never activate a click",
+        )
+        guard.onPress()
+        assertEquals(QuietPressScrollAction.ACTIVATE, guard.onRelease())
+
+        val tapGuard = QuietPressScrollGuard(touchSlopPx = 8f)
+        tapGuard.onPress()
+        assertEquals(
+            QuietPressScrollAction.NONE,
+            quietPressScrollFrameAction(tapGuard, isInitialDownEvent = true, changeConsumed = true, dx = 0f, dy = 0f),
+        )
+        assertEquals(
+            QuietPressScrollAction.NONE,
+            quietPressScrollFrameAction(tapGuard, isInitialDownEvent = false, changeConsumed = false, dx = 1f, dy = 1f),
+        )
+        assertEquals(QuietPressScrollAction.ACTIVATE, tapGuard.onRelease())
     }
 
     @Test
