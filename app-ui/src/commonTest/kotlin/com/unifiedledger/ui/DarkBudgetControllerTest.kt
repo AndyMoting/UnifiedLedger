@@ -23,9 +23,11 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.shell.BudgetEditSource
 import com.unifiedledger.ui.shell.BudgetEditTarget
 import com.unifiedledger.ui.shell.DARK_BUDGET_CONFLICT_REFRESHING_MESSAGE
+import com.unifiedledger.ui.shell.DARK_BUDGET_FROZEN_RECONCILED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_BUDGET_GENERATION_CHANGED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_BUDGET_INACTIVE_CATEGORY_MESSAGE
 import com.unifiedledger.ui.shell.DARK_BUDGET_SAVED_READBACK_FAILED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_BUDGET_SUBMISSION_FROZEN_MESSAGE
 import com.unifiedledger.ui.shell.DARK_BUDGET_WRITE_UNKNOWN_MESSAGE
 import com.unifiedledger.ui.shell.DarkBudgetCategoryChoice
 import com.unifiedledger.ui.shell.DarkBudgetConfigState
@@ -92,6 +94,7 @@ class DarkBudgetControllerTest {
         var readGeneration: Int? = null
         var currentGeneration: Int? = null
         var cancelAfterSetDispatch = false
+        var cancelAfterCloseDispatch = false
         val editorMonths = mutableListOf<YearMonth>()
         val setCalls = mutableListOf<SetCall>()
         val closeCalls = mutableListOf<CloseCall>()
@@ -150,6 +153,20 @@ class DarkBudgetControllerTest {
             expectedRevision: Long,
         ): DarkBudgetWriteResult {
             closeCalls += CloseCall(target.month, scope, expectedRevision)
+            return closeHandler(target.month, scope, expectedRevision)
+        }
+
+        override suspend fun closeBudgetWithDispatch(
+            target: BudgetEditTarget,
+            scope: BudgetScope,
+            expectedRevision: Long,
+            onDispatchUncertain: () -> Unit,
+        ): DarkBudgetWriteResult {
+            closeCalls += CloseCall(target.month, scope, expectedRevision)
+            if (cancelAfterCloseDispatch) {
+                onDispatchUncertain()
+                throw CancellationException("cancelled after close dispatch")
+            }
             return closeHandler(target.month, scope, expectedRevision)
         }
     }
@@ -945,6 +962,81 @@ class DarkBudgetControllerTest {
         }
 
     @Test
+    fun frozenWarningPersistsUntilExplicitReconciliationAndThenReenablesSave() =
+        runBlocking {
+            val holder = DarkBudgetUnknownFreezeHolder()
+            val target =
+                BudgetEditTarget(
+                    source = BudgetEditSource.Ledger,
+                    month = month,
+                    ledgerId = ledgerId,
+                    recoveryGeneration = 7,
+                    openSequence = 1L,
+                )
+            val currentState = editorState(DarkBudgetConfigState.Monitored(1_000L), 1L)
+            val gateway = FakeBudgetGateway()
+            gateway.editorHandler = { DarkBudgetEditorStateResult.Loaded(currentState) }
+            gateway.setHandler = { _, _, _, _ -> DarkBudgetWriteResult.Unknown("提交结果未确认，暂勿重复提交") }
+            val controller =
+                DarkBudgetController(
+                    gateway = gateway,
+                    month = month,
+                    target = target,
+                    unknownFreezeHolder = holder,
+                )
+            controller.load()
+            assertTrue(controller.openScope(BudgetScope.Total))
+            controller.updateLimitText("10.00")
+            assertIs<DarkBudgetWriteResult.Unknown>(controller.saveLimit())
+            assertTrue(controller.editingFrozen)
+            assertEquals(DARK_BUDGET_SUBMISSION_FROZEN_MESSAGE, controller.frozenWarning)
+            assertFalse(controller.saveEnabled)
+            assertTrue(controller.reconcileEnabled)
+            assertFalse(holder.isFrozen(ledgerId, 8, month, BudgetScope.Total))
+
+            // Clearing notices, reopening the editor and a successful authoritative read never
+            // remove the freeze; only an explicit user reconciliation unlocks the scope.
+            controller.clearNotice()
+            assertEquals(DARK_BUDGET_SUBMISSION_FROZEN_MESSAGE, controller.frozenWarning)
+            controller.cancelEditor()
+            assertTrue(controller.openScope(BudgetScope.Total))
+            assertEquals(DARK_BUDGET_SUBMISSION_FROZEN_MESSAGE, controller.frozenWarning)
+            controller.load()
+            assertEquals(DARK_BUDGET_SUBMISSION_FROZEN_MESSAGE, controller.frozenWarning)
+            assertTrue(holder.isFrozen(ledgerId, 7, month, BudgetScope.Total))
+            assertFalse(controller.saveEnabled)
+            assertNull(controller.saveLimit())
+            assertEquals(1, gateway.setCalls.size)
+
+            val restoredHolder = assertNotNull(DarkBudgetUnknownFreezeHolder.saver().restore(holder.encode()))
+            val reopened =
+                DarkBudgetController(
+                    gateway = gateway,
+                    month = month,
+                    target = target,
+                    unknownFreezeHolder = restoredHolder,
+                )
+            reopened.load()
+            assertTrue(reopened.openScope(BudgetScope.Total))
+            assertEquals(DARK_BUDGET_SUBMISSION_FROZEN_MESSAGE, reopened.frozenWarning)
+            assertFalse(reopened.saveEnabled)
+            assertTrue(reopened.reconcileEnabled)
+
+            assertTrue(reopened.reconcileFrozenScope())
+            assertFalse(reopened.editingFrozen)
+            assertNull(reopened.frozenWarning)
+            assertFalse(reopened.reconcileEnabled)
+            assertFalse(restoredHolder.isFrozen(ledgerId, 7, month, BudgetScope.Total))
+            assertEquals(DARK_BUDGET_FROZEN_RECONCILED_MESSAGE, reopened.notice)
+            assertTrue(reopened.saveEnabled)
+            assertFalse(reopened.reconcileFrozenScope())
+
+            gateway.setHandler = { _, _, _, _ -> DarkBudgetWriteResult.Accepted(1L) }
+            assertIs<DarkBudgetWriteResult.Accepted>(reopened.saveLimit())
+            assertEquals(2, gateway.setCalls.size)
+        }
+
+    @Test
     fun generationAdvancingBeforeUiLandingRejectsBudgetEditor() =
         runBlocking {
             val gateway = FakeBudgetGateway()
@@ -1004,6 +1096,112 @@ class DarkBudgetControllerTest {
             assertFalse(controller.submitting)
             assertEquals(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE, controller.notice)
             assertTrue(controller.noticeIsError)
+            // The pre-write configuration is invalidated: reconciliation must wait for a fresh
+            // authoritative read rather than unlocking against stale data once submitting clears.
+            assertNull(controller.state)
+            assertFalse(controller.reconcileEnabled)
+            assertFalse(controller.canReconcileFrozen)
+            assertFalse(controller.reconcileFrozenScope())
+            assertTrue(controller.editing != null)
+        }
+
+    @Test
+    fun canceledDispatchRequiresASuccessfulAuthoritativeReadBeforeReconciliation() =
+        runBlocking {
+            val holder = DarkBudgetUnknownFreezeHolder()
+            val target =
+                BudgetEditTarget(
+                    source = BudgetEditSource.Ledger,
+                    month = month,
+                    ledgerId = ledgerId,
+                    recoveryGeneration = 7,
+                    openSequence = 1L,
+                )
+            val gateway = FakeBudgetGateway()
+            gateway.editorHandler =
+                { DarkBudgetEditorStateResult.Loaded(editorState(DarkBudgetConfigState.Monitored(1_000L), 1L)) }
+            gateway.cancelAfterSetDispatch = true
+            val controller =
+                DarkBudgetController(
+                    gateway = gateway,
+                    month = month,
+                    target = target,
+                    unknownFreezeHolder = holder,
+                )
+            controller.load()
+            assertTrue(controller.openScope(BudgetScope.Total))
+            controller.updateLimitText("12.34")
+            assertFailsWith<CancellationException> { controller.saveLimit() }
+            assertFalse(controller.reconcileEnabled)
+            assertFalse(controller.submitting)
+            assertTrue(controller.editingFrozen)
+
+            // A failed reread still cannot unlock reconciliation or expose stale state.
+            gateway.editorHandler = { DarkBudgetEditorStateResult.Unavailable("回读失败") }
+            controller.load()
+            assertNull(controller.state)
+            assertEquals("回读失败", controller.loadError)
+            assertFalse(controller.reconcileEnabled)
+            assertFalse(controller.reconcileFrozenScope())
+            assertTrue(controller.editingFrozen)
+            assertTrue(holder.isFrozen(ledgerId, 7, month, BudgetScope.Total))
+
+            // Only a successful read after the uncertain dispatch enables the unlock action.
+            gateway.editorHandler =
+                { DarkBudgetEditorStateResult.Loaded(editorState(DarkBudgetConfigState.Monitored(1_000L), 2L)) }
+            controller.load()
+            assertNotNull(controller.state)
+            assertEquals(2L, assertNotNull(controller.editing).revision)
+            assertTrue(controller.reconcileEnabled)
+            assertTrue(controller.canReconcileFrozen)
+            assertTrue(controller.reconcileFrozenScope())
+            assertFalse(controller.editingFrozen)
+            assertTrue(controller.saveEnabled)
+            assertFalse(holder.isFrozen(ledgerId, 7, month, BudgetScope.Total))
+        }
+
+    @Test
+    fun canceledCloseDispatchAlsoInvalidatesTheReadUntilAFreshReadSucceeds() =
+        runBlocking {
+            val holder = DarkBudgetUnknownFreezeHolder()
+            val target =
+                BudgetEditTarget(
+                    source = BudgetEditSource.Ledger,
+                    month = month,
+                    ledgerId = ledgerId,
+                    recoveryGeneration = 7,
+                    openSequence = 1L,
+                )
+            val gateway = FakeBudgetGateway()
+            gateway.editorHandler =
+                { DarkBudgetEditorStateResult.Loaded(editorState(DarkBudgetConfigState.Monitored(1_000L), 1L)) }
+            gateway.cancelAfterCloseDispatch = true
+            val controller =
+                DarkBudgetController(
+                    gateway = gateway,
+                    month = month,
+                    target = target,
+                    unknownFreezeHolder = holder,
+                )
+            controller.load()
+            assertTrue(controller.openScope(BudgetScope.Total))
+
+            assertFailsWith<CancellationException> { controller.closeBudget() }
+            assertEquals(1, gateway.closeCalls.size)
+            assertTrue(controller.editingFrozen)
+            assertTrue(holder.isFrozen(ledgerId, 7, month, BudgetScope.Total))
+            assertNull(controller.state)
+            assertFalse(controller.submitting)
+            assertFalse(controller.reconcileEnabled)
+            assertFalse(controller.reconcileFrozenScope())
+
+            gateway.editorHandler =
+                { DarkBudgetEditorStateResult.Loaded(editorState(DarkBudgetConfigState.Monitored(1_000L), 2L)) }
+            controller.load()
+            assertNotNull(controller.state)
+            assertTrue(controller.reconcileEnabled)
+            assertTrue(controller.reconcileFrozenScope())
+            assertFalse(controller.editingFrozen)
         }
 
     @Test

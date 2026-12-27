@@ -8,9 +8,11 @@ import com.unifiedledger.ui.shell.CalendarController
 import com.unifiedledger.ui.shell.CalendarDayData
 import com.unifiedledger.ui.shell.CalendarDayPage
 import com.unifiedledger.ui.shell.CalendarDisplayMode
+import com.unifiedledger.ui.shell.CalendarMonthAmountsResult
 import com.unifiedledger.ui.shell.CalendarMonthResult
 import com.unifiedledger.ui.shell.CalendarReadFailure
 import com.unifiedledger.ui.shell.CalendarReadResult
+import com.unifiedledger.ui.shell.calendarMonthAmounts
 import com.unifiedledger.ui.shell.calendarReadFailureMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -22,6 +24,7 @@ import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -538,5 +541,201 @@ class CalendarControllerTest {
             assertEquals(CalendarDayPage.Loading, controller.dayPage)
             controller.loadMonth()
             assertEquals(darkInsightsUsd, controller.currency)
+        }
+
+    @Test
+    fun emptyAxisClearsCurrencyWithoutLosingPreferenceForALaterMonth() =
+        runBlocking {
+            val november = YearMonth(2026, 11)
+            val december = YearMonth(2026, 12)
+            val january = YearMonth(2027, 1)
+            val gateway = CalendarFakeGateway()
+            gateway.monthAnswer = { requested ->
+                val axis =
+                    when (requested) {
+                        november -> listOf(darkInsightsCny)
+                        december -> emptyList()
+                        january -> listOf(darkInsightsUsd, darkInsightsCny)
+                        else -> error("unexpected month $requested")
+                    }
+                CalendarReadResult.Ready(calendarViewWithCurrencies(requested, axis))
+            }
+            val controller =
+                CalendarController(
+                    gateway = gateway,
+                    initialMonth = november,
+                    initialCurrencyCode = "CNY",
+                    initialCurrencyPrecision = 2,
+                )
+            controller.loadMonth()
+            assertEquals(darkInsightsCny, controller.currency)
+
+            controller.selectMonth(december)
+            controller.loadMonth()
+            val decemberReady = assertIs<CalendarMonthResult.Ready>(controller.monthResult)
+            assertNull(controller.currency)
+            assertEquals(
+                CalendarMonthAmountsResult.Unavailable,
+                calendarMonthAmounts(decemberReady.view, controller.currency),
+            )
+            controller.selectCurrency(darkInsightsCny)
+            assertNull(controller.currency)
+
+            controller.selectMonth(january)
+            controller.loadMonth()
+            assertIs<CalendarMonthResult.Ready>(controller.monthResult)
+            assertEquals(darkInsightsCny, controller.currency)
+        }
+
+    @Test
+    fun restoredCurrencyIdentityKeepsPrecisionWhenCodesCollide() =
+        runBlocking {
+            val month = YearMonth(2026, 11)
+            val zeroPrecision = CurrencyUnit("CNY", 0)
+            val gateway = CalendarFakeGateway()
+            gateway.monthAnswer = { _ ->
+                CalendarReadResult.Ready(calendarViewWithCurrencies(month, listOf(darkInsightsCny, zeroPrecision)))
+            }
+            val preciseController =
+                CalendarController(
+                    gateway = gateway,
+                    initialMonth = month,
+                    initialCurrencyCode = "CNY",
+                    initialCurrencyPrecision = 0,
+                )
+            preciseController.loadMonth()
+            assertEquals(zeroPrecision, preciseController.currency)
+
+            val legacyController =
+                CalendarController(
+                    gateway = gateway,
+                    initialMonth = month,
+                    initialCurrencyCode = "CNY",
+                )
+            legacyController.loadMonth()
+            assertEquals(darkInsightsCny, legacyController.currency)
+        }
+
+    @Test
+    fun selectingACurrencyOutsideTheCurrentAxisIsIgnored() =
+        runBlocking {
+            val month = YearMonth(2026, 11)
+            val gateway = CalendarFakeGateway()
+            gateway.monthAnswer = { _ ->
+                CalendarReadResult.Ready(calendarViewWithCurrencies(month, listOf(darkInsightsUsd)))
+            }
+            val controller = CalendarController(gateway, initialMonth = month)
+            controller.selectCurrency(darkInsightsCny)
+            assertNull(controller.currency)
+            controller.loadMonth()
+            assertEquals(darkInsightsUsd, controller.currency)
+            controller.selectCurrency(darkInsightsCny)
+            assertEquals(darkInsightsUsd, controller.currency)
+        }
+
+    @Test
+    fun explicitPreferredCurrencyWinsOverFallbackWhenItReturnsAlongsideFallback() =
+        runBlocking {
+            val november = YearMonth(2026, 11)
+            val december = YearMonth(2026, 12)
+            val january = YearMonth(2027, 1)
+            val gateway = CalendarFakeGateway()
+            gateway.monthAnswer = { requested ->
+                val axis =
+                    when (requested) {
+                        november -> listOf(darkInsightsCny, darkInsightsUsd)
+                        december -> listOf(darkInsightsCny)
+                        january -> listOf(darkInsightsCny, darkInsightsUsd)
+                        else -> error("unexpected month $requested")
+                    }
+                CalendarReadResult.Ready(calendarViewWithCurrencies(requested, axis))
+            }
+            val controller =
+                CalendarController(
+                    gateway = gateway,
+                    initialMonth = november,
+                    initialCurrencyCode = "USD",
+                    initialCurrencyPrecision = 2,
+                )
+            controller.loadMonth()
+            assertEquals(darkInsightsUsd, controller.currency)
+
+            // The preferred currency is unavailable: the axis fallback becomes active, while the
+            // explicit preference stays USD separately from the fallback current currency.
+            controller.selectMonth(december)
+            controller.loadMonth()
+            assertIs<CalendarMonthResult.Ready>(controller.monthResult)
+            assertEquals(darkInsightsCny, controller.currency)
+            assertEquals("USD", controller.preferredCurrencyCode)
+            assertEquals(2, controller.preferredCurrencyPrecision)
+
+            // USD returns alongside the fallback CNY and must be restored over the current check.
+            controller.selectMonth(january)
+            controller.loadMonth()
+            assertIs<CalendarMonthResult.Ready>(controller.monthResult)
+            assertEquals(darkInsightsUsd, controller.currency)
+        }
+
+    @Test
+    fun explicitPreferredPrecisionOutranksFallbackCurrencyWithTheSameCode() =
+        runBlocking {
+            val november = YearMonth(2026, 11)
+            val december = YearMonth(2026, 12)
+            val january = YearMonth(2027, 1)
+            val zeroPrecision = CurrencyUnit("CNY", 0)
+            val gateway = CalendarFakeGateway()
+            gateway.monthAnswer = { requested ->
+                val axis =
+                    when (requested) {
+                        november -> listOf(darkInsightsCny, zeroPrecision)
+                        december -> listOf(darkInsightsCny)
+                        january -> listOf(darkInsightsCny, zeroPrecision)
+                        else -> error("unexpected month $requested")
+                    }
+                CalendarReadResult.Ready(calendarViewWithCurrencies(requested, axis))
+            }
+            val controller =
+                CalendarController(
+                    gateway = gateway,
+                    initialMonth = november,
+                    initialCurrencyCode = "CNY",
+                    initialCurrencyPrecision = 0,
+                )
+            controller.loadMonth()
+            assertEquals(zeroPrecision, controller.currency)
+
+            controller.selectMonth(december)
+            controller.loadMonth()
+            assertEquals(darkInsightsCny, controller.currency)
+
+            controller.selectMonth(january)
+            controller.loadMonth()
+            assertEquals(zeroPrecision, controller.currency)
+        }
+
+    @Test
+    fun isReadyMonthMatchesOnlyTheCurrentLedgerGenerationAndMonth() =
+        runBlocking {
+            val november = YearMonth(2026, 11)
+            val december = YearMonth(2026, 12)
+            val gateway = CalendarFakeGateway()
+            gateway.monthAnswer = { requested ->
+                CalendarReadResult.Ready(calendarViewWithCurrencies(requested, listOf(darkInsightsCny)))
+            }
+            val controller = CalendarController(gateway, initialRecoveryGeneration = 3L, initialMonth = november)
+            assertEquals(false, controller.isReadyMonth(darkInsightsLedgerId, 3L, november))
+            controller.loadMonth()
+            assertTrue(controller.isReadyMonth(darkInsightsLedgerId, 3L, november))
+            assertFalse(controller.isReadyMonth(darkInsightsOtherLedgerId, 3L, november))
+            assertFalse(controller.isReadyMonth(darkInsightsLedgerId, 4L, november))
+            assertFalse(controller.isReadyMonth(darkInsightsLedgerId, 3L, december))
+
+            controller.selectMonth(december)
+            assertFalse(controller.isReadyMonth(darkInsightsLedgerId, 3L, december))
+            controller.loadMonth()
+            assertTrue(controller.isReadyMonth(darkInsightsLedgerId, 3L, december))
+
+            controller.updateIdentity(darkInsightsOtherLedgerId, 4L)
+            assertFalse(controller.isReadyMonth(darkInsightsOtherLedgerId, 4L, december))
         }
 }

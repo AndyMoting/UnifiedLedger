@@ -33,16 +33,20 @@ internal fun DarkShellOverlayBackHandler(
     onDismissRecycleBin: () -> Unit,
     onFallbackInsightsBack: () -> Unit,
 ): DarkShellOverlay? {
+    val recycleBinVisible = showRecycleBin && darkShellOverlayVisible(DarkShellOverlay.RECYCLE_BIN, showMine)
+    val searchVisible = showSearch && darkShellOverlayVisible(DarkShellOverlay.SEARCH, showMine)
+    val lendingVisible = showLendingPositions && darkShellOverlayVisible(DarkShellOverlay.LENDING_POSITIONS, showMine)
+    val accountVisible = selectedAccount != null && darkShellOverlayVisible(DarkShellOverlay.ACCOUNT, showMine)
     val topOverlay =
         darkShellTopOverlay(
             showEntrySheet = showEntrySheet,
             hasSelectedDetail = selectedDetailTransactionId != null,
-            hasSelectedAccount = selectedAccount != null,
-            showSearch = showSearch,
-            showRecycleBin = showRecycleBin,
+            hasSelectedAccount = accountVisible,
+            showSearch = searchVisible,
+            showRecycleBin = recycleBinVisible,
             showAnnotationEdit = annotationEditTransactionId != null,
             showRouteReplacement = routeReplacementActive,
-            showLendingPositions = showLendingPositions,
+            showLendingPositions = lendingVisible,
         )
     val action =
         darkShellAndroidBackAction(

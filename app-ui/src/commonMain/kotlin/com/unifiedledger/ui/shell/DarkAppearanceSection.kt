@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import ui.feice.mochi.basic.MochiHorizontalDivider
@@ -32,6 +33,32 @@ internal const val DARK_HAPTIC_FEEDBACK_TITLE: String = "触觉反馈"
 internal const val DARK_HAPTIC_FEEDBACK_SUBTITLE: String = "操作确认时轻触反馈，设备不支持时自动忽略"
 internal const val DARK_SOUND_FEEDBACK_TITLE: String = "声音反馈"
 internal const val DARK_SOUND_FEEDBACK_SUBTITLE: String = "操作确认时播放轻提示音，默认关闭"
+internal const val DARK_SOUND_FEEDBACK_UNAVAILABLE_SUBTITLE: String = "当前版本暂未支持提示音播放"
+
+internal data class DarkSoundFeedbackControl(
+    val available: Boolean,
+    val checked: Boolean,
+    val subtitle: String,
+)
+
+/** Unavailable platforms show a disabled unchecked switch without erasing the stored preference. */
+internal fun darkSoundFeedbackControl(
+    soundAvailable: Boolean,
+    soundFeedbackEnabled: Boolean,
+): DarkSoundFeedbackControl =
+    if (soundAvailable) {
+        DarkSoundFeedbackControl(
+            available = true,
+            checked = soundFeedbackEnabled,
+            subtitle = DARK_SOUND_FEEDBACK_SUBTITLE,
+        )
+    } else {
+        DarkSoundFeedbackControl(
+            available = false,
+            checked = false,
+            subtitle = DARK_SOUND_FEEDBACK_UNAVAILABLE_SUBTITLE,
+        )
+    }
 
 /** The three appearance choices in the spec's frozen order (FollowSystem first). */
 internal val DARK_APPEARANCE_MODES: List<AppearanceMode> =
@@ -84,6 +111,7 @@ internal fun DarkAppearanceSection(
     val reducedMotion = preferences.reducedMotion()
     val hapticFeedback = preferences.hapticFeedback()
     val soundFeedback = preferences.soundFeedback()
+    val soundControl = darkSoundFeedbackControl(LocalFeedbackPolicy.current.soundAvailable, soundFeedback)
     QuietTonalCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
@@ -129,9 +157,15 @@ internal fun DarkAppearanceSection(
             )
             DarkAppearanceSwitchRow(
                 title = DARK_SOUND_FEEDBACK_TITLE,
-                subtitle = DARK_SOUND_FEEDBACK_SUBTITLE,
-                checked = soundFeedback,
-                onCheckedChange = { preferences.setSoundFeedback(it) },
+                subtitle = soundControl.subtitle,
+                checked = soundControl.checked,
+                enabled = soundControl.available,
+                onCheckedChange =
+                    if (soundControl.available) {
+                        { enabled -> preferences.setSoundFeedback(enabled) }
+                    } else {
+                        null
+                    },
             )
         }
     }
@@ -142,7 +176,8 @@ private fun DarkAppearanceSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    enabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     val textStyles = DarkLedgerTheme.textStyles
@@ -156,7 +191,7 @@ private fun DarkAppearanceSwitchRow(
         ) {
             Text(
                 text = title,
-                color = colors.ink,
+                color = if (enabled) colors.ink else colors.muted,
                 style = textStyles.titleMedium,
             )
             Text(

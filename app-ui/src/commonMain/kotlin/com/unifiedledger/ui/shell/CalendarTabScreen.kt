@@ -27,7 +27,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -44,8 +43,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.unifiedledger.application.LedgerClock
-import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806CalendarDayView
 import com.unifiedledger.application.P806CalendarView
 import com.unifiedledger.domain.CurrencyUnit
@@ -59,16 +56,15 @@ import kotlinx.datetime.YearMonth
 import ui.feice.mochi.basic.MochiChip
 import ui.feice.mochi.basic.MochiChipGroup
 import ui.feice.mochi.basic.MochiSurface
-import kotlin.time.Clock
 
 /** The single authoritative header title for the Calendar tab (large header and compact chrome). */
 internal const val QUIET_CALENDAR_HEADER_TITLE: String = "收支日历"
 
 @Composable
 internal fun CalendarTabScreen(
-    calendarGateway: CalendarReadGateway?,
+    calendarState: CalendarScreenState,
     dataVersion: Int,
-    ledgerGenerationKey: Int,
+    ledgerActiveMonth: YearMonth? = null,
     modifier: Modifier = Modifier,
     onOpenTransaction: (TransactionId) -> Unit = {},
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
@@ -94,105 +90,60 @@ internal fun CalendarTabScreen(
             report(QUIET_CALENDAR_HEADER_TITLE, progress)
         }
     }
-    val fallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
-    val savedStateScope = calendarSavedStateScope(calendarGateway?.ledgerId, ledgerGenerationKey)
-    var restoredYear by rememberSaveable(savedStateScope) { mutableStateOf(fallbackMonth.year) }
-    var restoredMonthNumber by rememberSaveable(savedStateScope) { mutableStateOf(fallbackMonth.month.ordinal + 1) }
-    var restoredSelectedDate by rememberSaveable { mutableStateOf<String?>(null) }
-    var restoredModeName by rememberSaveable(savedStateScope) { mutableStateOf(CalendarDisplayMode.EXPENSE.name) }
-    var restoredCurrencyCode by rememberSaveable { mutableStateOf<String?>(null) }
-    var restoredScrollIndex by rememberSaveable { mutableStateOf(0) }
-    var restoredScrollOffset by rememberSaveable { mutableStateOf(0) }
-    var restoredScope by rememberSaveable { mutableStateOf<String?>(null) }
-    val restoredSelection =
-        calendarRestoredSelection(
-            savedScopeKey = restoredScope,
-            currentScopeKey = savedStateScope,
-            selectedDate = restoredSelectedDate,
-            currencyCode = restoredCurrencyCode,
-            scrollIndex = restoredScrollIndex,
-            scrollOffset = restoredScrollOffset,
-        )
-    val initialMonth =
-        runCatching { YearMonth(restoredYear, restoredMonthNumber) }.getOrElse { fallbackMonth }
-    val initialSelectedDate =
-        restoredSelection.selectedDate?.let { encoded -> runCatching { LocalDate.parse(encoded) }.getOrNull() }
-    val initialMode =
-        CalendarDisplayMode.entries.firstOrNull { mode -> mode.name == restoredModeName }
-            ?: CalendarDisplayMode.EXPENSE
-    val controller =
-        remember(calendarGateway, calendarGateway?.ledgerId, ledgerGenerationKey) {
-            CalendarController(
-                gateway = calendarGateway,
-                initialRecoveryGeneration = ledgerGenerationKey.toLong(),
-                initialMonth = initialMonth,
-                initialSelectedDate = initialSelectedDate,
-                initialMode = initialMode,
-                initialCurrencyCode = restoredSelection.currencyCode,
-            )
-        }
-    LaunchedEffect(savedStateScope) {
-        if (restoredScope != savedStateScope) {
-            restoredScope = savedStateScope
-            restoredSelectedDate = null
-            restoredCurrencyCode = null
-            restoredScrollIndex = 0
-            restoredScrollOffset = 0
+    val controller = calendarState.controller
+    LaunchedEffect(controller, ledgerActiveMonth) {
+        calendarState.seedMonthFromLedger(ledgerActiveMonth)
+    }
+    LaunchedEffect(controller, dataVersion) {
+        if (calendarState.observeDataVersion(dataVersion)) {
             listState.scrollToItem(0, 0)
         }
     }
-    LaunchedEffect(controller, controller.month) {
-        restoredYear = controller.month.year
-        restoredMonthNumber = controller.month.month.ordinal + 1
-    }
-    LaunchedEffect(controller, controller.selectedDate) {
-        restoredSelectedDate = controller.selectedDate?.toString()
-    }
-    LaunchedEffect(controller, controller.mode) {
-        restoredModeName = controller.mode.name
-    }
-    LaunchedEffect(controller, controller.currency) {
-        val persistedCode = calendarPersistedCurrencyCode(controller.currency, restoredCurrencyCode)
-        if (persistedCode != restoredCurrencyCode) restoredCurrencyCode = persistedCode
-    }
-    var observedDataVersion by remember(controller) { mutableStateOf(dataVersion) }
-    LaunchedEffect(controller, dataVersion) {
-        if (dataVersion != observedDataVersion) {
-            observedDataVersion = dataVersion
-            controller.invalidateAfterWrite()
-            listState.scrollToItem(0)
-        }
-    }
-    var pendingScrollRestore by remember(controller) { mutableStateOf(true) }
-    LaunchedEffect(listState, controller) {
+    var pendingScrollRestore by remember(controller, calendarState.savedStateScope) { mutableStateOf(true) }
+    LaunchedEffect(listState, controller, calendarState, dataVersion) {
         snapshotFlow {
-            val settled =
-                controller.monthResult is CalendarMonthResult.Ready &&
+            val monthReady = controller.monthResult is CalendarMonthResult.Ready
+            val daySettled =
+                controller.selectedDate == null ||
                     (
-                        controller.selectedDate == null ||
-                            (
-                                controller.dayPage !is CalendarDayPage.Loading &&
-                                    controller.dayPage !is CalendarDayPage.LoadingMore
-                            )
+                        controller.dayPage !is CalendarDayPage.Loading &&
+                            controller.dayPage !is CalendarDayPage.LoadingMore
                     )
-            settled to (listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset)
-        }.collect { (settled, position) ->
+            val expectedItemCount = calendarContentItemCount(controller)
+            val totalItemsCount = listState.layoutInfo.totalItemsCount
+            // Require the measured layout to match the settled content model so a stale or
+            // transient loading layout can never consume or discard the saved anchor.
+            val settled = monthReady && daySettled && expectedItemCount > 0 && totalItemsCount == expectedItemCount
+            Triple(settled, listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset, totalItemsCount)
+        }.collect { (settled, position, totalItemsCount) ->
             if (!settled) return@collect
             if (pendingScrollRestore) {
                 pendingScrollRestore = false
-                val anchorIndex = restoredSelection.scrollIndex
-                val anchorOffset = restoredSelection.scrollOffset
-                if (anchorIndex > 0 || anchorOffset > 0) {
-                    listState.scrollToItem(anchorIndex, anchorOffset)
+                val anchor =
+                    calendarRestorableScrollAnchor(
+                        anchor = calendarState.scrollAnchor,
+                        currentDataVersion = dataVersion,
+                        loadedItemCount = totalItemsCount,
+                        settled = settled,
+                    )
+                if (anchor == null) {
+                    calendarState.clearScrollAnchor()
+                    if (position.first != 0 || position.second != 0) listState.scrollToItem(0, 0)
+                } else if (anchor.index > 0 || anchor.offset > 0) {
+                    listState.scrollToItem(anchor.index, anchor.offset)
                 }
                 return@collect
             }
-            restoredScrollIndex = position.first
-            restoredScrollOffset = position.second
+            calendarState.recordScrollAnchor(position.first, position.second, dataVersion)
         }
     }
-    LaunchedEffect(controller, controller.month, controller.monthReloadKey) {
-        controller.loadMonth()
+    LaunchedEffect(controller, controller.month, controller.monthReloadKey, dataVersion) {
+        if (calendarState.shouldReloadMonth(controller.month, dataVersion)) {
+            controller.loadMonth()
+            if (controller.monthResult is CalendarMonthResult.Ready) {
+                calendarState.recordLoadedVersion(dataVersion)
+            }
+        }
     }
     LaunchedEffect(controller, controller.monthResult, controller.selectedDate, controller.dayReloadKey) {
         if (controller.selectedDate != null && controller.monthResult is CalendarMonthResult.Ready) {
@@ -247,8 +198,14 @@ internal fun CalendarTabScreen(
                     previousLabel = "上一月",
                     nextLabel = "下一月",
                     enabled = true,
-                    onPrevious = { controller.stepMonth(-1) },
-                    onNext = { controller.stepMonth(1) },
+                    onPrevious = {
+                        calendarState.pinMonth()
+                        controller.stepMonth(-1)
+                    },
+                    onNext = {
+                        calendarState.pinMonth()
+                        controller.stepMonth(1)
+                    },
                 )
             }
             when (val monthResult = controller.monthResult) {
@@ -286,6 +243,7 @@ internal fun CalendarTabScreen(
                             view = view,
                             controller = controller,
                             privacyHidden = privacyHidden,
+                            onBeforeSelectDate = calendarState::pinMonth,
                         )
                     }
                     val selectedDate = controller.selectedDate
@@ -398,18 +356,20 @@ private fun CalendarMonthSummaryCard(
 ) {
     val colors = DarkLedgerTheme.colors
     val currency = controller.currency
-    val totals = calendarMonthAmounts(view, currency)
+    val totalsResult = calendarMonthAmounts(view, currency)
     val netText =
-        if (currency != null && totals != null) {
-            calendarSummaryAmountText(totals.netExpenseMinorUnits, currency, privacyHidden)
-        } else {
-            CALENDAR_AMOUNT_ABSENCE_TEXT
+        when (totalsResult) {
+            is CalendarMonthAmountsResult.Ready ->
+                calendarSummaryAmountText(totalsResult.amounts.netExpenseMinorUnits, currency!!, privacyHidden)
+            CalendarMonthAmountsResult.Unavailable -> CALENDAR_AMOUNT_ABSENCE_TEXT
+            CalendarMonthAmountsResult.Overflow -> CALENDAR_AMOUNT_OVERFLOW_TEXT
         }
     val incomeText =
-        if (currency != null && totals != null) {
-            calendarSummaryAmountText(totals.ordinaryIncomeMinorUnits, currency, privacyHidden)
-        } else {
-            CALENDAR_AMOUNT_ABSENCE_TEXT
+        when (totalsResult) {
+            is CalendarMonthAmountsResult.Ready ->
+                calendarSummaryAmountText(totalsResult.amounts.ordinaryIncomeMinorUnits, currency!!, privacyHidden)
+            CalendarMonthAmountsResult.Unavailable -> CALENDAR_AMOUNT_ABSENCE_TEXT
+            CalendarMonthAmountsResult.Overflow -> CALENDAR_AMOUNT_OVERFLOW_TEXT
         }
     DarkInsightsCard {
         Row(
@@ -429,6 +389,13 @@ private fun CalendarMonthSummaryCard(
                 selected = controller.mode == CalendarDisplayMode.INCOME,
                 onClick = { controller.selectMode(CalendarDisplayMode.INCOME) },
                 modifier = Modifier.weight(1f),
+            )
+        }
+        if (totalsResult is CalendarMonthAmountsResult.Overflow) {
+            Text(
+                text = CALENDAR_MONTH_OVERFLOW_TEXT,
+                color = colors.signal,
+                fontSize = 12.sp,
             )
         }
         Text(
@@ -473,8 +440,6 @@ private fun CalendarSummaryCell(
             style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -486,6 +451,7 @@ private fun CalendarCurrencyCard(
     onSelect: (CurrencyUnit) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
+    val labels = remember(axis) { calendarCurrencyOptionLabels(axis) }
     DarkInsightsCard {
         if (axis.size > 1) {
             Text(
@@ -494,9 +460,9 @@ private fun CalendarCurrencyCard(
                 fontSize = 12.sp,
             )
             MochiChipGroup(wrap = true) {
-                axis.forEach { option ->
+                axis.forEachIndexed { index, option ->
                     MochiChip(
-                        label = option.code,
+                        label = labels.getOrElse(index) { option.code },
                         selected = option == selected,
                         onClick = { onSelect(option) },
                     )
@@ -516,6 +482,7 @@ private fun CalendarGridCard(
     view: P806CalendarView,
     controller: CalendarController,
     privacyHidden: Boolean,
+    onBeforeSelectDate: () -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val weeks = remember(view.month) { calendarGridWeeks(view.month) }
@@ -543,7 +510,7 @@ private fun CalendarGridCard(
                 week.forEach { date ->
                     val day = date?.let { current -> daysByDate[current] }
                     if (date == null || day == null) {
-                        Spacer(Modifier.weight(1f).height(62.dp))
+                        Spacer(Modifier.weight(1f).height(74.dp))
                     } else {
                         CalendarDayCell(
                             day = day,
@@ -551,7 +518,10 @@ private fun CalendarGridCard(
                             mode = controller.mode,
                             selected = controller.selectedDate == date,
                             privacyHidden = privacyHidden,
-                            onClick = { controller.selectDate(date) },
+                            onClick = {
+                                onBeforeSelectDate()
+                                controller.selectDate(date)
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -582,11 +552,12 @@ private fun CalendarDayCell(
             hasIncomeDot = incomeDot,
             selected = selected,
             privacyHidden = privacyHidden,
+            transactionCount = day.transactionCount,
         )
     Column(
         modifier =
             modifier
-                .heightIn(min = 62.dp)
+                .heightIn(min = 74.dp)
                 .clip(shape)
                 .background(if (selected) colors.surface3 else colors.surface2)
                 .border(
@@ -610,12 +581,18 @@ private fun CalendarDayCell(
             text = amountText,
             color = colors.ink2,
             style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
-            fontSize = 10.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            fontSize = 9.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.clearAndSetSemantics {},
         )
+        if (day.transactionCount > 0) {
+            Text(
+                text = "${day.transactionCount} 笔",
+                color = colors.muted,
+                fontSize = 9.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
         if (incomeDot) {
             Box(
                 modifier = Modifier.size(4.dp).clip(CircleShape).background(colors.accentText),
@@ -695,7 +672,10 @@ private fun CalendarEntryRow(
     val style = DarkLedgerTheme.style
     val shape = RoundedCornerShape(style.cardCornerRadius)
     val description = calendarEntryAccessibilityText(item, privacyHidden)
-    val subtitle = darkEntrySubtitleLine(item)
+    val title = calendarEntryTitleText(item, privacyHidden)
+    val subtitle = calendarEntrySubtitleText(item, privacyHidden)
+    val statistics = calendarEntryStatisticsText(item, privacyHidden)
+    val hasContributions = item.contributionLines.isNotEmpty()
     MochiSurface(
         modifier =
             Modifier
@@ -723,7 +703,7 @@ private fun CalendarEntryRow(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = item.title,
+                        text = title,
                         color = colors.ink,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -738,41 +718,78 @@ private fun CalendarEntryRow(
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = if (privacyHidden) Modifier.clearAndSetSemantics {} else Modifier,
+                        )
+                    }
+                    if (statistics != null) {
+                        Text(
+                            text = statistics,
+                            color = colors.muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
                 Spacer(Modifier.size(10.dp))
                 Column(horizontalAlignment = Alignment.End) {
-                    val absence = calendarEntryAmountAbsenceText(item)
-                    if (absence != null) {
-                        Text(
-                            text = absence,
-                            color = colors.faint,
-                            fontSize = 12.sp,
-                            modifier = if (privacyHidden) Modifier.clearAndSetSemantics {} else Modifier,
-                        )
-                    } else {
+                    if (hasContributions) {
+                        item.contributionLines.forEach { line ->
+                            Text(
+                                text = calendarEntryContributionText(line, privacyHidden),
+                                style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+                                textAlign = TextAlign.End,
+                                color =
+                                    if (privacyHidden) {
+                                        colors.ink2
+                                    } else {
+                                        calendarEntryLineAmountColor(colors, item, line)
+                                    },
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = if (privacyHidden) Modifier.clearAndSetSemantics {} else Modifier,
+                            )
+                        }
+                    } else if (!privacyHidden) {
+                        val contributionAbsence = item.contributionAbsenceText
+                        if (contributionAbsence != null) {
+                            Text(
+                                text = contributionAbsence,
+                                color = colors.faint,
+                                fontSize = 12.sp,
+                            )
+                        } else {
+                            Text(
+                                text = CALENDAR_NO_ORDINARY_CONTRIBUTION_TEXT,
+                                color = colors.muted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                    if (item.amountLines.isNotEmpty()) {
                         item.amountLines.forEach { line ->
-                            val color =
-                                if (privacyHidden) {
-                                    colors.ink2
-                                } else {
-                                    when {
-                                        line.minorUnits > 0L -> colors.green
-                                        line.minorUnits < 0L -> colors.red
-                                        else -> colors.ink
-                                    }
-                                }
                             Text(
                                 text = calendarEntryAmountText(line, privacyHidden),
                                 style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
                                 textAlign = TextAlign.End,
-                                color = color,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
+                                color =
+                                    if (privacyHidden) {
+                                        colors.ink2
+                                    } else {
+                                        calendarEntryLineAmountColor(colors, item, line)
+                                    },
+                                fontSize = if (hasContributions) 12.sp else 14.sp,
+                                fontWeight = if (hasContributions) FontWeight.Normal else FontWeight.Medium,
                                 modifier = if (privacyHidden) Modifier.clearAndSetSemantics {} else Modifier,
+                            )
+                        }
+                    } else if (!hasContributions && !privacyHidden) {
+                        val absence = calendarEntryAmountAbsenceText(item)
+                        if (absence != null) {
+                            Text(
+                                text = absence,
+                                color = colors.faint,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clearAndSetSemantics {},
                             )
                         }
                     }

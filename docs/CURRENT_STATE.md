@@ -10,7 +10,7 @@
 - Batch 4 文档精简已合入 `main`：`#527`（`425f3700`）记录 `D-376`、归档决定与规格并精简正式文档；`#528`（`984c9607`）修复创建账户兜底、顶部安全区和目录弹窗。
 - 后续交付已合入 `main`：`#529`、`#533`、`#534` 修复目录加载、导入与首页/分析问题；`#535` 完成 21 项 UI/UX 审计修复；`#530`–`#532` 更新源码检查、快速检查、调试预览和开发 APK 流程。
 - 当前 Android 入口已由 `#536`（`06de0431`）起经 `#538`–`#544`（`5f742b6f`，`D-377`）切换并推进至 `DarkLedgerShell`；在分支 `feat/quiet-ledger-2-mochi` 上进一步完成 Quiet Ledger 2.0 统一（Wave 1–2）：
-  - 界面层统一至 Maven Central `io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`，支持 `UiStylePreset`（`IOS` 默认/失败关闭、`DEFAULT`、`NOTHING`）× 浅/深/跟随系统，并清退旧第三方 Compose 组件库、`io.github.kyant0:backdrop`、`hig/*` 与 `P503App`（`D-378`）。
+  - 界面层统一至 Maven Central `io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`；所有 `UiStylePreset` 取值（`IOS`、`DEFAULT`、`NOTHING`）归一化为同一个 iOS／Mochi 样式与 Warm Paper & Terracotta 统一主题，外观仅保留跟随系统／浅色／深色，并清退旧第三方 Compose 组件库、`io.github.kyant0:backdrop`、`hig/*` 与 `P503App`（`D-378`、`D-384` 取代 `D-382` 的 Midnight Glass／Option C 调色板）。
   - Desktop 端退役独立旧外壳，统一接入 `DarkLedgerShell` 与 `java.util.prefs.Preferences` 外观持久化（`D-379`）。
   - 修复 4 项真机问题：可读/备份导出成功提示语不再混入残留警告（`D-380`）、账本月份选择器移除 `▾` 字符改用矢量箭头图标、账本行副标题移除尾部「统计 ...」噪声、转账导入确认改用 `TransferFlowFormalFactory.dynamic(catalog)` 失败关闭式解析观测账户（`D-381`）。
   - Wave 3 正在推进：本分支新增收支日历与四 Tab 外壳（账本 / 日历 / 洞察 / 资产，`D-383`），接入只读日历网关、控制器、页面与双端组合根；Wallet 叠层卡包、全链路隐私金额掩码、分阶段导入预览进度与官方文档/测试同步继续推进中。

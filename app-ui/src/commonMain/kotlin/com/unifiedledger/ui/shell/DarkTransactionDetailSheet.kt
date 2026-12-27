@@ -71,12 +71,22 @@ private fun DarkDetailNestedBackEffect(
 ) {
     val owner = remember { Any() }
     DisposableEffect(isNestedRecord, handler, slot) {
-        if (isNestedRecord && slot != null) {
+        if (slot != null) {
             slot.register(owner, handler)
         }
         onDispose { slot?.clear(owner) }
     }
 }
+
+/**
+ * Root and nested record system Back both go through the record's inline-aware handler. Before a
+ * record registers, a nested record consumes Back without popping its trail while the root lets
+ * the shell close the overlay.
+ */
+internal fun darkDetailSystemBackInvoke(
+    recordHandler: (() -> Boolean)?,
+    isNested: Boolean,
+): Boolean = recordHandler?.invoke() ?: isNested
 
 @Composable
 internal fun DarkTransactionDetailSheet(
@@ -117,21 +127,18 @@ internal fun DarkTransactionDetailSheet(
             DarkDetailNavigationStep.CloseOverlay -> onDismiss()
         }
     }
-    val nestedBackHandler: (() -> Boolean)? =
-        if (trail.isNotEmpty()) {
-            remember(trail) {
-                {
-                    val handler = recordBackHandlerSlot.current()
-                    // Until the record sheet registers its handler, consume Back without popping.
-                    handler?.invoke() ?: true
-                }
+    val detailBackHandler: () -> Boolean =
+        remember(trail) {
+            {
+                darkDetailSystemBackInvoke(
+                    recordHandler = recordBackHandlerSlot.current(),
+                    isNested = trail.isNotEmpty(),
+                )
             }
-        } else {
-            null
         }
     val latestOnBackHandlerChange = rememberUpdatedState(onBackHandlerChange)
-    DisposableEffect(nestedBackHandler) {
-        latestOnBackHandlerChange.value(nestedBackHandler)
+    DisposableEffect(detailBackHandler) {
+        latestOnBackHandlerChange.value(detailBackHandler)
         onDispose { latestOnBackHandlerChange.value(null) }
     }
     key(currentTransactionId.value) {

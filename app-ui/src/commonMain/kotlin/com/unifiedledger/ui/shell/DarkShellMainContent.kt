@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import com.unifiedledger.application.LedgerClock
+import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.LedgerId
@@ -37,6 +39,7 @@ import kotlinx.coroutines.delay
 import kotlinx.datetime.YearMonth
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.MochiBackdrop
+import kotlin.time.Clock
 
 @Composable
 internal fun DarkLedgerShellScaffold(
@@ -220,6 +223,15 @@ internal fun DarkLedgerShellScaffold(
                 contentBottomClearance = contentBottomClearance,
             )
         val backdrop = rememberQuietGlassBackdrop()
+        val calendarFallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
+        val calendarState =
+            rememberCalendarScreenState(
+                calendarGateway = calendarGateway,
+                ledgerGenerationKey = ledgerGenerationKey,
+                ledgerActiveMonth = ledgerRequestedMonth,
+                fallbackMonth = calendarFallbackMonth,
+                dataVersion = dataVersion,
+            )
 
         val topOverlay =
             DarkShellOverlayBackHandler(
@@ -363,6 +375,7 @@ internal fun DarkLedgerShellScaffold(
                     catalogGateway = catalogGateway,
                     insightsGateway = insightsGateway,
                     calendarGateway = calendarGateway,
+                    calendarState = calendarState,
                     lendingGateway = lendingGateway,
                     dataVersion = dataVersion,
                     ledgerGenerationKey = ledgerGenerationKey,
@@ -650,6 +663,7 @@ internal fun DarkLedgerShellMainContent(
     catalogGateway: DarkCatalogGateway?,
     insightsGateway: DarkInsightsGateway?,
     calendarGateway: CalendarReadGateway?,
+    calendarState: CalendarScreenState,
     lendingGateway: DarkLendingGateway?,
     dataVersion: Int,
     ledgerGenerationKey: Int = 0,
@@ -810,9 +824,9 @@ internal fun DarkLedgerShellMainContent(
                                         )
                                     DarkShellTab.CALENDAR ->
                                         CalendarTabScreen(
-                                            calendarGateway = calendarGateway,
+                                            calendarState = calendarState,
                                             dataVersion = dataVersion,
-                                            ledgerGenerationKey = ledgerGenerationKey,
+                                            ledgerActiveMonth = ledgerRequestedMonth,
                                             onOpenTransaction = onOpenTransaction,
                                             onOpenLedgerMonth = onOpenLedgerMonth,
                                             onHeaderStateChange = { title, progress ->

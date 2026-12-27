@@ -14,7 +14,6 @@ import com.unifiedledger.ui.ExternalNavigationRequest
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.isDarkAppearance
-import kotlinx.datetime.YearMonth
 
 @Composable
 fun DarkLedgerShell(
@@ -56,8 +55,10 @@ fun DarkLedgerShell(
     var ledgerGenerationKey by rememberSaveable { mutableStateOf(0) }
     var restoreTerminalEncoded by rememberSaveable { mutableStateOf<String?>(null) }
     val restoreTerminal = darkShellRestoreTerminal(restoreConfirmHost?.terminalState, restoreTerminalEncoded)
-    var ledgerRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
-    var insightsRequestedMonth by remember { mutableStateOf<YearMonth?>(null) }
+    var ledgerRequestedMonthEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
+    var insightsRequestedMonthEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
+    val ledgerRequestedMonth = darkDecodeMonthAnchor(ledgerRequestedMonthEncoded)
+    val insightsRequestedMonth = darkDecodeMonthAnchor(insightsRequestedMonthEncoded)
     var selectedAccount by remember { mutableStateOf<DarkAssetAccountItem?>(null) }
     var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     val unresolvedOperations = remember(ledgerGenerationKey) { DarkUnresolvedOperationHolder() }
@@ -200,8 +201,8 @@ fun DarkLedgerShell(
         onShowSearchChange = { showSearch = it },
         onShowRecycleBinChange = { showRecycleBin = it },
         onShowEntrySheetChange = { showEntrySheet = it },
-        onLedgerRequestedMonthChange = { ledgerRequestedMonth = it },
-        onInsightsRequestedMonthChange = { insightsRequestedMonth = it },
+        onLedgerRequestedMonthChange = { ledgerRequestedMonthEncoded = darkEncodeMonthAnchor(it) },
+        onInsightsRequestedMonthChange = { insightsRequestedMonthEncoded = darkEncodeMonthAnchor(it) },
         onSelectedAccountChange = { selectedAccount = it },
         onSelectedDetailIdChange = { selectedDetailId = it },
         onDetailSubmittingChange = { detailSubmitting = it },

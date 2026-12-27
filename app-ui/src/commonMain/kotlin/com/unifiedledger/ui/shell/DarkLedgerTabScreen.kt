@@ -69,7 +69,6 @@ import com.unifiedledger.ui.MonthStepEdges
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.DarkLedgerTheme
-import com.unifiedledger.ui.theme.LedgerAmountKind
 import com.unifiedledger.ui.theme.ledgerAmountColor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -1065,13 +1064,7 @@ internal fun darkLedgerRowAmountColor(
     kind: TransactionKind?,
     minorUnits: Long,
 ): Color {
-    val semantic =
-        when (kind) {
-            TransactionKind.ACCOUNT_TRANSFER -> LedgerAmountKind.Transfer
-            TransactionKind.INCOME -> LedgerAmountKind.Income
-            TransactionKind.EXPENSE -> LedgerAmountKind.Expense
-            else -> null
-        }
+    val semantic = darkLedgerAmountKindForTransaction(kind)
     if (semantic != null) return colors.ledgerAmountColor(semantic)
     return when {
         minorUnits > 0L -> colors.green
