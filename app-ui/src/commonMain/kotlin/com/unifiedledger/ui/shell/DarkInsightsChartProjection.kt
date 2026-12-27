@@ -2,11 +2,11 @@ package com.unifiedledger.ui.shell
 
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
+import kotlinx.datetime.YearMonth
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlinx.datetime.YearMonth
 
 // Pure chart projection for the insights trend crosshair and two-level category donut.
 // Every money value stays in exact Long minor units with its own currency; shares are integer

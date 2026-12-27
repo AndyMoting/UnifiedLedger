@@ -4,9 +4,9 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.VoidReasonCode
 import com.unifiedledger.domain.voidReasonRejection
-import com.unifiedledger.ui.shell.DarkTransactionDetailData
 import com.unifiedledger.ui.shell.DARK_DIRECT_UNDO_REASON_NOTE
 import com.unifiedledger.ui.shell.DARK_DIRECT_VOID_REASON_NOTE
+import com.unifiedledger.ui.shell.DarkTransactionDetailData
 import com.unifiedledger.ui.shell.VOID_UNDO_DURATION_MS
 import com.unifiedledger.ui.shell.darkDirectUndoReason
 import com.unifiedledger.ui.shell.darkDirectVoidAllowed

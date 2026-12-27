@@ -112,12 +112,36 @@ class ShareDeliveryHostWiringTest {
             content.contains("shareRejection = shareRejection,"),
             "the shell must hand the stored refusal to the banner overlay",
         )
-        val contentAt = content.indexOf("DarkLedgerShellMainContent(")
-        val bannersAt = content.indexOf("DarkLedgerShellBanners(")
-        assertTrue(contentAt >= 0 && bannersAt >= 0, "both the surface content and the banner overlay must exist")
+        val swipeHost =
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkShellSwipeVoidHost.kt")
+                .toFile()
+                .readText()
         assertTrue(
-            contentAt < bannersAt,
-            "the banner overlay is composed after the surface content, so the notice is not trapped inside one state",
+            swipeHost.contains("DarkLedgerShellBanners(") && swipeHost.contains("shareRejection = shareRejection,"),
+            "the banner host must forward the stored refusal to DarkLedgerShellBanners",
+        )
+        val branchAt = content.indexOf("if (showMine) {")
+        assertTrue(branchAt >= 0, "the shell must keep the mine/other surface if/else branch")
+        val elseAt = content.indexOf("} else {", branchAt)
+        assertTrue(elseAt > branchAt, "the shell must keep the mine/other surface if/else branch")
+        val elseOpen = content.indexOf('{', elseAt)
+        val elseClose = matchingBrace(content, elseOpen)
+        assertTrue(elseClose > elseOpen, "the else branch must be a balanced block")
+        val mineSurfaceAt = content.indexOf("DarkShellMineScreenHost(", branchAt)
+        assertTrue(
+            mineSurfaceAt in (branchAt + 1) until elseAt,
+            "the mine surface must sit inside the if branch",
+        )
+        val contentAt = content.indexOf("DarkLedgerShellMainContent(", elseOpen)
+        assertTrue(
+            contentAt in (elseOpen + 1) until elseClose,
+            "the non-mine surface must sit inside the else branch",
+        )
+        val bannersAt = content.indexOf("DarkShellSwipeBannersHost(")
+        assertTrue(bannersAt >= 0, "the banner overlay host must exist")
+        assertTrue(
+            bannersAt > elseClose,
+            "the banner overlay must be composed after the entire if/else block, outside both surface branches",
         )
     }
 
@@ -173,5 +197,51 @@ class ShareDeliveryHostWiringTest {
             candidate = candidate.parent ?: error("repository root not found")
         }
         error("repository root not found")
+    }
+
+    private fun matchingBrace(
+        source: String,
+        openAt: Int,
+    ): Int {
+        assertTrue(openAt in source.indices && source[openAt] == '{', "expected an opening brace")
+        var depth = 0
+        var index = openAt
+        while (index < source.length) {
+            when (source[index]) {
+                '{' -> depth += 1
+                '}' -> {
+                    depth -= 1
+                    if (depth == 0) return index
+                }
+                '"' -> {
+                    index += 1
+                    while (index < source.length && source[index] != '"') {
+                        if (source[index] == '\\') index += 1
+                        index += 1
+                    }
+                }
+                '\'' -> {
+                    index += 1
+                    while (index < source.length && source[index] != '\'') {
+                        if (source[index] == '\\') index += 1
+                        index += 1
+                    }
+                }
+                '/' -> {
+                    when (source.getOrNull(index + 1)) {
+                        '/' -> {
+                            val newline = source.indexOf('\n', index + 2)
+                            index = if (newline < 0) source.length else newline
+                        }
+                        '*' -> {
+                            val end = source.indexOf("*/", index + 2)
+                            index = if (end < 0) source.length else end + 1
+                        }
+                    }
+                }
+            }
+            index += 1
+        }
+        return -1
     }
 }

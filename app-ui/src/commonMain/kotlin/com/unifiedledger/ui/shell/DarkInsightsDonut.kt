@@ -131,8 +131,7 @@ internal fun DarkInsightsDonutChart(
                     } else {
                         Modifier
                     },
-                )
-                .padding(horizontal = 8.dp)
+                ).padding(horizontal = 8.dp)
         Column(
             modifier = centerModifier,
             horizontalAlignment = Alignment.CenterHorizontally,

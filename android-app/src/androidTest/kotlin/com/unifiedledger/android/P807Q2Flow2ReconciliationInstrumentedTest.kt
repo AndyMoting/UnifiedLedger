@@ -74,9 +74,8 @@ import org.junit.runner.RunWith
  * binds once, so no second identical bind is reachable from the UI); and the spec section 2.5
  * "unknown result" branch (no way to interrupt the in-flight call from a UI-only driver). V-10's
  * "返回保留滚动位" is likewise unobservable here: the queue holds exactly ONE leg, so there is no
- * scrollable position to preserve — the mechanism's read-face evidence is
- * `P801AccountReconciliationChainInstrumentedTest.theScrollSlotsRoundTripThroughTheReducer`
- * (`:342`).
+ * scrollable position to preserve; the old scroll-slot reducer test was retired with the previous
+ * shell and is not claimed here.
  *
  * WHAT IS NOT CLAIMED: no duration bound, no network, no force-stop/restart, no stage acceptance
  * (the design's section 6 keeps acceptance to its own decision), and no product code change — this

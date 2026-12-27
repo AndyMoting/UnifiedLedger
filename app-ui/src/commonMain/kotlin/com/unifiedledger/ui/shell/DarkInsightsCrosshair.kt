@@ -112,18 +112,15 @@ internal fun DarkInsightsTrendCrosshairChart(
                     }
                     else -> false
                 }
-            }
-            .semantics {
+            }.semantics {
                 contentDescription = darkTrendChartAccessibilityText(series, safeSelected, masked)
-            }
-            .pointerInput(series) {
+            }.pointerInput(series) {
                 detectTapGestures { offset ->
                     val selection =
                         darkTrendSelectionAtOffset(offset.x, size.width.toFloat(), points.size, series.currency)
                     if (selection != null) currentOnSelect(selection.index)
                 }
-            }
-            .pointerInput(series) {
+            }.pointerInput(series) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { offset ->
                         val selection =
@@ -142,8 +139,7 @@ internal fun DarkInsightsTrendCrosshairChart(
                         change.consume()
                     },
                 )
-            }
-            .pointerInput(series) {
+            }.pointerInput(series) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
@@ -219,7 +215,9 @@ private fun DrawScope.darkDrawTrendChart(
         end = Offset(chartWidth, baselineY),
         strokeWidth = DARK_TREND_CROSSHAIR_WIDTH.toPx(),
     )
+
     fun xForIndex(index: Int): Float = darkTrendPointFraction(index, count) * chartWidth
+
     fun yForRatio(basisPoints: Int): Float {
         val fraction =
             basisPoints.coerceIn(0, DARK_INSIGHTS_FULL_BASIS_POINTS).toFloat() /

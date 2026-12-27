@@ -79,8 +79,7 @@ internal fun DarkBudgetScrubber(
                         latestOnRequestFocus.value()
                         true
                     }
-                }
-                .pointerInput(stepPx, precision) {
+                }.pointerInput(stepPx, precision) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val baseMinor = latestInitialMinor.value
@@ -133,8 +132,7 @@ internal fun DarkBudgetScrubber(
                             latestOnRequestFocus.value()
                         }
                     }
-                }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                }.padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
