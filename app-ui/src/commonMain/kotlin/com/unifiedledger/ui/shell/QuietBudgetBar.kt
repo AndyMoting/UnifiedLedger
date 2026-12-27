@@ -13,6 +13,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,6 +56,7 @@ internal fun QuietBudgetBar(
     tone: QuietBudgetBarTone = quietBudgetBarToneForBasisPoints(basisPoints),
     color: Color? = null,
     height: Dp = 6.dp,
+    striped: Boolean = false,
 ) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
@@ -94,15 +97,37 @@ internal fun QuietBudgetBar(
                 .clip(shape)
                 .background(trackColor),
     ) {
-        val fillFraction = animatedFraction.coerceIn(0f, 1f)
+        val fillFraction = if (masked) 0f else animatedFraction.coerceIn(0f, 1f)
         if (!masked && fillFraction > 0f) {
+            val stripeColor = colors.surface.copy(alpha = 0.42f)
             Box(
                 modifier =
                     Modifier
                         .fillMaxWidth(fillFraction)
                         .fillMaxHeight()
                         .clip(shape)
-                        .background(fillColor),
+                        .background(fillColor)
+                        .then(
+                            if (striped) {
+                                Modifier.drawBehind {
+                                    val stripeWidth = size.height * 0.9f
+                                    if (stripeWidth <= 0f) return@drawBehind
+                                    val step = stripeWidth * 2f
+                                    var x = -size.height
+                                    while (x < size.width + size.height) {
+                                        drawLine(
+                                            color = stripeColor,
+                                            start = Offset(x, size.height),
+                                            end = Offset(x + size.height, 0f),
+                                            strokeWidth = stripeWidth,
+                                        )
+                                        x += step
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
             )
         }
     }

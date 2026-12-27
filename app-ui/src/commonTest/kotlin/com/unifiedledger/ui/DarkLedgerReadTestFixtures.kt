@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.BudgetAuthorityReader
 import com.unifiedledger.application.CatalogAdmissionReader
 import com.unifiedledger.application.CatalogSnapshotView
 import com.unifiedledger.application.CategoryTreeView
@@ -33,6 +34,7 @@ import com.unifiedledger.application.ManualExpenseRequestIdSource
 import com.unifiedledger.application.ManualIncomeCommitRecord
 import com.unifiedledger.application.ManualTransferCommitRecord
 import com.unifiedledger.application.ParseManualExpenseAmount
+import com.unifiedledger.application.QueryBudgetMonth
 import com.unifiedledger.application.QueryLedgerCurrentState
 import com.unifiedledger.application.QueryLedgerFlowPage
 import com.unifiedledger.application.QueryManualExpenseOptions
@@ -43,6 +45,7 @@ import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.ResolveTransactionCorrectionCommitStatus
 import com.unifiedledger.application.ResolveTransactionVoidCommitStatus
+import com.unifiedledger.application.SaveBudgetConfiguration
 import com.unifiedledger.application.SummarizeLedgerActivity
 import com.unifiedledger.application.TransactionCorrectionCommitRecord
 import com.unifiedledger.application.TransactionReconciliationLegRow
@@ -388,6 +391,10 @@ internal fun darkLedgerReadFacadeFor(
     voidPort: DarkLedgerReadFakeVoidCommitPort? = null,
     correctionPort: CorrectTransactionVersionCommitPort? = null,
     restorePort: TransactionVoidCommitPort? = null,
+    queryBudgetMonth: QueryBudgetMonth? = null,
+    budgetAuthorityReader: BudgetAuthorityReader? = null,
+    saveBudgetConfiguration: SaveBudgetConfiguration? = null,
+    budgetExpectedCatalogVersion: () -> Long? = { null },
 ): P503LedgerFacade {
     val resolver = ResolveManualExpenseCommitStatus(port)
     val commitPort =
@@ -449,6 +456,10 @@ internal fun darkLedgerReadFacadeFor(
         catalogSnapshot = { darkLedgerReadSnapshot },
         baseQueryLedgerFlowPage = QueryLedgerFlowPage(port, darkLedgerReadLedgerId),
         baseQueryMonthlyActivity = QueryMonthlyActivity(port, darkLedgerReadLedgerId, darkLedgerReadCatalog, darkLedgerReadClock),
+        queryBudgetMonth = queryBudgetMonth,
+        saveBudgetConfiguration = saveBudgetConfiguration,
+        budgetAuthorityReader = budgetAuthorityReader,
+        budgetExpectedCatalogVersion = budgetExpectedCatalogVersion,
         baseQueryTransactionDetail = QueryTransactionDetail(port, darkLedgerReadLedgerId, darkLedgerReadCatalog),
         baseQueryTransactionVersionHistory = QueryTransactionVersionHistory(port, darkLedgerReadLedgerId),
         voidTransaction = voidUseCase,

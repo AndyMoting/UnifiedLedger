@@ -12,12 +12,31 @@ internal suspend fun <T> darkLeasedOnIo(
     leaseScope: LedgerLeaseScope,
     notReady: () -> T,
     failed: () -> T,
+    stale: () -> T = failed,
     block: (P503LedgerFacade) -> T,
+): T = darkLeasedOnIoWithGeneration(leaseScope, notReady, failed, stale) { facade, _ -> block(facade) }
+
+/**
+ * Acquire-first lease read that also hands the caller the captured lease generation and verifies
+ * it before landing: a graph restored/replaced while the read was suspended is discarded as
+ * [stale] instead of being returned as current data.
+ */
+internal suspend fun <T> darkLeasedOnIoWithGeneration(
+    leaseScope: LedgerLeaseScope,
+    notReady: () -> T,
+    failed: () -> T,
+    stale: () -> T = failed,
+    block: (P503LedgerFacade, Generation) -> T,
 ): T =
     withContext(Dispatchers.IO) {
         try {
-            when (val outcome = leaseScope.leased { facade, _ -> block(facade) }) {
-                is LeaseOutcome.Completed -> outcome.value
+            when (val outcome = leaseScope.leasedCurrentGraph { facade, generation -> block(facade, generation) }) {
+                is LeaseOutcome.Completed ->
+                    if (leaseScope.isCurrentGeneration(outcome.generation)) {
+                        outcome.value
+                    } else {
+                        stale()
+                    }
                 LeaseOutcome.NotReady -> notReady()
             }
         } catch (cancelled: CancellationException) {

@@ -32,7 +32,7 @@ internal data class DarkChartSelection(
     val currency: CurrencyUnit,
 )
 
-private data class DarkExactFraction(
+internal data class DarkExactFraction(
     val whole: Long,
     val remainder: Long,
 )
@@ -42,7 +42,7 @@ private data class DarkExactFraction(
  * `value <= divisor`, using only doubling and subtraction so neither the product nor any
  * intermediate sum can overflow a [Long]. [whole] is `floor(value * factor / divisor)`.
  */
-private fun darkExactScaledFraction(
+internal fun darkExactScaledFraction(
     value: Long,
     factor: Long,
     divisor: Long,

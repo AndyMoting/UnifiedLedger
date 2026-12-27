@@ -7,6 +7,7 @@ import com.unifiedledger.domain.LedgerId
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.plus
+import kotlin.coroutines.cancellation.CancellationException
 
 /*
  * P7-07 07.D-1 budget-month read use case (D-184 item 3 residual; spec sections 4/5/5.1).
@@ -101,6 +102,8 @@ class QueryBudgetMonth(
         val authority =
             try {
                 authorityReader.load(budgetTargetFor(ledgerId, month, scope, configuredCurrency))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 return BudgetMonthResult.Unavailable
             }
@@ -114,6 +117,8 @@ class QueryBudgetMonth(
                 limitMinorUnits = authority?.limitMinorUnits,
                 netExpenseMinorUnits = BudgetOrdinaryNetExpense.scopeNetExpenseMinorUnits(activity, read.catalog, scope, configuredCurrency),
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: IllegalStateException) {
             BudgetMonthResult.InvalidState
         } catch (failure: ArithmeticException) {
@@ -140,6 +145,8 @@ class QueryBudgetMonth(
         val configs =
             try {
                 configReader.configsFor(ledgerId, month)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
                 return BudgetMonthViewResult.Unavailable
             }
@@ -186,6 +193,8 @@ class QueryBudgetMonth(
                     categories = observations.filter { it.first != BudgetScope.Total }.map { it.second },
                 ),
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: IllegalStateException) {
             BudgetMonthViewResult.InvalidState
         } catch (failure: ArithmeticException) {
@@ -216,6 +225,8 @@ class QueryBudgetMonth(
                         MonthlyContributionReadFailure.CatalogVersionMismatch -> MonthRead.InvalidState
                     }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             MonthRead.Unavailable
         }

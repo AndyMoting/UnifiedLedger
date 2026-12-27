@@ -34,6 +34,7 @@ import com.unifiedledger.ui.shell.DarkAccountFlowResult
 import com.unifiedledger.ui.shell.DarkAccountPostingItem
 import com.unifiedledger.ui.shell.DarkAssetAccountItem
 import com.unifiedledger.ui.shell.DarkAssetsResult
+import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkLedgerMonthData
 import com.unifiedledger.ui.shell.DarkLedgerMonthResult
 import com.unifiedledger.ui.shell.DarkLedgerPageResult
@@ -77,7 +78,7 @@ class DarkLedgerMonthAndAccountFlowTest {
             currentMonth = YearMonth(2026, 12),
             selectableMonths = selectableMonths,
             summaries = emptyList(),
-            budgetProgress = null,
+            budgetProgress = DarkBudgetReadState.Unset,
             dayGroups = emptyList(),
             total = total,
             nextCursor = null,

@@ -76,15 +76,31 @@ class DarkShellNestedBackTest {
                 ),
             )
         assertSame(budgetBackHandler, insightsNested.handler)
-        assertEquals(
-            DarkShellAndroidBackAction.Unhandled,
-            darkShellAndroidBackAction(
-                topOverlay = null,
-                showMine = false,
-                selectedTab = DarkShellTab.LEDGER,
-                accountNestedBackHandler = null,
-                insightsNestedBackHandler = budgetBackHandler,
-            ),
-        )
+        val ledgerNested =
+            assertIs<DarkShellAndroidBackAction.InvokeInsightsNested>(
+                darkShellAndroidBackAction(
+                    topOverlay = null,
+                    showMine = false,
+                    selectedTab = DarkShellTab.LEDGER,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = budgetBackHandler,
+                ),
+            )
+        assertSame(budgetBackHandler, ledgerNested.handler)
+
+        // The shell-level budget handler stays bound even if the selected tab changes while the
+        // modal sheet is open; Back must never fall through to the tab/app fallback.
+        val assetsNested =
+            assertIs<DarkShellAndroidBackAction.InvokeInsightsNested>(
+                darkShellAndroidBackAction(
+                    topOverlay = null,
+                    showMine = false,
+                    selectedTab = DarkShellTab.ASSETS,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = budgetBackHandler,
+                ),
+            )
+        assertSame(budgetBackHandler, assetsNested.handler)
+        assertEquals(true, assetsNested.handler())
     }
 }

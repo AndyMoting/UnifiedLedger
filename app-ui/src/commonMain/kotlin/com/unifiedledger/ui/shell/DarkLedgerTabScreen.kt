@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -77,6 +78,7 @@ fun DarkLedgerTabScreen(
     onOpenSearch: (() -> Unit)? = null,
     onOpenRecycleBin: (() -> Unit)? = null,
     onSwipeVoid: (TransactionId) -> Unit = {},
+    onOpenBudget: (YearMonth) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -86,9 +88,13 @@ fun DarkLedgerTabScreen(
     var loadError by remember { mutableStateOf<String?>(null) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
+    var loadSequence by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
+    val runtimeGeneration = readGateway?.runtimeGeneration
 
-    LaunchedEffect(readGateway, dataVersion, requestedMonth, reloadNonce) {
+    LaunchedEffect(readGateway, dataVersion, requestedMonth, reloadNonce, runtimeGeneration) {
+        val requestSequence = loadSequence + 1L
+        loadSequence = requestSequence
         val gateway = readGateway
         if (gateway == null) {
             loading = false
@@ -107,6 +113,33 @@ fun DarkLedgerTabScreen(
             } catch (failure: Exception) {
                 DarkLedgerMonthResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
             }
+        val resultGeneration = (result as? DarkLedgerMonthResult.Loaded)?.generation
+        when (
+            val outcome =
+                darkLedgerMonthLandingOutcome(
+                    requestSequence = requestSequence,
+                    currentSequence = loadSequence,
+                    resultGeneration = resultGeneration,
+                    isCurrentGeneration = gateway::isCurrentGeneration,
+                )
+        ) {
+            DarkLedgerMonthLandingOutcome.Superseded -> {
+                // A newer request owns the state; never land this superseded generation's rows,
+                // summary or budget on the new graph's UI.
+                return@LaunchedEffect
+            }
+            is DarkLedgerMonthLandingOutcome.Retryable -> {
+                // The latest request lost its generation race: discard the stale data but leave a
+                // clean retryable error instead of keeping loading true forever.
+                loading = false
+                monthData = null
+                loadingMore = false
+                loadMoreError = null
+                loadError = outcome.message
+                return@LaunchedEffect
+            }
+            DarkLedgerMonthLandingOutcome.Land -> Unit
+        }
         loading = false
         when (result) {
             is DarkLedgerMonthResult.Loaded -> {
@@ -199,6 +232,8 @@ fun DarkLedgerTabScreen(
                         onOpenTransaction = onOpenTransaction,
                         onOpenRecycleBin = onOpenRecycleBin,
                         onSwipeVoid = onSwipeVoid,
+                        onOpenBudget = { onOpenBudget(data.month) },
+                        onRetryBudget = { reloadNonce += 1 },
                     )
                 }
             }
@@ -218,6 +253,8 @@ private fun DarkLedgerLoadedContent(
     onOpenTransaction: (TransactionId) -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
     onSwipeVoid: (TransactionId) -> Unit,
+    onOpenBudget: () -> Unit,
+    onRetryBudget: () -> Unit,
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
     var swipeState by remember { mutableStateOf(DarkLedgerSwipeState()) }
@@ -258,7 +295,11 @@ private fun DarkLedgerLoadedContent(
             )
         }
         item(key = "summary") {
-            DarkLedgerSummaryCard(data = data)
+            DarkLedgerSummaryCard(
+                data = data,
+                onOpenBudget = onOpenBudget,
+                onRetryBudget = onRetryBudget,
+            )
         }
         if (data.isEmptyMonth) {
             item(key = "empty") {
@@ -445,7 +486,11 @@ private fun DarkMonthArrow(
 }
 
 @Composable
-private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
+private fun DarkLedgerSummaryCard(
+    data: DarkLedgerMonthData,
+    onOpenBudget: () -> Unit,
+    onRetryBudget: () -> Unit,
+) {
     val colors = DarkLedgerTheme.colors
     QuietTonalCard(
         modifier = Modifier.fillMaxWidth(),
@@ -457,7 +502,7 @@ private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "本月收支",
+                text = "本月结余",
                 color = colors.heroMuted,
                 fontSize = 12.sp,
             )
@@ -477,9 +522,11 @@ private fun DarkLedgerSummaryCard(data: DarkLedgerMonthData) {
                 DarkCurrencySummaryBlock(summary = summary)
             }
         }
-        data.budgetProgress?.let { budget ->
-            DarkBudgetProgressLine(budget = budget)
-        }
+        DarkBudgetProgressLine(
+            read = data.budgetProgress,
+            onOpenBudget = onOpenBudget,
+            onRetryBudget = onRetryBudget,
+        )
     }
 }
 
@@ -490,11 +537,13 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
     val heroStyle = DarkLedgerTheme.textStyles.displaySmall
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = "${summary.currency.code} 结余",
-            color = colors.heroMuted,
-            fontSize = 12.sp,
-        )
+        if (summary.currency.code != "CNY") {
+            Text(
+                text = "${summary.currency.code} 结余",
+                color = colors.heroMuted,
+                fontSize = 12.sp,
+            )
+        }
         CompositionLocalProvider(LocalTextStyle provides heroStyle) {
             QuietAmountText(
                 minorUnits = summary.balanceMinorUnits,
@@ -516,7 +565,7 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
                 fontSize = 12.sp,
             )
             Text(
-                text = "支出 ${darkDisplayAmount(summary.expenseText, masked)}",
+                text = "净支出 ${darkDisplayAmount(summary.expenseText, masked)}",
                 color = colors.red,
                 style = tabularStyle,
                 fontSize = 12.sp,
@@ -526,50 +575,184 @@ private fun DarkCurrencySummaryBlock(summary: DarkMonthlyCurrencySummary) {
 }
 
 @Composable
-private fun DarkBudgetProgressLine(budget: DarkBudgetProgress) {
-    val colors = DarkLedgerTheme.colors
+private fun DarkBudgetProgressLine(
+    read: DarkBudgetReadState,
+    onOpenBudget: () -> Unit,
+    onRetryBudget: () -> Unit,
+) {
     val masked = LocalAmountMask.current
+    if (masked && (read == DarkBudgetReadState.Unset || read is DarkBudgetReadState.Ready)) {
+        DarkBudgetMaskedEntry(onOpenBudget = onOpenBudget)
+        return
+    }
+    when (read) {
+        DarkBudgetReadState.Loading ->
+            Text(
+                text = "正在读取预算…",
+                color = DarkLedgerTheme.colors.heroMuted,
+                fontSize = 12.sp,
+            )
+        DarkBudgetReadState.Unset -> DarkBudgetUnsetEntry(onOpenBudget = onOpenBudget)
+        is DarkBudgetReadState.Ready ->
+            DarkBudgetReadyEntry(
+                progress = read.progress,
+                onOpenBudget = onOpenBudget,
+            )
+        is DarkBudgetReadState.Failed ->
+            DarkBudgetFailedEntry(
+                reason = read.reason,
+                onRetryBudget = onRetryBudget,
+            )
+    }
+}
+
+@Composable
+private fun DarkBudgetUnsetEntry(onOpenBudget: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {}
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = DARK_BUDGET_UNSET_LABEL,
+                    onClick = onOpenBudget,
+                ).padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         Text(
-            text = "预算进度",
+            text = DARK_BUDGET_MASKED_TITLE,
             color = colors.heroMuted,
             fontSize = 12.sp,
         )
         Text(
-            text =
-                "已用 ${darkDisplayAmount(budget.usedText, masked)} / " +
-                    "额度 ${darkDisplayAmount(budget.limitText, masked)}",
-            color = if (budget.isOverspent) colors.red else colors.heroInk,
+            text = DARK_BUDGET_UNSET_LABEL,
+            color = colors.heroInk,
             style = tabularStyle,
             fontSize = 13.sp,
         )
-        val budgetBasisPoints =
-            if (budget.netExpenseMinorUnits <= 0L || budget.limitMinorUnits <= 0L) {
-                0
-            } else {
-                darkInsightsRatioBasisPoints(budget.netExpenseMinorUnits, budget.limitMinorUnits)
-            }
-        QuietBudgetBar(basisPoints = budgetBasisPoints)
-        val overspentText = budget.overspentText
-        if (overspentText != null) {
+    }
+}
+
+@Composable
+private fun DarkBudgetReadyEntry(
+    progress: DarkBudgetProgress,
+    onOpenBudget: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
+    // Replace every value/status before drawing: no over-budget threshold, stripe, percentage or
+    // amount may leak while privacy mode is on.
+    val view = darkBudgetLineView(progress, masked = false)
+    val clickLabel = "编辑本月总预算"
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {}
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = clickLabel,
+                    onClick = onOpenBudget,
+                ).padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        view.usedLine?.let { usedLine ->
             Text(
-                text = "已超支 ${darkDisplayAmount(overspentText, masked)}",
-                color = colors.red,
+                text = usedLine,
+                color = if (view.overspent) colors.amber else colors.heroInk,
+                style = tabularStyle,
+                fontSize = 13.sp,
+            )
+        }
+        QuietBudgetBar(
+            basisPoints = view.barBasisPoints,
+            tone = if (view.overspent) QuietBudgetBarTone.Warning else quietBudgetBarToneForBasisPoints(view.barBasisPoints),
+            color = if (view.overspent) colors.amber else null,
+            striped = view.overspent,
+        )
+        view.statusLine?.let { status ->
+            Text(
+                text = status,
+                color = if (view.overspent) colors.amber else colors.heroMuted,
                 style = tabularStyle,
                 fontSize = 12.sp,
             )
-        } else {
-            val remainingText = budget.remainingText
-            if (remainingText != null) {
-                Text(
-                    text = "剩余 ${darkDisplayAmount(remainingText, masked)}",
-                    color = colors.heroMuted,
-                    style = tabularStyle,
-                    fontSize = 12.sp,
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun DarkBudgetMaskedEntry(onOpenBudget: () -> Unit) {
+    val colors = DarkLedgerTheme.colors
+    val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {}
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = DARK_BUDGET_MASKED_SEMANTICS,
+                    onClick = onOpenBudget,
+                ).padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = DARK_BUDGET_MASKED_TITLE,
+            color = colors.heroMuted,
+            fontSize = 12.sp,
+        )
+        Text(
+            text = DARK_BUDGET_MASKED_VALUE,
+            color = colors.heroMuted,
+            style = tabularStyle,
+            fontSize = 12.sp,
+        )
+        QuietBudgetBar(
+            basisPoints = 0,
+            tone = QuietBudgetBarTone.Accent,
+            color = colors.heroMuted.copy(alpha = 0.35f),
+        )
+    }
+}
+
+@Composable
+private fun DarkBudgetFailedEntry(
+    reason: String,
+    onRetryBudget: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = DARK_BUDGET_MASKED_TITLE,
+            color = colors.heroMuted,
+            fontSize = 12.sp,
+        )
+        Text(
+            text = reason.ifBlank { DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE },
+            color = colors.heroMuted,
+            fontSize = 12.sp,
+        )
+        Text(
+            text = DARK_BUDGET_RETRY_LABEL,
+            color = colors.accentText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier =
+                Modifier
+                    .semantics(mergeDescendants = true) {}
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = DARK_BUDGET_RETRY_LABEL,
+                        onClick = onRetryBudget,
+                    ).padding(vertical = 4.dp),
+        )
     }
 }
 

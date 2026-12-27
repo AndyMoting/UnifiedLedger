@@ -2,18 +2,29 @@ package com.unifiedledger.ui
 
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806PeriodKind
+import com.unifiedledger.application.P806ResolvedPeriod
+import com.unifiedledger.application.P806Window
+import com.unifiedledger.ui.shell.BudgetEditSource
+import com.unifiedledger.ui.shell.BudgetEditTarget
+import com.unifiedledger.ui.shell.DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE
+import com.unifiedledger.ui.shell.DARK_BUDGET_GENERATION_CHANGED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE
 import com.unifiedledger.ui.shell.DarkBudgetProgress
+import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkInsightsController
 import com.unifiedledger.ui.shell.DarkInsightsGateway
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
 import com.unifiedledger.ui.shell.DarkInsightsTrendResult
+import com.unifiedledger.ui.shell.DarkShellTab
 import com.unifiedledger.ui.shell.darkInsightsReportDataFrom
 import com.unifiedledger.ui.shell.darkInsightsTrendDataFrom
 import com.unifiedledger.ui.shell.darkInsightsTrendMonths
+import com.unifiedledger.ui.shell.darkShellBudgetSheetDismissal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -92,7 +103,7 @@ class DarkInsightsControllerTest {
                     remainingMinorUnits = 2_000L,
                     overspentMinorUnits = 0L,
                 )
-            gateway.budgetResult = budget
+            gateway.budgetResult = DarkBudgetReadState.Ready(budget)
             val readyData = darkInsightsReportDataFrom(darkInsightsReportView(), P806Period(P806PeriodKind.MONTH))
             gateway.reportResults.add(DarkInsightsReportResult.Ready(readyData))
             val controller = DarkInsightsController(gateway)
@@ -107,6 +118,7 @@ class DarkInsightsControllerTest {
             controller.loadBudget()
             assertEquals(listOf(YearMonth(2026, 11)), gateway.budgetMonths)
             assertEquals(budget, controller.budgetProgress)
+            assertEquals(DarkBudgetReadState.Ready(budget), controller.budgetState)
 
             controller.selectKind(P806PeriodKind.YEAR)
             assertNull(controller.resolvedMonth)
@@ -145,6 +157,120 @@ class DarkInsightsControllerTest {
         }
 
     @Test
+    fun controllerRejectsGenerationChangedBeforeUiLandingForReportTrendAndBudget() =
+        runBlocking {
+            val readyData =
+                darkInsightsReportDataFrom(
+                    darkInsightsReportView(),
+                    P806Period(P806PeriodKind.MONTH),
+                )
+
+            val reportGateway = DarkInsightsFakeGateway()
+            reportGateway.readGeneration = 5
+            reportGateway.currentGeneration = 5
+            reportGateway.reportHandler = {
+                reportGateway.currentGeneration = 6
+                DarkInsightsReportResult.Ready(readyData)
+            }
+            val reportController = DarkInsightsController(reportGateway)
+            reportController.loadReport()
+            assertEquals(
+                DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE,
+                assertIs<DarkInsightsReportResult.Failed>(reportController.reportResult).message,
+            )
+            assertFalse(reportController.reportLoading)
+
+            val trendGateway = DarkInsightsFakeGateway()
+            trendGateway.readGeneration = 5
+            trendGateway.currentGeneration = 5
+            trendGateway.trendHandler = {
+                trendGateway.currentGeneration = 6
+                trendGateway.trendResult
+            }
+            val trendController = DarkInsightsController(trendGateway)
+            trendController.loadTrend()
+            assertEquals(
+                DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE,
+                assertIs<DarkInsightsTrendResult.Failed>(trendController.trendResult).message,
+            )
+            assertFalse(trendController.trendLoading)
+
+            val budgetGateway = DarkInsightsFakeGateway()
+            budgetGateway.readGeneration = 5
+            budgetGateway.currentGeneration = 5
+            budgetGateway.budgetHandler = {
+                budgetGateway.currentGeneration = 6
+                DarkBudgetReadState.Unset
+            }
+            val budgetController = DarkInsightsController(budgetGateway)
+            budgetController.loadBudget()
+            assertEquals(
+                DARK_BUDGET_GENERATION_CHANGED_MESSAGE,
+                assertIs<DarkBudgetReadState.Failed>(budgetController.budgetState).reason,
+            )
+            assertFalse(budgetController.budgetLoading)
+        }
+
+    @Test
+    fun insightsBudgetSheetDismissalRestoresItsHistoricalMonthOnAFreshController() =
+        runBlocking {
+            val historical = YearMonth(2026, 8)
+            val ledgerMonth = YearMonth(2026, 12)
+            val insightsMonth = YearMonth(2026, 11)
+            val closing =
+                BudgetEditTarget(
+                    source = BudgetEditSource.Insights,
+                    month = historical,
+                    ledgerId = null,
+                    recoveryGeneration = 4,
+                    openSequence = 3L,
+                )
+
+            val dismissal =
+                darkShellBudgetSheetDismissal(
+                    closing = closing,
+                    ledgerRequestedMonth = ledgerMonth,
+                    insightsRequestedMonth = insightsMonth,
+                )
+            assertEquals(DarkShellTab.INSIGHTS, dismissal.originTab)
+            assertEquals(ledgerMonth, dismissal.ledgerRequestedMonth)
+            assertEquals(historical, dismissal.insightsRequestedMonth)
+
+            val ledgerDismissal =
+                darkShellBudgetSheetDismissal(
+                    closing = closing.copy(source = BudgetEditSource.Ledger, month = ledgerMonth),
+                    ledgerRequestedMonth = YearMonth(2026, 7),
+                    insightsRequestedMonth = insightsMonth,
+                )
+            assertEquals(DarkShellTab.LEDGER, ledgerDismissal.originTab)
+            assertEquals(ledgerMonth, ledgerDismissal.ledgerRequestedMonth)
+            assertEquals(insightsMonth, ledgerDismissal.insightsRequestedMonth)
+
+            val gateway = DarkInsightsFakeGateway()
+            val restored =
+                DarkInsightsController(
+                    gateway,
+                    initialSelectedMonth = dismissal.insightsRequestedMonth,
+                )
+            assertEquals(historical, restored.resolvedMonth)
+            restored.loadReport()
+            assertEquals(
+                listOf(P806Period(P806PeriodKind.MONTH, month = historical)),
+                gateway.reportPeriods,
+            )
+
+            val explicitRestoreGateway = DarkInsightsFakeGateway()
+            val explicitlyRestored = DarkInsightsController(explicitRestoreGateway)
+            explicitlyRestored.restoreSelectedMonth(dismissal.insightsRequestedMonth)
+            assertEquals(historical, explicitlyRestored.resolvedMonth)
+            explicitlyRestored.loadReport()
+            assertEquals(
+                listOf(P806Period(P806PeriodKind.MONTH, month = historical)),
+                explicitRestoreGateway.reportPeriods,
+            )
+        }
+
+    @Test
     fun controllerHonoursAnUnavailableGatewayAndTheGatewayDefaults() =
         runBlocking {
             val unavailableGateway = DarkInsightsFakeGateway(isAvailable = false)
@@ -155,10 +281,14 @@ class DarkInsightsControllerTest {
             assertNull(controller.trendResult)
             controller.loadBudget()
             assertNull(controller.budgetProgress)
+            val unavailableBudget = assertIs<DarkBudgetReadState.Failed>(controller.budgetState)
+            assertEquals(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE, unavailableBudget.reason)
 
             val nullController = DarkInsightsController(null)
             nullController.loadReport()
             assertEquals(DarkInsightsReportResult.Unavailable, nullController.reportResult)
+            nullController.loadBudget()
+            assertIs<DarkBudgetReadState.Failed>(nullController.budgetState)
 
             val defaultGateway =
                 object : DarkInsightsGateway {
@@ -170,7 +300,7 @@ class DarkInsightsControllerTest {
                 DarkInsightsTrendResult.Unavailable,
                 defaultGateway.loadMonthlyTrend(listOf(YearMonth(2026, 11))),
             )
-            assertNull(defaultGateway.loadMonthBudget(YearMonth(2026, 11)))
+            assertIs<DarkBudgetReadState.Failed>(defaultGateway.loadMonthBudget(YearMonth(2026, 11)))
             assertEquals(
                 "failed",
                 assertIs<DarkInsightsReportResult.Failed>(
@@ -238,7 +368,7 @@ class DarkInsightsControllerTest {
             val trendStarted = CompletableDeferred<Unit>()
             val trendGate = CompletableDeferred<DarkInsightsTrendResult>()
             val budgetStarted = CompletableDeferred<Unit>()
-            val budgetGate = CompletableDeferred<DarkBudgetProgress?>()
+            val budgetGate = CompletableDeferred<DarkBudgetReadState>()
             val gateway = DarkInsightsFakeGateway()
             val readyData = darkInsightsReportDataFrom(darkInsightsReportView(), P806Period(P806PeriodKind.MONTH))
             gateway.reportHandler = { DarkInsightsReportResult.Ready(readyData) }
@@ -264,12 +394,14 @@ class DarkInsightsControllerTest {
 
             trendGate.complete(DarkInsightsTrendResult.Ready(darkInsightsTrendDataFrom(emptyList())))
             budgetGate.complete(
-                DarkBudgetProgress(
-                    currency = darkInsightsCny,
-                    netExpenseMinorUnits = 3_000L,
-                    limitMinorUnits = 5_000L,
-                    remainingMinorUnits = 2_000L,
-                    overspentMinorUnits = 0L,
+                DarkBudgetReadState.Ready(
+                    DarkBudgetProgress(
+                        currency = darkInsightsCny,
+                        netExpenseMinorUnits = 3_000L,
+                        limitMinorUnits = 5_000L,
+                        remainingMinorUnits = 2_000L,
+                        overspentMinorUnits = 0L,
+                    ),
                 ),
             )
             trendJob.await()
@@ -357,5 +489,153 @@ class DarkInsightsControllerTest {
 
             val unwired = DarkInsightsController(DarkInsightsFakeGateway(isAvailable = true, isTrendAvailable = false))
             assertFalse(unwired.trendSurfaceAvailable)
+        }
+
+    @Test
+    fun latePreviousMonthBudgetResponseNeverOverwritesTheCurrentMonth(): Unit =
+        runBlocking {
+            val firstStarted = CompletableDeferred<Unit>()
+            val firstGate = CompletableDeferred<DarkBudgetReadState>()
+            val secondStarted = CompletableDeferred<Unit>()
+            val secondGate = CompletableDeferred<DarkBudgetReadState>()
+            val gateway = DarkInsightsFakeGateway()
+            val readyData = darkInsightsReportDataFrom(darkInsightsReportView(), P806Period(P806PeriodKind.MONTH))
+            val decemberData =
+                darkInsightsReportDataFrom(
+                    darkInsightsReportView(
+                        period =
+                            P806ResolvedPeriod(
+                                window = P806Window(startEpochNanos = 1_000L, endEpochNanos = 2_000L),
+                                startDate = LocalDate(2026, 12, 1),
+                                endDateInclusive = LocalDate(2026, 12, 31),
+                                dayCount = 31,
+                            ),
+                    ),
+                    P806Period(P806PeriodKind.MONTH),
+                )
+            var reportCalls = 0
+            gateway.reportHandler = {
+                reportCalls += 1
+                DarkInsightsReportResult.Ready(if (reportCalls == 1) readyData else decemberData)
+            }
+            var calls = 0
+            gateway.budgetHandler = {
+                calls += 1
+                if (calls == 1) {
+                    firstStarted.complete(Unit)
+                    firstGate.await()
+                } else {
+                    secondStarted.complete(Unit)
+                    secondGate.await()
+                }
+            }
+            val controller = DarkInsightsController(gateway)
+            controller.loadReport()
+
+            val firstJob = async { controller.loadBudget() }
+            firstStarted.await()
+            controller.stepPeriod(1)
+            controller.loadReport()
+            assertEquals(YearMonth(2026, 12), controller.resolvedMonth)
+            val secondJob = async { controller.loadBudget() }
+            secondStarted.await()
+            val currentState =
+                DarkBudgetReadState.Ready(
+                    DarkBudgetProgress(
+                        currency = darkInsightsCny,
+                        netExpenseMinorUnits = 1_000L,
+                        limitMinorUnits = 10_000L,
+                        remainingMinorUnits = 9_000L,
+                        overspentMinorUnits = 0L,
+                    ),
+                )
+            secondGate.complete(currentState)
+            secondJob.await()
+            assertEquals(currentState, controller.budgetState)
+
+            firstGate.complete(
+                DarkBudgetReadState.Ready(
+                    DarkBudgetProgress(
+                        currency = darkInsightsCny,
+                        netExpenseMinorUnits = 9_999L,
+                        limitMinorUnits = 1L,
+                        remainingMinorUnits = -9_998L,
+                        overspentMinorUnits = 9_998L,
+                    ),
+                ),
+            )
+            firstJob.await()
+            assertEquals(currentState, controller.budgetState)
+            assertFalse(controller.budgetLoading)
+        }
+
+    @Test
+    fun emptyLedgerNoPeriodInsightsStillResolvesMonthAndLoadsBudget() =
+        runBlocking {
+            val fallbackMonth = YearMonth(2026, 12)
+            val gateway = DarkInsightsFakeGateway()
+            val noPeriodData =
+                darkInsightsReportDataFrom(
+                    darkInsightsReportView(
+                        period = null,
+                        currencies = emptyList(),
+                        transactionCount = 0,
+                        span = null,
+                    ),
+                    P806Period(P806PeriodKind.MONTH),
+                )
+            assertTrue(noPeriodData.hasNoPeriod)
+            gateway.reportResults.add(DarkInsightsReportResult.Empty(noPeriodData))
+            val budget =
+                DarkBudgetReadState.Ready(
+                    DarkBudgetProgress(
+                        currency = darkInsightsCny,
+                        netExpenseMinorUnits = 0L,
+                        limitMinorUnits = 10_000L,
+                        remainingMinorUnits = 10_000L,
+                        overspentMinorUnits = 0L,
+                    ),
+                )
+            gateway.budgetResult = budget
+            val controller = DarkInsightsController(gateway, fallbackMonth = fallbackMonth)
+
+            controller.loadReport()
+            assertIs<DarkInsightsReportResult.Empty>(controller.reportResult)
+            assertEquals(fallbackMonth, controller.resolvedMonth)
+            assertEquals(darkInsightsTrendMonths(fallbackMonth), controller.trendMonths)
+            assertTrue(controller.stepperAvailable)
+
+            controller.loadBudget()
+            assertEquals(listOf(fallbackMonth), gateway.budgetMonths)
+            assertEquals(budget, controller.budgetState)
+            assertEquals(10_000L, controller.budgetProgress?.limitMinorUnits)
+        }
+
+    @Test
+    fun emptyLedgerSelectedMonthOverridesFallbackAndLoadsThatMonthsBudget() =
+        runBlocking {
+            val selected = YearMonth(2027, 1)
+            val fallback = YearMonth(2026, 12)
+            val gateway = DarkInsightsFakeGateway()
+            val noPeriodData =
+                darkInsightsReportDataFrom(
+                    darkInsightsReportView(
+                        period = null,
+                        currencies = emptyList(),
+                        transactionCount = 0,
+                        span = null,
+                    ),
+                    P806Period(P806PeriodKind.MONTH),
+                )
+            gateway.reportResults.add(DarkInsightsReportResult.Empty(noPeriodData))
+            val controller = DarkInsightsController(gateway, fallbackMonth = fallback)
+            controller.loadReport()
+            assertEquals(fallback, controller.resolvedMonth)
+            controller.stepPeriod(1)
+            assertEquals(selected, controller.selectedMonth)
+            assertEquals(selected, controller.resolvedMonth)
+            controller.loadReport()
+            controller.loadBudget()
+            assertEquals(listOf(selected), gateway.budgetMonths)
         }
 }

@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -60,7 +62,6 @@ import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
-import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -115,6 +116,9 @@ internal fun DarkBudgetSheet(
     onBudgetChanged: () -> Unit = {},
     onBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
     onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
+    target: BudgetEditTarget? = null,
+    autoOpenTotal: Boolean = false,
+    unknownFreezeHolder: DarkBudgetUnknownFreezeHolder? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preferences = LocalAppearancePreferences.current
@@ -122,16 +126,19 @@ internal fun DarkBudgetSheet(
     val latestOnBudgetChanged = rememberUpdatedState(onBudgetChanged)
     val latestOnBudgetBusyChanged = rememberUpdatedState(onBudgetBusyChanged)
     val controller =
-        remember(gateway, month) {
+        remember(gateway, month, target?.openSequence) {
             DarkBudgetController(
                 gateway = gateway,
                 month = month,
+                target = target,
+                unknownFreezeHolder = unknownFreezeHolder,
                 onSubmittingChanged = { busy -> latestOnBudgetBusyChanged.value?.invoke(busy) },
                 onBudgetChanged = { latestOnBudgetChanged.value() },
             )
         }
     val scope = rememberCoroutineScope()
     var addingCategory by remember(controller) { mutableStateOf(false) }
+    var autoOpenConsumed by remember(controller) { mutableStateOf(false) }
     val latestOnBackHandlerChanged = rememberUpdatedState(onBackHandlerChanged)
     val backHandler =
         remember(controller, controller.editing, controller.submitting) {
@@ -154,6 +161,27 @@ internal fun DarkBudgetSheet(
         onDispose { latestOnBudgetBusyChanged.value?.invoke(false) }
     }
     LaunchedEffect(controller) { controller.load() }
+    LaunchedEffect(controller, controller.state, autoOpenTotal, amountMasked) {
+        if (
+            darkBudgetShouldAutoOpenTotal(
+                autoOpenTotal = autoOpenTotal,
+                autoOpenConsumed = autoOpenConsumed,
+                statePresent = controller.state != null,
+                editingPresent = controller.editing != null,
+            )
+        ) {
+            // Ledger entry opens the total budget editor exactly once after the first successful
+            // load; cancelling later must not re-open on recomposition.
+            if (controller.openScope(BudgetScope.Total, masked = amountMasked)) autoOpenConsumed = true
+        }
+    }
+    val handleBack: () -> Unit = {
+        when {
+            controller.submitting -> Unit
+            controller.editing != null -> controller.cancelEditor()
+            else -> onDismiss()
+        }
+    }
     val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     val topInset = statusBarTop + BUDGET_TOP_BAR_HEIGHT
     QuietGlassSheetScaffold(
@@ -170,7 +198,7 @@ internal fun DarkBudgetSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     DarkBackButton(
-                        onClick = { if (!controller.submitting) onDismiss() },
+                        onClick = handleBack,
                         enabled = !controller.submitting,
                     )
                     Spacer(Modifier.width(12.dp))
@@ -195,10 +223,12 @@ internal fun DarkBudgetSheet(
                     DarkBudgetEditorPanel(
                         controller = controller,
                         entry = editing,
+                        month = month,
                         currency = controller.currency,
                         amountMasked = amountMasked,
                         topInset = topInset,
                         onCancel = controller::cancelEditor,
+                        onRetryLoad = { scope.launch { controller.load() } },
                         onSubmitLimit = {
                             scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.saveLimit() }
                         },
@@ -216,6 +246,7 @@ internal fun DarkBudgetSheet(
                         controller.loadError != null ->
                             DarkBudgetErrorState(
                                 message = controller.loadError.orEmpty(),
+                                notice = controller.notice,
                                 onRetry = { scope.launch { controller.load() } },
                                 modifier = Modifier.padding(top = topInset),
                             )
@@ -231,17 +262,18 @@ internal fun DarkBudgetSheet(
                                 state = controller.state!!,
                                 amountMasked = amountMasked,
                                 addingCategory = addingCategory,
+                                showCategories = target?.source != BudgetEditSource.Ledger,
                                 topInset = topInset,
                                 onToggleAddCategory = { addingCategory = !addingCategory },
-                                onEdit = controller::openEditor,
+                                onEdit = { entry -> controller.openEditor(entry, masked = amountMasked) },
                                 onClose = { entry ->
-                                    if (controller.openEditor(entry)) {
+                                    if (controller.openEditor(entry, masked = amountMasked)) {
                                         scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.closeBudget() }
                                     }
                                 },
                                 onAddCategory = { choice ->
                                     addingCategory = false
-                                    controller.openAddCategory(choice)
+                                    controller.openAddCategory(choice, masked = amountMasked)
                                 },
                                 onRetryLoad = { scope.launch { controller.load() } },
                             )
@@ -259,6 +291,7 @@ private fun DarkBudgetStateList(
     state: DarkBudgetEditorState,
     amountMasked: Boolean,
     addingCategory: Boolean,
+    showCategories: Boolean,
     topInset: Dp,
     onToggleAddCategory: () -> Unit,
     onEdit: (DarkBudgetEditorEntry) -> Unit,
@@ -268,6 +301,7 @@ private fun DarkBudgetStateList(
 ) {
     val colors = DarkLedgerTheme.colors
     val currency = state.currency
+    val categorySection = darkBudgetCategorySectionView(state, showCategories, amountMasked)
     val listState = rememberLazyListState()
     LazyColumn(
         state = listState,
@@ -314,54 +348,70 @@ private fun DarkBudgetStateList(
                 onClose = { onClose(state.total) },
             )
         }
-        item(key = "budget-category-title") {
-            Text(
-                text = DARK_BUDGET_CATEGORY_SECTION_TITLE,
-                color = colors.muted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-        if (state.categories.isEmpty()) {
-            item(key = "budget-category-empty") {
+        if (categorySection.showSection) {
+            item(key = "budget-category-title") {
                 Text(
-                    text = DARK_BUDGET_EMPTY_CATEGORY_MESSAGE,
-                    color = colors.ink2,
-                    fontSize = 13.sp,
-                )
-            }
-        } else {
-            items(state.categories, key = { entry -> budgetScopeKey(entry.scope) }) { entry ->
-                DarkBudgetEntryCard(
-                    title = entry.label + if (!entry.categoryActive) DARK_BUDGET_INACTIVE_CATEGORY_SUFFIX else "",
-                    entry = entry,
-                    currency = currency,
-                    amountMasked = amountMasked,
-                    onEdit = { onEdit(entry) },
-                    onClose = { onClose(entry) },
-                )
-            }
-        }
-        item(key = "budget-add-category") {
-            if (state.addableCategories.isEmpty()) {
-                Text(
-                    text = "没有可新增的分类预算。",
+                    text = DARK_BUDGET_CATEGORY_SECTION_TITLE,
                     color = colors.muted,
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                 )
+            }
+            if (categorySection.masked) {
+                item(key = "budget-category-masked") {
+                    Text(
+                        text = categorySection.neutralText.orEmpty(),
+                        color = colors.ink2,
+                        fontSize = 13.sp,
+                        modifier =
+                            Modifier.clearAndSetSemantics {
+                                contentDescription = DARK_BUDGET_CATEGORY_MASKED_TEXT
+                            },
+                    )
+                }
             } else {
-                DarkBudgetActionButton(
-                    text = if (addingCategory) "收起分类列表" else DARK_BUDGET_ADD_CATEGORY_LABEL,
-                    onClick = onToggleAddCategory,
-                )
-                if (addingCategory) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        state.addableCategories.forEach { choice ->
-                            DarkBudgetChoiceRow(
-                                text = choice.name,
-                                onClick = { onAddCategory(choice) },
-                            )
+                if (categorySection.showEmptyMessage) {
+                    item(key = "budget-category-empty") {
+                        Text(
+                            text = DARK_BUDGET_EMPTY_CATEGORY_MESSAGE,
+                            color = colors.ink2,
+                            fontSize = 13.sp,
+                        )
+                    }
+                } else {
+                    items(categorySection.entries, key = { entry -> budgetScopeKey(entry.scope) }) { entry ->
+                        DarkBudgetEntryCard(
+                            title = entry.label + if (!entry.categoryActive) DARK_BUDGET_INACTIVE_CATEGORY_SUFFIX else "",
+                            entry = entry,
+                            currency = currency,
+                            amountMasked = amountMasked,
+                            onEdit = { onEdit(entry) },
+                            onClose = { onClose(entry) },
+                        )
+                    }
+                }
+                item(key = "budget-add-category") {
+                    if (categorySection.showAddAction) {
+                        DarkBudgetActionButton(
+                            text = if (addingCategory) "收起分类列表" else DARK_BUDGET_ADD_CATEGORY_LABEL,
+                            onClick = onToggleAddCategory,
+                        )
+                        if (addingCategory) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                categorySection.addableCategories.forEach { choice ->
+                                    DarkBudgetChoiceRow(
+                                        text = choice.name,
+                                        onClick = { onAddCategory(choice) },
+                                    )
+                                }
+                            }
                         }
+                    } else {
+                        Text(
+                            text = "没有可新增的分类预算。",
+                            color = colors.muted,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             }
@@ -386,7 +436,7 @@ private fun DarkBudgetEntryCard(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, if (entry.isMonitored) colors.line2 else colors.line, shape)
+                .border(1.dp, if (!amountMasked && entry.isMonitored) colors.line2 else colors.line, shape)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -398,7 +448,7 @@ private fun DarkBudgetEntryCard(
         )
         Text(
             text = darkBudgetConfigStateText(entry, currency, amountMasked),
-            color = if (entry.isClosed || entry.isUnconfigured) colors.muted else colors.ink2,
+            color = if (amountMasked || entry.isClosed || entry.isUnconfigured) colors.muted else colors.ink2,
             fontSize = 13.sp,
         )
         darkBudgetUsedText(entry, currency, amountMasked)?.let { used ->
@@ -415,21 +465,31 @@ private fun DarkBudgetEntryCard(
                 fontSize = 11.sp,
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        if (amountMasked) {
+            // Uniform action/status styling: masked mode must not reveal configured/monitored
+            // state through distinct labels, a conditional close button or status colors.
             DarkBudgetActionButton(
-                text = if (entry.isUnconfigured) "设置额度" else "修改额度",
+                text = "编辑预算",
                 onClick = onEdit,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
             )
-            if (entry.isMonitored) {
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 DarkBudgetActionButton(
-                    text = "关闭预算",
-                    onClick = onClose,
+                    text = if (entry.isUnconfigured) "设置额度" else "修改额度",
+                    onClick = onEdit,
                     modifier = Modifier.weight(1f),
                 )
+                if (entry.isMonitored) {
+                    DarkBudgetActionButton(
+                        text = "关闭预算",
+                        onClick = onClose,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -439,10 +499,12 @@ private fun DarkBudgetEntryCard(
 private fun DarkBudgetEditorPanel(
     controller: DarkBudgetController,
     entry: DarkBudgetEditorEntry,
+    month: YearMonth,
     currency: CurrencyUnit,
     amountMasked: Boolean,
     topInset: Dp,
     onCancel: () -> Unit,
+    onRetryLoad: () -> Unit,
     onSubmitLimit: () -> Unit,
     onCloseBudget: () -> Unit,
 ) {
@@ -450,6 +512,9 @@ private fun DarkBudgetEditorPanel(
     var inputFocused by remember(controller) { mutableStateOf(false) }
     val focusRequester = remember(controller) { FocusRequester() }
     val listState = rememberLazyListState()
+    LaunchedEffect(amountMasked, controller, entry.scope) {
+        if (amountMasked) controller.clearMaskedDraft()
+    }
     LazyColumn(
         state = listState,
         modifier =
@@ -486,6 +551,11 @@ private fun DarkBudgetEditorPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
+                    text = "${month.year}年${month.month.ordinal + 1}月 · ${currency.code}",
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                )
+                Text(
                     text = entry.label + if (!entry.categoryActive) DARK_BUDGET_INACTIVE_CATEGORY_SUFFIX else "",
                     color = colors.ink,
                     fontSize = 16.sp,
@@ -515,19 +585,28 @@ private fun DarkBudgetEditorPanel(
                     color = colors.muted,
                     fontSize = 11.sp,
                 )
+                if (amountMasked) {
+                    Text(
+                        text = DARK_BUDGET_MASKED_EDITOR_HINT,
+                        color = colors.muted,
+                        fontSize = 11.sp,
+                    )
+                }
                 val enteredText =
-                    if (amountMasked && !inputFocused) {
-                        maskAmountText(controller.limitText)
-                    } else {
-                        controller.limitText
-                    }
+                    darkBudgetEditorFieldText(controller.limitText, amountMasked, inputFocused)
                 val fieldShape = RoundedCornerShape(12.dp)
+                val fieldEditable =
+                    controller.canEdit(entry) &&
+                        !controller.submitting &&
+                        !controller.loading &&
+                        !amountMasked &&
+                        controller.loadError == null
                 BasicTextField(
                     value = enteredText,
                     onValueChange = { text ->
-                        if (!(amountMasked && !inputFocused)) controller.updateLimitText(text)
+                        if (fieldEditable) controller.updateLimitText(text)
                     },
-                    enabled = controller.canEdit(entry) && !controller.submitting,
+                    enabled = fieldEditable,
                     singleLine = true,
                     textStyle =
                         DarkLedgerTheme.textStyles.titleMedium.copy(
@@ -549,9 +628,9 @@ private fun DarkBudgetEditorPanel(
                             modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            if (controller.limitText.isEmpty()) {
+                            if (enteredText.isEmpty()) {
                                 Text(
-                                    text = "0.00",
+                                    text = if (amountMasked) DARK_BUDGET_MASKED_VALUE else "0.00",
                                     color = colors.faint,
                                     fontSize = 15.sp,
                                 )
@@ -562,12 +641,10 @@ private fun DarkBudgetEditorPanel(
                 )
                 if (entry.scope == BudgetScope.Total) {
                     val parsedLimit = controller.limitDraft
-                    val scrubBaseMinor = (parsedLimit as? BudgetLimitDraft.Valid)?.minorUnits ?: 0L
-                    val fieldEditable = controller.canEdit(entry) && !controller.submitting
+                    val scrubBaseMinor =
+                        if (amountMasked) 0L else (parsedLimit as? BudgetLimitDraft.Valid)?.minorUnits ?: 0L
                     val scrubEnabled =
-                        fieldEditable &&
-                            !(amountMasked && !inputFocused) &&
-                            (controller.limitText.isEmpty() || parsedLimit is BudgetLimitDraft.Valid)
+                        fieldEditable && (controller.limitText.isEmpty() || parsedLimit is BudgetLimitDraft.Valid)
                     DarkBudgetScrubber(
                         initialMinor = scrubBaseMinor,
                         precision = currency.precision,
@@ -576,6 +653,14 @@ private fun DarkBudgetEditorPanel(
                         onRequestFocus = {
                             if (fieldEditable) focusRequester.requestFocus()
                         },
+                    )
+                }
+                controller.loadError?.let { error ->
+                    DarkBudgetNotice(text = error, isError = true)
+                    DarkBudgetActionButton(
+                        text = if (controller.loading) "重试中…" else DARK_BUDGET_RETRY_LABEL,
+                        onClick = onRetryLoad,
+                        enabled = !controller.submitting && !controller.loading,
                     )
                 }
                 controller.editorError?.let { error ->
@@ -590,18 +675,18 @@ private fun DarkBudgetEditorPanel(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (entry.isMonitored) {
+                    if (!amountMasked && entry.isMonitored) {
                         DarkBudgetActionButton(
                             text = if (controller.submitting) "提交中…" else "关闭预算",
                             onClick = onCloseBudget,
-                            enabled = controller.closeEnabled,
+                            enabled = controller.closeEnabled && !amountMasked,
                             modifier = Modifier.weight(1f),
                         )
                     }
                     DarkBudgetActionButton(
                         text = if (controller.submitting) "提交中…" else "保存",
                         onClick = onSubmitLimit,
-                        enabled = controller.saveEnabled,
+                        enabled = controller.saveEnabled && !amountMasked,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -727,6 +812,7 @@ private fun DarkBudgetErrorState(
     message: String,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    notice: String? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     Column(
@@ -734,6 +820,10 @@ private fun DarkBudgetErrorState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        if (notice != null) {
+            DarkBudgetNotice(text = notice, isError = true)
+            Spacer(Modifier.height(12.dp))
+        }
         Text(
             text = message,
             color = colors.ink2,

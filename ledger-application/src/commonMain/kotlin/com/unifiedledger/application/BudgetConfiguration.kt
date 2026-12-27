@@ -285,6 +285,7 @@ class SaveBudgetConfiguration(
         scope: BudgetScope,
         limitMinorUnits: Long,
         expectedRevision: Long,
+        onCommitDispatch: () -> Unit = {},
     ): BudgetCommandResult {
         if (limitMinorUnits < 0L) {
             return BudgetCommandResult.Rejected(BudgetFailureCode.BUDGET_LIMIT_NEGATIVE)
@@ -293,7 +294,7 @@ class SaveBudgetConfiguration(
             target(ledgerId, month, scope, expectedRevision)
                 ?: return BudgetCommandResult.Rejected(BudgetFailureCode.BUDGET_SCOPE_CATEGORY_INVALID)
         val payload = BudgetCommandPayload.SetLimit(limitMinorUnits)
-        return execute(budgetTarget, expectedRevision, payload)
+        return execute(budgetTarget, expectedRevision, payload, onCommitDispatch)
     }
 
     /** Stop monitoring by appending a CLOSED history row; configuration and history are kept. */
@@ -302,11 +303,12 @@ class SaveBudgetConfiguration(
         month: YearMonth,
         scope: BudgetScope,
         expectedRevision: Long,
+        onCommitDispatch: () -> Unit = {},
     ): BudgetCommandResult {
         val budgetTarget =
             target(ledgerId, month, scope, expectedRevision)
                 ?: return BudgetCommandResult.Rejected(BudgetFailureCode.BUDGET_SCOPE_CATEGORY_INVALID)
-        return execute(budgetTarget, expectedRevision, BudgetCommandPayload.Close)
+        return execute(budgetTarget, expectedRevision, BudgetCommandPayload.Close, onCommitDispatch)
     }
 
     /**
@@ -341,6 +343,7 @@ class SaveBudgetConfiguration(
         target: BudgetTarget,
         expectedRevision: Long,
         payload: BudgetCommandPayload,
+        onCommitDispatch: () -> Unit,
     ): BudgetCommandResult {
         val snapshot = canonicalBudgetRequestSnapshot(payload)
         val request =
@@ -353,6 +356,11 @@ class SaveBudgetConfiguration(
                 command = payload,
                 createdAt = clock.now(),
             )
+        // The dispatch marker fires only immediately before the actual persistence commit, after
+        // validation, request-id allocation, snapshot/fingerprint derivation and clock capture.
+        // Anything thrown before this line is a pre-commit failure (nothing persisted); anything
+        // thrown after it may have reached the ledger and must be classified as Unknown.
+        onCommitDispatch()
         return commitPort.commitOnce(request) { budgetIdSource.next() }
     }
 }
