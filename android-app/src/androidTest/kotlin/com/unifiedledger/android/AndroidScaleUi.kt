@@ -230,6 +230,13 @@ internal class AndroidScaleUi(
     ): Boolean = findNode { candidate -> matches(candidate, text, prefix) } != null
 
     /**
+     * Content-description-only presence test: matches a visible node whose contentDescription is
+     * exactly [description]. The B03 search entry is a dock orb labelled 搜索 while the search
+     * sheet's own title is the text 搜索, so a text-or-description [has] cannot tell the two apart.
+     */
+    fun hasContentDescription(description: String): Boolean = findNode { candidate -> candidate.isVisibleToUser && candidate.contentDescription?.toString() == description } != null
+
+    /**
      * Locates one node with the D-204 two-pass rule (test facility only): a hit is
      * served from the cached walk, and only a miss pays for one root re-read that
      * bypasses the cache. [AccessibilityNodeInfo.refresh] re-fetches the root with

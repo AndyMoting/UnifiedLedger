@@ -153,8 +153,8 @@ internal object P802V8RenderFacts {
     /** Logcat truncates a long message; the reading is chunked, and only chunk 0 carries the prefix. */
     const val LOGCAT_CHUNK = 1000
 
-    /** The home surface's search capsule (the product's own copy, mirrored by the flow driver). */
-    val homeSearchCapsule: String = P807Q2Flow1Facts.HOME_SEARCH_CAPSULE
+    /** The home surface's search orb contentDescription (the product's own copy, mirrored by the flow driver). */
+    val homeSearchOrbDescription: String = P807Q2Flow1Facts.HOME_SEARCH_ORB_DESCRIPTION
 
     /** The keyword marker of the note arm (the frozen sample recipe's own constant). */
     val noteMarker: String = P802SearchDeviceFacts.NOTE_MARKER
@@ -724,11 +724,11 @@ internal class P802V8ResultSurface(
 ) {
     private val flow = P807Q2Flow1Ui(instrumentation, log)
 
-    /** Launches the app on the seeded storage and opens the search surface from the home capsule. */
+    /** Launches the app on the seeded storage and opens the search surface from the home search orb. */
     fun launchAndOpenSearch() {
         flow.launch()
-        check(flow.awaitHomeCapsule()) { "the launched home must render the live overview's search capsule" }
-        flow.clickApp(P802V8RenderFacts.homeSearchCapsule)
+        check(flow.awaitHomeSearchOrb()) { "the launched home must render the live overview's search orb (搜索)" }
+        flow.clickApp(P802V8RenderFacts.homeSearchOrbDescription)
         flow.awaitAppText(P807Q2Flow1Facts.SEARCH_WINDOW_HEADER)
     }
 
