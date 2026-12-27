@@ -11,6 +11,16 @@ internal enum class DarkShellOverlay {
     RECYCLE_BIN,
 }
 
+/**
+ * One visibility predicate shared by draw order and Back dispatch. Recycle bin is the one
+ * overlay that can be opened from Mine and must render above it; every other top overlay is
+ * suppressed while Mine occupies the surface.
+ */
+internal fun darkShellOverlayVisible(
+    overlay: DarkShellOverlay,
+    showMine: Boolean,
+): Boolean = !showMine || overlay == DarkShellOverlay.RECYCLE_BIN
+
 internal fun darkShellTopOverlay(
     showEntrySheet: Boolean,
     hasSelectedDetail: Boolean,

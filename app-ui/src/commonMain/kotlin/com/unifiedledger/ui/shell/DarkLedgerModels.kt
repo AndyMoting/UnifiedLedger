@@ -44,6 +44,7 @@ import com.unifiedledger.ui.p8ReportingDay
 import com.unifiedledger.ui.recycleBinFailureText
 import com.unifiedledger.ui.recycleBinRestoreAdmissible
 import com.unifiedledger.ui.recycleBinRowText
+import com.unifiedledger.ui.theme.LedgerAmountKind
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import kotlin.time.Instant
@@ -154,6 +155,10 @@ data class DarkLedgerAmountLine(
     val accountName: String,
     val minorUnits: Long,
     val currency: CurrencyUnit,
+    /** Semantic amount role when known; null keeps the legacy posting-sign fallback. */
+    val amountKind: LedgerAmountKind? = null,
+    /** Typed ordinary-contribution identity; null for funding movement lines. */
+    val contributionKind: DarkCalendarContributionKind? = null,
 ) {
     val text: String get() = presentationAmountText(minorUnits, currency)
 }
@@ -173,6 +178,10 @@ data class DarkLedgerEntryItem(
     val occurredText: String,
     /** Business kind used for the semantic row amount colour; null keeps the legacy sign fallback. */
     val kind: TransactionKind? = null,
+    /** Ordinary statistical contributions (EXPENSE/INCOME legs), projected independently per currency. */
+    val contributionLines: List<DarkLedgerAmountLine> = emptyList(),
+    /** Explicit projection failure for ordinary contributions; null when a ready projection applies. */
+    val contributionAbsenceText: String? = null,
 ) {
     val statisticsDate: LocalDate get() = p8ReportingDay(statisticsAt)
 }
@@ -501,6 +510,7 @@ internal fun darkLedgerEntryItem(
                     accountName = line.accountName,
                     minorUnits = line.amount.minorUnits,
                     currency = line.amount.currency,
+                    amountKind = darkLedgerAmountKindForTransaction(row.kind),
                 )
             },
         amountAbsenceText =
@@ -513,6 +523,130 @@ internal fun darkLedgerEntryItem(
         occurredText = projection.times.occurred.text(),
         kind = row.kind,
     )
+}
+
+/** One ordinary statistical contribution line of a row, measured per currency. */
+internal sealed interface DarkCalendarContributionProjection {
+    data class Ready(
+        val lines: List<DarkCalendarContributionLine>,
+    ) : DarkCalendarContributionProjection
+
+    data object NotLoaded : DarkCalendarContributionProjection
+
+    data object Failed : DarkCalendarContributionProjection
+
+    data object Overflow : DarkCalendarContributionProjection
+}
+
+enum class DarkCalendarContributionKind(
+    val label: String,
+) {
+    NET_EXPENSE("净支出"),
+    ORDINARY_INCOME("普通收入"),
+}
+
+internal fun darkLedgerAmountKindForTransaction(kind: TransactionKind?): LedgerAmountKind? =
+    when (kind) {
+        TransactionKind.ACCOUNT_TRANSFER -> LedgerAmountKind.Transfer
+        TransactionKind.INCOME -> LedgerAmountKind.Income
+        TransactionKind.EXPENSE -> LedgerAmountKind.Expense
+        else -> null
+    }
+
+internal fun DarkCalendarContributionKind.ledgerAmountKind(): LedgerAmountKind =
+    when (this) {
+        DarkCalendarContributionKind.NET_EXPENSE -> LedgerAmountKind.Expense
+        DarkCalendarContributionKind.ORDINARY_INCOME -> LedgerAmountKind.Income
+    }
+
+internal data class DarkCalendarContributionLine(
+    val kind: DarkCalendarContributionKind,
+    val minorUnits: Long,
+    val currency: CurrencyUnit,
+)
+
+/**
+ * Projects one row's ordinary statistical contribution (EXPENSE account legs with ledger sign,
+ * INCOME account legs negated) separately from the home row's funding movements. Every addition
+ * and sign inversion is checked integer arithmetic per currency; an overflow is explicit.
+ */
+internal fun darkCalendarOrdinaryContributions(
+    row: LedgerEntryRow,
+    catalog: LedgerCatalog?,
+): DarkCalendarContributionProjection {
+    val accounts = catalog?.accounts?.associateBy { account -> account.id } ?: return DarkCalendarContributionProjection.NotLoaded
+    val netExpense = LinkedHashMap<CurrencyUnit, Long>()
+    val ordinaryIncome = LinkedHashMap<CurrencyUnit, Long>()
+    for (posting in row.postings) {
+        val account = accounts[posting.accountId] ?: return DarkCalendarContributionProjection.Failed
+        val currency = posting.amount.currency
+        when (account.kind) {
+            AccountKind.EXPENSE -> {
+                val next =
+                    darkCheckedAdd(netExpense[currency] ?: 0L, posting.amount.minorUnits)
+                        ?: return DarkCalendarContributionProjection.Overflow
+                netExpense[currency] = next
+            }
+            AccountKind.INCOME -> {
+                val incomePart =
+                    darkCheckedSubtract(0L, posting.amount.minorUnits)
+                        ?: return DarkCalendarContributionProjection.Overflow
+                val next =
+                    darkCheckedAdd(ordinaryIncome[currency] ?: 0L, incomePart)
+                        ?: return DarkCalendarContributionProjection.Overflow
+                ordinaryIncome[currency] = next
+            }
+            AccountKind.ASSET,
+            AccountKind.LIABILITY,
+            AccountKind.EQUITY,
+            -> Unit
+        }
+    }
+    val currencies =
+        (netExpense.keys + ordinaryIncome.keys)
+            .distinct()
+            .sortedWith(compareBy({ it.code }, { it.precision }))
+    val lines = ArrayList<DarkCalendarContributionLine>()
+    for (currency in currencies) {
+        (netExpense[currency] ?: 0L).takeIf { it != 0L }?.let { amount ->
+            lines += DarkCalendarContributionLine(DarkCalendarContributionKind.NET_EXPENSE, amount, currency)
+        }
+        (ordinaryIncome[currency] ?: 0L).takeIf { it != 0L }?.let { amount ->
+            lines += DarkCalendarContributionLine(DarkCalendarContributionKind.ORDINARY_INCOME, amount, currency)
+        }
+    }
+    return DarkCalendarContributionProjection.Ready(lines)
+}
+
+/** Calendar day-drilldown row: funding movements stay secondary, contributions are primary. */
+internal fun darkCalendarEntryItem(
+    row: LedgerEntryRow,
+    snapshot: CatalogSnapshotView?,
+    catalog: LedgerCatalog?,
+): DarkLedgerEntryItem {
+    val base = darkLedgerEntryItem(row, snapshot, catalog)
+    return when (val contributions = darkCalendarOrdinaryContributions(row, catalog)) {
+        is DarkCalendarContributionProjection.Ready ->
+            base.copy(
+                contributionLines =
+                    contributions.lines.map { line ->
+                        DarkLedgerAmountLine(
+                            accountName = line.kind.label,
+                            minorUnits = line.minorUnits,
+                            currency = line.currency,
+                            amountKind = line.kind.ledgerAmountKind(),
+                            contributionKind = line.kind,
+                        )
+                    },
+                contributionAbsenceText = null,
+            )
+        DarkCalendarContributionProjection.NotLoaded ->
+            base.copy(contributionAbsenceText = presentationValueText(PresentationValue.NotLoaded))
+        DarkCalendarContributionProjection.Failed ->
+            base.copy(contributionAbsenceText = presentationValueText(PresentationValue.Failed))
+        DarkCalendarContributionProjection.Overflow ->
+            base.copy(contributionAbsenceText = CALENDAR_CONTRIBUTION_OVERFLOW_TEXT)
+    }
 }
 
 /** Groups already display-ordered rows by reporting day, preserving row order. */

@@ -4,6 +4,7 @@ import com.unifiedledger.ui.shell.DarkShellOverlay
 import com.unifiedledger.ui.shell.DarkShellRemaining6State
 import com.unifiedledger.ui.shell.darkShellOverlayDismissBlocked
 import com.unifiedledger.ui.shell.darkShellOverlayRenderOrder
+import com.unifiedledger.ui.shell.darkShellOverlayVisible
 import com.unifiedledger.ui.shell.darkShellTopOverlay
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -110,5 +111,34 @@ class DarkShellOverlayPolicyTest {
         assertNull(fresh.quickEntryPrefillOriginalTransactionId)
         assertNull(fresh.quickEntryPrefillCounterpartyId)
         assertNull(fresh.quickEntryPrefillAccountId)
+    }
+
+    @Test
+    fun recycleBinRemainsVisibleAndConsumesBackWhileMineIsOpen() {
+        assertTrue(darkShellOverlayVisible(DarkShellOverlay.RECYCLE_BIN, showMine = true))
+        assertFalse(darkShellOverlayVisible(DarkShellOverlay.SEARCH, showMine = true))
+        assertFalse(darkShellOverlayVisible(DarkShellOverlay.LENDING_POSITIONS, showMine = true))
+        assertFalse(darkShellOverlayVisible(DarkShellOverlay.ACCOUNT, showMine = true))
+        assertTrue(darkShellOverlayVisible(DarkShellOverlay.SEARCH, showMine = false))
+
+        assertEquals(
+            DarkShellOverlay.RECYCLE_BIN,
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = false,
+                showSearch = darkShellOverlayVisible(DarkShellOverlay.SEARCH, showMine = true),
+                showRecycleBin = darkShellOverlayVisible(DarkShellOverlay.RECYCLE_BIN, showMine = true),
+                showLendingPositions = darkShellOverlayVisible(DarkShellOverlay.LENDING_POSITIONS, showMine = true),
+            ),
+        )
+        assertNull(
+            darkShellTopOverlay(
+                showEntrySheet = false,
+                hasSelectedDetail = false,
+                hasSelectedAccount = darkShellOverlayVisible(DarkShellOverlay.ACCOUNT, showMine = true),
+                showSearch = darkShellOverlayVisible(DarkShellOverlay.SEARCH, showMine = true),
+            ),
+        )
     }
 }

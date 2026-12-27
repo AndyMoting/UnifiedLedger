@@ -34,6 +34,7 @@ import kotlinx.datetime.plus
 
 internal val calendarIncomeCnyId = AccountId("income-cny")
 internal val calendarIncomeUsdId = AccountId("income-usd")
+internal val calendarAssetBCnyId = AccountId("asset-b-cny")
 
 internal fun calendarCatalogFor(targetLedgerId: LedgerId = darkInsightsLedgerId): LedgerCatalog =
     (
@@ -84,6 +85,15 @@ internal fun calendarCatalogFor(targetLedgerId: LedgerId = darkInsightsLedgerId)
                         ownedByUser = true,
                         realAccount = true,
                         name = "现金",
+                    ),
+                    Account(
+                        id = calendarAssetBCnyId,
+                        ledgerId = targetLedgerId,
+                        kind = AccountKind.ASSET,
+                        currency = darkInsightsCny,
+                        ownedByUser = true,
+                        realAccount = true,
+                        name = "银行",
                     ),
                 ),
             categories = emptyList(),

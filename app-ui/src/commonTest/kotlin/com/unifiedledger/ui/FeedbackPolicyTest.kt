@@ -1,8 +1,12 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.ui.shell.DARK_SOUND_FEEDBACK_SUBTITLE
+import com.unifiedledger.ui.shell.DARK_SOUND_FEEDBACK_UNAVAILABLE_SUBTITLE
+import com.unifiedledger.ui.shell.DarkSoundFeedbackControl
 import com.unifiedledger.ui.shell.QUIET_ICON_SWELL
 import com.unifiedledger.ui.shell.QUIET_PRESS_SWELL
 import com.unifiedledger.ui.shell.QuietGlassButtonMotion
+import com.unifiedledger.ui.shell.darkSoundFeedbackControl
 import com.unifiedledger.ui.shell.quietMochiHapticProfile
 import ui.feice.mochi.utils.MochiHapticProfile
 import kotlin.test.Test
@@ -206,5 +210,42 @@ class FeedbackPolicyTest {
             )
         assertFalse(noHardware.hapticsEnabled)
         assertEquals(MochiHapticProfile.Off, quietMochiHapticProfile(noHardware.hapticsEnabled))
+    }
+
+    @Test
+    fun unavailableSoundFeedbackIsShownDisabledWithoutErasingStoredPreference() {
+        assertEquals(
+            DarkSoundFeedbackControl(
+                available = true,
+                checked = true,
+                subtitle = DARK_SOUND_FEEDBACK_SUBTITLE,
+            ),
+            darkSoundFeedbackControl(soundAvailable = true, soundFeedbackEnabled = true),
+        )
+        assertEquals(
+            DarkSoundFeedbackControl(
+                available = true,
+                checked = false,
+                subtitle = DARK_SOUND_FEEDBACK_SUBTITLE,
+            ),
+            darkSoundFeedbackControl(soundAvailable = true, soundFeedbackEnabled = false),
+        )
+        assertEquals(
+            DarkSoundFeedbackControl(
+                available = false,
+                checked = false,
+                subtitle = DARK_SOUND_FEEDBACK_UNAVAILABLE_SUBTITLE,
+            ),
+            darkSoundFeedbackControl(soundAvailable = false, soundFeedbackEnabled = true),
+        )
+        val preferences = InMemoryAppearancePreferences(soundFeedback = true)
+        val policy =
+            FeedbackPolicy.resolve(
+                preferences = preferences,
+                capabilities = FeedbackCapabilities(haptics = false, sound = false),
+            )
+        assertFalse(policy.soundAvailable)
+        assertFalse(policy.soundActive)
+        assertTrue(preferences.soundFeedback(), "stored preference stays intact for a later capable build")
     }
 }
