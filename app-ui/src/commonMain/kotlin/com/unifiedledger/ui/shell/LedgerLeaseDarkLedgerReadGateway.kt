@@ -260,6 +260,16 @@ class LedgerLeaseDarkLedgerReadGateway(
             loadAccountFlowInLease(facade, accountId, cursor)
         }
 
+    override suspend fun loadAccountStats(accountId: AccountId): DarkAccountStatsResult =
+        darkLeasedCurrentGraphOnIo(
+            leaseScope = leaseScope,
+            notReady = { DarkAccountStatsResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
+            failed = { DarkAccountStatsResult.Unavailable(DARK_ACCOUNT_STATS_READ_FAILED_MESSAGE) },
+            stale = { DarkAccountStatsResult.Unavailable(DARK_LEDGER_GENERATION_CHANGED_MESSAGE) },
+        ) { facade, _ ->
+            loadAccountStatsInLease(facade, accountId)
+        }
+
     override suspend fun createAccount(
         kind: AccountKind,
         name: String,

@@ -2,13 +2,16 @@ package com.unifiedledger.ui
 
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.ui.shell.DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE
+import com.unifiedledger.ui.shell.DARK_ACCOUNT_STATS_UNWIRED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_ASSETS_UNWIRED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_LEDGER_GENERATION_CHANGED_MESSAGE
 import com.unifiedledger.ui.shell.DarkAccountFlowResult
+import com.unifiedledger.ui.shell.DarkAccountStatsResult
 import com.unifiedledger.ui.shell.DarkAssetsResult
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.shell.darkLeasedCurrentGraphOnIo
 import com.unifiedledger.ui.shell.loadAccountFlowInLease
+import com.unifiedledger.ui.shell.loadAccountStatsInLease
 import com.unifiedledger.ui.shell.loadAssetsInLease
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -78,6 +81,27 @@ class DarkLedgerLeaseReadGenerationTest {
                 assertIs<DarkAccountFlowResult.Unavailable>(staleFlow).message,
             )
 
+            val statsReadCompleted = CompletableDeferred<Unit>()
+            val staleStats =
+                darkLeasedCurrentGraphOnIo(
+                    leaseScope = leaseScope,
+                    notReady = { DarkAccountStatsResult.Unavailable("not ready") },
+                    failed = { DarkAccountStatsResult.Unavailable("failed") },
+                    stale = { DarkAccountStatsResult.Unavailable(DARK_LEDGER_GENERATION_CHANGED_MESSAGE) },
+                    beforeLanding = {
+                        assertTrue(statsReadCompleted.isCompleted)
+                        owner.reopen()
+                    },
+                ) { leasedFacade, _ ->
+                    val result = loadAccountStatsInLease(leasedFacade, accountId)
+                    statsReadCompleted.complete(Unit)
+                    result
+                }
+            assertEquals(
+                DARK_LEDGER_GENERATION_CHANGED_MESSAGE,
+                assertIs<DarkAccountStatsResult.Unavailable>(staleStats).message,
+            )
+
             val freshAssets =
                 darkLeasedCurrentGraphOnIo(
                     leaseScope = leaseScope,
@@ -104,6 +128,18 @@ class DarkLedgerLeaseReadGenerationTest {
                 assertIs<DarkAccountFlowResult.Unavailable>(freshFlow).message,
             )
 
+            val freshStats =
+                darkLeasedCurrentGraphOnIo(
+                    leaseScope = leaseScope,
+                    notReady = { DarkAccountStatsResult.Unavailable("not ready") },
+                    failed = { DarkAccountStatsResult.Unavailable("failed") },
+                    stale = { DarkAccountStatsResult.Unavailable(DARK_LEDGER_GENERATION_CHANGED_MESSAGE) },
+                ) { leasedFacade, _ -> loadAccountStatsInLease(leasedFacade, accountId) }
+            assertEquals(
+                DARK_ACCOUNT_STATS_UNWIRED_MESSAGE,
+                assertIs<DarkAccountStatsResult.Unavailable>(freshStats).message,
+            )
+
             val gateway = LedgerLeaseDarkLedgerReadGateway(leaseScope)
             assertEquals(
                 DARK_ASSETS_UNWIRED_MESSAGE,
@@ -112,6 +148,10 @@ class DarkLedgerLeaseReadGenerationTest {
             assertEquals(
                 DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE,
                 assertIs<DarkAccountFlowResult.Unavailable>(gateway.loadAccountFlow(accountId)).message,
+            )
+            assertEquals(
+                DARK_ACCOUNT_STATS_UNWIRED_MESSAGE,
+                assertIs<DarkAccountStatsResult.Unavailable>(gateway.loadAccountStats(accountId)).message,
             )
         }
 }

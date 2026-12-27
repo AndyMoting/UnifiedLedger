@@ -581,6 +581,17 @@ interface LedgerCurrentStateReadPort {
             "readAccountPostingsSnapshot is not implemented by this read port; a missing P8-06 account " +
                 "read must surface as a typed read failure, never as an empty flow (D-343)",
         )
+
+    /**
+     * One bounded whole-history aggregate of a member account's postings, grouped by currency and
+     * summed in integer minor units inside one read transaction. It never pages and has no cursor.
+     * The default fails loudly (see [readReportSnapshot]).
+     */
+    fun readAccountStatsSnapshot(request: P806AccountStatsRequest): P806SnapshotResult<P806AccountStatsSnapshot> =
+        throw UnsupportedOperationException(
+            "readAccountStatsSnapshot is not implemented by this read port; a missing bounded account " +
+                "stats read must surface as a typed read failure, never as zero totals (D-343)",
+        )
 }
 
 /** DEF-B (D-268): full-precision epoch nanoseconds — the projection column's unit, never milliseconds. */

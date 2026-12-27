@@ -42,7 +42,16 @@ internal fun DarkQuickEntryContent(
     val expressionState = rememberSaveable { mutableStateOf("") }
     val noteState = rememberSaveable { mutableStateOf("") }
     val selectedCategoryIdState = rememberSaveable { mutableStateOf<String?>(null) }
-    val sourceAccountIdState = rememberSaveable { mutableStateOf<String?>(null) }
+    val sourceAccountIdState =
+        rememberSaveable {
+            mutableStateOf(
+                darkQuickEntryInitialSourceAccountId(
+                    options = options,
+                    kind = resolvedInitialKind,
+                    prefillAccountId = controller.prefillAccountId,
+                ),
+            )
+        }
     val destinationAccountIdState = rememberSaveable { mutableStateOf<String?>(null) }
     val selectedOriginalTransactionIdState = rememberSaveable { mutableStateOf(controller.prefillOriginalTransactionId?.value) }
     val selectedCounterpartyIdState = rememberSaveable { mutableStateOf(controller.prefillCounterpartyId?.value) }

@@ -164,6 +164,47 @@ data class P806AccountSnapshot(
     val totalCount: Int,
 )
 
+/** One account's whole-history posting aggregate for one currency, in exact signed minor units. */
+data class P806AccountCurrencyStats(
+    val currency: CurrencyUnit,
+    /** Gross positive (inflow) postings; always non-negative. */
+    val inflowMinorUnits: Long,
+    /** Gross negative (outflow) postings as signed ledger amounts; always non-positive. */
+    val outflowMinorUnits: Long,
+    /** Exact net sum of every posting on the account: inflow + outflow. */
+    val netMinorUnits: Long,
+    val postingCount: Int,
+) {
+    init {
+        require(inflowMinorUnits >= 0L) { "inflow minor units must be non-negative" }
+        require(outflowMinorUnits <= 0L) { "outflow minor units must be non-positive" }
+        require(netMinorUnits == inflowMinorUnits + outflowMinorUnits) {
+            "net minor units must equal inflow + outflow"
+        }
+        require(postingCount >= 0) { "posting count must be non-negative" }
+    }
+}
+
+/** The raw payload of one bounded account-stats read (no cursor, no page offset). */
+data class P806AccountStatsSnapshot(
+    val catalogVersion: Long,
+    val rows: List<P806AccountCurrencyStats>,
+)
+
+/** One request of the account-stats surface: whole history for one member account. */
+data class P806AccountStatsRequest(
+    val ledgerId: LedgerId,
+    val accountId: AccountId,
+    val expectedCatalogVersion: Long,
+)
+
+/** The account-stats view returned only after the ledger and account identity match. */
+data class P806AccountStatsView(
+    val ledgerId: LedgerId,
+    val accountId: AccountId,
+    val rows: List<P806AccountCurrencyStats>,
+)
+
 /** Typed failures shared by the four snapshots (spec section 3.8). */
 sealed interface P806SnapshotFailure {
     /** A read failure, an unusable clock, or a failed lease. */

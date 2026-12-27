@@ -12,6 +12,7 @@ internal class DarkShellRemaining6State {
     var showLendingPositions by mutableStateOf(false)
     var quickEntryPrefillOriginalTransactionId by mutableStateOf<String?>(null)
     var quickEntryPrefillCounterpartyId by mutableStateOf<String?>(null)
+    var quickEntryPrefillAccountId by mutableStateOf<String?>(null)
 
     fun openRouteReplacement(transactionId: String?) {
         routeReplacementTransactionId = transactionId
@@ -32,14 +33,17 @@ internal class DarkShellRemaining6State {
     fun clearQuickEntryPrefill() {
         quickEntryPrefillOriginalTransactionId = null
         quickEntryPrefillCounterpartyId = null
+        quickEntryPrefillAccountId = null
     }
 
     fun prepareQuickEntry(
         originalTransactionId: String?,
         counterpartyId: String?,
+        accountId: String? = null,
     ) {
         clearTransientOverlays()
         quickEntryPrefillOriginalTransactionId = originalTransactionId
         quickEntryPrefillCounterpartyId = counterpartyId
+        quickEntryPrefillAccountId = accountId
     }
 }

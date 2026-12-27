@@ -23,6 +23,7 @@ import com.unifiedledger.ui.shell.capDarkEntryNote
 import com.unifiedledger.ui.shell.darkExpressionErrorMessage
 import com.unifiedledger.ui.shell.darkQuickEntryHasUnsavedInput
 import com.unifiedledger.ui.shell.darkQuickEntryInitialKind
+import com.unifiedledger.ui.shell.darkQuickEntryInitialSourceAccountId
 import com.unifiedledger.ui.shell.darkQuickEntryRevalidateSelection
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -542,4 +543,182 @@ class DarkQuickEntryTest {
         assertTrue(darkQuickEntryHasUnsavedInput(note = "午饭"))
         assertTrue(!darkQuickEntryHasUnsavedInput())
     }
+
+    @Test
+    fun prefillInitialSourceIsLimitedToSelectableAccountsAndTransferDestinationAvoidsSource() {
+        assertEquals(
+            "a2",
+            darkQuickEntryInitialSourceAccountId(options, DarkEntryKind.EXPENSE, AccountId("a2")),
+        )
+        assertNull(darkQuickEntryInitialSourceAccountId(options, DarkEntryKind.EXPENSE, AccountId("disabled")))
+        assertNull(darkQuickEntryInitialSourceAccountId(options, DarkEntryKind.EXPENSE, null))
+        assertNull(darkQuickEntryInitialSourceAccountId(options, DarkEntryKind.TRANSFER, AccountId("missing")))
+
+        val fromFirstSource =
+            darkQuickEntryRevalidateSelection(
+                options = options,
+                kind = DarkEntryKind.TRANSFER,
+                selectedCategoryId = null,
+                sourceAccountId = "a1",
+                destinationAccountId = null,
+            )
+        assertEquals("a1", fromFirstSource.sourceAccountId)
+        assertEquals("a2", fromFirstSource.destinationAccountId)
+        val fromSecondSource =
+            darkQuickEntryRevalidateSelection(
+                options = options,
+                kind = DarkEntryKind.TRANSFER,
+                selectedCategoryId = null,
+                sourceAccountId = "a2",
+                destinationAccountId = null,
+            )
+        assertEquals("a2", fromSecondSource.sourceAccountId)
+        assertEquals("a1", fromSecondSource.destinationAccountId)
+    }
+
+    @Test
+    fun controllerStoresPrefillAndRejectsDisabledAccountWithoutCallingGateway() =
+        runBlocking {
+            val gateway = FakeDarkEntryGateway(options)
+            val controller = DarkEntryController(gateway, prefillAccountId = AccountId("a2"))
+            controller.load()
+            assertEquals(AccountId("a2"), controller.prefillAccountId)
+            val draft = pressAll(DarkExpressionKey.FIVE)
+
+            val rejected =
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft = draft,
+                    categoryId = CategoryId("c1"),
+                    accountId = AccountId("disabled"),
+                )
+            assertEquals("请选择有效的账户", assertIs<DarkEntrySubmitOutcome.Rejected>(rejected).message)
+            val rejectedTransfer =
+                controller.submit(
+                    kind = DarkEntryKind.TRANSFER,
+                    draft = draft,
+                    categoryId = null,
+                    accountId = AccountId("a1"),
+                    destinationAccountId = AccountId("disabled"),
+                )
+            assertEquals("请选择有效的转入账户", assertIs<DarkEntrySubmitOutcome.Rejected>(rejectedTransfer).message)
+            assertEquals(0, gateway.requests.size)
+
+            val accepted =
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft = draft,
+                    categoryId = CategoryId("c1"),
+                    accountId = AccountId("a2"),
+                )
+            assertEquals(DarkEntrySubmitOutcome.Success, accepted)
+            assertEquals(1, gateway.requests.size)
+        }
+
+    @Test
+    fun emptyAccountPoolRejectsDisabledOrMissingAccountsForEveryKindWithoutCallingGateway() =
+        runBlocking {
+            val emptyPool =
+                darkEntryOptions().copy(
+                    accounts = emptyList(),
+                    lendingAccounts = emptyList(),
+                )
+            val gateway = DarkEntryFakeGateway(emptyPool)
+            val controller = DarkEntryController(gateway)
+            controller.load()
+            val draft = pressAll(DarkExpressionKey.FIVE)
+
+            val expense =
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft = draft,
+                    categoryId = darkEntryExpenseCategoryId,
+                    accountId = darkEntryAccountId,
+                )
+            assertEquals("请选择有效的账户", assertIs<DarkEntrySubmitOutcome.Rejected>(expense).message)
+
+            val income =
+                controller.submit(
+                    kind = DarkEntryKind.INCOME,
+                    draft = draft,
+                    categoryId = darkEntryInterestCategoryId,
+                    accountId = darkEntryAccountId,
+                )
+            assertEquals("请选择有效的账户", assertIs<DarkEntrySubmitOutcome.Rejected>(income).message)
+
+            val transfer =
+                controller.submit(
+                    kind = DarkEntryKind.TRANSFER,
+                    draft = draft,
+                    categoryId = null,
+                    accountId = darkEntryAccountId,
+                    destinationAccountId = darkEntryAccount2,
+                )
+            assertEquals("请选择有效的转出账户", assertIs<DarkEntrySubmitOutcome.Rejected>(transfer).message)
+
+            val refund =
+                controller.submit(
+                    kind = DarkEntryKind.REFUND,
+                    draft = draft,
+                    categoryId = null,
+                    accountId = darkEntryAccountId,
+                    originalTransactionId = darkEntryOriginalId,
+                )
+            assertEquals(
+                "请选择本人名下的有效到账账户",
+                assertIs<DarkEntrySubmitOutcome.Rejected>(refund).message,
+            )
+
+            val lend =
+                controller.submit(
+                    kind = DarkEntryKind.LEND,
+                    draft = draft,
+                    categoryId = null,
+                    accountId = darkEntryAccountId,
+                    counterpartyId = darkEntryCounterpartyId,
+                )
+            assertEquals("请选择本人名下的资产账户", assertIs<DarkEntrySubmitOutcome.Rejected>(lend).message)
+
+            val collect =
+                controller.submit(
+                    kind = DarkEntryKind.COLLECT,
+                    draft = draft,
+                    categoryId = null,
+                    accountId = darkEntryAccountId,
+                    counterpartyId = darkEntryCounterpartyId,
+                    interestDraft = DarkExpressionDraft(),
+                    interestCategoryId = darkEntryInterestCategoryId,
+                )
+            assertEquals("请选择本人名下的资产账户", assertIs<DarkEntrySubmitOutcome.Rejected>(collect).message)
+            assertEquals(0, gateway.requests.size)
+        }
+
+    @Test
+    fun emptyDefaultAccountPoolRejectsExpenseAndTransferEvenWhenLendingAccountsExist() =
+        runBlocking {
+            val gateway = DarkEntryFakeGateway(darkEntryOptions().copy(accounts = emptyList()))
+            val controller = DarkEntryController(gateway)
+            controller.load()
+            val draft = pressAll(DarkExpressionKey.ONE)
+
+            val expense =
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft = draft,
+                    categoryId = darkEntryExpenseCategoryId,
+                    accountId = darkEntryAccountId,
+                )
+            assertEquals("请选择有效的账户", assertIs<DarkEntrySubmitOutcome.Rejected>(expense).message)
+
+            val transfer =
+                controller.submit(
+                    kind = DarkEntryKind.TRANSFER,
+                    draft = draft,
+                    categoryId = null,
+                    accountId = darkEntryAccountId,
+                    destinationAccountId = darkEntryAccount2,
+                )
+            assertEquals("请选择有效的转出账户", assertIs<DarkEntrySubmitOutcome.Rejected>(transfer).message)
+            assertEquals(0, gateway.requests.size)
+        }
 }

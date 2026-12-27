@@ -52,3 +52,38 @@ internal fun loadAccountFlowInLease(
             DarkAccountFlowResult.Unavailable(accountFlowFailureText(result.failure))
     }
 }
+
+internal fun loadAccountStatsInLease(
+    facade: P503LedgerFacade,
+    accountId: AccountId,
+): DarkAccountStatsResult {
+    val query =
+        facade.p806AccountPostingsQuery
+            ?: return DarkAccountStatsResult.Unavailable(DARK_ACCOUNT_STATS_UNWIRED_MESSAGE)
+    return when (val result = query.accountStats(accountId)) {
+        is P806SnapshotResult.Success -> {
+            val view = result.snapshot
+            if (view.ledgerId != facade.ledgerId || view.accountId != accountId) {
+                DarkAccountStatsResult.Unavailable(DARK_ACCOUNT_STATS_READ_FAILED_MESSAGE)
+            } else {
+                DarkAccountStatsResult.Loaded(
+                    DarkAccountStatsData(
+                        accountId = view.accountId,
+                        items =
+                            view.rows.map { row ->
+                                DarkAccountStatsItem(
+                                    currency = row.currency,
+                                    inflowMinorUnits = row.inflowMinorUnits,
+                                    outflowMinorUnits = row.outflowMinorUnits,
+                                    netMinorUnits = row.netMinorUnits,
+                                    postingCount = row.postingCount,
+                                )
+                            },
+                    ),
+                )
+            }
+        }
+        is P806SnapshotResult.Failed ->
+            DarkAccountStatsResult.Unavailable(DARK_ACCOUNT_STATS_READ_FAILED_MESSAGE)
+    }
+}

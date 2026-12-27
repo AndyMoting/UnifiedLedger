@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -177,11 +178,16 @@ internal fun DarkAccountFlowSheet(
     confirmIdentityStore: DarkReconciliationConfirmIdentityStore? = null,
     ledgerIdProvider: (() -> LedgerId?)? = null,
     onBusyChanged: ((Boolean) -> Unit)? = null,
+    ledgerGenerationKey: Int = 0,
+    onStartQuickEntry: ((DarkEntryKind, AccountId) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     var reloadNonce by remember { mutableStateOf(0) }
+    var statsReloadNonce by remember { mutableStateOf(0) }
+    var statsExpanded by rememberSaveable(account.accountId.value) { mutableStateOf(true) }
     var showReconciliation by remember(gateway, account.accountId, reconciliationGateway) { mutableStateOf(false) }
     val controller = remember(gateway, account.accountId) { DarkAccountFlowController(gateway, account.accountId) }
+    val statsController = remember(gateway, account.accountId) { DarkAccountStatsController(gateway) }
     val scope = rememberCoroutineScope()
     val onLoadMore: () -> Unit = { scope.launch { controller.loadMore() } }
     var reconciliationBackHandler by remember(controller) { mutableStateOf<(() -> Boolean)?>(null) }
@@ -194,6 +200,7 @@ internal fun DarkAccountFlowSheet(
     val effectiveLedgerIdProvider: () -> LedgerId? = {
         latestLedgerIdProvider.value?.invoke() ?: reconciliationGateway?.ledgerId ?: gateway?.ledgerId
     }
+    val resolvedLedgerId = effectiveLedgerIdProvider()
     val reconciliationShown = showReconciliation && reconciliationGateway != null
     val nestedBackHandler =
         if (reconciliationShown) {
@@ -220,6 +227,24 @@ internal fun DarkAccountFlowSheet(
     LaunchedEffect(gateway, account.accountId, reloadKey, reloadNonce) {
         controller.reload()
     }
+
+    LaunchedEffect(gateway, account.accountId, reloadKey, ledgerGenerationKey, statsReloadNonce, resolvedLedgerId) {
+        statsController.load(
+            ledgerId = resolvedLedgerId,
+            accountId = account.accountId,
+            recoveryGeneration = ledgerGenerationKey,
+            dataVersion = reloadKey,
+        )
+    }
+    val statsState =
+        darkAccountStatsVisibleState(
+            state = statsController.state,
+            key = statsController.key,
+            ledgerId = resolvedLedgerId ?: gateway?.ledgerId,
+            accountId = account.accountId,
+            recoveryGeneration = ledgerGenerationKey,
+            dataVersion = reloadKey,
+        )
 
     if (reconciliationShown && reconciliationGateway != null) {
         DarkReconciliationSheet(
@@ -269,6 +294,23 @@ internal fun DarkAccountFlowSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     DarkAccountFlowHeaderCard(account = account)
+                    if (account.active) {
+                        if (onStartQuickEntry != null) {
+                            DarkAccountFlowQuickActionsRow(
+                                account = account,
+                                onStartQuickEntry = onStartQuickEntry,
+                            )
+                        }
+                    } else {
+                        DarkAccountFlowReadOnlyNotice()
+                    }
+                    DarkAccountStatsSection(
+                        account = account,
+                        state = statsState,
+                        expanded = statsExpanded,
+                        onToggle = { statsExpanded = !statsExpanded },
+                        onRetry = { statsReloadNonce += 1 },
+                    )
                     val total = controller.totalCount
                     if (controller.loaded && total != null) {
                         Text(

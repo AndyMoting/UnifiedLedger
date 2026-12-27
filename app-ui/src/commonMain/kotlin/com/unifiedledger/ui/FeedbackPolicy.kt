@@ -29,6 +29,10 @@ data class FeedbackCapabilities(
 @Composable
 expect fun rememberPlatformFeedbackCapabilities(): FeedbackCapabilities
 
+/** Platform sound channel for confirmed selections; desktop keeps a clean no-op. */
+@Composable
+expect fun rememberPlatformSoundFeedback(): () -> Unit
+
 /**
  * Interprets the platform animation scale: a disabled (zero), non-finite or negative scale means
  * the system asks for reduced motion. A missing scale is treated as normal motion.

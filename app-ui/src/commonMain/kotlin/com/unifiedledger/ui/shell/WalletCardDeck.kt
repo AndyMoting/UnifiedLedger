@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,22 +33,37 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -63,6 +79,7 @@ import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalFeedbackPolicy
+import com.unifiedledger.ui.rememberPlatformSoundFeedback
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import com.unifiedledger.ui.theme.readableInk
@@ -77,6 +94,10 @@ private val CARD_HEIGHT = WALLET_DECK_MAIN_CARD_HEIGHT_DP.dp
 private val CARD_HEADER_PEEK = WALLET_DECK_HEADER_PEEK_DP.dp
 private val BADGE_SIZE = 34.dp
 private const val CARD_PRESS_SCALE: Float = 0.985f
+private const val CARD_HOVER_SCALE: Float = 1.035f
+private const val CARD_HOVER_LIFT_DP: Float = 6f
+private const val CARD_HEADER_HOVER_SCALE: Float = 1.02f
+private const val CARD_HEADER_HOVER_LIFT_DP: Float = 4f
 private const val WALLET_AMOUNT_BASE_FONT_SIZE_SP: Float = 28f
 private const val WALLET_AMOUNT_MIN_FONT_SIZE_SP: Float = 8f
 private const val WALLET_INLINE_MIN_FONT_SIZE_SP: Float = 15f
@@ -117,6 +138,11 @@ internal fun WalletCardDeck(
     if (accounts.isEmpty()) return
     val preferences = LocalAppearancePreferences.current
     val masked = LocalAmountMask.current
+    val policy = LocalFeedbackPolicy.current
+    val reducedMotion = policy.reducedMotionActive
+    val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
+    val playSound = rememberPlatformSoundFeedback()
     var customizeTargetId by remember { mutableStateOf<AccountId?>(null) }
     var showAllAccounts by remember { mutableStateOf(false) }
     var headersExpanded by rememberSaveable { mutableStateOf(true) }
@@ -130,14 +156,166 @@ internal fun WalletCardDeck(
         )
     val main = layout.main ?: return
     val mainId = main.account.accountId
+    val visibleIds = layout.visibleCards.map { it.account.accountId }
     val customizeTarget = accounts.firstOrNull { it.account.accountId == customizeTargetId }
+    val focusRequester = remember { FocusRequester() }
+    val feedbackGate = remember(policy) { WalletDeckSelectionFeedback(policy) }
+    var gestureState by remember { mutableStateOf(WalletDeckGestureState()) }
+    val dragMotion = remember { WalletDeckDragMotion() }
+    var deckWidthPx by remember { mutableFloatStateOf(0f) }
+    val rotateBase = remember { mutableFloatStateOf(0f) }
+    val rotateOrigin = remember { mutableFloatStateOf(0f) }
+    val gestureContext =
+        walletDeckGestureContext(
+            layout = layout,
+            activeAccountId = mainId,
+            pxPerDp = density.density,
+            deckWidth = deckWidthPx.takeIf { it > 0f } ?: Float.POSITIVE_INFINITY,
+        )
+    val emitConfirmation: () -> Boolean = {
+        feedbackGate.confirm(
+            onHaptic = { hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress) },
+            onSound = playSound,
+        )
+    }
+    val confirmSelection: (AccountId, WalletDeckGestureSource) -> Unit = { accountId, _ ->
+        feedbackGate.beginGesture()
+        emitConfirmation()
+        feedbackGate.endGesture()
+        onSelectAccount(accountId)
+    }
+    val onGestureEvent: (WalletDeckGestureEvent, WalletDeckGestureContext) -> WalletDeckGestureTransition =
+        { event, context ->
+            val previous = gestureState
+            val transition = walletDeckGestureReduce(previous, event, context)
+            gestureState = transition.state
+            when (event) {
+                is WalletDeckGestureEvent.PointerDown -> {
+                    if (transition.ownsPointer) {
+                        feedbackGate.beginGesture()
+                    } else if (previous.isActive) {
+                        feedbackGate.cancelGesture()
+                    }
+                }
+                is WalletDeckGestureEvent.PointerMove -> {
+                    when {
+                        transition.state.mode == WalletDeckGestureMode.ROTATE -> {
+                            if (!dragMotion.isDragging) {
+                                rotateBase.floatValue = dragMotion.beginDrag()
+                                rotateOrigin.floatValue = transition.state.offsetX
+                            }
+                            dragMotion.dragTo(
+                                rotateBase.floatValue + (transition.state.offsetX - rotateOrigin.floatValue),
+                            )
+                        }
+                        previous.isActive && transition.state.mode == WalletDeckGestureMode.IDLE -> {
+                            if (dragMotion.isDragging || dragMotion.isAnimating) {
+                                dragMotion.release(target = 0f, reducedMotion = reducedMotion)
+                            }
+                            feedbackGate.cancelGesture()
+                        }
+                    }
+                }
+                is WalletDeckGestureEvent.PointerUp -> {
+                    if (previous.mode == WalletDeckGestureMode.ROTATE) {
+                        dragMotion.release(target = 0f, reducedMotion = reducedMotion)
+                    }
+                }
+                is WalletDeckGestureEvent.PointerCancel,
+                is WalletDeckGestureEvent.SecondPointerDown -> {
+                    if (dragMotion.isDragging || dragMotion.isAnimating) {
+                        dragMotion.release(target = 0f, reducedMotion = reducedMotion)
+                    }
+                    feedbackGate.cancelGesture()
+                }
+                is WalletDeckGestureEvent.LongPress -> {
+                    if (transition.state.mode == WalletDeckGestureMode.IDLE) {
+                        feedbackGate.cancelGesture()
+                    }
+                }
+            }
+            transition.effects.forEach { effect ->
+                when (effect) {
+                    is WalletDeckGestureEffect.ConfirmSelection -> {
+                        emitConfirmation()
+                        onSelectAccount(effect.accountId)
+                    }
+                    WalletDeckGestureEffect.RequestExpandAll -> {
+                        showAllAccounts = true
+                        feedbackGate.cancelGesture()
+                    }
+                }
+            }
+            if (event is WalletDeckGestureEvent.PointerUp) feedbackGate.endGesture()
+            transition
+        }
+    LaunchedEffect(dragMotion.isAnimating) {
+        if (!dragMotion.isAnimating) return@LaunchedEffect
+        var lastNanos = 0L
+        while (dragMotion.isAnimating) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    dragMotion.advance((now - lastNanos) / 1_000_000_000.0)
+                }
+                lastNanos = now
+            }
+        }
+    }
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
-                .semantics {
+                .focusRequester(focusRequester)
+                .focusable()
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown) {
+                        val direction =
+                            when (event.key) {
+                                Key.DirectionLeft -> WalletDeckCycleDirection.PREVIOUS
+                                Key.DirectionRight -> WalletDeckCycleDirection.NEXT
+                                else -> null
+                            }
+                        if (direction == null) {
+                            false
+                        } else {
+                            walletDeckKeyboardSelection(visibleIds, mainId, direction)?.let { target ->
+                                confirmSelection(target, WalletDeckGestureSource.KEYBOARD)
+                            }
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                }.semantics {
                     contentDescription =
                         "卡片堆叠，共 ${accounts.size} 个账户，当前 ${main.account.name}，显示 ${layout.visibleCards.size} 张"
+                    customActions =
+                        listOf(
+                            CustomAccessibilityAction("上一张卡") {
+                                walletDeckAccessibilitySelection(
+                                    visibleIds,
+                                    mainId,
+                                    WalletDeckCycleDirection.PREVIOUS,
+                                )?.let { target ->
+                                    confirmSelection(target, WalletDeckGestureSource.ACCESSIBILITY)
+                                }
+                                true
+                            },
+                            CustomAccessibilityAction("下一张卡") {
+                                walletDeckAccessibilitySelection(
+                                    visibleIds,
+                                    mainId,
+                                    WalletDeckCycleDirection.NEXT,
+                                )?.let { target ->
+                                    confirmSelection(target, WalletDeckGestureSource.ACCESSIBILITY)
+                                }
+                                true
+                            },
+                            CustomAccessibilityAction("展开全部账户") {
+                                showAllAccounts = true
+                                true
+                            },
+                        )
                 },
     ) {
         layout.expandAllTarget?.let { target ->
@@ -149,31 +327,58 @@ internal fun WalletCardDeck(
                 WalletDeckExpandAllButton(target = target, onClick = { showAllAccounts = true })
             }
         }
-        WalletDeckMainCard(
-            item = main,
-            masked = masked,
-            ledgerId = ledgerId,
-            ledgerGenerationKey = ledgerGenerationKey,
-            storedEncoded = preferences.accountCardFace(mainId.value),
-            headersExpanded = headersExpanded,
-            onToggleHeaders = { headersExpanded = !headersExpanded },
-            onOpenFlow = { onOpenAccountFlow(mainId) },
-            onCustomize = { customizeTargetId = mainId },
-        )
-        layout.headers.forEach { slot ->
-            key(slot.item.account.accountId) {
-                WalletDeckInactiveHeader(
-                    item = slot.item,
-                    storedEncoded = preferences.accountCardFace(slot.item.account.accountId.value),
-                    onSelect = onSelectAccount,
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { deckWidthPx = it.width.toFloat() }
+                    .then(
+                        rememberWalletDeckGestureModifier(
+                            context = gestureContext,
+                            onGestureEvent = onGestureEvent,
+                        ),
+                    ),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { translationX = dragMotion.offset },
+            ) {
+                WalletDeckMainCard(
+                    item = main,
+                    masked = masked,
+                    ledgerId = ledgerId,
+                    ledgerGenerationKey = ledgerGenerationKey,
+                    storedEncoded = preferences.accountCardFace(mainId.value),
+                    headersExpanded = headersExpanded,
+                    pressedByGesture =
+                        gestureState.mode == WalletDeckGestureMode.PRESS && gestureState.startAccountId == mainId,
+                    hovered = gestureState.hoverAccountId == mainId,
+                    onToggleHeaders = { headersExpanded = !headersExpanded },
+                    onOpenFlow = { onOpenAccountFlow(mainId) },
+                    onCustomize = { customizeTargetId = mainId },
                 )
+                layout.headers.forEach { slot ->
+                    key(slot.item.account.accountId) {
+                        WalletDeckInactiveHeader(
+                            item = slot.item,
+                            storedEncoded = preferences.accountCardFace(slot.item.account.accountId.value),
+                            pressedByGesture =
+                                gestureState.mode == WalletDeckGestureMode.PRESS &&
+                                    gestureState.startAccountId == slot.item.account.accountId,
+                            hovered = gestureState.hoverAccountId == slot.item.account.accountId,
+                            onSelect = { accountId -> confirmSelection(accountId, WalletDeckGestureSource.TAP) },
+                        )
+                    }
+                }
             }
         }
         if (showAllAccounts) {
             WalletDeckAllAccountsDialog(
                 layout = layout,
                 onSelect = { accountId ->
-                    onSelectAccount(accountId)
+                    confirmSelection(accountId, WalletDeckGestureSource.TAP)
                     showAllAccounts = false
                 },
                 onDismiss = { showAllAccounts = false },
@@ -265,6 +470,8 @@ private fun WalletDeckMainCard(
     ledgerGenerationKey: Int,
     storedEncoded: String?,
     headersExpanded: Boolean,
+    pressedByGesture: Boolean,
+    hovered: Boolean,
     onToggleHeaders: () -> Unit,
     onOpenFlow: () -> Unit,
     onCustomize: () -> Unit,
@@ -294,18 +501,32 @@ private fun WalletDeckMainCard(
         } else {
             spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
         }
+    val hoverAnimationSpec: AnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        }
+    val effectivePressed = pressed || pressedByGesture
     val elevation by
         animateDpAsState(
-            targetValue = if (pressed) 2.dp else 10.dp,
+            targetValue = if (effectivePressed) 2.dp else if (hovered) 16.dp else 10.dp,
             animationSpec = elevationAnimationSpec,
             label = "wallet-card-elevation",
         )
     val pressScale by
         animateFloatAsState(
-            targetValue = if (pressed) CARD_PRESS_SCALE else 1f,
+            targetValue = if (effectivePressed) CARD_PRESS_SCALE else 1f,
             animationSpec = pressAnimationSpec,
             label = "wallet-card-press-scale",
         )
+    val hoverLift by
+        animateFloatAsState(
+            targetValue = if (hovered) 1f else 0f,
+            animationSpec = hoverAnimationSpec,
+            label = "wallet-card-hover-lift",
+        )
+    val hoverScale = 1f + (CARD_HOVER_SCALE - 1f) * hoverLift
     Box(
         modifier =
             Modifier
@@ -315,8 +536,9 @@ private fun WalletDeckMainCard(
                     shadowElevation = elevation.toPx()
                     shape = cardShape
                     clip = true
-                    scaleX = pressScale
-                    scaleY = pressScale
+                    scaleX = pressScale * hoverScale
+                    scaleY = pressScale * hoverScale
+                    translationY = -CARD_HOVER_LIFT_DP.dp.toPx() * hoverLift
                 }.clip(cardShape)
                 .background(Color(face.primaryArgb)),
     ) {
@@ -350,6 +572,8 @@ private fun WalletDeckMainCard(
 private fun WalletDeckInactiveHeader(
     item: WalletCardAccount,
     storedEncoded: String?,
+    pressedByGesture: Boolean,
+    hovered: Boolean,
     onSelect: (AccountId) -> Unit,
 ) {
     val face = resolveAccountCardFace(item.account.name, item.kind, storedEncoded)
@@ -360,14 +584,46 @@ private fun WalletDeckInactiveHeader(
     val badgeInk = chooseCardBadgeInk(face)
     val typeLabel = walletCardTypeLabel(item)
     val target = walletDeckHeaderTarget(item)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
+    val animationSpec: AnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        }
+    val pressScale by
+        animateFloatAsState(
+            targetValue = if (pressed || pressedByGesture) CARD_PRESS_SCALE else 1f,
+            animationSpec = animationSpec,
+            label = "wallet-header-press-scale",
+        )
+    val hoverLift by
+        animateFloatAsState(
+            targetValue = if (hovered) 1f else 0f,
+            animationSpec = animationSpec,
+            label = "wallet-header-hover-lift",
+        )
+    val headerScale = pressScale * (1f + (CARD_HEADER_HOVER_SCALE - 1f) * hoverLift)
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(CARD_HEADER_PEEK)
+                .graphicsLayer {
+                    scaleX = headerScale
+                    scaleY = headerScale
+                    translationY = -CARD_HEADER_HOVER_LIFT_DP.dp.toPx() * hoverLift
+                    shadowElevation = CARD_HEADER_HOVER_LIFT_DP.dp.toPx() * hoverLift
+                    shape = cardShape
+                    clip = true
+                }
                 .clip(cardShape)
                 .background(Color(face.primaryArgb))
                 .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
                     role = Role.Button,
                     onClickLabel = "切换到最前",
                     onClick = { onSelect(item.account.accountId) },
