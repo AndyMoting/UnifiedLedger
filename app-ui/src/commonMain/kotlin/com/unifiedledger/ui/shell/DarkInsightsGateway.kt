@@ -54,6 +54,13 @@ interface DarkInsightsGateway {
 
     suspend fun loadMonthBudgetForLanding(month: YearMonth): DarkInsightsReadEnvelope<DarkBudgetReadState> = DarkInsightsReadEnvelope(generation = null, value = loadMonthBudget(month))
 
+    /** Whether the current asset-balance read used by the Assets theme is wired. */
+    val assetsAvailable: Boolean get() = false
+
+    suspend fun loadAssets(): DarkInsightsAssetsResult = DarkInsightsAssetsResult.Unavailable
+
+    suspend fun loadAssetsForLanding(): DarkInsightsReadEnvelope<DarkInsightsAssetsResult> = DarkInsightsReadEnvelope(generation = null, value = loadAssets())
+
     suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult = DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
 
     suspend fun loadBudgetEditorStateForLanding(month: YearMonth): DarkInsightsReadEnvelope<DarkBudgetEditorStateResult> = DarkInsightsReadEnvelope(generation = null, value = loadBudgetEditorState(month))
@@ -236,6 +243,37 @@ class LedgerLeaseDarkInsightsGateway(
             failed = { DarkBudgetReadState.Failed(DARK_BUDGET_EDITOR_READ_FAILED_MESSAGE) },
         ) { facade, _ ->
             readBudgetStateInLease(facade, month)
+        }
+
+    override val assetsAvailable: Boolean
+        get() = true
+
+    /**
+     * Reads the same per-currency current balances the Assets page uses, stamped with the read
+     * instant. It never derives asset balances from the report surplus and never synthesizes a
+     * historical series.
+     */
+    override suspend fun loadAssets(): DarkInsightsAssetsResult =
+        landLegacyRead(
+            envelope = loadAssetsForLanding(),
+            stale = { DarkInsightsAssetsResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE) },
+        )
+
+    override suspend fun loadAssetsForLanding(): DarkInsightsReadEnvelope<DarkInsightsAssetsResult> =
+        leasedOnIoWithGeneration<DarkInsightsAssetsResult>(
+            notReady = { DarkInsightsAssetsResult.Unavailable },
+            failed = { DarkInsightsAssetsResult.Failed(DARK_INSIGHTS_ASSETS_FAILED_MESSAGE) },
+        ) { facade, _ ->
+            when (val result = loadAssetsInLease(facade)) {
+                is DarkAssetsResult.Loaded ->
+                    DarkInsightsAssetsResult.Ready(
+                        DarkInsightsAssetsData(
+                            currencyBlocks = result.data.currencyBlocks,
+                            snapshotAt = facade.ledgerClock.now(),
+                        ),
+                    )
+                is DarkAssetsResult.Unavailable -> DarkInsightsAssetsResult.Unavailable
+            }
         }
 
     /**

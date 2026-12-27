@@ -44,6 +44,9 @@ class DesktopAppearancePreferences(
     private var soundFeedbackValue: Boolean by mutableStateOf(
         runCatching { store.getBoolean(KEY_SOUND_FEEDBACK, false) }.getOrDefault(false),
     )
+    private var dashboardLayoutValue: String? by mutableStateOf(
+        runCatching { store.get(KEY_DASHBOARD_LAYOUT, null) }.getOrNull(),
+    )
     private val cardFaces = mutableStateMapOf<String, String>()
 
     init {
@@ -102,6 +105,19 @@ class DesktopAppearancePreferences(
         persist { store.putBoolean(KEY_SOUND_FEEDBACK, enabled) }
     }
 
+    override fun dashboardLayout(): String? = dashboardLayoutValue
+
+    override fun setDashboardLayout(encoded: String?) {
+        dashboardLayoutValue = encoded
+        persist {
+            if (encoded == null) {
+                store.remove(KEY_DASHBOARD_LAYOUT)
+            } else {
+                store.put(KEY_DASHBOARD_LAYOUT, encoded)
+            }
+        }
+    }
+
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
     override fun setAccountCardFace(
@@ -134,6 +150,7 @@ class DesktopAppearancePreferences(
         const val KEY_REDUCED_MOTION: String = "appearance.reducedMotion"
         const val KEY_HAPTIC_FEEDBACK: String = "appearance.hapticFeedback"
         const val KEY_SOUND_FEEDBACK: String = "appearance.soundFeedback"
+        const val KEY_DASHBOARD_LAYOUT: String = "insights.dashboardLayout"
         const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
 
         /** The product root: one user-scoped Preferences node per OS user. */

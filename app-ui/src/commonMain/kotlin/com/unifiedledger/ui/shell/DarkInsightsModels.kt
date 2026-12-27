@@ -48,6 +48,7 @@ internal const val DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE = "账目目录已更�
 internal const val DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
 internal const val DARK_INSIGHTS_TREND_FAILED_MESSAGE = "近月趋势读取失败，请稍后再试"
 internal const val DARK_INSIGHTS_TREND_UNAVAILABLE_MESSAGE = "近月趋势暂不可用"
+internal const val DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE = "洞察数据暂时不可用，请稍后重试"
 
 // ---------------------------------------------------------------- report results and models
 
@@ -346,6 +347,28 @@ internal fun darkInsightsSummaryWarning(
 ): Boolean = data.isWarning || budgetProgress?.isOverspent == true
 
 internal fun darkInsightsResolvedMonth(data: DarkInsightsReportData): YearMonth? = data.resolvedPeriod?.let { period -> YearMonth(period.startDate.year, period.startDate.month) }
+
+/**
+ * Natural-month guard for the budget module: only a month period yields a concrete budget month.
+ * A year/all/custom report never contributes a month anchor, so a full-year sum can never be
+ * compared against a monthly budget limit. A month-kind report with no resolved period (empty
+ * ledger) and no explicit anchor falls back to the current Shanghai month.
+ */
+internal fun darkInsightsBudgetMonthFor(
+    periodKind: P806PeriodKind,
+    selectedMonth: YearMonth?,
+    reportData: DarkInsightsReportData?,
+    fallbackMonth: YearMonth,
+): YearMonth? =
+    if (periodKind != P806PeriodKind.MONTH) {
+        null
+    } else {
+        selectedMonth
+            ?: reportData
+                ?.takeIf { data -> data.periodKind == P806PeriodKind.MONTH }
+                ?.let(::darkInsightsResolvedMonth)
+            ?: fallbackMonth
+    }
 
 internal fun darkInsightsTrendMonths(
     endingMonth: YearMonth,

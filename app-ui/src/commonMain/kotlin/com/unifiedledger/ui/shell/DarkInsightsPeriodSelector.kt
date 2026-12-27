@@ -49,6 +49,7 @@ private val DARK_INSIGHTS_STEPPER_LABEL_MIN_WIDTH = 132.dp
 internal fun DarkInsightsPeriodSelector(
     selectedKind: P806PeriodKind,
     onSelectKind: (P806PeriodKind) -> Unit,
+    yearEnabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
     val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
@@ -88,6 +89,7 @@ internal fun DarkInsightsPeriodSelector(
         Row(modifier = Modifier.fillMaxSize()) {
             items.forEachIndexed { index, label ->
                 val selected = index == selectedIndex
+                val enabled = index == 0 || yearEnabled
                 Box(
                     modifier =
                         Modifier
@@ -96,6 +98,7 @@ internal fun DarkInsightsPeriodSelector(
                             .clip(CircleShape)
                             .selectable(
                                 selected = selected,
+                                enabled = enabled,
                                 role = Role.Tab,
                                 onClick = {
                                     if (!selected) {
@@ -107,7 +110,12 @@ internal fun DarkInsightsPeriodSelector(
                 ) {
                     Text(
                         text = label,
-                        color = if (selected) colors.accentText else colors.muted,
+                        color =
+                            when {
+                                selected -> colors.accentText
+                                !enabled -> colors.faint
+                                else -> colors.muted
+                            },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,

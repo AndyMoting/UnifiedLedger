@@ -97,6 +97,15 @@ interface AppearancePreferences {
     fun soundFeedback(): Boolean = false
 
     fun setSoundFeedback(enabled: Boolean) {}
+
+    /**
+     * Opaque Insights dashboard layout (stable module keys, order and visibility only; never
+     * amounts). `null` means no saved layout and resolves to the default module order. Default
+     * methods keep existing platform wiring and fakes source-compatible.
+     */
+    fun dashboardLayout(): String? = null
+
+    fun setDashboardLayout(encoded: String?) {}
 }
 
 /**
@@ -110,6 +119,7 @@ class InMemoryAppearancePreferences(
     reducedMotion: Boolean = false,
     hapticFeedback: Boolean = true,
     soundFeedback: Boolean = false,
+    dashboardLayout: String? = null,
 ) : AppearancePreferences {
     // Snapshot state, not plain fields (D-374 决定 11): a settings surface reads these through the port
     // inside composition, so a setter must invalidate the reader.
@@ -119,6 +129,7 @@ class InMemoryAppearancePreferences(
     private var reducedMotionValue: Boolean by mutableStateOf(reducedMotion)
     private var hapticFeedbackValue: Boolean by mutableStateOf(hapticFeedback)
     private var soundFeedbackValue: Boolean by mutableStateOf(soundFeedback)
+    private var dashboardLayoutValue: String? by mutableStateOf(dashboardLayout)
     private val cardFaces = mutableStateMapOf<String, String>()
 
     override fun appearance(): AppearanceMode = appearanceMode
@@ -155,6 +166,12 @@ class InMemoryAppearancePreferences(
 
     override fun setSoundFeedback(enabled: Boolean) {
         soundFeedbackValue = enabled
+    }
+
+    override fun dashboardLayout(): String? = dashboardLayoutValue
+
+    override fun setDashboardLayout(encoded: String?) {
+        dashboardLayoutValue = encoded
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
