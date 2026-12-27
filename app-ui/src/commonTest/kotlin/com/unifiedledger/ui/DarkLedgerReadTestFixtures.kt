@@ -227,12 +227,16 @@ internal class DarkLedgerReadFakeReadPort(
     var importCreatedIds: Set<String> = emptySet()
     var failUnboundedFlowPage: Boolean = false
     var versions: List<TransactionVersion> = emptyList()
+    var versionReadFailure: Exception? = null
     var correctionRequestFailure: Exception? = null
 
     override fun loadTransactionVersions(
         ledgerId: LedgerId,
         transactionId: TransactionId,
-    ): List<TransactionVersion> = versions.filter { it.transactionId == transactionId }
+    ): List<TransactionVersion> {
+        versionReadFailure?.let { throw it }
+        return versions.filter { it.transactionId == transactionId }
+    }
 
     override fun findTransactionCorrectionByRequest(
         ledgerId: LedgerId,

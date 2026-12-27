@@ -108,6 +108,7 @@ fun DarkLedgerShell(
     val shellLedgerIdProvider = pendingOperationStores.ledgerIdProvider
     var accountFlowNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var insightsNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    var detailNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     val routeReplacementTransactionId = remaining6.routeReplacementTransactionId?.let(::TransactionId)
     val remaining6Wiring =
         rememberDarkShellRemaining6Wiring(
@@ -225,5 +226,7 @@ fun DarkLedgerShell(
         onPendingExternalNavigationEncodedChange = { pendingExternalNavigationEncoded = it },
         onAccountFlowNestedBackHandlerChange = { accountFlowNestedBackHandler = it },
         onInsightsNestedBackHandlerChange = { insightsNestedBackHandler = it },
+        detailNestedBackHandler = detailNestedBackHandler,
+        onDetailNestedBackHandlerChange = { detailNestedBackHandler = it },
     )
 }

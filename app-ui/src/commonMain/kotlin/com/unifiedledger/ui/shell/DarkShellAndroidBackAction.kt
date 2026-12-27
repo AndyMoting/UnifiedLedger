@@ -6,6 +6,10 @@ internal sealed interface DarkShellAndroidBackAction {
         val handler: () -> Boolean,
     ) : DarkShellAndroidBackAction
 
+    data class InvokeDetailNested(
+        val handler: () -> Boolean,
+    ) : DarkShellAndroidBackAction
+
     data class InvokeInsightsNested(
         val handler: () -> Boolean,
     ) : DarkShellAndroidBackAction
@@ -29,12 +33,16 @@ internal fun darkShellAndroidBackAction(
     selectedTab: DarkShellTab,
     accountNestedBackHandler: (() -> Boolean)?,
     insightsNestedBackHandler: (() -> Boolean)?,
+    detailNestedBackHandler: (() -> Boolean)? = null,
 ): DarkShellAndroidBackAction {
     val accountHandler = accountNestedBackHandler
     val insightsHandler = insightsNestedBackHandler
+    val detailHandler = detailNestedBackHandler
     return when {
         topOverlay == DarkShellOverlay.ACCOUNT && accountHandler != null ->
             DarkShellAndroidBackAction.InvokeAccountNested(accountHandler)
+        topOverlay == DarkShellOverlay.DETAIL && detailHandler != null ->
+            DarkShellAndroidBackAction.InvokeDetailNested(detailHandler)
         topOverlay != null -> DarkShellAndroidBackAction.DismissOverlay(topOverlay)
         showMine -> DarkShellAndroidBackAction.Unhandled
         selectedTab != DarkShellTab.CALENDAR && insightsHandler != null ->

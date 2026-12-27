@@ -19,17 +19,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ENTRY_NOTE_MAX_CODE_POINTS
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.VoidReasonCode
+import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -39,6 +44,7 @@ import ui.feice.mochi.basic.MochiButtonStyle
 internal fun DarkDetailTopBar(
     onDismiss: () -> Unit,
     enabled: Boolean = true,
+    isNested: Boolean = false,
 ) {
     val colors = DarkLedgerTheme.colors
     Row(
@@ -51,7 +57,7 @@ internal fun DarkDetailTopBar(
     ) {
         QuietGlassIconButton(
             onClick = onDismiss,
-            contentDescription = "关闭",
+            contentDescription = if (isNested) "返回原记录" else "关闭",
             enabled = enabled,
             size = DETAIL_BACK_SIZE,
             fallbackStyle =
@@ -75,6 +81,13 @@ internal fun DarkDetailTopBar(
             style = DarkLedgerTheme.textStyles.titleLarge,
             modifier = Modifier.weight(1f),
         )
+        if (isNested) {
+            Text(
+                text = "返回原记录",
+                color = colors.muted,
+                fontSize = 12.sp,
+            )
+        }
     }
 }
 
@@ -134,8 +147,34 @@ internal fun DarkDetailContent(
     onConfirmInlineEdit: () -> Unit,
     onCancelInlineEdit: () -> Unit,
     onOpenCategoryPicker: () -> Unit,
+    historyUi: DarkDetailHistoryUiState? = null,
+    onRetryVersionHistory: () -> Unit = {},
+    onOpenRelatedTransaction: (TransactionId) -> Unit = {},
 ) {
     val scrollState = rememberScrollState()
+    val masked = LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()
+    val resolvedHistoryUi =
+        historyUi ?: remember {
+            DarkDetailHistoryUiState(
+                merchantController = DarkDetailMerchantHistoryController(gateway = null),
+                relatedController = DarkDetailRelatedRecordsController(),
+                merchantMonth = null,
+                onRetryRelatedRecords = {},
+                onRetryMerchantHistory = {},
+                onLoadMoreMerchantHistory = {},
+                onRetryMerchantAccumulation = {},
+            )
+        }
+    val receipt =
+        darkDetailReceipt(
+            detail = detail,
+            annotation = annotation,
+            catalog = annotationCatalog,
+            relations = resolvedHistoryUi.relatedController.relations,
+            masked = masked,
+        )
+    var relatedExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
+    var merchantExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
     val inlineField = inlineState.activeField
     val amountEditing = inlineField == DarkInlineField.AMOUNT
     val noteEditing = inlineField == DarkInlineField.NOTE
@@ -225,6 +264,35 @@ internal fun DarkDetailContent(
                 onClick = onStartRefund,
             )
         }
+        DarkDetailTimelineCard(
+            detail = detail,
+            receipt = receipt,
+            onRetry = onRetryVersionHistory,
+            onOpenRelated = onOpenRelatedTransaction,
+        )
+        DarkDetailRelatedSection(
+            records = receipt.relatedRecords,
+            loading = resolvedHistoryUi.relatedController.loading,
+            error = resolvedHistoryUi.relatedController.error,
+            wired = resolvedHistoryUi.relatedController.wired,
+            expanded = relatedExpanded,
+            onToggle = { relatedExpanded = !relatedExpanded },
+            onRetry = resolvedHistoryUi.onRetryRelatedRecords,
+            onOpenRelated = onOpenRelatedTransaction,
+        )
+        DarkDetailMerchantHistorySection(
+            merchantId = receipt.merchantId,
+            merchantName = receipt.merchantName,
+            controller = resolvedHistoryUi.merchantController,
+            month = resolvedHistoryUi.merchantMonth,
+            currentTransactionId = detail.transactionId,
+            expanded = merchantExpanded,
+            onToggle = { merchantExpanded = !merchantExpanded },
+            onRetryHistory = resolvedHistoryUi.onRetryMerchantHistory,
+            onLoadMore = resolvedHistoryUi.onLoadMoreMerchantHistory,
+            onRetryAccumulation = resolvedHistoryUi.onRetryMerchantAccumulation,
+            onOpenTransaction = onOpenRelatedTransaction,
+        )
         val editOrigin = detail.editOrigin
         val hasVersionHistory = detail.versionHistory.isNotEmpty() || detail.versionHistoryError != null
         val hasEdit = detail.canEdit && editOrigin != null
@@ -242,7 +310,7 @@ internal fun DarkDetailContent(
                     )
                 }
                 if (hasVersionHistory) {
-                    DarkVersionHistoryCard(detail = detail)
+                    DarkVersionHistoryCard(detail = detail, onRetry = onRetryVersionHistory)
                 }
                 if (detail.canEdit && editOrigin != null) {
                     DarkEditSection(
