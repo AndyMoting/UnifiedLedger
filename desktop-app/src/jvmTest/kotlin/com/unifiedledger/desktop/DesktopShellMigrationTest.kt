@@ -144,6 +144,57 @@ class DesktopShellMigrationTest {
     }
 
     @Test
+    fun ledgerMountainAppearanceRoundTripsClearsAndStaysIsolatedFromOtherKeys() {
+        val store = InMemoryPreferences()
+        val first = DesktopAppearancePreferences(store)
+        assertNull(first.ledgerMountainAppearance())
+
+        val encoded = "v1.expanded.4200"
+        first.setAppearance(AppearanceMode.Dark)
+        first.setAmountMasked(true)
+        first.setAccountCardFace("acct-1", "face-a")
+        first.setLedgerMountainAppearance(encoded)
+
+        assertEquals(encoded, store.get(DesktopAppearancePreferences.KEY_LEDGER_MOUNTAIN, null))
+        assertTrue(
+            DesktopAppearancePreferences.KEY_LEDGER_MOUNTAIN !in
+                listOf(
+                    DesktopAppearancePreferences.KEY_APPEARANCE,
+                    DesktopAppearancePreferences.KEY_AMOUNT_MASKED,
+                    DesktopAppearancePreferences.KEY_STYLE_PRESET,
+                    DesktopAppearancePreferences.KEY_REDUCED_MOTION,
+                    DesktopAppearancePreferences.KEY_HAPTIC_FEEDBACK,
+                    DesktopAppearancePreferences.KEY_SOUND_FEEDBACK,
+                    DesktopAppearancePreferences.CARD_FACE_KEY_PREFIX + "acct-1",
+                ),
+        )
+        // Writing the mountain token never rewrites or collides with other preference keys.
+        assertEquals(AppearanceMode.Dark.name, store.get(DesktopAppearancePreferences.KEY_APPEARANCE, null))
+        assertTrue(store.getBoolean(DesktopAppearancePreferences.KEY_AMOUNT_MASKED, false))
+        assertEquals("face-a", store.get(DesktopAppearancePreferences.CARD_FACE_KEY_PREFIX + "acct-1", null))
+
+        val second = DesktopAppearancePreferences(store)
+        assertEquals(encoded, second.ledgerMountainAppearance())
+        assertEquals(AppearanceMode.Dark, second.appearance())
+        assertTrue(second.amountMasked())
+        assertEquals("face-a", second.accountCardFace("acct-1"))
+
+        // Null removes the key from disk and reloads as absent without touching other settings.
+        second.setLedgerMountainAppearance(null)
+        assertNull(store.get(DesktopAppearancePreferences.KEY_LEDGER_MOUNTAIN, null))
+        val third = DesktopAppearancePreferences(store)
+        assertNull(third.ledgerMountainAppearance())
+        assertEquals(AppearanceMode.Dark, third.appearance())
+        assertTrue(third.amountMasked())
+        assertEquals("face-a", third.accountCardFace("acct-1"))
+
+        // A later write on another key does not resurrect the cleared mountain token.
+        third.setAmountMasked(false)
+        assertNull(DesktopAppearancePreferences(store).ledgerMountainAppearance())
+        assertFalse(DesktopAppearancePreferences(store).amountMasked())
+    }
+
+    @Test
     fun privacyMaskStaysIndependentFromAppearanceStyleAndFeedbackPreferences() {
         val store = InMemoryPreferences()
         val first = DesktopAppearancePreferences(store)

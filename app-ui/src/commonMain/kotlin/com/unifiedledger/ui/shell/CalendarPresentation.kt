@@ -36,6 +36,132 @@ internal const val CALENDAR_MASKED_ENTRY_TITLE: String = "记录已隐藏"
 
 internal const val CALENDAR_MASKED_ENTRY_ACCESSIBILITY_TEXT: String = "记录已隐藏，金额已隐藏"
 
+/** B06-T14: compact presence marker shown in a day cell when the full amount cannot fit. */
+internal const val CALENDAR_CELL_PRESENCE_TEXT: String = "有账"
+
+internal const val CALENDAR_CELL_AMOUNT_FONT_SIZE_SP: Float = 9f
+
+internal const val CALENDAR_CELL_TRANSACTION_COUNT_FONT_SIZE_SP: Float = 9f
+
+internal const val CALENDAR_CELL_DATE_FONT_SIZE_SP: Float = 12f
+
+internal const val CALENDAR_CELL_DATE_MIN_FONT_SIZE_SP: Float = 4f
+
+private fun calendarEstimatedEmWidth(text: String): Float {
+    var emWidth = 0f
+    for (character in text) {
+        emWidth +=
+            when {
+                character.isDigit() -> 0.64f
+                character == '.' || character == ',' || character == ' ' -> 0.34f
+                character == '-' || character == '+' -> 0.54f
+                character == '\u2022' -> 0.64f
+                character == '\u2014' -> 1.0f
+                character.code > 0x2E80 -> 1.0f
+                else -> 0.72f
+            }
+    }
+    return emWidth
+}
+
+/** Conservative one-line width estimate shared by the amount fallback and date typography. */
+internal fun calendarTextFitsWidth(
+    text: String,
+    availableWidthDp: Float,
+    fontSizeSp: Float,
+    fontScale: Float,
+): Boolean {
+    if (text.isEmpty() || availableWidthDp <= 0f || fontSizeSp <= 0f || !fontScale.isFinite() || fontScale <= 0f) return false
+    return calendarEstimatedEmWidth(text) * fontSizeSp * fontScale <= availableWidthDp
+}
+
+/**
+ * B06-T14 large-font/long-amount guard: estimates whether the full amount text fits on one line
+ * of a day cell. Digits, currency codes and CJK glyphs get conservative em widths; callers keep
+ * the date and a recognizable presence marker when this returns false while the selected-day
+ * summary still shows the exact amount and currency.
+ */
+internal fun calendarCellAmountFitsWidth(
+    amountText: String,
+    availableWidthDp: Float,
+    fontSizeSp: Float = CALENDAR_CELL_AMOUNT_FONT_SIZE_SP,
+    fontScale: Float = 1f,
+): Boolean = calendarTextFitsWidth(amountText, availableWidthDp, fontSizeSp, fontScale)
+
+internal fun calendarCellCompactAmountText(transactionCount: Int): String = if (transactionCount > 0) CALENDAR_CELL_PRESENCE_TEXT else CALENDAR_AMOUNT_ABSENCE_TEXT
+
+/**
+ * B06-T14: the transaction-count label is kept only when the shared width estimate guarantees it
+ * fits the measured day-cell width at the current font scale; narrow cells at large font scale
+ * omit it visually while the cell accessibility description still announces the exact count.
+ */
+internal fun calendarCellTransactionCountLabel(
+    transactionCount: Int,
+    availableWidthDp: Float,
+    fontSizeSp: Float = CALENDAR_CELL_TRANSACTION_COUNT_FONT_SIZE_SP,
+    fontScale: Float = 1f,
+): String? {
+    if (transactionCount <= 0) return null
+    val text = "$transactionCount 笔"
+    return text.takeIf { calendarTextFitsWidth(text, availableWidthDp, fontSizeSp, fontScale) }
+}
+
+/** Deterministic cell display choice: exact amount, compact presence text, or a guaranteed-fit dot. */
+internal sealed interface CalendarCellAmountDisplay {
+    data class FullAmount(
+        val text: String,
+    ) : CalendarCellAmountDisplay
+
+    data class CompactText(
+        val text: String,
+    ) : CalendarCellAmountDisplay
+
+    data class PresenceMarker(
+        val hasTransactions: Boolean,
+    ) : CalendarCellAmountDisplay
+}
+
+/**
+ * B06-T14: picks the richest cell content that fits the measured cell width at the current font
+ * scale. When even the compact text ("有账" / "—") cannot fit, the cell falls back to a small
+ * presence dot instead of rendering a truncated "…"; the exact amount survives in the cell's
+ * accessibility description and the selected-day summary.
+ */
+internal fun calendarCellAmountDisplay(
+    amountText: String,
+    transactionCount: Int,
+    availableWidthDp: Float,
+    fontScale: Float,
+): CalendarCellAmountDisplay {
+    if (calendarCellAmountFitsWidth(amountText, availableWidthDp, CALENDAR_CELL_AMOUNT_FONT_SIZE_SP, fontScale)) {
+        return CalendarCellAmountDisplay.FullAmount(amountText)
+    }
+    val compactText = calendarCellCompactAmountText(transactionCount)
+    if (calendarCellAmountFitsWidth(compactText, availableWidthDp, CALENDAR_CELL_AMOUNT_FONT_SIZE_SP, fontScale)) {
+        return CalendarCellAmountDisplay.CompactText(compactText)
+    }
+    return CalendarCellAmountDisplay.PresenceMarker(hasTransactions = transactionCount > 0)
+}
+
+/**
+ * B06-T14: bounds the day-number font size to the measured cell width at the current font scale,
+ * so narrow calendar cells with 2x font scaling never clip the date before the cell content.
+ */
+internal fun calendarCellDateFontSizeSp(
+    dateText: String,
+    availableWidthDp: Float,
+    fontScale: Float,
+    preferredFontSizeSp: Float = CALENDAR_CELL_DATE_FONT_SIZE_SP,
+): Float {
+    if (dateText.isEmpty() || availableWidthDp <= 0f || preferredFontSizeSp <= 0f || !fontScale.isFinite() || fontScale <= 0f) {
+        return preferredFontSizeSp
+    }
+    val emWidth = calendarEstimatedEmWidth(dateText)
+    if (emWidth <= 0f) return preferredFontSizeSp
+    val fittingSize = availableWidthDp / (emWidth * fontScale)
+    return fittingSize.coerceIn(CALENDAR_CELL_DATE_MIN_FONT_SIZE_SP, preferredFontSizeSp)
+}
+
 internal val calendarWeekdayLabels: List<String> = listOf("一", "二", "三", "四", "五", "六", "日")
 
 internal fun calendarMonthTitle(month: YearMonth): String = "${month.year}年${month.month.ordinal + 1}月"

@@ -194,6 +194,15 @@ data class DarkLedgerDayGroup(
     val label: String get() = "${date.monthNumber}月${date.dayOfMonth}日"
 }
 
+/** One reporting day's whole-day ordinary snapshot (all axis currencies), used by day headers. */
+data class DarkLedgerDaySummary(
+    val date: LocalDate,
+    val currencies: List<DarkMonthlyCurrencySummary>,
+    val transactionCount: Int,
+) {
+    val label: String get() = "${date.monthNumber}月${date.dayOfMonth}日"
+}
+
 data class DarkLedgerMonthData(
     val month: YearMonth,
     val currentMonth: YearMonth,
@@ -204,6 +213,12 @@ data class DarkLedgerMonthData(
     val total: Int,
     val nextCursor: LedgerCurrentStateReadPort.LedgerFlowCursor?,
     val latestActivityMonth: YearMonth? = null,
+    /** Sparse whole-day ordinary snapshot of the loaded month, ascending by date. */
+    val daySummaries: List<DarkLedgerDaySummary> = emptyList(),
+    /** True when [daySummaries] came from the authoritative monthly fold (absent date = zero rows). */
+    val daySummariesKnown: Boolean = false,
+    /** Current local date in Asia/Shanghai resolved from the ledger clock at load time. */
+    val today: LocalDate = currentMonth.firstDay,
 ) {
     val items: List<DarkLedgerEntryItem> get() = dayGroups.flatMap { it.items }
     val isEmptyMonth: Boolean get() = total <= 0
@@ -690,6 +705,26 @@ internal fun darkMonthlySummaries(activity: MonthlyActivity): List<DarkMonthlyCu
             transactionCount = row.transactionCount,
         )
     }
+
+internal fun darkLedgerDaySummaries(activity: MonthlyActivity): List<DarkLedgerDaySummary> =
+    activity.days
+        .sortedBy { it.date }
+        .map { day ->
+            DarkLedgerDaySummary(
+                date = day.date,
+                currencies =
+                    day.currencies.map { row ->
+                        DarkMonthlyCurrencySummary(
+                            currency = row.currency,
+                            ordinaryIncomeMinorUnits = row.ordinaryIncomeMinorUnits,
+                            netExpenseMinorUnits = row.netExpenseMinorUnits,
+                            balanceMinorUnits = row.balanceMinorUnits,
+                            transactionCount = row.transactionCount,
+                        )
+                    },
+                transactionCount = day.transactionCount,
+            )
+        }
 
 /**
  * Maps one landed month view to the typed budget read state. A missing total observation or a

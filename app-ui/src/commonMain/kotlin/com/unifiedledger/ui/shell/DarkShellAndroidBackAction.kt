@@ -14,6 +14,10 @@ internal sealed interface DarkShellAndroidBackAction {
         val handler: () -> Boolean,
     ) : DarkShellAndroidBackAction
 
+    data class InvokeLedgerNested(
+        val handler: () -> Boolean,
+    ) : DarkShellAndroidBackAction
+
     data class DismissOverlay(
         val overlay: DarkShellOverlay,
     ) : DarkShellAndroidBackAction
@@ -25,7 +29,8 @@ internal sealed interface DarkShellAndroidBackAction {
  * Pure Android Back priority: an open account flow's nested reconciliation handler wins over
  * dismissing the account flow, and the shared budget sheet handler wins over the tab/app back
  * fallback on every tab except Calendar whenever no higher-priority modal overlay (or Mine) is
- * on top. Calendar never inherits the Insights budget handler.
+ * on top. The ledger tab's focused-day handler follows the modal budget handler so Back returns
+ * from the focused day to the monthly flow list. Calendar never inherits either helper.
  */
 internal fun darkShellAndroidBackAction(
     topOverlay: DarkShellOverlay?,
@@ -34,10 +39,12 @@ internal fun darkShellAndroidBackAction(
     accountNestedBackHandler: (() -> Boolean)?,
     insightsNestedBackHandler: (() -> Boolean)?,
     detailNestedBackHandler: (() -> Boolean)? = null,
+    ledgerNestedBackHandler: (() -> Boolean)? = null,
 ): DarkShellAndroidBackAction {
     val accountHandler = accountNestedBackHandler
     val insightsHandler = insightsNestedBackHandler
     val detailHandler = detailNestedBackHandler
+    val ledgerHandler = ledgerNestedBackHandler
     return when {
         topOverlay == DarkShellOverlay.ACCOUNT && accountHandler != null ->
             DarkShellAndroidBackAction.InvokeAccountNested(accountHandler)
@@ -47,6 +54,8 @@ internal fun darkShellAndroidBackAction(
         showMine -> DarkShellAndroidBackAction.Unhandled
         selectedTab != DarkShellTab.CALENDAR && insightsHandler != null ->
             DarkShellAndroidBackAction.InvokeInsightsNested(insightsHandler)
+        selectedTab == DarkShellTab.LEDGER && ledgerHandler != null ->
+            DarkShellAndroidBackAction.InvokeLedgerNested(ledgerHandler)
         else -> DarkShellAndroidBackAction.Unhandled
     }
 }

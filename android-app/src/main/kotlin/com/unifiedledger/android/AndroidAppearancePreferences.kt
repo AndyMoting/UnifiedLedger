@@ -38,6 +38,7 @@ class AndroidAppearancePreferences(
     private var hapticFeedbackValue: Boolean by mutableStateOf(store.getBoolean(KEY_HAPTIC_FEEDBACK, true))
     private var soundFeedbackValue: Boolean by mutableStateOf(store.getBoolean(KEY_SOUND_FEEDBACK, false))
     private var dashboardLayoutValue: String? by mutableStateOf(store.getString(KEY_DASHBOARD_LAYOUT, null))
+    private var mountainAppearanceEncoded: String? by mutableStateOf(store.getString(KEY_LEDGER_MOUNTAIN, null))
     private val cardFaces =
         mutableStateMapOf<String, String>().apply {
             store.all.forEach { (key, value) ->
@@ -101,6 +102,14 @@ class AndroidAppearancePreferences(
         }
     }
 
+    override fun ledgerMountainAppearance(): String? = mountainAppearanceEncoded
+
+    override fun setLedgerMountainAppearance(encoded: String?) {
+        mountainAppearanceEncoded = encoded
+        val edit = store.edit()
+        if (encoded == null) edit.remove(KEY_LEDGER_MOUNTAIN).apply() else edit.putString(KEY_LEDGER_MOUNTAIN, encoded).apply()
+    }
+
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
     override fun setAccountCardFace(
@@ -129,6 +138,7 @@ class AndroidAppearancePreferences(
         const val KEY_HAPTIC_FEEDBACK: String = "appearance.hapticFeedback"
         const val KEY_SOUND_FEEDBACK: String = "appearance.soundFeedback"
         const val KEY_DASHBOARD_LAYOUT: String = "insights.dashboardLayout"
+        const val KEY_LEDGER_MOUNTAIN: String = "appearance.ledgerMountain"
         const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
     }
 }

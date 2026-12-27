@@ -11,6 +11,89 @@ import kotlin.test.assertSame
 
 class DarkShellNestedBackTest {
     @Test
+    fun ledgerFocusedDayNestedBackHandlerRunsOnlyOnTheLedgerTabBelowOverlaysAndTheBudgetHandler() {
+        val ledgerBackHandler = { true }
+        val ledgerNested =
+            assertIs<DarkShellAndroidBackAction.InvokeLedgerNested>(
+                darkShellAndroidBackAction(
+                    topOverlay = null,
+                    showMine = false,
+                    selectedTab = DarkShellTab.LEDGER,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = null,
+                    ledgerNestedBackHandler = ledgerBackHandler,
+                ),
+            )
+        assertSame(ledgerBackHandler, ledgerNested.handler)
+        assertEquals(true, ledgerNested.handler())
+
+        // A modal overlay still dismisses first instead of closing the focused day behind it.
+        assertEquals(
+            DarkShellOverlay.DETAIL,
+            assertIs<DarkShellAndroidBackAction.DismissOverlay>(
+                darkShellAndroidBackAction(
+                    topOverlay = DarkShellOverlay.DETAIL,
+                    showMine = false,
+                    selectedTab = DarkShellTab.LEDGER,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = null,
+                    ledgerNestedBackHandler = ledgerBackHandler,
+                ),
+            ).overlay,
+        )
+
+        // The shell-level budget sheet handler stays above the focused-day handler.
+        val budgetBackHandler = { true }
+        val budgetNested =
+            assertIs<DarkShellAndroidBackAction.InvokeInsightsNested>(
+                darkShellAndroidBackAction(
+                    topOverlay = null,
+                    showMine = false,
+                    selectedTab = DarkShellTab.LEDGER,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = budgetBackHandler,
+                    ledgerNestedBackHandler = ledgerBackHandler,
+                ),
+            )
+        assertSame(budgetBackHandler, budgetNested.handler)
+
+        // Mine handles its own Back, and other tabs never inherit the ledger handler.
+        assertEquals(
+            DarkShellAndroidBackAction.Unhandled,
+            darkShellAndroidBackAction(
+                topOverlay = null,
+                showMine = true,
+                selectedTab = DarkShellTab.LEDGER,
+                accountNestedBackHandler = null,
+                insightsNestedBackHandler = null,
+                ledgerNestedBackHandler = ledgerBackHandler,
+            ),
+        )
+        assertEquals(
+            DarkShellAndroidBackAction.Unhandled,
+            darkShellAndroidBackAction(
+                topOverlay = null,
+                showMine = false,
+                selectedTab = DarkShellTab.ASSETS,
+                accountNestedBackHandler = null,
+                insightsNestedBackHandler = null,
+                ledgerNestedBackHandler = ledgerBackHandler,
+            ),
+        )
+        assertEquals(
+            DarkShellAndroidBackAction.Unhandled,
+            darkShellAndroidBackAction(
+                topOverlay = null,
+                showMine = false,
+                selectedTab = DarkShellTab.CALENDAR,
+                accountNestedBackHandler = null,
+                insightsNestedBackHandler = null,
+                ledgerNestedBackHandler = ledgerBackHandler,
+            ),
+        )
+    }
+
+    @Test
     fun nestedAndroidBackHandlersTakePriorityOverAccountFlowAndInsightsTabBack() {
         val reconciliationBackHandler = { true }
         val budgetBackHandler = { true }

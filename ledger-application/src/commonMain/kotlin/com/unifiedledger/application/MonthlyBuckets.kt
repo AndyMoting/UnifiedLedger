@@ -9,6 +9,7 @@ import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionKind
 import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.atStartOfDayIn
@@ -121,6 +122,15 @@ object MonthlyBuckets {
 
     fun YearMonth.previousMonth(): YearMonth = minus(1, DateTimeUnit.MONTH)
 
+    /** Local calendar date of [instant] in the frozen reporting zone. */
+    fun localDate(instant: Instant): LocalDate = instant.toLocalDateTime(REPORT_TIME_ZONE).date
+
+    /** Inclusive local-day start instant of [date] in the frozen reporting zone. */
+    fun dayStart(date: LocalDate): Instant = date.atStartOfDayIn(REPORT_TIME_ZONE)
+
+    /** Exclusive local-day end instant of [date] in the frozen reporting zone. */
+    fun dayEndExclusive(date: LocalDate): Instant = dayStart(date.plus(1, DateTimeUnit.DAY))
+
     /**
      * The currencies carried by [rows]' postings, in `(code, precision)` order: the per-row-set
      * axis a window projection derives, and the fallback [aggregate] takes when a caller supplies
@@ -167,8 +177,11 @@ object MonthlyBuckets {
 
         for (row in rows) {
             val bucket = byMonth[bucketKey(row.statisticsAt)] ?: continue
+            val dayBucket = bucket.days.getOrPut(localDate(row.statisticsAt)) { FlowAccumulator() }
             bucket.transactionCount += 1
             bucket.countByKind[row.kind] = (bucket.countByKind[row.kind] ?: 0) + 1
+            dayBucket.transactionCount += 1
+            dayBucket.countByKind[row.kind] = (dayBucket.countByKind[row.kind] ?: 0) + 1
             if (!OrdinaryFlowClassification.isOrdinary(row.kind)) continue
             for (posting in row.postings) {
                 val account =
@@ -185,7 +198,19 @@ object MonthlyBuckets {
                             "ordinary expense positive overflow for ${currency.code}",
                         )
                         addTo(
+                            dayBucket.positiveExpense,
+                            currency,
+                            if (amount > 0L) amount else 0L,
+                            "ordinary expense positive overflow for ${currency.code}",
+                        )
+                        addTo(
                             bucket.refundExpense,
+                            currency,
+                            if (amount < 0L) amount else 0L,
+                            "ordinary expense refund overflow for ${currency.code}",
+                        )
+                        addTo(
+                            dayBucket.refundExpense,
                             currency,
                             if (amount < 0L) amount else 0L,
                             "ordinary expense refund overflow for ${currency.code}",
@@ -206,6 +231,7 @@ object MonthlyBuckets {
                             checkedNegate(posting.amount.minorUnits)
                                 ?: throw ArithmeticException("income posting negation overflow for ${currency.code}")
                         addTo(bucket.income, currency, negated, "ordinary income overflow for ${currency.code}")
+                        addTo(dayBucket.income, currency, negated, "ordinary income overflow for ${currency.code}")
                         val leafTotals =
                             leafCategoryByPostingAccount[posting.accountId]?.let { leaf ->
                                 bucket.incomeLeaves.getOrPut(leaf.id) { CategoryAccumulator() }
@@ -222,35 +248,50 @@ object MonthlyBuckets {
         }
 
         return byMonth.mapValues { (month, bucket) ->
-            val currencies =
-                activityCurrencies.map { currency ->
-                    val income = bucket.income[currency] ?: 0L
-                    val positive = bucket.positiveExpense[currency] ?: 0L
-                    val refund = bucket.refundExpense[currency] ?: 0L
-                    val netExpense = checkedAdd(positive, refund) ?: throw ArithmeticException("net expense overflow for ${currency.code}")
-                    val balance = checkedSubtract(income, netExpense) ?: throw ArithmeticException("balance overflow for ${currency.code}")
-                    MonthlyCurrencyActivity(
-                        currency = currency,
-                        ordinaryIncomeMinorUnits = income,
-                        netExpenseMinorUnits = netExpense,
-                        balanceMinorUnits = balance,
-                        positiveExpenseMinorUnits = positive,
-                        refundMinorUnits = refund,
-                        transactionCount = bucket.transactionCount,
-                        countByKind = bucket.countByKind.toMap(),
-                    )
-                }
+            val days =
+                bucket.days.entries
+                    .sortedBy { (date, _) -> date }
+                    .map { (date, dayBucket) ->
+                        MonthlyDayActivity(
+                            date = date,
+                            currencies = flowCurrencyActivities(dayBucket, activityCurrencies),
+                            transactionCount = dayBucket.transactionCount,
+                        )
+                    }
             MonthlyActivity(
                 ledgerId = ledgerId,
                 month = month,
-                currencies = currencies,
+                currencies = flowCurrencyActivities(bucket, activityCurrencies),
                 expenseCategories = buildCategoryNodes(bucket.expenseLeaves, categoriesById),
                 incomeCategories = buildCategoryNodes(bucket.incomeLeaves, categoriesById),
                 uncategorizedExpenseTotals = bucket.uncategorizedExpense.toTotals(),
                 uncategorizedIncomeTotals = bucket.uncategorizedIncome.toTotals(),
+                days = days,
             )
         }
     }
+
+    private fun flowCurrencyActivities(
+        accumulator: FlowAccumulator,
+        activityCurrencies: List<CurrencyUnit>,
+    ): List<MonthlyCurrencyActivity> =
+        activityCurrencies.map { currency ->
+            val income = accumulator.income[currency] ?: 0L
+            val positive = accumulator.positiveExpense[currency] ?: 0L
+            val refund = accumulator.refundExpense[currency] ?: 0L
+            val netExpense = checkedAdd(positive, refund) ?: throw ArithmeticException("net expense overflow for ${currency.code}")
+            val balance = checkedSubtract(income, netExpense) ?: throw ArithmeticException("balance overflow for ${currency.code}")
+            MonthlyCurrencyActivity(
+                currency = currency,
+                ordinaryIncomeMinorUnits = income,
+                netExpenseMinorUnits = netExpense,
+                balanceMinorUnits = balance,
+                positiveExpenseMinorUnits = positive,
+                refundMinorUnits = refund,
+                transactionCount = accumulator.transactionCount,
+                countByKind = accumulator.countByKind.toMap(),
+            )
+        }
 
     private fun buildCategoryNodes(
         leaves: Map<CategoryId, CategoryAccumulator>,
@@ -351,15 +392,20 @@ private class CategoryAccumulator {
     val refund = mutableMapOf<CurrencyUnit, Long>()
 }
 
-/** Per-month checked accumulator for the unified monthly projection. */
-private class MonthAccumulator {
+/** Per-day checked accumulator for the daily slice of the unified monthly projection. */
+private open class FlowAccumulator {
     var transactionCount = 0
     val countByKind = mutableMapOf<TransactionKind, Int>()
     val income = mutableMapOf<CurrencyUnit, Long>()
     val positiveExpense = mutableMapOf<CurrencyUnit, Long>()
     val refundExpense = mutableMapOf<CurrencyUnit, Long>()
+}
+
+/** Per-month checked accumulator for the unified monthly projection. */
+private class MonthAccumulator : FlowAccumulator() {
     val expenseLeaves = mutableMapOf<CategoryId, CategoryAccumulator>()
     val incomeLeaves = mutableMapOf<CategoryId, CategoryAccumulator>()
+    val days = mutableMapOf<LocalDate, FlowAccumulator>()
 
     /** P703SPEC-09/F10: ordinary postings whose account has no category mapping (无分类). */
     val uncategorizedExpense = CategoryAccumulator()
@@ -419,6 +465,21 @@ data class MonthlyActivity(
     val uncategorizedExpenseTotals: List<MonthlyCategoryCurrencyTotal> = emptyList(),
     /** P703SPEC-09 (F10): the income-side mirror of [uncategorizedExpenseTotals]. */
     val uncategorizedIncomeTotals: List<MonthlyCategoryCurrencyTotal> = emptyList(),
+    /**
+     * Sparse local-day slices of the same fold, ascending by date: only days that carry at least
+     * one current-version transaction appear (pure transfer days included, explicit zero rows on
+     * the ledger currency axis). The days sum exactly to [currencies].
+     */
+    val days: List<MonthlyDayActivity> = emptyList(),
+)
+
+/** One reporting day's currency-axis projection inside a [MonthlyActivity]. */
+data class MonthlyDayActivity(
+    val date: LocalDate,
+    /** Currency-axis rows of this local day; amounts are exact ledger minor units per currency. */
+    val currencies: List<MonthlyCurrencyActivity>,
+    /** Current-version transactions of this local day across every kind. */
+    val transactionCount: Int,
 )
 
 data class MonthlyCurrencyActivity(

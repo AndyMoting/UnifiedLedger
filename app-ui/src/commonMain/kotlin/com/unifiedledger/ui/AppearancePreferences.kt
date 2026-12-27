@@ -106,6 +106,14 @@ interface AppearancePreferences {
     fun dashboardLayout(): String? = null
 
     fun setDashboardLayout(encoded: String?) {}
+
+    /**
+     * B06-T08: durable ledger mountain-scene appearance (height/collapse encoded token). Null
+     * means the default expanded scene. Default methods keep existing fakes source-compatible.
+     */
+    fun ledgerMountainAppearance(): String? = null
+
+    fun setLedgerMountainAppearance(encoded: String?) {}
 }
 
 /**
@@ -131,6 +139,7 @@ class InMemoryAppearancePreferences(
     private var soundFeedbackValue: Boolean by mutableStateOf(soundFeedback)
     private var dashboardLayoutValue: String? by mutableStateOf(dashboardLayout)
     private val cardFaces = mutableStateMapOf<String, String>()
+    private var mountainAppearanceEncoded: String? by mutableStateOf(null)
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -172,6 +181,12 @@ class InMemoryAppearancePreferences(
 
     override fun setDashboardLayout(encoded: String?) {
         dashboardLayoutValue = encoded
+    }
+
+    override fun ledgerMountainAppearance(): String? = mountainAppearanceEncoded
+
+    override fun setLedgerMountainAppearance(encoded: String?) {
+        mountainAppearanceEncoded = encoded
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]

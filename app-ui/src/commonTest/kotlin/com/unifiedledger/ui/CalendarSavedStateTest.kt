@@ -8,6 +8,7 @@ import com.unifiedledger.ui.shell.CalendarRestoredMonth
 import com.unifiedledger.ui.shell.CalendarRestoredSelection
 import com.unifiedledger.ui.shell.CalendarScreenState
 import com.unifiedledger.ui.shell.CalendarScrollAnchor
+import com.unifiedledger.ui.shell.calendarApplyRequestedDate
 import com.unifiedledger.ui.shell.calendarEntryAmountAbsenceText
 import com.unifiedledger.ui.shell.calendarInitialMonth
 import com.unifiedledger.ui.shell.calendarPersistedCurrency
@@ -20,6 +21,7 @@ import com.unifiedledger.ui.shell.calendarSavedStateScope
 import com.unifiedledger.ui.shell.darkDecodeMonthAnchor
 import com.unifiedledger.ui.shell.darkEncodeMonthAnchor
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -185,6 +187,40 @@ class CalendarSavedStateTest {
         assertNull(calendarRestorableScrollAnchor(anchor, currentDataVersion = 7, loadedItemCount = 0, settled = true))
         assertNull(calendarRestorableScrollAnchor(anchor, currentDataVersion = 7, loadedItemCount = 3, settled = false))
         assertNull(calendarRestorableScrollAnchor(CalendarScrollAnchor(), currentDataVersion = 7, loadedItemCount = 3, settled = true))
+    }
+
+    @Test
+    fun requestedDateNavigationClearsTheSavedScrollAnchorSoItNeverJumpsBack() {
+        val gateway = CalendarFakeGateway()
+        val controller = CalendarController(gateway, initialMonth = YearMonth(2026, 11))
+        var persisted: CalendarScrollAnchor? = null
+        val state =
+            CalendarScreenState(
+                controller = controller,
+                savedStateScope = "scope",
+                initialDataVersion = 3,
+                initialMonthAnchored = false,
+                initialScrollAnchor = CalendarScrollAnchor(index = 8, offset = 40, dataVersion = 3),
+                persistScrollAnchor = { anchor -> persisted = anchor },
+            )
+        assertEquals(CalendarScrollAnchor(8, 40, 3), state.scrollAnchor)
+
+        val requested = LocalDate(2026, 12, 18)
+        calendarApplyRequestedDate(controller, state, requested)
+
+        assertEquals(requested, controller.selectedDate)
+        assertEquals(YearMonth(2026, 12), controller.month)
+        assertEquals(CalendarScrollAnchor(), state.scrollAnchor)
+        assertEquals(CalendarScrollAnchor(), persisted)
+        // A cleared anchor has no deep item to restore once the requested date settles.
+        assertNull(
+            calendarRestorableScrollAnchor(
+                anchor = state.scrollAnchor,
+                currentDataVersion = 3,
+                loadedItemCount = 12,
+                settled = true,
+            ),
+        )
     }
 
     @Test

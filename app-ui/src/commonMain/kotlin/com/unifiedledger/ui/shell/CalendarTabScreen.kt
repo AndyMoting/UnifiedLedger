@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +70,8 @@ internal fun CalendarTabScreen(
     modifier: Modifier = Modifier,
     onOpenTransaction: (TransactionId) -> Unit = {},
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
+    requestedDate: LocalDate? = null,
+    onRequestedDateConsumed: () -> Unit = {},
     privacyHidden: Boolean = LocalAmountMask.current,
     onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
 ) {
@@ -94,12 +98,21 @@ internal fun CalendarTabScreen(
     LaunchedEffect(controller, ledgerActiveMonth) {
         calendarState.seedMonthFromLedger(ledgerActiveMonth)
     }
+    var pendingScrollRestore by remember(controller, calendarState.savedStateScope) { mutableStateOf(true) }
+    LaunchedEffect(controller, calendarState, requestedDate) {
+        val target = requestedDate ?: return@LaunchedEffect
+        // An explicit requested-date navigation owns the viewport: never restore the prior deep
+        // scroll anchor once the requested month/day finishes loading.
+        pendingScrollRestore = false
+        calendarApplyRequestedDate(controller, calendarState, target)
+        listState.scrollToItem(0, 0)
+        onRequestedDateConsumed()
+    }
     LaunchedEffect(controller, dataVersion) {
         if (calendarState.observeDataVersion(dataVersion)) {
             listState.scrollToItem(0, 0)
         }
     }
-    var pendingScrollRestore by remember(controller, calendarState.savedStateScope) { mutableStateOf(true) }
     LaunchedEffect(listState, controller, calendarState, dataVersion) {
         snapshotFlow {
             val monthReady = controller.monthResult is CalendarMonthResult.Ready
@@ -543,6 +556,7 @@ private fun CalendarDayCell(
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(10.dp)
+    val density = LocalDensity.current
     val amountText = calendarCellPrimaryText(day, currency, mode, privacyHidden)
     val incomeDot = calendarDayShowsIncomeDot(day, currency, mode, privacyHidden)
     val description =
@@ -570,28 +584,90 @@ private fun CalendarDayCell(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(
-            text = day.date.dayOfMonth.toString(),
-            color = if (selected) colors.accentText else colors.ink2,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        Text(
-            text = amountText,
-            color = colors.ink2,
-            style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
-            fontSize = 9.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        if (day.transactionCount > 0) {
+        val dateText = day.date.dayOfMonth.toString()
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val dateFontSizeSp =
+                calendarCellDateFontSizeSp(
+                    dateText = dateText,
+                    availableWidthDp = maxWidth.value,
+                    fontScale = density.fontScale,
+                )
             Text(
-                text = "${day.transactionCount} 笔",
-                color = colors.muted,
-                fontSize = 9.sp,
+                text = dateText,
+                color = if (selected) colors.accentText else colors.ink2,
+                fontSize = dateFontSizeSp.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
                 modifier = Modifier.clearAndSetSemantics {},
             )
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            when (
+                val display =
+                    calendarCellAmountDisplay(
+                        amountText = amountText,
+                        transactionCount = day.transactionCount,
+                        availableWidthDp = maxWidth.value,
+                        fontScale = density.fontScale,
+                    )
+            ) {
+                is CalendarCellAmountDisplay.FullAmount ->
+                    Text(
+                        text = display.text,
+                        color = colors.ink2,
+                        style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+                        fontSize = CALENDAR_CELL_AMOUNT_FONT_SIZE_SP.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                is CalendarCellAmountDisplay.CompactText ->
+                    Text(
+                        text = display.text,
+                        color = colors.muted,
+                        style = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE),
+                        fontSize = CALENDAR_CELL_AMOUNT_FONT_SIZE_SP.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                is CalendarCellAmountDisplay.PresenceMarker ->
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(if (display.hasTransactions) colors.ink2 else colors.faint)
+                                .clearAndSetSemantics {},
+                    )
+            }
+        }
+        if (day.transactionCount > 0) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                val label =
+                    calendarCellTransactionCountLabel(
+                        transactionCount = day.transactionCount,
+                        availableWidthDp = maxWidth.value,
+                        fontScale = density.fontScale,
+                    )
+                if (label != null) {
+                    Text(
+                        text = label,
+                        color = colors.muted,
+                        fontSize = CALENDAR_CELL_TRANSACTION_COUNT_FONT_SIZE_SP.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            }
         }
         if (incomeDot) {
             Box(

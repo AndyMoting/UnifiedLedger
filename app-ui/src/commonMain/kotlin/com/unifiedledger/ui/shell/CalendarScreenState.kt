@@ -101,6 +101,26 @@ internal class CalendarScreenState(
     }
 }
 
+/**
+ * B06-T08/T09: applies one consumed date-ruler navigation to the calendar controller: pins the
+ * calendar month (so ledger seeding cannot override it), switches month when needed and selects
+ * the exact target date so its day page loads. The saved deep-scroll anchor belongs to the
+ * previous position and is discarded so the requested date stays visible after loading settles.
+ */
+internal fun calendarApplyRequestedDate(
+    controller: CalendarController,
+    state: CalendarScreenState,
+    date: LocalDate,
+) {
+    state.pinMonth()
+    state.clearScrollAnchor()
+    val targetMonth = YearMonth(date.year, date.monthNumber)
+    if (controller.month != targetMonth) {
+        controller.selectMonth(targetMonth)
+    }
+    controller.selectDate(date)
+}
+
 @Composable
 internal fun rememberCalendarScreenState(
     calendarGateway: CalendarReadGateway?,
