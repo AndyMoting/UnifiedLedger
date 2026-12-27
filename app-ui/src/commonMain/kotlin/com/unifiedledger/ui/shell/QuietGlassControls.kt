@@ -53,17 +53,19 @@ internal fun QuietGlassIconButton(
     val colors = DarkLedgerTheme.colors
     if (shouldUseGlassSurface(preset, backdrop != null)) {
         val darkTheme = colors.bg.luminance() < 0.5f
+        val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
         val interactionSource = remember { MutableInteractionSource() }
         val motion =
             rememberQuietGlassButtonMotion(
                 interactionSource,
                 prominent = prominent,
-                reduced = LocalFeedbackPolicy.current.reducedMotionActive,
+                reduced = reducedMotion,
             )
         Box(
             modifier =
                 modifier
                     .size(size)
+                    .quietGlassPressScrollGuard(motion, reducedMotion)
                     .graphicsLayer {
                         shadowElevation = QuietGlassDefaults.controlShadowElevation.toPx()
                         scaleX = motion.scale

@@ -11,14 +11,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,9 @@ import kotlin.time.Clock
 
 private const val DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE = "洞察数据暂时不可用，请稍后重试"
 
+/** The single authoritative header title for the Insights tab (large header and compact chrome). */
+internal const val QUIET_INSIGHTS_HEADER_TITLE: String = "收支洞察"
+
 @Composable
 internal fun DarkInsightsTabScreen(
     insightsGateway: DarkInsightsGateway?,
@@ -43,10 +47,27 @@ internal fun DarkInsightsTabScreen(
     onOpenBudget: (YearMonth) -> Unit = {},
     requestedMonth: YearMonth? = null,
     onRequestedMonthChange: (YearMonth?) -> Unit = {},
+    onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
     val listState = rememberLazyListState()
+    val collapseProgress =
+        remember(listState) {
+            derivedStateOf {
+                quietHeaderCollapseProgress(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    LaunchedEffect(listState, onHeaderStateChange) {
+        val report = onHeaderStateChange ?: return@LaunchedEffect
+        report(QUIET_INSIGHTS_HEADER_TITLE, collapseProgress.value)
+        snapshotFlow { collapseProgress.value }.collect { progress ->
+            report(QUIET_INSIGHTS_HEADER_TITLE, progress)
+        }
+    }
     val controller =
         remember(insightsGateway) {
             DarkInsightsController(insightsGateway, initialSelectedMonth = requestedMonth)
@@ -109,13 +130,7 @@ internal fun DarkInsightsTabScreen(
                     .fillMaxSize()
                     .quietScrollEdge(
                         enabled = true,
-                        top = QuietGlassDefaults.scrollEdgeTop,
-                        alpha = {
-                            quietScrollEdgeAlpha(
-                                listState.firstVisibleItemIndex,
-                                listState.firstVisibleItemScrollOffset,
-                            )
-                        },
+                        alpha = { collapseProgress.value },
                     ),
             state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
@@ -123,14 +138,17 @@ internal fun DarkInsightsTabScreen(
         ) {
             item(key = "insights-title") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(start = 48.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp)
+                            .padding(start = QUIET_HEADER_TITLE_SIDE_PADDING),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = "收支洞察",
-                        color = colors.ink,
-                        style = DarkLedgerTheme.textStyles.headlineMedium,
+                    QuietCollapsingHeaderTitle(
+                        text = QUIET_INSIGHTS_HEADER_TITLE,
+                        progress = { collapseProgress.value },
                         modifier = Modifier.weight(1f),
                     )
                     DarkInsightsPeriodSelector(

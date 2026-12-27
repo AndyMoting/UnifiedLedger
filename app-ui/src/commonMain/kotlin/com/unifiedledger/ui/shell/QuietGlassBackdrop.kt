@@ -24,6 +24,41 @@ import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 /** True only when the active interface style preset renders the iOS liquid-glass treatment. */
 internal fun isIosLiquidGlassEnabled(preset: UiStylePreset): Boolean = preset == UiStylePreset.IOS
 
+/** Who owns the one recorded backdrop layer for a page. */
+internal enum class QuietGlassBackdropSource {
+    NONE,
+    PROVIDED,
+    REMEMBERED,
+}
+
+/**
+ * Resolves the single backdrop owner for one page: non-iOS presets allocate nothing, a supplied
+ * backdrop is reused so nested hosts never stack a second full-screen sample, and only a root iOS
+ * page remembers one backdrop for its whole lifetime. Scroll progress is never an input here, so
+ * rapid back-and-forth scrolling cannot add layers.
+ */
+internal fun quietGlassBackdropSource(
+    preset: UiStylePreset,
+    hasProvidedBackdrop: Boolean,
+): QuietGlassBackdropSource =
+    when {
+        !isIosLiquidGlassEnabled(preset) -> QuietGlassBackdropSource.NONE
+        hasProvidedBackdrop -> QuietGlassBackdropSource.PROVIDED
+        else -> QuietGlassBackdropSource.REMEMBERED
+    }
+
+/** Remembers or reuses the page's single backdrop according to [quietGlassBackdropSource]. */
+@Composable
+internal fun rememberQuietGlassBackdrop(provided: MochiBackdrop? = null): MochiBackdrop? {
+    val colors = DarkLedgerTheme.colors
+    val preset = LocalUiStylePreset.current
+    return when (quietGlassBackdropSource(preset, hasProvidedBackdrop = provided != null)) {
+        QuietGlassBackdropSource.NONE -> null
+        QuietGlassBackdropSource.PROVIDED -> provided
+        QuietGlassBackdropSource.REMEMBERED -> rememberMochiBackdrop(background = colors.bg)
+    }
+}
+
 /**
  * Mirrors the active page backdrop for foreground chrome. Source subtrees, where the backdrop is
  * recorded, always provide `null` so no descendant can sample the layer it is being drawn into.
@@ -114,7 +149,7 @@ internal fun QuietGlassPage(
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
     if (isIosLiquidGlassEnabled(preset)) {
-        val resolvedBackdrop = backdrop ?: rememberMochiBackdrop(background = colors.bg)
+        val resolvedBackdrop = requireNotNull(rememberQuietGlassBackdrop(provided = backdrop))
         Box(modifier = modifier.fillMaxSize()) {
             Box(
                 modifier =

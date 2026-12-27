@@ -15,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,16 +37,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -59,6 +63,7 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.MonthStepEdges
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
@@ -85,6 +90,7 @@ fun DarkLedgerTabScreen(
     onOpenBudget: (YearMonth) -> Unit = {},
     ledgerId: String = "",
     ledgerGenerationKey: Int = 0,
+    onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -97,6 +103,11 @@ fun DarkLedgerTabScreen(
     var loadSequence by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val runtimeGeneration = readGateway?.runtimeGeneration
+    LaunchedEffect(loading, loadError, monthData, onHeaderStateChange) {
+        if (onHeaderStateChange != null && (loading || loadError != null || monthData == null)) {
+            onHeaderStateChange("", 0f)
+        }
+    }
 
     LaunchedEffect(readGateway, dataVersion, requestedMonth, reloadNonce, runtimeGeneration, ledgerGenerationKey) {
         val requestSequence = loadSequence + 1L
@@ -242,6 +253,7 @@ fun DarkLedgerTabScreen(
                         onSwipeVoid = onSwipeVoid,
                         onOpenBudget = { onOpenBudget(data.month) },
                         onRetryBudget = { reloadNonce += 1 },
+                        onHeaderStateChange = onHeaderStateChange,
                     )
                 }
             }
@@ -265,10 +277,28 @@ private fun DarkLedgerLoadedContent(
     onSwipeVoid: (TransactionId) -> Unit,
     onOpenBudget: () -> Unit,
     onRetryBudget: () -> Unit,
+    onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
     var swipeState by remember { mutableStateOf(DarkLedgerSwipeState()) }
     val listState = rememberLazyListState()
+    val collapseProgress =
+        remember(listState) {
+            derivedStateOf {
+                quietHeaderCollapseProgress(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    val headerTitle = darkMonthPickerLabel(data.month)
+    LaunchedEffect(listState, headerTitle, onHeaderStateChange) {
+        val report = onHeaderStateChange ?: return@LaunchedEffect
+        report(headerTitle, collapseProgress.value)
+        snapshotFlow { collapseProgress.value }.collect { progress ->
+            report(headerTitle, progress)
+        }
+    }
     val edges = darkAdjacentMonthEdges(data.month, data.selectableMonths)
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress) {
@@ -281,13 +311,7 @@ private fun DarkLedgerLoadedContent(
                 .fillMaxSize()
                 .quietScrollEdge(
                     enabled = true,
-                    top = QuietGlassDefaults.scrollEdgeTop,
-                    alpha = {
-                        quietScrollEdgeAlpha(
-                            listState.firstVisibleItemIndex,
-                            listState.firstVisibleItemScrollOffset,
-                        )
-                    },
+                    alpha = { collapseProgress.value },
                 ),
         state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
@@ -302,6 +326,7 @@ private fun DarkLedgerLoadedContent(
                 onPreviousMonth = onPreviousMonth,
                 onNextMonth = onNextMonth,
                 onOpenMonthPicker = { showMonthPicker = true },
+                progress = { collapseProgress.value },
             )
         }
         item(key = "summary") {
@@ -398,74 +423,182 @@ private fun DarkLedgerMonthBar(
     onPreviousMonth: (YearMonth) -> Unit,
     onNextMonth: (YearMonth) -> Unit,
     onOpenMonthPicker: () -> Unit,
+    progress: () -> Float,
 ) {
-    val colors = DarkLedgerTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 46.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val density = LocalDensity.current
+    val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
+    val monthLabel = darkMonthPickerLabel(month)
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = QUIET_HEADER_TITLE_SIDE_PADDING),
     ) {
-        DarkMonthArrow(
-            icon = DarkShellIcons.Back,
-            contentDescription = "上一月",
-            enabled = previous != null,
-            onClick = { previous?.let(onPreviousMonth) },
-        )
-        Box(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
-                    .clickable(
-                        enabled = canPickMonth,
-                        role = Role.Button,
-                        onClickLabel = "选择月份",
-                        onClick = onOpenMonthPicker,
-                    ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                AnimatedContent(
-                    targetState = month,
-                    transitionSpec = {
-                        val enter = fadeIn(animationSpec = tween(durationMillis = 180))
-                        val exit = fadeOut(animationSpec = tween(durationMillis = 180))
-                        (enter togetherWith exit).using(
-                            SizeTransform(clip = false) { _, _ -> tween(durationMillis = 180) },
-                        )
-                    },
-                    contentAlignment = Alignment.Center,
-                    label = "dark-ledger-month-bar-title",
-                ) { targetMonth ->
-                    Text(
-                        text = darkMonthPickerLabel(targetMonth),
-                        color = if (canPickMonth) colors.ink else colors.muted,
-                        style = DarkLedgerTheme.textStyles.headlineMedium,
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val dedicatedLine =
+                quietHeaderDedicatedLineRequired(
+                    inlineContentWidthDp = maxWidth.value,
+                    title = monthLabel,
+                    fontSizeSp = QUIET_HEADER_MONTH_TITLE_FONT_SP,
+                    fontScale = density.fontScale,
+                    reservedInlineWidthDp = QUIET_HEADER_MONTH_ARROW_RESERVED_WIDTH_DP,
+                )
+            if (dedicatedLine) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    DarkLedgerMonthTitle(
+                        month = month,
+                        canPickMonth = canPickMonth,
+                        onOpenMonthPicker = onOpenMonthPicker,
+                        reducedMotion = reducedMotion,
+                        progress = progress,
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        softWrap = false,
+                        maxLines = QUIET_HEADER_DEDICATED_LINE_MAX_LINES,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DarkMonthArrow(
+                            icon = DarkShellIcons.Back,
+                            contentDescription = "上一月",
+                            enabled = previous != null,
+                            onClick = { previous?.let(onPreviousMonth) },
+                        )
+                        DarkMonthArrow(
+                            icon = DarkShellIcons.ChevronRight,
+                            contentDescription = "下一月",
+                            enabled = next != null,
+                            onClick = { next?.let(onNextMonth) },
+                        )
+                    }
                 }
-                if (darkMonthPickerShowsDropdownAffordance(canPickMonth)) {
-                    Icon(
-                        imageVector = DarkShellIcons.ChevronDown,
-                        contentDescription = null,
-                        tint = colors.muted,
-                        modifier = Modifier.size(16.dp),
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DarkMonthArrow(
+                        icon = DarkShellIcons.Back,
+                        contentDescription = "上一月",
+                        enabled = previous != null,
+                        onClick = { previous?.let(onPreviousMonth) },
+                    )
+                    DarkLedgerMonthTitle(
+                        month = month,
+                        canPickMonth = canPickMonth,
+                        onOpenMonthPicker = onOpenMonthPicker,
+                        reducedMotion = reducedMotion,
+                        progress = progress,
+                        textAlign = TextAlign.Center,
+                        maxLines = QUIET_HEADER_INLINE_MAX_LINES,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DarkMonthArrow(
+                        icon = DarkShellIcons.ChevronRight,
+                        contentDescription = "下一月",
+                        enabled = next != null,
+                        onClick = { next?.let(onNextMonth) },
                     )
                 }
             }
         }
-        DarkMonthArrow(
-            icon = DarkShellIcons.ChevronRight,
-            contentDescription = "下一月",
-            enabled = next != null,
-            onClick = { next?.let(onNextMonth) },
-        )
     }
+}
+
+@Composable
+private fun DarkLedgerMonthTitle(
+    month: YearMonth,
+    canPickMonth: Boolean,
+    onOpenMonthPicker: () -> Unit,
+    reducedMotion: Boolean,
+    progress: () -> Float,
+    textAlign: TextAlign,
+    maxLines: Int,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DarkLedgerTheme.colors
+    Box(
+        modifier =
+            modifier
+                .heightIn(min = 38.dp)
+                .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
+                .clickable(
+                    enabled = canPickMonth,
+                    role = Role.Button,
+                    onClickLabel = "选择月份",
+                    onClick = onOpenMonthPicker,
+                ).quietCollapsingHeaderTransform(progress),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier.weight(1f, fill = false),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (reducedMotion) {
+                    DarkLedgerMonthTitleText(
+                        month = month,
+                        canPickMonth = canPickMonth,
+                        textAlign = textAlign,
+                        maxLines = maxLines,
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = month,
+                        transitionSpec = {
+                            val enter = fadeIn(animationSpec = tween(durationMillis = 180))
+                            val exit = fadeOut(animationSpec = tween(durationMillis = 180))
+                            (enter togetherWith exit).using(
+                                SizeTransform(clip = false) { _, _ -> tween(durationMillis = 180) },
+                            )
+                        },
+                        contentAlignment = Alignment.Center,
+                        label = "dark-ledger-month-bar-title",
+                    ) { targetMonth ->
+                        DarkLedgerMonthTitleText(
+                            month = targetMonth,
+                            canPickMonth = canPickMonth,
+                            textAlign = textAlign,
+                            maxLines = maxLines,
+                        )
+                    }
+                }
+            }
+            if (darkMonthPickerShowsDropdownAffordance(canPickMonth)) {
+                Icon(
+                    imageVector = DarkShellIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = colors.muted,
+                    modifier = Modifier.padding(start = 4.dp).size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DarkLedgerMonthTitleText(
+    month: YearMonth,
+    canPickMonth: Boolean,
+    textAlign: TextAlign,
+    maxLines: Int,
+) {
+    val colors = DarkLedgerTheme.colors
+    Text(
+        text = darkMonthPickerLabel(month),
+        color = if (canPickMonth) colors.ink else colors.muted,
+        style = DarkLedgerTheme.textStyles.headlineMedium,
+        textAlign = textAlign,
+        maxLines = maxLines,
+        softWrap = true,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

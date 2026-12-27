@@ -252,6 +252,11 @@ internal class P801ChainFixture(
             }
         return checkNotNull(receipt.createdManageableAccountId) {
             "an accepted CreateAccount must name the manageable account it created"
+        }.also {
+            // The production host refreshes the catalog session after every accepted management
+            // command; this raw-port seed must do the same so the session's catalog version and
+            // catalog stay on the version the write left behind (P806 reads fail closed otherwise).
+            refreshCatalogAfterDirectCatalogWrite()
         }
     }
 
@@ -280,6 +285,8 @@ internal class P801ChainFixture(
             }
         return checkNotNull(receipt.createdChildCategoryId) {
             "an accepted CreateCategoryGroup must name the child category it created"
+        }.also {
+            refreshCatalogAfterDirectCatalogWrite()
         }
     }
 
@@ -384,6 +391,11 @@ internal class P801ChainFixture(
     }
 
     // ------------------------------------------------------------------ the production chain reads
+
+    /** Mirrors the product host's catalog refresh after a successful management command. */
+    private fun refreshCatalogAfterDirectCatalogWrite() {
+        graph.facade.refreshCatalog()
+    }
 
     /** The account queue page rows straight from the graph's own reconciliation read face. */
     fun queueRows(accountId: AccountId): List<P801AccountReconciliationQueueRow> =

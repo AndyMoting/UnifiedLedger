@@ -62,7 +62,7 @@ import kotlin.time.Instant
  *    the imported one: its 共 2 笔 is the only observation that can prove the window's upper end is
  *    applied, because a surface that ignored it would also carry the November row (共 3 笔) while
  *    the first window's single row lies inside every plausible bound.
- * 5. Export the whole ledger: the drawer's 导出账目 surface's 开始导出 starts the REAL SAF
+ * 5. Export the whole ledger: the Mine hub's 数据导出与备份恢复 → 导出账目 surface's 开始导出 starts the REAL SAF
  *    CreateDocument picker; the platform save is confirmed; the app must report 已导出 3 笔. The
  *    committed file is read back and parsed with the PRODUCTION `BoundedXlsxReader`: the frozen
  *    ten-column header, exactly three data rows, the exact amount multiset
@@ -116,9 +116,9 @@ class P807Q2ImportSearchExportInstrumentedTest {
         // ---------------------------------------------------------------- launch + the seeded home
         ui.launch()
         assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the launched home must render the live overview's search capsule " +
+            "${P807Q2Flow1Facts.PREFIX} the launched home must render the live overview's search orb (搜索) " +
                 "(the seeded ledger opened); editable-less state is a failed launch",
-            ui.awaitHomeCapsule(),
+            ui.awaitHomeSearchOrb(),
         )
 
         // ---------------------------------------------------------------- leg 1: wrong-header XLSX
@@ -247,9 +247,9 @@ class P807Q2ImportSearchExportInstrumentedTest {
         // ---------------------------------------------------------------- leg 3: confirmed-date search
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} leaving the import flow must return to the home overview",
-            ui.awaitHomeCapsule(),
+            ui.awaitHomeSearchOrb(),
         )
-        ui.clickApp(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE)
+        ui.clickApp(P807Q2Flow1Facts.HOME_SEARCH_ORB_DESCRIPTION)
         ui.awaitAppText(P807Q2Flow1Facts.SEARCH_WINDOW_HEADER)
         ui.clickApp(P807Q2Flow1Facts.SEARCH_WINDOW_CUSTOM)
         ui.seekApp(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL)
@@ -282,25 +282,25 @@ class P807Q2ImportSearchExportInstrumentedTest {
             ui.hasAppText(transactionHeadline(detail)),
         )
         val times = presentationTimes(detail.occurredAt, detail.statisticsAt)
-        val typeLine = "类型 · ${transactionKindBusinessName(detail.kind)}"
-        ui.seekApp(typeLine)
-        assertTrue(
-            "${P807Q2Flow1Facts.PREFIX} the detail must show its type line [$typeLine]",
-            ui.hasAppText(typeLine),
+        val kindLabel = transactionKindBusinessName(detail.kind)
+        ui.seekApp(kindLabel)
+        assertNotNull(
+            "${P807Q2Flow1Facts.PREFIX} the detail must show its kind label [$kindLabel]",
+            ui.findAppNode { node -> ui.textOf(node) == kindLabel },
         )
         detail.legs.forEach { leg ->
+            ui.seekApp(leg.accountName)
+            val legLine = ui.findAppNode { node -> ui.textOf(node).startsWith(leg.accountName) }
+            assertNotNull(
+                "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's account [${leg.accountName}]",
+                legLine,
+            )
             leg.categoryName?.let { name ->
-                ui.seekApp(name)
                 assertTrue(
-                    "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's category [$name]",
-                    ui.hasAppText(name),
+                    "${P807Q2Flow1Facts.PREFIX} the detail leg line must carry its category [$name]: [${ui.textOf(legLine!!)}]",
+                    ui.textOf(legLine!!).contains(name),
                 )
             }
-            ui.seekApp(leg.accountName)
-            assertTrue(
-                "${P807Q2Flow1Facts.PREFIX} the detail must show the leg's account [${leg.accountName}]",
-                ui.hasAppText(leg.accountName),
-            )
             val amount = detailLegAmountText(leg)
             ui.seekApp(amount)
             assertTrue(
@@ -367,7 +367,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
         ui.backToHome()
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} closing the search surface must return to the home overview",
-            ui.awaitHomeCapsule(),
+            ui.awaitHomeSearchOrb(),
         )
 
         // ---------------------------------------------------------------- leg 4: full-ledger export
@@ -392,7 +392,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
         ui.backToHome()
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the export surface must return to the home overview",
-            ui.awaitHomeCapsule(),
+            ui.awaitHomeSearchOrb(),
         )
         log(
             "${P807Q2Flow1Facts.PREFIX} PASS transactions=${afterExport.transactionTotal} postings=${afterExport.legs.size} " +
@@ -476,13 +476,15 @@ class P807Q2ImportSearchExportInstrumentedTest {
     }
 
     /**
-     * The exact signed amount text the transaction detail's per-leg row prints: the product's own
-     * `presentationAmountText` (带符号金额 + 空格 + 币种代码), not a re-implementation. The earlier
-     * surface merged the account, the amount and the category into one line
-     * (`transactionDetailLegContentDescription`); the dark shell renders the account name and this
-     * amount as two separate nodes (§10.3), so the caller asserts them separately.
+     * The exact signed amount text the transaction detail's per-leg row prints (`darkDetailSignedAmount`):
+     * the product's own `presentationAmountText` (带符号金额 + 空格 + 币种代码), with a leading `+`
+     * added for a positive leg, not a re-implementation. The accounting line renders the account name
+     * and the category as one `账户 · 分类` node and the signed amount as its own node.
      */
-    private fun detailLegAmountText(leg: TransactionDetailLeg): String = presentationAmountText(leg.amount.minorUnits, leg.amount.currency)
+    private fun detailLegAmountText(leg: TransactionDetailLeg): String {
+        val raw = presentationAmountText(leg.amount.minorUnits, leg.amount.currency)
+        return if (leg.amount.minorUnits > 0L) "+$raw" else raw
+    }
 
     /**
      * The design gate: the formal ledger gains exactly one transaction. Polls the live ledger

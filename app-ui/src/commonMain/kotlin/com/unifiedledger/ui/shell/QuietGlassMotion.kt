@@ -12,12 +12,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -206,6 +208,16 @@ internal class QuietGlassButtonMotion(
 
     private var pendingQuickRelease: Boolean = false
 
+    /**
+     * Snapshot-observable wake-up counter bumped whenever [begin], [release], [cancel] or
+     * [snapForReducedMotion] mutates the press state. The frame loop in
+     * [rememberQuietGlassButtonMotion] observes it so external cancels (for example
+     * [cancelForScroll] after a settled press) restart the return spring even when the spring
+     * had already stopped ticking frames.
+     */
+    var animationEpoch: Int by mutableIntStateOf(0)
+        private set
+
     /** Unclamped spring position, exposed for continuity checks. */
     internal val position: Double
         get() = spring.value
@@ -229,6 +241,7 @@ internal class QuietGlassButtonMotion(
             spring.target = 1.0
         }
         publish()
+        animationEpoch++
     }
 
     fun release(reduced: Boolean = false) {
@@ -238,6 +251,7 @@ internal class QuietGlassButtonMotion(
             pendingQuickRelease = false
             spring.snapTo(0.0)
             publish()
+            animationEpoch++
             return
         }
         if (!wasPressed && spring.target == 0.0) return
@@ -251,6 +265,7 @@ internal class QuietGlassButtonMotion(
             spring.target = 0.0
         }
         publish()
+        animationEpoch++
     }
 
     fun cancel(reduced: Boolean = false) {
@@ -263,6 +278,7 @@ internal class QuietGlassButtonMotion(
             spring.target = 0.0
         }
         publish()
+        animationEpoch++
     }
 
     /**
@@ -274,6 +290,7 @@ internal class QuietGlassButtonMotion(
         pendingQuickRelease = false
         spring.snapTo(if (isPressed) 1.0 else 0.0)
         publish()
+        animationEpoch++
     }
 
     fun advance(dtSeconds: Double) {
@@ -298,8 +315,10 @@ internal class QuietGlassButtonMotion(
 /**
  * Remembers a [QuietGlassButtonMotion] driven only by [PressInteraction] events from
  * [interactionSource]. A frame loop runs via `withFrameNanos` only while the spring is moving and
- * exits as soon as it settles, so an idle button ticks no frames. When [reduced] is true presses
- * and releases snap to their targets without spring motion, and turning reduced motion on
+ * exits as soon as it settles, so an idle button ticks no frames. The loop is driven by
+ * [QuietGlassButtonMotion.animationEpoch], so a cancel issued from outside the interaction stream
+ * restarts the return spring even after it settled and exited the loop. When [reduced] is true
+ * presses and releases snap to their targets without spring motion, and turning reduced motion on
  * mid-gesture snaps to the static pressed state.
  */
 @Composable
@@ -316,29 +335,29 @@ internal fun rememberQuietGlassButtonMotion(
     }
     LaunchedEffect(interactionSource, profile) {
         coroutineScope {
-            var frameJob: Job? = null
-            val frameScope = this
-            interactionSource.interactions.collect { interaction ->
-                when (interaction) {
-                    is PressInteraction.Press -> motion.begin(reducedMotion.value)
-                    is PressInteraction.Release -> motion.release(reducedMotion.value)
-                    is PressInteraction.Cancel -> motion.cancel(reducedMotion.value)
-                    else -> Unit
+            launch {
+                interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> motion.begin(reducedMotion.value)
+                        is PressInteraction.Release -> motion.release(reducedMotion.value)
+                        is PressInteraction.Cancel -> motion.cancel(reducedMotion.value)
+                        else -> Unit
+                    }
                 }
-                if (motion.isAnimating && frameJob?.isActive != true) {
-                    frameJob =
-                        frameScope.launch {
-                            var lastFrameNanos = 0L
-                            while (motion.isAnimating) {
-                                withFrameNanos { frameNanos ->
-                                    if (lastFrameNanos != 0L) {
-                                        val dtSeconds = (frameNanos - lastFrameNanos) / NANOS_PER_SECOND
-                                        motion.advance(dtSeconds)
-                                    }
-                                    lastFrameNanos = frameNanos
-                                }
+            }
+            launch {
+                snapshotFlow { motion.animationEpoch }.collectLatest {
+                    if (!motion.isAnimating) return@collectLatest
+                    var lastFrameNanos = 0L
+                    while (motion.isAnimating) {
+                        withFrameNanos { frameNanos ->
+                            if (lastFrameNanos != 0L) {
+                                val dtSeconds = (frameNanos - lastFrameNanos) / NANOS_PER_SECOND
+                                motion.advance(dtSeconds)
                             }
+                            lastFrameNanos = frameNanos
                         }
+                    }
                 }
             }
         }

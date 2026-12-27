@@ -87,8 +87,9 @@ import java.util.Locale
  *    leg's bounded-memory assertion (假页源「在途页 ≤ 1」) already holds the bounded-memory
  *    contract; the device tier observes the wall-clock + memory facts only.
  * 6. [theReadableExportSurfaceMarkersArePresentInTheAccessibilityTree] — the TalkBack structural
- *    leg (V-8): the REAL [MainActivity] renders the REAL composition, the drawer row 导出账目 is
- *    reached through the platform accessibility tree with `ACTION_CLICK` (never a synthetic
+ *    leg (V-8): the REAL [MainActivity] renders the REAL composition, the Mine hub's
+ *    数据导出与备份恢复 row leads to the 导出账目 entry, both are reached through the platform
+ *    accessibility tree with `ACTION_CLICK` (never a synthetic
  *    gesture — the `ImportScaleTraversal` a11y-only discipline), and the surface's frozen markers
  *    (title, U4 purpose note, D-E11 consistency note, 开始导出 / 取消导出 / 返回, the honest
  *    outcome absence before any run) are asserted as accessibility-tree STRUCTURE. TalkBack's own
@@ -378,12 +379,20 @@ class P805ReadableExportDeviceChainInstrumentedTest {
             }
         assertNotNull("$V8_PREFIX the home must render its ready copy before the entry walk", homeReady)
 
-        // 入口 leg: the top-right avatar (contentDescription 我的), then the 「导出账目」 entry —
-        // the wired action (the production root wires the readable-export factory).
+        // 入口 leg: the top-right avatar (contentDescription 我的), the Mine hub's
+        // 「数据导出与备份恢复」 row, then the 「导出账目」 entry — the wired action (the production
+        // root wires the readable-export factory).
         val mineButton =
             awaitNode("$V8_PREFIX mine-button", NODE_TIMEOUT_MILLIS) { findByContentDescription(appRoot(), MINE_BUTTON_DESCRIPTION) }
         assertNotNull("$V8_PREFIX the mine avatar button must be reachable", mineButton)
         assertTrue("$V8_PREFIX the mine avatar button must accept the accessibility click", clickNode(mineButton!!))
+        val dataRow =
+            awaitNode("$V8_PREFIX data-entry", NODE_TIMEOUT_MILLIS) { findByText(appRoot(), DATA_ENTRY_TEXT) }
+        assertNotNull("$V8_PREFIX the 数据导出与备份恢复 entry must be reachable", dataRow)
+        assertTrue(
+            "$V8_PREFIX the 数据导出与备份恢复 entry must accept the accessibility click",
+            clickNode(dataRow!!),
+        )
         val exportRow =
             awaitNode("$V8_PREFIX export-entry", NODE_TIMEOUT_MILLIS) { findByText(appRoot(), EXPORT_ENTRY_TEXT) }
         assertNotNull("$V8_PREFIX the 导出账目 entry must be reachable", exportRow)
@@ -787,6 +796,7 @@ class P805ReadableExportDeviceChainInstrumentedTest {
 
         /** The surface and entry markers the a11y leg walks. */
         const val SURFACE_TITLE = "导出账目"
+        const val DATA_ENTRY_TEXT = "数据导出与备份恢复"
         const val EXPORT_ENTRY_TEXT = "导出账目"
         const val MINE_BUTTON_DESCRIPTION = "我的"
         const val UNWIRED_SUFFIX_TEXT = "暂未开放"

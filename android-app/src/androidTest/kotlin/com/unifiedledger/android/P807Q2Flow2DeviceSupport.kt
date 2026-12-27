@@ -498,7 +498,7 @@ internal class P807Q2Flow2Ui(
         flow.launch()
     }
 
-    fun awaitHome(): Boolean = flow.awaitHomeCapsule()
+    fun awaitHome(): Boolean = flow.awaitHomeSearchOrb()
 
     /** The dock's ACCOUNTS tab, then the accounts region's grouped heading (the asset rows' surface). */
     fun openAccountsTab() {
@@ -545,7 +545,7 @@ internal class P807Q2Flow2Ui(
     /** The dock's HOME tab (leaves the drawer-only import surface). */
     fun goHome() {
         flow.clickApp(P807Q2Flow2Facts.HOME_TAB)
-        check(flow.awaitHomeCapsule()) { "the HOME tab must land on the overview with its search capsule" }
+        check(flow.awaitHomeSearchOrb()) { "the HOME tab must land on the overview with its search orb (搜索)" }
     }
 
     // ---------------------------------------------------------------- entry B: evidence anchor + bind

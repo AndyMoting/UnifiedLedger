@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.P806PeriodKind
@@ -144,9 +145,12 @@ internal fun DarkInsightsPeriodStepper(
             color = colors.ink,
             style = DarkLedgerTheme.textStyles.titleLarge,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
+            softWrap = true,
+            overflow = TextOverflow.Ellipsis,
             modifier =
                 Modifier
+                    .weight(1f, fill = false)
                     .widthIn(min = DARK_INSIGHTS_STEPPER_LABEL_MIN_WIDTH)
                     .padding(horizontal = 8.dp),
         )

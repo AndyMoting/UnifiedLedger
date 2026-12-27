@@ -3,12 +3,16 @@ package com.unifiedledger.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import com.unifiedledger.ui.shell.QuietHeaderEdgeTreatment
 import com.unifiedledger.ui.shell.isIosLiquidGlassEnabled
 import com.unifiedledger.ui.shell.quietGlassAccentTint
 import com.unifiedledger.ui.shell.quietGlassIconTint
 import com.unifiedledger.ui.shell.quietGlassLabelTint
 import com.unifiedledger.ui.shell.quietGlassSecondaryTint
 import com.unifiedledger.ui.shell.quietGlassSurfaceTone
+import com.unifiedledger.ui.shell.quietHeaderCollapseProgress
+import com.unifiedledger.ui.shell.quietHeaderEdgeTreatment
+import com.unifiedledger.ui.shell.quietHeaderSeparatorAlpha
 import com.unifiedledger.ui.shell.quietScrollEdgeAlpha
 import com.unifiedledger.ui.shell.shouldUseGlassSurface
 import com.unifiedledger.ui.theme.darkLedgerColors
@@ -53,6 +57,41 @@ class QuietGlassPolicyTest {
         assertEquals(1f, quietScrollEdgeAlpha(1, 0))
         assertEquals(0.25f, quietScrollEdgeAlpha(0, 16, rampPx = 64f))
         assertEquals(1f, quietScrollEdgeAlpha(0, 16, rampPx = 0f))
+    }
+
+    @Test
+    fun headerCollapseProgressSharesTheScrollEdgeRampAtZeroThresholdAndBeyond() {
+        assertEquals(0f, quietHeaderCollapseProgress(0, 0))
+        assertEquals(0f, quietHeaderCollapseProgress(0, -12))
+        assertEquals(0.5f, quietHeaderCollapseProgress(0, 32))
+        assertEquals(1f, quietHeaderCollapseProgress(0, 64))
+        assertEquals(1f, quietHeaderCollapseProgress(0, 500))
+        assertEquals(1f, quietHeaderCollapseProgress(1, 0))
+        assertTrue(quietHeaderCollapseProgress(0, 64) >= quietHeaderCollapseProgress(0, 32))
+        assertEquals(0f, quietHeaderCollapseProgress(0, 0, thresholdPx = 0f))
+        assertEquals(1f, quietHeaderCollapseProgress(0, 1, thresholdPx = 0f))
+        assertEquals(
+            quietScrollEdgeAlpha(0, 16, rampPx = 0f),
+            quietHeaderCollapseProgress(0, 16, thresholdPx = 0f),
+        )
+        for (offset in listOf(-64, -1, 0, 1, 16, 32, 48, 63, 64, 65, 300)) {
+            assertEquals(
+                quietScrollEdgeAlpha(0, offset),
+                quietHeaderCollapseProgress(0, offset),
+                "offset=$offset",
+            )
+        }
+    }
+
+    @Test
+    fun reducedMotionEdgeUsesCrispStaticSeparatorInsteadOfSoftFade() {
+        assertEquals(QuietHeaderEdgeTreatment.NONE, quietHeaderEdgeTreatment(0f, reducedMotion = true))
+        assertEquals(QuietHeaderEdgeTreatment.NONE, quietHeaderEdgeTreatment(-0.5f, reducedMotion = false))
+        assertEquals(QuietHeaderEdgeTreatment.STATIC_SEPARATOR, quietHeaderEdgeTreatment(0.05f, reducedMotion = true))
+        assertEquals(QuietHeaderEdgeTreatment.SOFT_FADE, quietHeaderEdgeTreatment(0.05f, reducedMotion = false))
+        assertEquals(1f, quietHeaderSeparatorAlpha(0.05f, reducedMotion = true))
+        assertEquals(0f, quietHeaderSeparatorAlpha(0f, reducedMotion = true))
+        assertEquals(0f, quietHeaderSeparatorAlpha(0.9f, reducedMotion = false))
     }
 
     @Test

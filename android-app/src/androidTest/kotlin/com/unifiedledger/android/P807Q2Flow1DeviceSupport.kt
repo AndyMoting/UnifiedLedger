@@ -215,11 +215,30 @@ internal object P807Q2Flow1Facts {
     // UI copy mirrored as literals: these strings are internal to app-ui, which androidTest does
     // not see. A divergent copy fails the assertion instead of passing silently (the P805 mirror
     // discipline).
-    const val HOME_SEARCH_CAPSULE = "搜索账目"
+
+    /**
+     * B03 moved search out of the home overview's inline capsule into the floating dock's
+     * standalone search orb; the orb is a contentDescription (the search sheet's own title is
+     * the text 搜索, so the driver matches the description, never the title).
+     */
+    const val HOME_SEARCH_ORB_DESCRIPTION = "搜索"
     const val MINE_AVATAR_DESCRIPTION = "我的"
     const val TOP_BAR_BACK_DESCRIPTION = "返回"
     const val EXPORT_ENTRY_TEXT = "导出账目"
     const val IMPORT_SCREEN_MARKER = "账单导入"
+
+    /**
+     * The Mine hub's data row that hosts the 导出账目 entry (the hub split moved the readable
+     * export card off the hub root into the 数据导出与备份恢复 sub-page).
+     */
+    const val DATA_EXPORT_ENTRY_TEXT = "数据导出与备份恢复"
+
+    /**
+     * The import sub-page's card subtitle prefix. It marks the top of the import scroll content;
+     * the hub's fixed top bar title repeats 账单导入 on every scroll position, so the card title
+     * can no longer serve as a scroll-to-top marker.
+     */
+    const val IMPORT_CARD_SUBTITLE_PREFIX = "选择账单格式后挑选文件"
 
     /** The dark import card's full-width action after its format chip is selected. */
     const val PICK_FILE_BUTTON = "选择账单文件导入"
@@ -229,6 +248,14 @@ internal object P807Q2Flow1Facts {
     const val ACCOUNT_LINK_TITLE = "关联账户"
     const val ACCOUNT_NEXT_BUTTON = "下一步"
     const val DEFAULT_PAYMENT_ACCOUNT_LABEL = "默认支付账户"
+
+    /**
+     * The account-link step's unlinked-default card (`DarkUnlinkedDefaultAccountCard`). A
+     * preselected asset account renders it collapsed as `未标明支付方式 · N 笔` with a `更换`
+     * hint; tapping that row expands the account chips.
+     */
+    const val UNLINKED_DEFAULT_CARD_PREFIX = "未标明支付方式"
+    const val UNLINKED_DEFAULT_CHANGE_LABEL = "更换"
 
     /** The dark three-step preview: only this session's rows, pre-filled and batch-confirmable. */
     const val PREVIEW_TITLE = "确认导入"
@@ -257,7 +284,7 @@ internal object P807Q2Flow1Facts {
 
     /** The dark transaction detail's title, fact labels and close affordance. */
     const val TRANSACTION_DETAIL_TITLE = "交易详情"
-    const val TRANSACTION_DETAIL_OCCURRED_LABEL = "发生时间"
+    const val TRANSACTION_DETAIL_OCCURRED_LABEL = "资金发生时间"
     const val TRANSACTION_DETAIL_STATISTICS_LABEL = "统计时间"
     const val TRANSACTION_DETAIL_SOURCE_LABEL = "来源"
     const val TRANSACTION_DETAIL_NOTE_LABEL = "备注"
@@ -1195,11 +1222,15 @@ internal class P807Q2Flow1Ui(
         ui.launch()
     }
 
-    fun awaitHomeCapsule(timeoutMillis: Long = HOME_TIMEOUT_MILLIS): Boolean = runCatching { ui.await(timeoutMillis) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess
+    fun awaitHomeSearchOrb(timeoutMillis: Long = HOME_TIMEOUT_MILLIS): Boolean =
+        runCatching {
+            ui.await(timeoutMillis) { ui.hasContentDescription(P807Q2Flow1Facts.HOME_SEARCH_ORB_DESCRIPTION) }
+        }.isSuccess
 
     fun openImport() {
         ui.openMine()
-        awaitAppText(P807Q2Flow1Facts.IMPORT_SCREEN_MARKER)
+        clickApp(P807Q2Flow1Facts.IMPORT_SCREEN_MARKER)
+        awaitAppText(P807Q2Flow1Facts.PICK_FILE_BUTTON)
     }
 
     /** Opens the dark shell's 「我的」 screen and taps the named entry row/button. */
@@ -1211,6 +1242,8 @@ internal class P807Q2Flow1Ui(
 
     fun openReadableExport() {
         ui.openMine()
+        seekApp(P807Q2Flow1Facts.DATA_EXPORT_ENTRY_TEXT)
+        clickApp(P807Q2Flow1Facts.DATA_EXPORT_ENTRY_TEXT)
         seekApp(P807Q2Flow1Facts.EXPORT_ENTRY_TEXT)
         clickApp(P807Q2Flow1Facts.EXPORT_ENTRY_TEXT)
     }
@@ -1235,12 +1268,30 @@ internal class P807Q2Flow1Ui(
             "neither the account-link step nor the preview appeared; surface=${surfaceTitle()} " +
                 summarizeDump(dumpUiSnapshot("proceedThroughAccountLink"))
         }
-        seekApp(P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL)
-        val chip = findAppNode { node -> textOf(node) == P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL }
-        if (chip != null) {
-            tap(chip)
+        // The unlinked-default card opens collapsed on the platform-preselected asset account
+        // (对账到账账户 for this seed), so its account chips only compose after the compact row
+        // is tapped. Expand it, then select the workbook's default payment account.
+        seekApp(P807Q2Flow1Facts.UNLINKED_DEFAULT_CARD_PREFIX)
+        if (ui.has(P807Q2Flow1Facts.UNLINKED_DEFAULT_CHANGE_LABEL)) {
+            val row =
+                checkNotNull(
+                    findAppNode { node -> textOf(node).startsWith(P807Q2Flow1Facts.UNLINKED_DEFAULT_CARD_PREFIX) },
+                ) {
+                    "the unlinked-default card row is absent; surface=${surfaceTitle()} " +
+                        summarizeDump(dumpUiSnapshot("proceedThroughAccountLink:card"))
+                }
+            tap(row)
             settle()
         }
+        seekApp(P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL)
+        val chip =
+            checkNotNull(findAppNode { node -> textOf(node) == P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL }) {
+                "the default payment account chip [${P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL}] is absent; " +
+                    "surface=${surfaceTitle()} " +
+                    summarizeDump(dumpUiSnapshot("proceedThroughAccountLink:chip"))
+            }
+        tap(chip)
+        settle()
         seekApp(P807Q2Flow1Facts.ACCOUNT_NEXT_BUTTON)
         clickApp(P807Q2Flow1Facts.ACCOUNT_NEXT_BUTTON)
         awaitAppText(P807Q2Flow1Facts.PREVIEW_TITLE)
@@ -1269,7 +1320,9 @@ internal class P807Q2Flow1Ui(
         }
         log("${P807Q2Flow1Facts.PREFIX} completion action ${describeNode(completion)}")
         tap(completion)
-        return runCatching { ui.await(timeoutMillis) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess
+        return runCatching {
+            ui.await(timeoutMillis) { ui.hasContentDescription(P807Q2Flow1Facts.HOME_SEARCH_ORB_DESCRIPTION) }
+        }.isSuccess
     }
 
     fun awaitAppText(
@@ -1355,13 +1408,13 @@ internal class P807Q2Flow1Ui(
         ui.settle()
     }
 
-    /** Scrolls the dark import entry surface back to its 「账单导入」 card title. */
+    /** Scrolls the dark import sub-page back to the top of its card (the fixed top bar title repeats 账单导入). */
     fun backToImportTop() {
         repeat(SEEK_ATTEMPTS) {
-            if (runCatching { ui.seekBackToTop("账单导入", maxSteps = 24, stride = 0.5f) }.isSuccess) return
+            if (runCatching { ui.seekBackToTop(P807Q2Flow1Facts.IMPORT_CARD_SUBTITLE_PREFIX, maxSteps = 24, stride = 0.5f) }.isSuccess) return
             SystemClock.sleep(1_000)
         }
-        withUiDump("backToImportTop") { ui.seekBackToTop("账单导入", maxSteps = 24, stride = 0.5f) }
+        withUiDump("backToImportTop") { ui.seekBackToTop(P807Q2Flow1Facts.IMPORT_CARD_SUBTITLE_PREFIX, maxSteps = 24, stride = 0.5f) }
     }
 
     /** Scrolls the current surface back until [marker] is visible again (a top-anchored affordance). */
@@ -1376,10 +1429,10 @@ internal class P807Q2Flow1Ui(
     /**
      * Leaves the current in-app surface through the system back channel. Under the three-step
      * import shell, Back unwinds PREVIEW -> ENTRY -> home (and dismisses a completion sheet first),
-     * so the helper keeps issuing bounded back actions until the home capsule is observed.
+     * so the helper keeps issuing bounded back actions until the home search orb is observed.
      */
     fun backToHome() {
-        if (runCatching { ui.await(500) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess) return
+        if (runCatching { ui.await(500) { ui.hasContentDescription(P807Q2Flow1Facts.HOME_SEARCH_ORB_DESCRIPTION) } }.isSuccess) return
         repeat(4) { attempt ->
             // Prefer the surface's own back affordance (contentDescription 返回 on the dark shell's
             // top bar); the system back channel is the fallback when no such button is present.
@@ -1394,7 +1447,7 @@ internal class P807Q2Flow1Ui(
                 back()
             }
             runCatching { ui.resetAutomationCache() }
-            if (runCatching { ui.await(5_000) { ui.has(P807Q2Flow1Facts.HOME_SEARCH_CAPSULE) } }.isSuccess) return
+            if (runCatching { ui.await(5_000) { ui.hasContentDescription(P807Q2Flow1Facts.HOME_SEARCH_ORB_DESCRIPTION) } }.isSuccess) return
             log("${P807Q2Flow1Facts.PREFIX} back attempt=$attempt not yet home; surface=${surfaceTitle()}")
         }
         error("${P807Q2Flow1Facts.PREFIX} bounded back actions never returned to the home overview")

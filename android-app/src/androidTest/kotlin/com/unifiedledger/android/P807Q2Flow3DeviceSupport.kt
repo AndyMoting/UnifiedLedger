@@ -687,7 +687,7 @@ internal class P807Q2Flow3Ui(
         flow.launch()
     }
 
-    fun awaitHome(): Boolean = flow.awaitHomeCapsule()
+    fun awaitHome(): Boolean = flow.awaitHomeSearchOrb()
 
     /** Clicks the dock's HOME tab and proves the overview's own capsule renders. */
     fun goHome() {

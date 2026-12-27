@@ -21,6 +21,18 @@ private const val TAG = "ULImportReviewPaging"
 private const val LOAD_MORE_TEXT = "加载更多"
 private const val LOADING_MORE_TEXT = "正在加载更多…"
 
+/** The Mine hub row that opens the import and pending-confirmation sub-page. */
+private const val IMPORT_HUB_ROW_TEXT = "账单导入"
+
+/** The import sub-page's intake action; proves the hub row was taken and the sub-page rendered. */
+private const val IMPORT_SUBPAGE_MARKER = "选择账单文件导入"
+
+/**
+ * The import card subtitle prefix, the top-of-scroll marker. The hub's fixed top bar repeats
+ * 账单导入 at every scroll position, so the card title can no longer prove the viewport is at the top.
+ */
+private const val IMPORT_SUBPAGE_TOP_MARKER = "选择账单格式后挑选文件"
+
 /** A pending candidate row's exact amount text (`importCandidateAmountText`). */
 private val AMOUNT_TEXT_REGEX = Regex("^[0-9]+\\.[0-9]{2} CNY$")
 
@@ -43,8 +55,8 @@ private const val INITIAL_SWEEP_STEPS = 8
  * rendered list at a three-page size (150 candidates at the product page size of 50).
  *
  * The candidate library is seeded through the real intake and published before the app opens.
- * This case launches the app, opens 「我的」 from the top-right avatar, and crosses the three
- * pages by explicitly scrolling to the footer and clicking 「加载更多」:
+ * This case launches the app, opens 「我的」 from the top-right avatar, enters the hub's 「账单导入」
+ * sub-page, and crosses the three pages by explicitly scrolling to the footer and clicking 「加载更多」:
  *  - page one is awaited at 待确认明细（50）;
  *  - each click appends exactly one whole page (50 -> 100 -> 150), observed at the header after
  *    returning to the top because a lazy list disposes the off-screen header;
@@ -73,6 +85,8 @@ class ImportReviewPagingInstrumentedTest {
 
         ui.launch()
         ui.openMine()
+        ui.click(IMPORT_HUB_ROW_TEXT)
+        ui.await(COMPLETION_WAIT_MILLIS) { ui.has(IMPORT_SUBPAGE_MARKER) }
         awaitInitialPendingCount(ui, pageSize)
         log("pending first page rows=$pageSize")
 
@@ -146,13 +160,13 @@ class ImportReviewPagingInstrumentedTest {
     private fun pendingCountText(count: Int): String = "待确认明细（$count）"
 
     /**
-     * Waits until the pending header names [count]. The dark 「我的」 screen stacks the
-     * backup/restore, category-management and template-download cards above the pending
-     * header in its LazyColumn, so the header can sit below the initial viewport, be
-     * disposed after an accidental scroll past it, or still be loading while the first
-     * async page read lands. Sweep down a few steps, then back toward the top, re-checking
-     * with a forced cache reset after every step and pausing briefly when a step moves
-     * nothing so the async load can settle instead of spending the budget in a tight loop.
+     * Waits until the pending header names [count]. The dark import sub-page stacks its
+     * bill-intake card above the pending header in the LazyColumn, so the header can sit
+     * below the initial viewport, be disposed after an accidental scroll past it, or still
+     * be loading while the first async page read lands. Sweep down a few steps, then back
+     * toward the top, re-checking with a forced cache reset after every step and pausing
+     * briefly when a step moves nothing so the async load can settle instead of spending
+     * the budget in a tight loop.
      */
     private fun awaitInitialPendingCount(
         ui: AndroidScaleUi,
@@ -216,13 +230,6 @@ class ImportReviewPagingInstrumentedTest {
         var steps = 0
         while (SystemClock.elapsedRealtime() < deadline) {
             if (ui.has(header)) return
-            if (ui.has("账单导入")) {
-                val remaining = deadline - SystemClock.elapsedRealtime()
-                if (remaining > 0) {
-                    awaitInitialPendingCount(ui, expected, timeoutMillis = remaining)
-                    return
-                }
-            }
             steps++
             val semanticMoved = semanticScrollBatch(ui, forward = false)
             runCatching { ui.resetAutomationCache() }
@@ -366,7 +373,7 @@ class ImportReviewPagingInstrumentedTest {
         ui: AndroidScaleUi,
         firstRowAmount: String,
     ) {
-        runCatching { ui.seekBackToTop("账单导入", maxSteps = 80, stride = 0.6f) }
+        runCatching { ui.seekBackToTop(IMPORT_SUBPAGE_TOP_MARKER, maxSteps = 80, stride = 0.6f) }
         runCatching { ui.resetAutomationCache() }
         if (visibleAmounts(ui).firstOrNull() == firstRowAmount) return
         repeat(SCROLL_REVEAL_ATTEMPTS) {

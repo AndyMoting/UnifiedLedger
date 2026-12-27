@@ -19,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
@@ -47,6 +49,9 @@ import ui.feice.mochi.list.MochiListRow
 private val ASSET_LIST_TOP_PADDING = 16.dp
 private val ASSET_LIST_SPACING = 12.dp
 
+/** The single authoritative header title for the Assets tab (large header and compact chrome). */
+internal const val QUIET_ASSETS_HEADER_TITLE: String = "钱包"
+
 private fun assetCurrencyBlockKey(block: DarkAssetCurrencyBlock): String = "${block.currency.code}-${block.currency.precision}"
 
 @Composable
@@ -66,6 +71,7 @@ fun DarkAssetsTabScreen(
     createExpandedOverride: Boolean? = null,
     onCreateExpandedOverrideChange: ((Boolean) -> Unit)? = null,
     onCreateAvailableChange: ((Boolean) -> Unit)? = null,
+    onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -100,6 +106,11 @@ fun DarkAssetsTabScreen(
     var createMessage by remember { mutableStateOf<String?>(null) }
     val currentSnapshot = loadedSnapshot?.takeIf { darkAssetsSnapshotIsCurrent(it, ledgerScope, dataVersion) }
     val canCreate = loadError == null && currentSnapshot != null
+    LaunchedEffect(loadError, currentSnapshot, onHeaderStateChange) {
+        if (onHeaderStateChange != null && (loadError != null || currentSnapshot == null)) {
+            onHeaderStateChange(QUIET_ASSETS_HEADER_TITLE, 0f)
+        }
+    }
     val latestOnCreateAvailableChange = rememberUpdatedState(onCreateAvailableChange)
     val latestSetCreateExpanded = rememberUpdatedState(setCreateExpanded)
     LaunchedEffect(canCreate) {
@@ -293,6 +304,7 @@ fun DarkAssetsTabScreen(
                     scope = scope,
                     lendingAvailable = lendingAvailable,
                     onOpenLendingPositions = onOpenLendingPositions,
+                    onHeaderStateChange = onHeaderStateChange,
                 )
             }
             else -> DarkAssetsMessage(text = "正在读取资产…")
@@ -324,12 +336,29 @@ private fun DarkAssetsLoaded(
     scope: CoroutineScope? = null,
     lendingAvailable: Boolean = false,
     onOpenLendingPositions: (() -> Unit)? = null,
+    onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val walletAccounts = darkWalletCardAccounts(data)
     val activeWalletAccount = walletAccounts.firstOrNull { it.account.accountId == activeAccountId }
     var showAccountManager by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val collapseProgress =
+        remember(listState) {
+            derivedStateOf {
+                quietHeaderCollapseProgress(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    LaunchedEffect(listState, onHeaderStateChange) {
+        val report = onHeaderStateChange ?: return@LaunchedEffect
+        report(QUIET_ASSETS_HEADER_TITLE, collapseProgress.value)
+        snapshotFlow { collapseProgress.value }.collect { progress ->
+            report(QUIET_ASSETS_HEADER_TITLE, progress)
+        }
+    }
     val density = LocalDensity.current
     val dockClearance = LocalDockClearance.current
     var headerHeightPx by remember { mutableStateOf(0) }
@@ -374,13 +403,7 @@ private fun DarkAssetsLoaded(
                     .fillMaxSize()
                     .quietScrollEdge(
                         enabled = true,
-                        top = QuietGlassDefaults.scrollEdgeTop,
-                        alpha = {
-                            quietScrollEdgeAlpha(
-                                listState.firstVisibleItemIndex,
-                                listState.firstVisibleItemScrollOffset,
-                            )
-                        },
+                        alpha = { collapseProgress.value },
                     ),
             state = listState,
             contentPadding =
@@ -399,7 +422,7 @@ private fun DarkAssetsLoaded(
                             .fillMaxWidth()
                             .onSizeChanged { headerHeightPx = it.height },
                 ) {
-                    WalletHeader()
+                    WalletHeader(progress = { collapseProgress.value })
                 }
             }
             if (!createExpanded && createMessage != null) {
@@ -545,22 +568,24 @@ private fun DarkAssetEmptyCreateEntry(onClick: () -> Unit) {
     }
 }
 
-/** Wallet header: bold title aligned beside the shell settings orb and clear of the shell `+` orb. */
+/** Wallet header: the single large title, clear of both the avatar and the shell `+` orb. */
 @Composable
-private fun WalletHeader() {
-    val colors = DarkLedgerTheme.colors
+private fun WalletHeader(progress: () -> Float) {
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 38.dp)
-                .padding(start = 48.dp, end = 48.dp),
+                .padding(
+                    start = QUIET_HEADER_TITLE_SIDE_PADDING,
+                    end = QUIET_HEADER_TITLE_SIDE_PADDING,
+                ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = "钱包",
-            color = colors.ink,
-            style = DarkLedgerTheme.textStyles.headlineMedium,
+        QuietCollapsingHeaderTitle(
+            text = QUIET_ASSETS_HEADER_TITLE,
+            progress = progress,
+            modifier = Modifier.weight(1f),
         )
     }
 }
