@@ -2,6 +2,7 @@ package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.ExplicitlyConfirmedTransactionCorrection
 import com.unifiedledger.application.LedgerCurrentStateReadPort
+import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806AccountCursor
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.SearchCondition
@@ -14,7 +15,9 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.ui.Generation
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
+import kotlin.time.Instant
 
 sealed interface DarkCreateAccountResult {
     data class Created(
@@ -31,6 +34,15 @@ sealed interface DarkCreateAccountResult {
 interface DarkLedgerReadGateway {
     suspend fun loadLedgerMonth(month: YearMonth?): DarkLedgerMonthResult
 
+    /**
+     * B06-T08: current instant from the ledger clock. Legacy fakes default to null so the UI falls
+     * back to the month snapshot's today; the lease gateway answers with the live ledger clock.
+     */
+    fun reportingNow(): Instant? = null
+
+    /** B06-T08: live Asia/Shanghai reporting date resolved from the ledger clock. */
+    fun currentReportingDate(): LocalDate? = reportingNow()?.let(MonthlyBuckets::localDate)
+
     /** The active lease generation at the moment a caller lands a read result (null when unknown). */
     val runtimeGeneration: Generation? get() = null
 
@@ -41,6 +53,15 @@ interface DarkLedgerReadGateway {
         month: YearMonth,
         cursor: LedgerCurrentStateReadPort.LedgerFlowCursor,
     ): DarkLedgerPageResult
+
+    /**
+     * B06-12-03: one bounded Asia/Shanghai natural-day page for a target date. Legacy fakes keep
+     * compiling and fail closed (never an empty page) until they wire this read.
+     */
+    suspend fun loadLedgerDay(
+        date: LocalDate,
+        cursor: LedgerCurrentStateReadPort.LedgerFlowCursor? = null,
+    ): DarkLedgerPageResult = DarkLedgerPageResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
 
     suspend fun loadTransactionDetail(transactionId: TransactionId): DarkTransactionDetailResult
 

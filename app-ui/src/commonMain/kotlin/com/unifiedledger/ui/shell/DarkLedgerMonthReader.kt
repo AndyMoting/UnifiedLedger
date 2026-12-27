@@ -10,20 +10,34 @@ import com.unifiedledger.application.SelectableMonthsResult
 import com.unifiedledger.application.sortLedgerEntryRowsForDisplay
 import com.unifiedledger.ui.P503LedgerFacade
 import kotlinx.coroutines.CancellationException
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
+import kotlin.time.Instant
+
+/**
+ * B06-T08: milliseconds until the next Asia/Shanghai local midnight for [now]. The ledger screen
+ * sleeps for this duration to refresh Today across midnight without polling.
+ */
+internal fun darkLedgerMillisUntilNextReportingDay(now: Instant): Long {
+    val today = MonthlyBuckets.localDate(now)
+    val nextMidnight = MonthlyBuckets.dayEndExclusive(today)
+    return (nextMidnight - now).inWholeMilliseconds.coerceAtLeast(1L)
+}
 
 internal fun loadLedgerMonthInLease(
     facade: P503LedgerFacade,
     requestedMonth: YearMonth?,
 ): DarkLedgerMonthResult {
-    val currentMonth =
+    val now =
         try {
-            MonthlyBuckets.currentMonth(facade.ledgerClock)
+            facade.ledgerClock.now()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             return DarkLedgerMonthResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
         }
+    val currentMonth = MonthlyBuckets.bucketKey(now)
+    val today = MonthlyBuckets.localDate(now)
     val target = requestedMonth ?: currentMonth
     val monthlyQuery =
         facade.queryMonthlyActivity
@@ -82,6 +96,9 @@ internal fun loadLedgerMonthInLease(
             summaries = darkMonthlySummaries(activity),
             budgetProgress = readBudgetProgress(facade, target),
             dayGroups = darkLedgerDayGroups(orderedRows, snapshot, catalog),
+            daySummaries = darkLedgerDaySummaries(activity),
+            daySummariesKnown = true,
+            today = today,
             total = total,
             nextCursor = page.nextCursor,
             latestActivityMonth = latestActivityMonth,
@@ -99,6 +116,40 @@ internal fun loadNextLedgerPageInLease(
             ?: return DarkLedgerPageResult.Unavailable(DARK_LEDGER_UNWIRED_MESSAGE)
     val page =
         when (val result = flowQuery.pageAfter(month, cursor)) {
+            is LedgerFlowPageResult.Success -> result.page
+            LedgerFlowPageResult.Unavailable ->
+                return DarkLedgerPageResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
+        }
+    val snapshot = facade.catalogSnapshot()
+    val catalog = facade.currentAuthoritativeCatalog()
+    val orderedRows = sortLedgerEntryRowsForDisplay(page.rows)
+    return DarkLedgerPageResult.Loaded(
+        items = orderedRows.map { row -> darkLedgerEntryItem(row, snapshot, catalog) },
+        nextCursor = page.nextCursor,
+    )
+}
+
+/**
+ * B06-12-03: one bounded Asia/Shanghai natural-day page for a target date that is not loaded in
+ * the month flow pages. Reuses the monthly page shape, display sort and entry projection.
+ */
+internal fun loadLedgerDayPageInLease(
+    facade: P503LedgerFacade,
+    date: LocalDate,
+    cursor: LedgerCurrentStateReadPort.LedgerFlowCursor?,
+): DarkLedgerPageResult {
+    val flowQuery =
+        facade.queryLedgerFlowPage
+            ?: return DarkLedgerPageResult.Unavailable(DARK_LEDGER_UNWIRED_MESSAGE)
+    val page =
+        when (
+            val result =
+                if (cursor == null) {
+                    flowQuery.firstPageOnDay(date)
+                } else {
+                    flowQuery.pageAfterOnDay(date, cursor)
+                }
+        ) {
             is LedgerFlowPageResult.Success -> result.page
             LedgerFlowPageResult.Unavailable ->
                 return DarkLedgerPageResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)

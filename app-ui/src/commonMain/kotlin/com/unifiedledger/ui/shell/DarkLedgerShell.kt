@@ -45,6 +45,7 @@ fun DarkLedgerShell(
     onExit: () -> Unit = {},
     tagMerchantGateway: DarkTagMerchantGateway? = null,
     lendingGateway: DarkLendingGateway? = null,
+    appResumeNonce: Int = 0,
 ) {
     val darkTheme = isDarkAppearance(LocalAppearancePreferences.current.appearance())
     var selectedTabName by rememberSaveable { mutableStateOf(initialTab.name) }
@@ -59,8 +60,10 @@ fun DarkLedgerShell(
     val restoreTerminal = darkShellRestoreTerminal(restoreConfirmHost?.terminalState, restoreTerminalEncoded)
     var ledgerRequestedMonthEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
     var insightsRequestedMonthEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
+    var calendarRequestedDateEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
     val ledgerRequestedMonth = darkDecodeMonthAnchor(ledgerRequestedMonthEncoded)
     val insightsRequestedMonth = darkDecodeMonthAnchor(insightsRequestedMonthEncoded)
+    val calendarRequestedDate = darkDecodeDateAnchor(calendarRequestedDateEncoded)
     var selectedAccount by remember { mutableStateOf<DarkAssetAccountItem?>(null) }
     var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     val unresolvedOperations = remember(ledgerGenerationKey) { DarkUnresolvedOperationHolder() }
@@ -140,6 +143,7 @@ fun DarkLedgerShell(
     var accountFlowNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var insightsNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var detailNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    var ledgerNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     val routeReplacementTransactionId = remaining6.routeReplacementTransactionId?.let(::TransactionId)
     val remaining6Wiring =
         rememberDarkShellRemaining6Wiring(
@@ -226,6 +230,7 @@ fun DarkLedgerShell(
         pendingExternalNavigationEncoded = pendingExternalNavigationEncoded,
         accountFlowNestedBackHandler = accountFlowNestedBackHandler,
         insightsNestedBackHandler = insightsNestedBackHandler,
+        ledgerNestedBackHandler = ledgerNestedBackHandler,
         onSelectedTabChange = { selectedTabName = it.name },
         onShowMineChange = { showMine = it },
         onShowSearchChange = { showSearch = it },
@@ -259,7 +264,11 @@ fun DarkLedgerShell(
         onPendingExternalNavigationEncodedChange = { pendingExternalNavigationEncoded = it },
         onAccountFlowNestedBackHandlerChange = { accountFlowNestedBackHandler = it },
         onInsightsNestedBackHandlerChange = { insightsNestedBackHandler = it },
+        onLedgerNestedBackHandlerChange = { ledgerNestedBackHandler = it },
         detailNestedBackHandler = detailNestedBackHandler,
         onDetailNestedBackHandlerChange = { detailNestedBackHandler = it },
+        calendarRequestedDate = calendarRequestedDate,
+        onCalendarRequestedDateChange = { calendarRequestedDateEncoded = darkEncodeDateAnchor(it) },
+        appResumeNonce = appResumeNonce,
     )
 }

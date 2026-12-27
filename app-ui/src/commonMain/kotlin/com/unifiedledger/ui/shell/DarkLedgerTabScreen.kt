@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,12 +37,14 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -59,6 +62,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.unifiedledger.application.MonthlyBuckets
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.ui.LocalAmountMask
@@ -71,7 +76,10 @@ import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import com.unifiedledger.ui.theme.ledgerAmountColor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSurface
@@ -91,6 +99,11 @@ fun DarkLedgerTabScreen(
     ledgerId: String = "",
     ledgerGenerationKey: Int = 0,
     onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
+    onOpenCalendarDate: (LocalDate) -> Unit = {},
+    onOpenQuickEntry: (() -> Unit)? = null,
+    onFocusedDayBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    appResumeNonce: Int = 0,
+    quickEntryActive: Boolean = false,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -101,27 +114,56 @@ fun DarkLedgerTabScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var loadSequence by remember { mutableStateOf(0L) }
+    var loadedDataVersion by remember { mutableStateOf<Int?>(null) }
+    var loadedScope by remember { mutableStateOf<DarkLedgerLoadedScope?>(null) }
+    var pendingTodayLocate by remember(ledgerGenerationKey) { mutableStateOf<DarkTodayLocateRequest?>(null) }
+    var retainedTodayEmptyQuickEntry by remember(ledgerGenerationKey) { mutableStateOf<DarkTodayEmptyQuickEntryTarget?>(null) }
+    var todayLocateSequence by remember(ledgerGenerationKey) { mutableStateOf(0L) }
+    var liveReportingToday by remember(ledgerGenerationKey) { mutableStateOf<LocalDate?>(null) }
     val scope = rememberCoroutineScope()
     val runtimeGeneration = readGateway?.runtimeGeneration
+    val latestDataVersion = rememberUpdatedState(dataVersion)
+    val latestLedgerGenerationKey = rememberUpdatedState(ledgerGenerationKey)
+    val latestLedgerId = rememberUpdatedState(ledgerId)
+    val latestGateway = rememberUpdatedState(readGateway)
     LaunchedEffect(loading, loadError, monthData, onHeaderStateChange) {
         if (onHeaderStateChange != null && (loading || loadError != null || monthData == null)) {
             onHeaderStateChange("", 0f)
         }
     }
 
-    LaunchedEffect(readGateway, dataVersion, requestedMonth, reloadNonce, runtimeGeneration, ledgerGenerationKey) {
+    LaunchedEffect(readGateway, dataVersion, requestedMonth, reloadNonce, runtimeGeneration, ledgerGenerationKey, ledgerId) {
         val requestSequence = loadSequence + 1L
         loadSequence = requestSequence
+        val requestDataVersion = dataVersion
         val gateway = readGateway
         if (gateway == null) {
             loading = false
             monthData = null
+            loadedScope = null
+            loadedDataVersion = null
+            pendingTodayLocate = null
+            retainedTodayEmptyQuickEntry =
+                darkTodayEmptyQuickEntryTargetAfterMonthLoad(
+                    target = retainedTodayEmptyQuickEntry,
+                    outcome = null,
+                    result = null,
+                )
             loadError = DARK_LEDGER_NOT_READY_MESSAGE
             return@LaunchedEffect
         }
-        loading = true
+        val keepLoadedContent =
+            darkLedgerKeepLoadedDuringRefresh(
+                loaded = loadedScope,
+                ledgerId = ledgerId,
+                ledgerGenerationKey = ledgerGenerationKey,
+                runtimeGeneration = runtimeGeneration,
+                requestedMonth = requestedMonth,
+            )
+        loading = !keepLoadedContent
         loadError = null
         loadMoreError = null
+        loadingMore = false
         val result =
             try {
                 gateway.loadLedgerMonth(requestedMonth)
@@ -150,6 +192,15 @@ fun DarkLedgerTabScreen(
                 // clean retryable error instead of keeping loading true forever.
                 loading = false
                 monthData = null
+                loadedScope = null
+                loadedDataVersion = null
+                pendingTodayLocate = null
+                retainedTodayEmptyQuickEntry =
+                    darkTodayEmptyQuickEntryTargetAfterMonthLoad(
+                        target = retainedTodayEmptyQuickEntry,
+                        outcome = outcome,
+                        result = result,
+                    )
                 loadingMore = false
                 loadMoreError = null
                 loadError = outcome.message
@@ -158,16 +209,53 @@ fun DarkLedgerTabScreen(
             DarkLedgerMonthLandingOutcome.Land -> Unit
         }
         loading = false
+        retainedTodayEmptyQuickEntry =
+            darkTodayEmptyQuickEntryTargetAfterMonthLoad(
+                target = retainedTodayEmptyQuickEntry,
+                outcome = DarkLedgerMonthLandingOutcome.Land,
+                result = result,
+            )
         when (result) {
             is DarkLedgerMonthResult.Loaded -> {
                 monthData = result.data
+                loadedDataVersion = requestDataVersion
+                loadedScope =
+                    DarkLedgerLoadedScope(
+                        ledgerId = ledgerId,
+                        ledgerGenerationKey = ledgerGenerationKey,
+                        runtimeGeneration = runtimeGeneration,
+                        month = result.data.month,
+                    )
                 loadingMore = false
+                pendingTodayLocate = darkLedgerPendingTodayLocateAfterMonthLoad(pendingTodayLocate, result)
             }
             is DarkLedgerMonthResult.Unavailable -> {
                 monthData = null
+                loadedScope = null
+                loadedDataVersion = null
+                pendingTodayLocate = null
                 loadingMore = false
                 loadError = result.message
             }
+        }
+    }
+
+    // B06-T08: refresh the live Asia/Shanghai reporting date on app resume and at each local
+    // midnight. The effect sleeps until the next Shanghai midnight, never polls in a loop.
+    LaunchedEffect(readGateway, runtimeGeneration, ledgerGenerationKey, ledgerId, appResumeNonce) {
+        val gateway = readGateway
+        if (gateway == null) {
+            liveReportingToday = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            val now = gateway.reportingNow()
+            if (now == null) {
+                liveReportingToday = null
+                break
+            }
+            liveReportingToday = MonthlyBuckets.localDate(now)
+            delay(darkLedgerMillisUntilNextReportingDay(now))
         }
     }
 
@@ -178,6 +266,16 @@ fun DarkLedgerTabScreen(
         if (gateway != null && current != null && cursor != null && !loadingMore) {
             loadingMore = true
             loadMoreError = null
+            val token =
+                DarkLedgerPageRequestToken(
+                    loadSequence = loadSequence,
+                    dataVersion = latestDataVersion.value,
+                    ledgerGenerationKey = latestLedgerGenerationKey.value,
+                    ledgerId = latestLedgerId.value,
+                    month = current.month,
+                    cursor = cursor,
+                    runtimeGeneration = gateway.runtimeGeneration,
+                )
             scope.launch {
                 val result =
                     try {
@@ -187,26 +285,61 @@ fun DarkLedgerTabScreen(
                     } catch (failure: Exception) {
                         DarkLedgerPageResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
                     }
+                val activeGateway = latestGateway.value
+                if (activeGateway !== gateway) return@launch
                 val latest = monthData
-                if (latest != null && latest.month == current.month && latest.nextCursor == cursor) {
-                    loadingMore = false
-                    when (result) {
-                        is DarkLedgerPageResult.Loaded -> {
-                            val merged =
-                                darkSortEntryItemsForDisplay(latest.items + result.items)
-                            monthData =
-                                latest.copy(
-                                    dayGroups = darkGroupEntryItemsByDay(merged),
-                                    nextCursor = result.nextCursor,
-                                )
-                        }
-                        is DarkLedgerPageResult.Unavailable -> {
-                            loadMoreError = result.message
+                val landing =
+                    DarkLedgerPageLandingState(
+                        loadSequence = loadSequence,
+                        dataVersion = latestDataVersion.value,
+                        ledgerGenerationKey = latestLedgerGenerationKey.value,
+                        ledgerId = latestLedgerId.value,
+                        month = latest?.month,
+                        nextCursor = latest?.nextCursor,
+                        runtimeGeneration = activeGateway.runtimeGeneration,
+                        runtimeGenerationCurrent = activeGateway.isCurrentGeneration(token.runtimeGeneration),
+                    )
+                when (darkLedgerPageAppendDecision(token, landing)) {
+                    is DarkLedgerPageAppendDecision.Reject -> Unit
+                    DarkLedgerPageAppendDecision.Apply -> {
+                        loadingMore = false
+                        if (latest == null) return@launch
+                        when (result) {
+                            is DarkLedgerPageResult.Loaded -> {
+                                val merged = darkMergeLedgerFlowItems(latest.items, result.items)
+                                monthData =
+                                    latest.copy(
+                                        dayGroups = darkGroupEntryItemsByDay(merged),
+                                        nextCursor = result.nextCursor,
+                                    )
+                            }
+                            is DarkLedgerPageResult.Unavailable -> {
+                                loadMoreError = result.message
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    val onTodayLocate: () -> Unit = {
+        val current = monthData
+        if (current != null) {
+            val intent = darkLedgerTodayLocateIntent(clockToday = readGateway?.currentReportingDate(), data = current)
+            liveReportingToday = intent.targetDate
+            todayLocateSequence += 1L
+            pendingTodayLocate = DarkTodayLocateRequest(targetDate = intent.targetDate, sequence = todayLocateSequence)
+            when {
+                intent.monthSwitchRequired -> onRequestedMonthChange(intent.targetMonth)
+                intent.refreshRequired -> reloadNonce += 1
+            }
+        }
+    }
+    val onManualMonthRequest: (YearMonth) -> Unit = { targetMonth ->
+        pendingTodayLocate = null
+        retainedTodayEmptyQuickEntry = null
+        onRequestedMonthChange(targetMonth)
     }
 
     Box(
@@ -240,13 +373,19 @@ fun DarkLedgerTabScreen(
                 if (data != null) {
                     DarkLedgerLoadedContent(
                         data = data,
+                        liveReportingToday = liveReportingToday,
+                        snapshotFresh = loadedDataVersion == dataVersion,
+                        quickEntryActive = quickEntryActive,
                         ledgerId = ledgerId,
                         ledgerGenerationKey = ledgerGenerationKey,
+                        dataVersion = dataVersion,
+                        readGateway = readGateway,
+                        loadSequence = loadSequence,
                         loadingMore = loadingMore,
                         loadMoreError = loadMoreError,
-                        onPreviousMonth = onRequestedMonthChange,
-                        onNextMonth = onRequestedMonthChange,
-                        onSelectMonth = onRequestedMonthChange,
+                        onPreviousMonth = onManualMonthRequest,
+                        onNextMonth = onManualMonthRequest,
+                        onSelectMonth = onManualMonthRequest,
                         onLoadMore = onLoadMore,
                         onOpenTransaction = onOpenTransaction,
                         onOpenRecycleBin = onOpenRecycleBin,
@@ -254,6 +393,16 @@ fun DarkLedgerTabScreen(
                         onOpenBudget = { onOpenBudget(data.month) },
                         onRetryBudget = { reloadNonce += 1 },
                         onHeaderStateChange = onHeaderStateChange,
+                        pendingTodayLocate = pendingTodayLocate,
+                        retainedTodayEmptyQuickEntry = retainedTodayEmptyQuickEntry,
+                        onRetainedTodayEmptyQuickEntryChange = { next -> retainedTodayEmptyQuickEntry = next },
+                        onTodayLocateHandled = { sequence ->
+                            if (pendingTodayLocate?.sequence == sequence) pendingTodayLocate = null
+                        },
+                        onLocateToday = onTodayLocate,
+                        onOpenCalendarDate = onOpenCalendarDate,
+                        onOpenQuickEntry = onOpenQuickEntry,
+                        onFocusedDayBackHandlerChanged = onFocusedDayBackHandlerChanged,
                     )
                 }
             }
@@ -264,8 +413,14 @@ fun DarkLedgerTabScreen(
 @Composable
 private fun DarkLedgerLoadedContent(
     data: DarkLedgerMonthData,
+    liveReportingToday: LocalDate?,
+    snapshotFresh: Boolean,
+    quickEntryActive: Boolean,
     ledgerId: String,
     ledgerGenerationKey: Int,
+    dataVersion: Int,
+    readGateway: DarkLedgerReadGateway?,
+    loadSequence: Long,
     loadingMore: Boolean,
     loadMoreError: String?,
     onPreviousMonth: (YearMonth) -> Unit,
@@ -278,7 +433,29 @@ private fun DarkLedgerLoadedContent(
     onOpenBudget: () -> Unit,
     onRetryBudget: () -> Unit,
     onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
+    pendingTodayLocate: DarkTodayLocateRequest?,
+    retainedTodayEmptyQuickEntry: DarkTodayEmptyQuickEntryTarget?,
+    onRetainedTodayEmptyQuickEntryChange: (DarkTodayEmptyQuickEntryTarget?) -> Unit,
+    onTodayLocateHandled: (Long) -> Unit,
+    onLocateToday: () -> Unit,
+    onOpenCalendarDate: (LocalDate) -> Unit,
+    onOpenQuickEntry: (() -> Unit)?,
+    onFocusedDayBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
 ) {
+    val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current
+    // B06-T08: Today is live: a midnight/resume refresh or a Today invocation can move it past
+    // the month snapshot's load-time date without waiting for the next full month read.
+    val effectiveToday = liveReportingToday ?: data.today
+    val preferences = LocalAppearancePreferences.current
+    val scope = rememberCoroutineScope()
+    val runtimeGeneration = readGateway?.runtimeGeneration
+    val latestGatewayLoaded = rememberUpdatedState(readGateway)
+    val latestDataVersionLoaded = rememberUpdatedState(dataVersion)
+    val latestLedgerGenerationLoaded = rememberUpdatedState(ledgerGenerationKey)
+    val latestLedgerIdLoaded = rememberUpdatedState(ledgerId)
+    val latestMonthLoaded = rememberUpdatedState(data.month)
+    val latestLoadSequenceLoaded = rememberUpdatedState(loadSequence)
     var showMonthPicker by remember { mutableStateOf(false) }
     var swipeState by remember { mutableStateOf(DarkLedgerSwipeState()) }
     val listState = rememberLazyListState()
@@ -305,98 +482,393 @@ private fun DarkLedgerLoadedContent(
             swipeState = swipeState.collapse()
         }
     }
-    LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .quietScrollEdge(
-                    enabled = true,
-                    alpha = { collapseProgress.value },
-                ),
-        state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "month-bar") {
-            DarkLedgerMonthBar(
+
+    // Appearance is read from the shared preferences port; height drags keep a local preview
+    // and persist only once when the gesture ends (collapse toggle persists on click).
+    val encodedAppearance = preferences.ledgerMountainAppearance()
+    val storedAppearance = remember(encodedAppearance) { darkMountainAppearanceDecode(encodedAppearance) }
+    val persistAppearance: (DarkMountainAppearance) -> Unit = { next ->
+        preferences.setLedgerMountainAppearance(darkMountainAppearanceEncode(next))
+    }
+
+    var preferredCurrency by remember(data.month, ledgerGenerationKey) { mutableStateOf<CurrencyUnit?>(null) }
+    val selectedCurrency = darkLedgerMountainSelectedCurrency(data.summaries, preferredCurrency)
+    val scene =
+        remember(data.month, data.daySummaries, selectedCurrency, masked) {
+            darkDaySceneModel(
                 month = data.month,
-                previous = edges.previous,
-                next = edges.next,
-                canPickMonth = data.selectableMonths.isNotEmpty(),
-                onPreviousMonth = onPreviousMonth,
-                onNextMonth = onNextMonth,
-                onOpenMonthPicker = { showMonthPicker = true },
-                progress = { collapseProgress.value },
+                daySummaries = data.daySummaries,
+                currency = selectedCurrency,
+                masked = masked,
             )
         }
-        item(key = "summary") {
-            DarkLedgerSummaryCard(
+
+    var rulerState by remember(data.month, ledgerGenerationKey) {
+        mutableStateOf(
+            darkInitialDateRulerState(
+                ledgerMonth = data.month,
+                today = effectiveToday,
+                selectableMonths = data.selectableMonths,
+                currentMonth = data.currentMonth,
+            ),
+        )
+    }
+    LaunchedEffect(data.month, effectiveToday, data.currentMonth, data.selectableMonths, ledgerGenerationKey) {
+        val bounds = darkDateRulerBounds(data.selectableMonths, effectiveToday, data.currentMonth)
+        rulerState = rulerState.syncLedgerMonth(data.month, effectiveToday, bounds)
+    }
+    val pendingRulerNavigation = rulerState.pendingNavigation
+    LaunchedEffect(pendingRulerNavigation) {
+        val navigation = pendingRulerNavigation ?: return@LaunchedEffect
+        rulerState = rulerState.consumeNavigation(navigation.sequence)
+        when (navigation) {
+            is DarkDateRulerNavigation.LocateToday -> onLocateToday()
+            is DarkDateRulerNavigation.OpenCalendar -> onOpenCalendarDate(navigation.date)
+        }
+    }
+    DisposableEffect(ledgerGenerationKey) {
+        onDispose { rulerState = rulerState.clearPendingNavigation() }
+    }
+
+    val flowItems =
+        remember(data.dayGroups, data.daySummaries, masked) {
+            darkBuildLedgerFlowItems(
+                items = data.dayGroups.flatMap { group -> group.items },
+                daySummaries = data.daySummaries,
+                masked = masked,
+            )
+        }
+    val todayLoadedCount =
+        flowItems.count { flowItem ->
+            flowItem is DarkLedgerFlowItem.Entry && flowItem.item.statisticsDate == effectiveToday
+        }
+    var todayEmptyDate by remember(data.month, ledgerGenerationKey) { mutableStateOf<LocalDate?>(null) }
+    var todayEmptyScrollRequest by remember(data.month, ledgerGenerationKey) { mutableStateOf(0) }
+    var todayEmptyScrollConsumed by remember(data.month, ledgerGenerationKey) { mutableStateOf(0) }
+    // T12-12-03: an empty state is shown only when the authoritative whole-day snapshot also
+    // confirms there is no transaction today (a reload after recording one hides a stale card).
+    val todaySummary = data.daySummaries.firstOrNull { summary -> summary.date == effectiveToday }
+    val showTodayEmpty =
+        darkLedgerShowTodayEmptyCard(
+            todayEmptyDate = todayEmptyDate,
+            today = effectiveToday,
+            loadedTodayCount = todayLoadedCount,
+            daySummariesKnown = data.daySummariesKnown,
+            todaySnapshotCount = todaySummary?.transactionCount,
+        )
+    val prefixKeys =
+        darkLedgerFlowPrefixKeys(
+            collapsed = storedAppearance.collapsed,
+            showTodayEmpty = showTodayEmpty,
+            isEmptyMonth = data.isEmptyMonth,
+        )
+
+    var focusedDayPaging by remember(data.month, ledgerGenerationKey) { mutableStateOf(DarkFocusedDayPaginationSession()) }
+    val focusedDay = focusedDayPaging.focusedDate
+    var focusedDayState by remember(data.month, ledgerGenerationKey) { mutableStateOf<DarkFocusedDayState>(DarkFocusedDayState.None) }
+    var focusedDayReloadNonce by remember(data.month, ledgerGenerationKey) { mutableStateOf(0) }
+    var focusedDayLoadMoreJob by remember(data.month, ledgerGenerationKey) { mutableStateOf<Job?>(null) }
+    val focusedDayBackHandler =
+        remember(focusedDayPaging) {
+            darkLedgerFocusedDayBackHandler(focusedDay) {
+                focusedDayLoadMoreJob?.cancel()
+                focusedDayLoadMoreJob = null
+                focusedDayPaging = focusedDayPaging.dismiss()
+                focusedDayState = DarkFocusedDayState.None
+            }
+        }
+    val latestOnFocusedDayBackHandlerChanged = rememberUpdatedState(onFocusedDayBackHandlerChanged)
+    DisposableEffect(focusedDayBackHandler) {
+        latestOnFocusedDayBackHandlerChanged.value(focusedDayBackHandler)
+        onDispose { latestOnFocusedDayBackHandlerChanged.value(null) }
+    }
+    DisposableEffect(data.month, ledgerGenerationKey) {
+        onDispose {
+            focusedDayLoadMoreJob?.cancel()
+            focusedDayLoadMoreJob = null
+        }
+    }
+    LaunchedEffect(
+        focusedDay,
+        focusedDayPaging.generation,
+        data.month,
+        dataVersion,
+        ledgerGenerationKey,
+        ledgerId,
+        runtimeGeneration,
+        readGateway,
+        loadSequence,
+        focusedDayReloadNonce,
+    ) {
+        val date = focusedDay ?: return@LaunchedEffect
+        val sessionToken = focusedDayPaging.beginPagination() ?: return@LaunchedEffect
+        val gateway = readGateway
+        if (gateway == null) {
+            if (focusedDayPaging.accepts(sessionToken)) {
+                focusedDayState = DarkFocusedDayState.Failed(date, DARK_LEDGER_READ_FAILED_MESSAGE)
+            }
+            return@LaunchedEffect
+        }
+        focusedDayState = DarkFocusedDayState.Loading(date)
+        val result =
+            try {
+                gateway.loadLedgerDay(date, null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkLedgerPageResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
+            }
+        if (focusedDayPaging.accepts(sessionToken)) {
+            focusedDayState = darkFocusedDayStateFrom(date, result)
+        }
+    }
+    val onFocusDayLoadMore: (LocalDate) -> Unit = { date ->
+        val gateway = readGateway
+        val currentState = focusedDayState as? DarkFocusedDayState.Loaded
+        val cursor = currentState?.nextCursor
+        val sessionToken = focusedDayPaging.beginPagination()
+        if (
+            gateway != null &&
+            currentState != null &&
+            currentState.date == date &&
+            cursor != null &&
+            !currentState.loadingMore &&
+            sessionToken != null &&
+            sessionToken.date == date
+        ) {
+            focusedDayState = currentState.copy(loadingMore = true, loadMoreError = null)
+            val token =
+                DarkLedgerPageRequestToken(
+                    loadSequence = loadSequence,
+                    dataVersion = dataVersion,
+                    ledgerGenerationKey = ledgerGenerationKey,
+                    ledgerId = ledgerId,
+                    month = data.month,
+                    cursor = cursor,
+                    runtimeGeneration = gateway.runtimeGeneration,
+                )
+            focusedDayLoadMoreJob?.cancel()
+            focusedDayLoadMoreJob =
+                scope.launch {
+                    val result =
+                        try {
+                            gateway.loadLedgerDay(date, cursor)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            DarkLedgerPageResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE)
+                        }
+                    val activeGateway = latestGatewayLoaded.value
+                    if (activeGateway !== gateway) return@launch
+                    // B06-T12: a response (success or failure) from a dismissed/retried focused-day
+                    // session must never land on the current session state.
+                    if (!focusedDayPaging.accepts(sessionToken)) return@launch
+                    val latest = focusedDayState as? DarkFocusedDayState.Loaded
+                    if (focusedDay != date || latest == null || latest.date != date) return@launch
+                    val landing =
+                        DarkLedgerPageLandingState(
+                            loadSequence = latestLoadSequenceLoaded.value,
+                            dataVersion = latestDataVersionLoaded.value,
+                            ledgerGenerationKey = latestLedgerGenerationLoaded.value,
+                            ledgerId = latestLedgerIdLoaded.value,
+                            month = latestMonthLoaded.value,
+                            nextCursor = latest.nextCursor,
+                            runtimeGeneration = activeGateway.runtimeGeneration,
+                            runtimeGenerationCurrent = activeGateway.isCurrentGeneration(token.runtimeGeneration),
+                        )
+                    if (darkLedgerPageAppendDecision(token, landing) != DarkLedgerPageAppendDecision.Apply) return@launch
+                    if (!focusedDayPaging.accepts(sessionToken)) return@launch
+                    when (result) {
+                        is DarkLedgerPageResult.Loaded -> {
+                            val merged = darkMergeLedgerFlowItems(latest.items, result.items)
+                            focusedDayState =
+                                latest.copy(
+                                    items = merged,
+                                    nextCursor = result.nextCursor,
+                                    loadingMore = false,
+                                    loadMoreError = null,
+                                )
+                        }
+                        is DarkLedgerPageResult.Unavailable -> {
+                            focusedDayState = latest.copy(loadingMore = false, loadMoreError = result.message)
+                        }
+                    }
+                }
+        }
+    }
+
+    val applyTodayPlan: suspend (DarkLedgerTodayPlan, List<String>) -> Unit = { plan, currentPrefixKeys ->
+        when (plan) {
+            is DarkLedgerTodayPlan.ScrollToLoadedDay -> {
+                val index = darkLedgerScrollIndexForDate(currentPrefixKeys, flowItems, plan.date)
+                if (index != null) listState.scrollToItem(index)
+                focusedDayLoadMoreJob?.cancel()
+                focusedDayLoadMoreJob = null
+                focusedDayPaging = focusedDayPaging.dismiss()
+                focusedDayState = DarkFocusedDayState.None
+                todayEmptyDate = null
+            }
+            is DarkLedgerTodayPlan.ReadDayWindow -> {
+                focusedDayLoadMoreJob?.cancel()
+                focusedDayLoadMoreJob = null
+                todayEmptyDate = null
+                focusedDayPaging = focusedDayPaging.enter(plan.date)
+                focusedDayState = DarkFocusedDayState.Loading(plan.date)
+            }
+            is DarkLedgerTodayPlan.EmptyDay -> {
+                focusedDayLoadMoreJob?.cancel()
+                focusedDayLoadMoreJob = null
+                focusedDayPaging = focusedDayPaging.dismiss()
+                focusedDayState = DarkFocusedDayState.None
+                todayEmptyDate = plan.date
+                todayEmptyScrollRequest += 1
+            }
+            is DarkLedgerTodayPlan.SwitchMonth -> Unit
+        }
+    }
+
+    LaunchedEffect(
+        pendingTodayLocate,
+        data.month,
+        data.today,
+        data.dayGroups,
+        data.daySummaries,
+        data.daySummariesKnown,
+        snapshotFresh,
+        dataVersion,
+        ledgerGenerationKey,
+        listState,
+    ) {
+        val pending = pendingTodayLocate ?: return@LaunchedEffect
+        val targetMonth = YearMonth(pending.targetDate.year, pending.targetDate.month)
+        if (data.month != targetMonth) return@LaunchedEffect
+        // Wait for the refreshed snapshot (live Today date and current dataVersion) before
+        // consuming the one-shot locate, so a stale month snapshot cannot strand Today.
+        if (!snapshotFresh || data.today != pending.targetDate) return@LaunchedEffect
+        val currentPrefixKeys =
+            darkLedgerFlowPrefixKeys(
+                collapsed = storedAppearance.collapsed,
+                showTodayEmpty = todayEmptyDate == effectiveToday && todayLoadedCount == 0,
+                isEmptyMonth = data.isEmptyMonth,
+            )
+        val plan = darkLedgerTodayPlan(data = data, loadedItems = data.items, today = pending.targetDate)
+        applyTodayPlan(plan, currentPrefixKeys)
+        onTodayLocateHandled(pending.sequence)
+    }
+
+    DarkTodayEmptyQuickEntryEffects(
+        retainedTarget = retainedTodayEmptyQuickEntry,
+        onRetainedTargetChange = onRetainedTodayEmptyQuickEntryChange,
+        quickEntryActive = quickEntryActive,
+        dataVersion = dataVersion,
+        snapshotFresh = snapshotFresh,
+        data = data,
+        effectiveToday = effectiveToday,
+        storedAppearance = storedAppearance,
+        todayEmptyDate = todayEmptyDate,
+        todayLoadedCount = todayLoadedCount,
+        ledgerGenerationKey = ledgerGenerationKey,
+        listState = listState,
+        applyTodayPlan = applyTodayPlan,
+    )
+
+    // T08-08-03: locating Today when it is empty must bring the empty card into view even when
+    // the user was scrolled deep in the month; wait for the card item to be composed first.
+    DarkLedgerTodayEmptyScrollEffect(
+        todayEmptyScrollRequest = todayEmptyScrollRequest,
+        todayEmptyScrollConsumed = todayEmptyScrollConsumed,
+        showTodayEmpty = showTodayEmpty,
+        collapsed = storedAppearance.collapsed,
+        isEmptyMonth = data.isEmptyMonth,
+        listState = listState,
+        onConsumed = { consumed -> todayEmptyScrollConsumed = consumed },
+    )
+
+    if (focusedDay != null) {
+        val focusedDate = focusedDay
+        if (focusedDate != null) {
+            DarkFocusedDayFlow(
+                date = focusedDate,
+                today = effectiveToday,
+                state = focusedDayState,
                 data = data,
-                onOpenBudget = onOpenBudget,
-                onRetryBudget = onRetryBudget,
-                ledgerId = ledgerId,
-                ledgerGenerationKey = ledgerGenerationKey,
+                masked = masked,
+                swipeState = swipeState,
+                onOpenRowChange = { target ->
+                    swipeState = if (target == null) swipeState.collapse() else swipeState.open(target)
+                },
+                onRecategorize = { transactionId ->
+                    swipeState = swipeState.collapse()
+                    onOpenTransaction(transactionId)
+                },
+                onVoid = { transactionId ->
+                    swipeState = swipeState.collapse()
+                    onSwipeVoid(transactionId)
+                },
+                onOpenTransaction = onOpenTransaction,
+                onBack = {
+                    focusedDayLoadMoreJob?.cancel()
+                    focusedDayLoadMoreJob = null
+                    focusedDayPaging = focusedDayPaging.dismiss()
+                    focusedDayState = DarkFocusedDayState.None
+                },
+                onRetry = {
+                    focusedDayLoadMoreJob?.cancel()
+                    focusedDayLoadMoreJob = null
+                    focusedDayPaging = focusedDayPaging.retry()
+                    focusedDayReloadNonce += 1
+                },
+                onLoadMore = { onFocusDayLoadMore(focusedDate) },
+                onOpenQuickEntry = onOpenQuickEntry,
+                modifier = Modifier.fillMaxSize(),
             )
         }
-        if (data.isEmptyMonth) {
-            item(key = "empty") {
-                val latestMonth = darkEmptyMonthSuggestion(data)
-                if (latestMonth != null) {
-                    DarkLedgerEmptyCard(
-                        text = "这个月还没有记账",
-                        latestMonthText = "最近有账单的月份：${latestMonth.year}年${latestMonth.month.ordinal + 1}月",
-                        actionText = "前往查看",
-                        onAction = { onSelectMonth(latestMonth) },
+    } else {
+        val openQuickEntryFromTodayEmpty =
+            onOpenQuickEntry?.let { openQuickEntry ->
+                {
+                    onRetainedTodayEmptyQuickEntryChange(
+                        DarkTodayEmptyQuickEntryTarget(
+                            date = effectiveToday,
+                            dataVersionAtLaunch = dataVersion,
+                        ),
                     )
-                } else {
-                    DarkLedgerEmptyCard(text = "这个月还没有记账")
+                    openQuickEntry()
                 }
             }
-        }
-        data.dayGroups.forEach { group ->
-            item(key = "day-${group.date}") {
-                Text(
-                    text = "${group.label} · ${group.count} 笔",
-                    color = DarkLedgerTheme.colors.muted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            items(group.items, key = { it.transactionId.value }) { item ->
-                DarkLedgerSwipeRow(
-                    item = item,
-                    openRowId = swipeState.openRowId,
-                    onOpenRowChange = { target ->
-                        swipeState =
-                            if (target == null) {
-                                swipeState.collapse()
-                            } else {
-                                swipeState.open(target)
-                            }
-                    },
-                    onRecategorize = { transactionId ->
-                        swipeState = swipeState.collapse()
-                        onOpenTransaction(transactionId)
-                    },
-                    onVoid = { transactionId ->
-                        swipeState = swipeState.collapse()
-                        onSwipeVoid(transactionId)
-                    },
-                    onClick = { onOpenTransaction(item.transactionId) },
-                )
-            }
-        }
-        if (data.nextCursor != null || loadingMore || loadMoreError != null) {
-            item(key = "load-more") {
-                DarkLedgerLoadMoreFooter(
-                    loadingMore = loadingMore,
-                    errorMessage = loadMoreError,
-                    canLoadMore = data.nextCursor != null,
-                    onLoadMore = onLoadMore,
-                )
-            }
-        }
+        DarkLedgerMonthListView(
+            data = data,
+            effectiveToday = effectiveToday,
+            masked = masked,
+            listState = listState,
+            collapseProgress = { collapseProgress.value },
+            storedAppearance = storedAppearance,
+            scene = scene,
+            selectedCurrency = selectedCurrency,
+            onSelectCurrency = { currency -> preferredCurrency = currency },
+            rulerState = rulerState,
+            onRulerStateChange = { next -> rulerState = next },
+            onPersistAppearance = persistAppearance,
+            showTodayEmpty = showTodayEmpty,
+            onOpenQuickEntry = openQuickEntryFromTodayEmpty,
+            flowItems = flowItems,
+            loadingMore = loadingMore,
+            loadMoreError = loadMoreError,
+            swipeState = swipeState,
+            onSwipeStateChange = { next -> swipeState = next },
+            edges = edges,
+            onPreviousMonth = onPreviousMonth,
+            onNextMonth = onNextMonth,
+            onSelectMonth = onSelectMonth,
+            onOpenMonthPicker = { showMonthPicker = true },
+            onLoadMore = onLoadMore,
+            onOpenTransaction = onOpenTransaction,
+            onSwipeVoid = onSwipeVoid,
+            onOpenBudget = onOpenBudget,
+            onRetryBudget = onRetryBudget,
+            ledgerId = ledgerId,
+            ledgerGenerationKey = ledgerGenerationKey,
+        )
     }
     if (showMonthPicker) {
         DarkMonthPickerDialog(
@@ -411,6 +883,266 @@ private fun DarkLedgerLoadedContent(
                 )
             },
         )
+    }
+}
+
+@Composable
+private fun DarkTodayEmptyQuickEntryEffects(
+    retainedTarget: DarkTodayEmptyQuickEntryTarget?,
+    onRetainedTargetChange: (DarkTodayEmptyQuickEntryTarget?) -> Unit,
+    quickEntryActive: Boolean,
+    dataVersion: Int,
+    snapshotFresh: Boolean,
+    data: DarkLedgerMonthData,
+    effectiveToday: LocalDate,
+    storedAppearance: DarkMountainAppearance,
+    todayEmptyDate: LocalDate?,
+    todayLoadedCount: Int,
+    ledgerGenerationKey: Int,
+    listState: LazyListState,
+    applyTodayPlan: suspend (DarkLedgerTodayPlan, List<String>) -> Unit,
+) {
+    // B06-T08: a quick entry launched from the Today empty card keeps its target day until the
+    // refreshed snapshot lands after saving; cancelling the sheet without a write drops it.
+    LaunchedEffect(retainedTarget, quickEntryActive, dataVersion) {
+        val retained = retainedTarget ?: return@LaunchedEffect
+        val next = darkTodayEmptyQuickEntryTargetAfterSheet(retained, quickEntryActive, dataVersion)
+        if (next != retained) onRetainedTargetChange(next)
+    }
+    LaunchedEffect(
+        retainedTarget,
+        quickEntryActive,
+        snapshotFresh,
+        dataVersion,
+        data.month,
+        data.today,
+        data.dayGroups,
+        data.daySummaries,
+        data.daySummariesKnown,
+        effectiveToday,
+        ledgerGenerationKey,
+        listState,
+    ) {
+        val retained =
+            darkTodayEmptyQuickEntryTargetReady(
+                target = retainedTarget,
+                quickEntryActive = quickEntryActive,
+                dataVersion = dataVersion,
+                snapshotFresh = snapshotFresh,
+                loadedToday = data.today,
+            ) ?: return@LaunchedEffect
+        if (retained.date != effectiveToday) {
+            onRetainedTargetChange(null)
+            return@LaunchedEffect
+        }
+        val currentPrefixKeys =
+            darkLedgerFlowPrefixKeys(
+                collapsed = storedAppearance.collapsed,
+                showTodayEmpty = todayEmptyDate == effectiveToday && todayLoadedCount == 0,
+                isEmptyMonth = data.isEmptyMonth,
+            )
+        val plan = darkLedgerTodayPlan(data = data, loadedItems = data.items, today = retained.date)
+        applyTodayPlan(plan, currentPrefixKeys)
+        onRetainedTargetChange(null)
+    }
+}
+
+@Composable
+private fun DarkLedgerTodayEmptyScrollEffect(
+    todayEmptyScrollRequest: Int,
+    todayEmptyScrollConsumed: Int,
+    showTodayEmpty: Boolean,
+    collapsed: Boolean,
+    isEmptyMonth: Boolean,
+    listState: LazyListState,
+    onConsumed: (Int) -> Unit,
+) {
+    LaunchedEffect(todayEmptyScrollRequest, showTodayEmpty, collapsed, isEmptyMonth, listState) {
+        if (todayEmptyScrollRequest == 0 || todayEmptyScrollRequest == todayEmptyScrollConsumed || !showTodayEmpty) return@LaunchedEffect
+        val prefixKeys =
+            darkLedgerFlowPrefixKeys(
+                collapsed = collapsed,
+                showTodayEmpty = true,
+                isEmptyMonth = isEmptyMonth,
+            )
+        val index = prefixKeys.indexOf("today-empty")
+        if (index >= 0) {
+            listState.scrollToItem(index)
+            onConsumed(todayEmptyScrollRequest)
+        }
+    }
+}
+
+@Composable
+private fun DarkLedgerMonthListView(
+    data: DarkLedgerMonthData,
+    effectiveToday: LocalDate,
+    masked: Boolean,
+    listState: LazyListState,
+    collapseProgress: () -> Float,
+    storedAppearance: DarkMountainAppearance,
+    scene: DaySceneModel,
+    selectedCurrency: CurrencyUnit?,
+    onSelectCurrency: (CurrencyUnit) -> Unit,
+    rulerState: DarkDateRulerState,
+    onRulerStateChange: (DarkDateRulerState) -> Unit,
+    onPersistAppearance: (DarkMountainAppearance) -> Unit,
+    showTodayEmpty: Boolean,
+    onOpenQuickEntry: (() -> Unit)?,
+    flowItems: List<DarkLedgerFlowItem>,
+    loadingMore: Boolean,
+    loadMoreError: String?,
+    swipeState: DarkLedgerSwipeState,
+    onSwipeStateChange: (DarkLedgerSwipeState) -> Unit,
+    edges: MonthStepEdges,
+    onPreviousMonth: (YearMonth) -> Unit,
+    onNextMonth: (YearMonth) -> Unit,
+    onSelectMonth: (YearMonth) -> Unit,
+    onOpenMonthPicker: () -> Unit,
+    onLoadMore: () -> Unit,
+    onOpenTransaction: (TransactionId) -> Unit,
+    onSwipeVoid: (TransactionId) -> Unit,
+    onOpenBudget: () -> Unit,
+    onRetryBudget: () -> Unit,
+    ledgerId: String,
+    ledgerGenerationKey: Int,
+) {
+    val colors = DarkLedgerTheme.colors
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val availableHeight = maxHeight
+        LazyColumn(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .quietScrollEdge(
+                        enabled = true,
+                        alpha = collapseProgress,
+                    ),
+            state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = LocalDockClearance.current),
+            verticalArrangement = Arrangement.Top,
+        ) {
+            item(key = "month-bar") {
+                Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                    DarkLedgerMonthBar(
+                        month = data.month,
+                        previous = edges.previous,
+                        next = edges.next,
+                        canPickMonth = data.selectableMonths.isNotEmpty(),
+                        onPreviousMonth = onPreviousMonth,
+                        onNextMonth = onNextMonth,
+                        onOpenMonthPicker = onOpenMonthPicker,
+                        progress = collapseProgress,
+                    )
+                }
+            }
+            item(key = "mountain") {
+                Box(
+                    modifier =
+                        Modifier.fillMaxWidth().padding(
+                            bottom = if (storedAppearance.collapsed) 12.dp else 4.dp,
+                        ),
+                ) {
+                    DarkMountainSection(
+                        scene = scene,
+                        storedAppearance = storedAppearance,
+                        availableHeight = availableHeight,
+                        previewDate = rulerState.previewDate,
+                        today = effectiveToday,
+                        masked = masked,
+                        selectedCurrency = selectedCurrency,
+                        currencies = darkLedgerMountainCurrencies(data.summaries),
+                        onSelectCurrency = onSelectCurrency,
+                        onPersistAppearance = onPersistAppearance,
+                    )
+                }
+            }
+            if (!storedAppearance.collapsed) {
+                item(key = "date-ruler") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                        DarkDateRuler(
+                            state = rulerState,
+                            onPreviewDate = { date -> onRulerStateChange(rulerState.previewTo(date)) },
+                            onCommitPreview = { onRulerStateChange(rulerState.tapPreview()) },
+                            onCommitDate = { date -> onRulerStateChange(rulerState.commit(date)) },
+                            onCancelDrag = { onRulerStateChange(rulerState.cancelDrag()) },
+                            onReturnToToday = { onRulerStateChange(rulerState.returnToToday()) },
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+            item(key = "summary") {
+                Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                    DarkLedgerSummaryCard(
+                        data = data,
+                        onOpenBudget = onOpenBudget,
+                        onRetryBudget = onRetryBudget,
+                        ledgerId = ledgerId,
+                        ledgerGenerationKey = ledgerGenerationKey,
+                    )
+                }
+            }
+            if (showTodayEmpty) {
+                item(key = "today-empty") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                        DarkLedgerTodayEmptyCard(
+                            date = effectiveToday,
+                            today = effectiveToday,
+                            onOpenQuickEntry = onOpenQuickEntry,
+                        )
+                    }
+                }
+            }
+            if (data.isEmptyMonth) {
+                item(key = "empty") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                        val latestMonth = darkEmptyMonthSuggestion(data)
+                        if (latestMonth != null) {
+                            DarkLedgerEmptyCard(
+                                text = "这个月还没有记账",
+                                latestMonthText = "最近有账单的月份：${latestMonth.year}年${latestMonth.month.ordinal + 1}月",
+                                actionText = "前往查看",
+                                onAction = { onSelectMonth(latestMonth) },
+                            )
+                        } else {
+                            DarkLedgerEmptyCard(text = "这个月还没有记账")
+                        }
+                    }
+                }
+            }
+            items(items = flowItems, key = { flowItem -> flowItem.key }) { flowItem ->
+                val openRowChange: (String?) -> Unit = { target ->
+                    onSwipeStateChange(if (target == null) swipeState.collapse() else swipeState.open(target))
+                }
+                DarkLedgerFlowRow(
+                    flowItem = flowItem,
+                    swipeState = swipeState,
+                    onOpenRowChange = openRowChange,
+                    onRecategorize = { transactionId ->
+                        onSwipeStateChange(swipeState.collapse())
+                        onOpenTransaction(transactionId)
+                    },
+                    onVoid = { transactionId ->
+                        onSwipeStateChange(swipeState.collapse())
+                        onSwipeVoid(transactionId)
+                    },
+                    onOpenTransaction = onOpenTransaction,
+                )
+            }
+            if (data.nextCursor != null || loadingMore || loadMoreError != null) {
+                item(key = "load-more") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                        DarkLedgerLoadMoreFooter(
+                            loadingMore = loadingMore,
+                            errorMessage = loadMoreError,
+                            canLoadMore = data.nextCursor != null,
+                            onLoadMore = onLoadMore,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -948,11 +1680,12 @@ private fun DarkLedgerPrivacyEyeIcon() {
 internal fun DarkLedgerEntryRow(
     item: DarkLedgerEntryItem,
     onClick: () -> Unit,
+    edge: DarkLedgerFlowCardEdge = DarkLedgerFlowCardEdge.SINGLE,
 ) {
     val colors = DarkLedgerTheme.colors
     val style = DarkLedgerTheme.style
     val masked = LocalAmountMask.current
-    val shape = RoundedCornerShape(style.cardCornerRadius)
+    val shape = darkFlowRowShape(edge, style.cardCornerRadius)
     val subtitle = darkEntrySubtitleLine(item)
     val tabularStyle = TextStyle(fontFeatureSettings = DARK_LEDGER_TABULAR_NUM_FEATURE)
     val interactionSource = remember { MutableInteractionSource() }
@@ -984,58 +1717,70 @@ internal fun DarkLedgerEntryRow(
         color = rowBackground,
         contentColor = colors.ink,
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = item.title,
-                        color = colors.ink,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (subtitle != null) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
-                            text = subtitle,
-                            color = colors.muted,
-                            fontSize = 12.sp,
+                            text = item.title,
+                            color = colors.ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                }
-                Spacer(Modifier.size(10.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    if (item.amountLines.isEmpty()) {
-                        val absence = item.amountAbsenceText
-                        if (absence != null) {
+                        if (subtitle != null) {
                             Text(
-                                text = absence,
-                                color = colors.faint,
+                                text = subtitle,
+                                color = colors.muted,
                                 fontSize = 12.sp,
-                            )
-                        }
-                    } else {
-                        item.amountLines.forEach { line ->
-                            Text(
-                                text = darkLedgerSignedRowAmount(line.minorUnits, line.text, masked),
-                                style = tabularStyle,
-                                textAlign = TextAlign.End,
-                                color = darkLedgerRowAmountColor(colors, item.kind, line.minorUnits),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    Spacer(Modifier.size(10.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        if (item.amountLines.isEmpty()) {
+                            val absence = item.amountAbsenceText
+                            if (absence != null) {
+                                Text(
+                                    text = absence,
+                                    color = colors.faint,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        } else {
+                            item.amountLines.forEach { line ->
+                                Text(
+                                    text = darkLedgerSignedRowAmount(line.minorUnits, line.text, masked),
+                                    style = tabularStyle,
+                                    textAlign = TextAlign.End,
+                                    color = darkLedgerRowAmountColor(colors, item.kind, line.minorUnits),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
+            }
+            if (edge == DarkLedgerFlowCardEdge.FIRST || edge == DarkLedgerFlowCardEdge.MIDDLE) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(1.dp)
+                            .background(colors.line),
+                )
             }
         }
     }

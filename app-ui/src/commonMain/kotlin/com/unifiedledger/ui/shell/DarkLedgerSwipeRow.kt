@@ -46,6 +46,18 @@ private val DARK_SWIPE_ACTION_BUTTON_WIDTH: Dp = 76.dp
 
 internal val DARK_SWIPE_REVEAL_WIDTH: Dp = DARK_SWIPE_ACTION_BUTTON_WIDTH * 2
 
+/** Rounded container shape per row edge: only the first/last (or single) row owns corner radii. */
+internal fun darkFlowRowShape(
+    edge: DarkLedgerFlowCardEdge,
+    radius: Dp,
+): RoundedCornerShape =
+    when (edge) {
+        DarkLedgerFlowCardEdge.SINGLE -> RoundedCornerShape(radius)
+        DarkLedgerFlowCardEdge.FIRST -> RoundedCornerShape(topStart = radius, topEnd = radius, bottomEnd = 0.dp, bottomStart = 0.dp)
+        DarkLedgerFlowCardEdge.MIDDLE -> RoundedCornerShape(0.dp)
+        DarkLedgerFlowCardEdge.LAST -> RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomEnd = radius, bottomStart = radius)
+    }
+
 /**
  * Wraps one opaque ledger row with a left-swipe reveal of 「改分类」 and 「作废」. Vertical drags
  * belong to the list, only one row is open at a time, and a full swipe never auto-triggers void.
@@ -60,6 +72,7 @@ internal fun DarkLedgerSwipeRow(
     onVoid: (TransactionId) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    edge: DarkLedgerFlowCardEdge = DarkLedgerFlowCardEdge.SINGLE,
 ) {
     val colors = DarkLedgerTheme.colors
     val style = DarkLedgerTheme.style
@@ -79,7 +92,7 @@ internal fun DarkLedgerSwipeRow(
     val latestOnOpenRowChange = rememberUpdatedState(onOpenRowChange)
     val latestRecategorize = rememberUpdatedState(onRecategorize)
     val latestVoid = rememberUpdatedState(onVoid)
-    val shape = RoundedCornerShape(style.cardCornerRadius)
+    val shape = darkFlowRowShape(edge, style.cardCornerRadius)
     val dragOffset = with(density) { dragOffsetPx.toDp() }
     val rowOffset = if (dragging) dragOffset else settledOffset
     val recategorizeLabel =
@@ -210,6 +223,7 @@ internal fun DarkLedgerSwipeRow(
             DarkLedgerEntryRow(
                 item = item,
                 onClick = onRowClick,
+                edge = edge,
             )
         }
     }

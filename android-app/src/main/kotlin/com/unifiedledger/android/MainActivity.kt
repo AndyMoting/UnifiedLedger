@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,8 @@ import kotlinx.coroutines.SupervisorJob
 import java.security.SecureRandom
 
 class MainActivity : ComponentActivity() {
+    private val shellResumeNonce = mutableStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // D-203 startup trace: the earliest application-code point of the cold-start path.
         StartupTrace.emit("entry.activityCreate")
@@ -294,6 +297,7 @@ class MainActivity : ComponentActivity() {
                         backHandler = { enabled, back ->
                             BackHandler(enabled = enabled, onBack = back)
                         },
+                        appResumeNonce = shellResumeNonce.value,
                         onExit = { finish() },
                     )
                 } else {
@@ -336,6 +340,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onResume() {
         super.onResume()
+        shellResumeNonce.value += 1
         ledgerProcessHolderFor(this)?.externalNavigationChannel?.onHostResumed(this)
     }
 

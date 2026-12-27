@@ -5,16 +5,23 @@ import com.unifiedledger.application.P806CalendarDayView
 import com.unifiedledger.application.P806CalendarView
 import com.unifiedledger.application.P806Window
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.shell.CALENDAR_CELL_PRESENCE_TEXT
 import com.unifiedledger.ui.shell.CALENDAR_DAY_EMPTY_ACTION
 import com.unifiedledger.ui.shell.CALENDAR_DAY_EMPTY_TEXT
 import com.unifiedledger.ui.shell.CALENDAR_MASKED_ENTRY_ACCESSIBILITY_TEXT
 import com.unifiedledger.ui.shell.CALENDAR_MONTH_OVERFLOW_TEXT
+import com.unifiedledger.ui.shell.CalendarCellAmountDisplay
 import com.unifiedledger.ui.shell.CalendarController
 import com.unifiedledger.ui.shell.CalendarDayData
 import com.unifiedledger.ui.shell.CalendarDisplayMode
 import com.unifiedledger.ui.shell.CalendarMonthAmountsResult
 import com.unifiedledger.ui.shell.CalendarReadResult
+import com.unifiedledger.ui.shell.calendarCellAmountDisplay
+import com.unifiedledger.ui.shell.calendarCellAmountFitsWidth
+import com.unifiedledger.ui.shell.calendarCellCompactAmountText
+import com.unifiedledger.ui.shell.calendarCellDateFontSizeSp
 import com.unifiedledger.ui.shell.calendarCellPrimaryText
+import com.unifiedledger.ui.shell.calendarCellTransactionCountLabel
 import com.unifiedledger.ui.shell.calendarContentItemCount
 import com.unifiedledger.ui.shell.calendarCurrencyOptionLabels
 import com.unifiedledger.ui.shell.calendarDayCellAccessibilityText
@@ -31,6 +38,7 @@ import com.unifiedledger.ui.shell.calendarGridWeeks
 import com.unifiedledger.ui.shell.calendarMonthAmounts
 import com.unifiedledger.ui.shell.calendarMonthTitle
 import com.unifiedledger.ui.shell.calendarSummaryAmountText
+import com.unifiedledger.ui.shell.calendarTextFitsWidth
 import com.unifiedledger.ui.shell.calendarWeekdayLabels
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
@@ -266,6 +274,114 @@ class CalendarPresentationTest {
             )
         assertEquals(CalendarMonthAmountsResult.Overflow, calendarMonthAmounts(view, darkInsightsCny))
         assertEquals("月度合计金额超出可计算范围，无法显示汇总。", CALENDAR_MONTH_OVERFLOW_TEXT)
+    }
+
+    @Test
+    fun narrowLargeFontCellsFallBackToThePresenceMarkerWhileSelectedSummaryKeepsExactAmount() {
+        // A phone-width cell at normal font cannot fit a full amount with its currency code.
+        assertFalse(calendarCellAmountFitsWidth("250.00 CNY", availableWidthDp = 38f, fontSizeSp = 9f, fontScale = 1f))
+        // Large font makes even a short amount overflow while a wide window still fits it.
+        assertFalse(calendarCellAmountFitsWidth("12.00", availableWidthDp = 38f, fontSizeSp = 9f, fontScale = 2f))
+        assertTrue(calendarCellAmountFitsWidth("12.00", availableWidthDp = 120f, fontSizeSp = 9f, fontScale = 1f))
+        assertFalse(calendarCellAmountFitsWidth("", 120f))
+        assertFalse(calendarCellAmountFitsWidth("12.00", 0f))
+        assertFalse(calendarCellAmountFitsWidth("12.00", 120f, fontScale = 0f))
+        assertEquals(CALENDAR_CELL_PRESENCE_TEXT, calendarCellCompactAmountText(transactionCount = 2))
+        assertEquals("—", calendarCellCompactAmountText(transactionCount = 0))
+        // The selected-day summary still renders the exact original amount and currency.
+        val day = presentationDay()
+        assertEquals("净支出 250.00 CNY · 普通收入 2000.00 CNY", calendarDaySummaryText(day, darkInsightsCny, privacyHidden = false))
+    }
+
+    @Test
+    fun narrowLargeFontCellsNeverEllipsizeTheFallbackAndBoundDateTypography() {
+        // Wide cell: the exact amount is shown.
+        assertEquals(
+            CalendarCellAmountDisplay.FullAmount("12.00 CNY"),
+            calendarCellAmountDisplay("12.00 CNY", transactionCount = 1, availableWidthDp = 120f, fontScale = 1f),
+        )
+        // 38dp phone cell at 1x: the amount does not fit, compact "有账" fits and is used intact.
+        assertEquals(
+            CalendarCellAmountDisplay.CompactText(CALENDAR_CELL_PRESENCE_TEXT),
+            calendarCellAmountDisplay("250.00 CNY", transactionCount = 2, availableWidthDp = 38f, fontScale = 1f),
+        )
+        // 24dp cell at 2x font: even "有账" (36dp) cannot fit. Fall back to a guaranteed-fit dot,
+        // never to a Text that Compose would truncate to "…".
+        assertEquals(
+            CalendarCellAmountDisplay.PresenceMarker(hasTransactions = true),
+            calendarCellAmountDisplay("250.00 CNY", transactionCount = 2, availableWidthDp = 24f, fontScale = 2f),
+        )
+        assertEquals(
+            CalendarCellAmountDisplay.PresenceMarker(hasTransactions = false),
+            calendarCellAmountDisplay("250.00 CNY", transactionCount = 0, availableWidthDp = 16f, fontScale = 2f),
+        )
+        // The one-glyph absence dash still fits at 2x in a 24dp cell (1em * 9sp * 2 = 18dp).
+        assertEquals(
+            CalendarCellAmountDisplay.CompactText("—"),
+            calendarCellAmountDisplay("0.00 CNY", transactionCount = 0, availableWidthDp = 24f, fontScale = 2f),
+        )
+
+        // Date typography shrinks only as needed and never exceeds the preferred 12sp.
+        assertEquals(12f, calendarCellDateFontSizeSp("31", availableWidthDp = 60f, fontScale = 2f))
+        val narrowDateSize = calendarCellDateFontSizeSp("31", availableWidthDp = 24f, fontScale = 2f)
+        assertTrue(narrowDateSize in 4f..12f)
+        assertTrue(narrowDateSize < 12f)
+        assertTrue(calendarTextFitsWidth("31", availableWidthDp = 24f, fontSizeSp = narrowDateSize, fontScale = 2f))
+        assertEquals(12f, calendarCellDateFontSizeSp("", availableWidthDp = 0f, fontScale = 0f))
+
+        // Even when the cell displays only a dot, accessibility keeps the exact full amount and
+        // the selected-day detail still renders the exact amount and currency.
+        val description =
+            calendarDayCellAccessibilityText(
+                date = LocalDate(2026, 11, 18),
+                amountText = "250.00 CNY",
+                hasIncomeDot = true,
+                selected = true,
+                privacyHidden = false,
+                transactionCount = 2,
+            )
+        assertTrue(description.contains("250.00 CNY"))
+        assertTrue(description.contains("共 2 笔"))
+        assertEquals(
+            "净支出 250.00 CNY · 普通收入 2000.00 CNY",
+            calendarDaySummaryText(presentationDay(), darkInsightsCny, privacyHidden = false),
+        )
+    }
+
+    @Test
+    fun narrowLargeFontCellsOmitTheTransactionCountLabelWhileAccessibilityKeepsIt() {
+        // Wide cell: the 9sp count label renders intact.
+        assertEquals("1 笔", calendarCellTransactionCountLabel(1, availableWidthDp = 120f, fontScale = 1f))
+        assertEquals("12 笔", calendarCellTransactionCountLabel(12, availableWidthDp = 120f, fontScale = 1f))
+        // 24dp cell at 2x font: even "1 笔" (1.98em * 9sp * 2 = 35.64dp) cannot fit, so the label
+        // is omitted visually instead of clipping.
+        assertNull(calendarCellTransactionCountLabel(1, availableWidthDp = 24f, fontScale = 2f))
+        // The same 24dp cell at 1x fits "1 笔" (17.82dp) but not a long three-digit count (29.34dp).
+        assertEquals("1 笔", calendarCellTransactionCountLabel(1, availableWidthDp = 24f, fontScale = 1f))
+        assertNull(calendarCellTransactionCountLabel(100, availableWidthDp = 24f, fontScale = 1f))
+        // Empty counts and invalid measurements never render a label.
+        assertNull(calendarCellTransactionCountLabel(0, availableWidthDp = 120f, fontScale = 1f))
+        assertNull(calendarCellTransactionCountLabel(1, availableWidthDp = 0f, fontScale = 1f))
+        assertNull(calendarCellTransactionCountLabel(1, availableWidthDp = 120f, fontScale = 0f))
+
+        // 24dp cell at 2x font with the amount falling back to a dot: both the amount and the
+        // count label are omitted visually, while the full accessibility description keeps both.
+        assertEquals(
+            CalendarCellAmountDisplay.PresenceMarker(hasTransactions = true),
+            calendarCellAmountDisplay("250.00 CNY", transactionCount = 1, availableWidthDp = 24f, fontScale = 2f),
+        )
+        assertNull(calendarCellTransactionCountLabel(1, availableWidthDp = 24f, fontScale = 2f))
+        val description =
+            calendarDayCellAccessibilityText(
+                date = LocalDate(2026, 11, 18),
+                amountText = "250.00 CNY",
+                hasIncomeDot = false,
+                selected = false,
+                privacyHidden = false,
+                transactionCount = 1,
+            )
+        assertTrue(description.contains("250.00 CNY"))
+        assertTrue(description.contains("共 1 笔"))
     }
 
     @Test

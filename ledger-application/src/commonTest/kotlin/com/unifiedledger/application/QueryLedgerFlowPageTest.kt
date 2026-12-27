@@ -9,12 +9,14 @@ import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /**
@@ -102,6 +104,61 @@ class QueryLedgerFlowPageTest {
         assertEquals(2, assertIs<LedgerFlowTotalResult.Success>(useCase.total(march)).total)
         // The unfiltered overload continues to walk the whole ledger.
         assertEquals(4, assertIs<LedgerFlowTotalResult.Success>(useCase.total()).total)
+    }
+
+    @Test
+    fun dayWindowPagesStayInsideTheShanghaiNaturalDayWithoutOverlap() {
+        val rows =
+            listOf(
+                flowRow("tx-mar1-late", "2026-03-01T15:59:59Z"),
+                flowRow("tx-mar2-start", "2026-03-01T16:00:00Z"),
+                flowRow("tx-mar2-mid", "2026-03-02T02:00:00Z"),
+                flowRow("tx-mar2-end", "2026-03-02T15:59:59Z"),
+                flowRow("tx-mar3-start", "2026-03-02T16:00:00Z"),
+            )
+        val useCase = QueryLedgerFlowPage(FlowPort(rows = rows), ledgerId)
+        val target = LocalDate(2026, 3, 2)
+
+        val first = assertIs<LedgerFlowPageResult.Success>(useCase.firstPageOnDay(target, pageSize = 2)).page
+        assertEquals(listOf("tx-mar2-end", "tx-mar2-mid"), first.rows.map { it.transactionId.value })
+        val cursor = requireNotNull(first.nextCursor)
+        val second = assertIs<LedgerFlowPageResult.Success>(useCase.pageAfterOnDay(target, cursor, pageSize = 2)).page
+        assertEquals(listOf("tx-mar2-start"), second.rows.map { it.transactionId.value })
+        assertNull(second.nextCursor)
+        assertEquals(3, assertIs<LedgerFlowTotalResult.Success>(useCase.totalOnDay(target)).total)
+
+        // The day read never leaks the neighbouring local days into the page or count.
+        val emptyDay = LocalDate(2026, 3, 4)
+        val emptyPage = assertIs<LedgerFlowPageResult.Success>(useCase.firstPageOnDay(emptyDay, pageSize = 2)).page
+        assertTrue(emptyPage.rows.isEmpty())
+        assertNull(emptyPage.nextCursor)
+        assertEquals(0, assertIs<LedgerFlowTotalResult.Success>(useCase.totalOnDay(emptyDay)).total)
+    }
+
+    @Test
+    fun dayWindowFailuresAreTypedAndNonPositivePageSizeFails() {
+        val failing = QueryLedgerFlowPage(FlowPort(rows = fiveRows(), throwOnEntryRows = true), ledgerId)
+        assertIs<LedgerFlowPageResult.Unavailable>(failing.firstPageOnDay(LocalDate(2026, 3, 2)))
+        assertIs<LedgerFlowTotalResult.Unavailable>(failing.totalOnDay(LocalDate(2026, 3, 2)))
+        val useCase = QueryLedgerFlowPage(FlowPort(rows = fiveRows()), ledgerId)
+        assertFailsWith<IllegalArgumentException> { useCase.firstPageOnDay(LocalDate(2026, 3, 2), pageSize = 0) }
+    }
+
+    @Test
+    fun outOfRangeDayAndMonthWindowsReturnUnavailableInsteadOfWrapping() {
+        val useCase = QueryLedgerFlowPage(FlowPort(rows = fiveRows()), ledgerId)
+        val outOfRangeDay = LocalDate(2300, 1, 1)
+        val cursor = LedgerCurrentStateReadPort.LedgerFlowCursor(statisticsAtEpochNanos = 1L, transactionId = "tx-01")
+        // Year 2300 epoch nanoseconds exceed Long.MAX_VALUE: the checked conversion must reject it,
+        // never silently wrap into a different (and potentially ordered) window.
+        assertIs<LedgerFlowPageResult.Unavailable>(useCase.firstPageOnDay(outOfRangeDay))
+        assertIs<LedgerFlowPageResult.Unavailable>(useCase.pageAfterOnDay(outOfRangeDay, cursor))
+        assertIs<LedgerFlowTotalResult.Unavailable>(useCase.totalOnDay(outOfRangeDay))
+
+        val outOfRangeMonth = YearMonth(2300, 1)
+        assertIs<LedgerFlowPageResult.Unavailable>(useCase.firstPage(outOfRangeMonth))
+        assertIs<LedgerFlowPageResult.Unavailable>(useCase.pageAfter(outOfRangeMonth, cursor))
+        assertIs<LedgerFlowTotalResult.Unavailable>(useCase.total(outOfRangeMonth))
     }
 
     private fun fiveRows(): List<LedgerEntryRow> =

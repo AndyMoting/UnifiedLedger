@@ -399,6 +399,7 @@ internal fun darkLedgerReadFacadeFor(
     budgetAuthorityReader: BudgetAuthorityReader? = null,
     saveBudgetConfiguration: SaveBudgetConfiguration? = null,
     budgetExpectedCatalogVersion: () -> Long? = { null },
+    ledgerClock: LedgerClock = darkLedgerReadClock,
 ): P503LedgerFacade {
     val resolver = ResolveManualExpenseCommitStatus(port)
     val commitPort =
@@ -421,7 +422,7 @@ internal fun darkLedgerReadFacadeFor(
                     TransactionVoidFactIdSource {
                         TransactionVoidFactIds(ConfirmationId("conf-void"), "fact-void")
                     },
-                clock = darkLedgerReadClock,
+                clock = ledgerClock,
             )
         }
     val correctionUseCase =
@@ -441,7 +442,7 @@ internal fun darkLedgerReadFacadeFor(
                     TransactionVoidFactIdSource {
                         TransactionVoidFactIds(ConfirmationId("conf-restore"), "fact-restore")
                     },
-                clock = darkLedgerReadClock,
+                clock = ledgerClock,
                 admissionReader = CatalogAdmissionReader { darkLedgerReadCatalog },
             )
         }
@@ -455,11 +456,11 @@ internal fun darkLedgerReadFacadeFor(
         resolveCommitStatus = resolver,
         submitExpense = submission,
         requestIdSource = ManualExpenseRequestIdSource { RequestId("req-expense") },
-        ledgerClock = darkLedgerReadClock,
+        ledgerClock = ledgerClock,
         baseSummarizeActivity = SummarizeLedgerActivity(darkLedgerReadCatalog),
         catalogSnapshot = { darkLedgerReadSnapshot },
         baseQueryLedgerFlowPage = QueryLedgerFlowPage(port, darkLedgerReadLedgerId),
-        baseQueryMonthlyActivity = QueryMonthlyActivity(port, darkLedgerReadLedgerId, darkLedgerReadCatalog, darkLedgerReadClock),
+        baseQueryMonthlyActivity = QueryMonthlyActivity(port, darkLedgerReadLedgerId, darkLedgerReadCatalog, ledgerClock),
         queryBudgetMonth = queryBudgetMonth,
         saveBudgetConfiguration = saveBudgetConfiguration,
         budgetAuthorityReader = budgetAuthorityReader,

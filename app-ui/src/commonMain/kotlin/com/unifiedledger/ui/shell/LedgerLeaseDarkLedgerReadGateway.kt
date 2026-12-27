@@ -17,7 +17,9 @@ import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.LedgerLeaseScope
 import com.unifiedledger.ui.toRequestSnapshot
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
+import kotlin.time.Instant
 
 class LedgerLeaseDarkLedgerReadGateway(
     private val leaseScope: LedgerLeaseScope,
@@ -36,6 +38,8 @@ class LedgerLeaseDarkLedgerReadGateway(
             }
         }
 
+    override fun reportingNow(): Instant? = runCatching { leaseScope.ledgerClock.now() }.getOrNull()
+
     override val runtimeGeneration: Generation?
         get() = runCatching { leaseScope.activeGenerationForLanding() }.getOrNull()
 
@@ -53,6 +57,18 @@ class LedgerLeaseDarkLedgerReadGateway(
             failed = { DarkLedgerPageResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE) },
         ) { facade ->
             loadNextLedgerPageInLease(facade, month, cursor)
+        }
+
+    override suspend fun loadLedgerDay(
+        date: LocalDate,
+        cursor: LedgerCurrentStateReadPort.LedgerFlowCursor?,
+    ): DarkLedgerPageResult =
+        darkLeasedOnIo(
+            leaseScope = leaseScope,
+            notReady = { DarkLedgerPageResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
+            failed = { DarkLedgerPageResult.Unavailable(DARK_LEDGER_READ_FAILED_MESSAGE) },
+        ) { facade ->
+            loadLedgerDayPageInLease(facade, date, cursor)
         }
 
     override suspend fun loadTransactionDetail(transactionId: TransactionId): DarkTransactionDetailResult =

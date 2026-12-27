@@ -1,6 +1,7 @@
 package com.unifiedledger.application
 
 import com.unifiedledger.domain.LedgerId
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 
 /** DEF-B (D-268): the fixed HOME flow page size (spec §4.1, ruling R-268-5). */
@@ -60,6 +61,33 @@ class QueryLedgerFlowPage(
         pageSize: Int = HOME_FLOW_PAGE_SIZE,
     ): LedgerFlowPageResult = pageInMonth(month, cursor, pageSize)
 
+    /**
+     * B06-12-03: first page of one Asia/Shanghai natural day (bounded whole-day read). The window
+     * predicate and cursor rule are the ones [LedgerCurrentStateReadPort.loadLedgerFlowPageInWindow]
+     * already uses, so a day target that is not loaded in the current month page can be read
+     * without paging through the whole month.
+     */
+    fun firstPageOnDay(
+        date: LocalDate,
+        pageSize: Int = HOME_FLOW_PAGE_SIZE,
+    ): LedgerFlowPageResult = pageInDay(date, null, pageSize)
+
+    /** B06-12-03: continuation page inside the same Asia/Shanghai natural day. */
+    fun pageAfterOnDay(
+        date: LocalDate,
+        cursor: LedgerCurrentStateReadPort.LedgerFlowCursor,
+        pageSize: Int = HOME_FLOW_PAGE_SIZE,
+    ): LedgerFlowPageResult = pageInDay(date, cursor, pageSize)
+
+    /** B06-12-03: exact transaction count of one Asia/Shanghai natural day. */
+    fun totalOnDay(date: LocalDate): LedgerFlowTotalResult =
+        try {
+            val (start, end) = dayWindowNanos(date)
+            LedgerFlowTotalResult.Success(readPort.effectiveTransactionCountInWindow(ledgerId, start, end))
+        } catch (failure: Exception) {
+            LedgerFlowTotalResult.Unavailable
+        }
+
     /** The exact total ("共 N 笔"), read independently of the loaded pages. */
     fun total(): LedgerFlowTotalResult =
         try {
@@ -105,7 +133,29 @@ class QueryLedgerFlowPage(
         }
     }
 
+    private fun pageInDay(
+        date: LocalDate,
+        cursor: LedgerCurrentStateReadPort.LedgerFlowCursor?,
+        pageSize: Int,
+    ): LedgerFlowPageResult {
+        require(pageSize > 0) { "page size must be positive" }
+        return try {
+            val (start, end) = dayWindowNanos(date)
+            LedgerFlowPageResult.Success(
+                readPort.loadLedgerFlowPageInWindow(ledgerId, cursor, pageSize, start, end),
+            )
+        } catch (failure: Exception) {
+            LedgerFlowPageResult.Unavailable
+        }
+    }
+
+    // Checked epoch-nanosecond conversion: an out-of-range date (for example year 2300) must fail
+    // the read with Unavailable instead of wrapping the millisecond product into a bogus window.
     private fun monthWindowNanos(month: YearMonth): Pair<Long, Long> =
-        MonthlyBuckets.monthStart(month).toEpochMilliseconds() * 1_000_000L to
-            MonthlyBuckets.monthEndExclusive(month).toEpochMilliseconds() * 1_000_000L
+        p806EpochNanos(MonthlyBuckets.monthStart(month)) to
+            p806EpochNanos(MonthlyBuckets.monthEndExclusive(month))
+
+    private fun dayWindowNanos(date: LocalDate): Pair<Long, Long> =
+        p806EpochNanos(MonthlyBuckets.dayStart(date)) to
+            p806EpochNanos(MonthlyBuckets.dayEndExclusive(date))
 }
