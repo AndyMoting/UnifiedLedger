@@ -72,7 +72,7 @@ internal fun DarkLedgerShellOverlays(
     // Draw order mirrors darkShellOverlayRenderOrder (lowest top-overlay priority first), so the
     // topmost surface is always the one Back dismisses first.
 
-    if (showRecycleBin && !showMine) {
+    if (showRecycleBin && darkShellOverlayVisible(DarkShellOverlay.RECYCLE_BIN, showMine)) {
         DarkRecycleBinSheet(
             gateway = readGateway,
             onClose = onCloseRecycleBin,
@@ -84,7 +84,7 @@ internal fun DarkLedgerShellOverlays(
         )
     }
 
-    if (showSearch && !showMine) {
+    if (showSearch && darkShellOverlayVisible(DarkShellOverlay.SEARCH, showMine)) {
         DarkSearchSheet(
             gateway = readGateway,
             onClose = onCloseSearch,
@@ -95,7 +95,7 @@ internal fun DarkLedgerShellOverlays(
         )
     }
 
-    if (showLendingPositions && !showMine) {
+    if (showLendingPositions && darkShellOverlayVisible(DarkShellOverlay.LENDING_POSITIONS, showMine)) {
         DarkLendingPositionsSheet(
             gateway = lendingGateway,
             onDismiss = onDismissLendingPositions,
@@ -106,7 +106,7 @@ internal fun DarkLedgerShellOverlays(
         )
     }
 
-    if (!showMine && selectedAccount != null) {
+    if (selectedAccount != null && darkShellOverlayVisible(DarkShellOverlay.ACCOUNT, showMine)) {
         key(selectedAccount.accountId.value) {
             DarkAccountFlowSheet(
                 gateway = readGateway,

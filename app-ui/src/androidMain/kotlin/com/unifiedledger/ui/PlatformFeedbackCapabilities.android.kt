@@ -8,7 +8,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 
-/** Android exposes haptics only when the device reports a usable Vibrator. */
+/**
+ * Android exposes haptics only when the device reports a usable Vibrator. Sound confirmation is
+ * advertised as unavailable because the Android build has no audio playback implementation yet;
+ * claiming support would let a "sound feedback" toggle persist as an enabled no-op.
+ */
 @Composable
 actual fun rememberPlatformFeedbackCapabilities(): FeedbackCapabilities {
     val context = LocalContext.current
@@ -17,7 +21,7 @@ actual fun rememberPlatformFeedbackCapabilities(): FeedbackCapabilities {
             val vibrator = (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
             vibrator?.hasVibrator() == true
         }
-    return FeedbackCapabilities(haptics = hapticsAvailable, sound = true)
+    return FeedbackCapabilities(haptics = hapticsAvailable, sound = false)
 }
 
 /** Android plays the platform click effect on the current view. */

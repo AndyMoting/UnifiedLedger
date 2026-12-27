@@ -229,6 +229,7 @@ internal fun DarkBudgetSheet(
                         topInset = topInset,
                         onCancel = controller::cancelEditor,
                         onRetryLoad = { scope.launch { controller.load() } },
+                        onReconcileFrozen = controller::reconcileFrozenScope,
                         onSubmitLimit = {
                             scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.saveLimit() }
                         },
@@ -505,6 +506,7 @@ private fun DarkBudgetEditorPanel(
     topInset: Dp,
     onCancel: () -> Unit,
     onRetryLoad: () -> Unit,
+    onReconcileFrozen: () -> Unit,
     onSubmitLimit: () -> Unit,
     onCloseBudget: () -> Unit,
 ) {
@@ -533,9 +535,17 @@ private fun DarkBudgetEditorPanel(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val frozenWarning = controller.frozenWarning
+        if (frozenWarning != null) {
+            item(key = "editor-frozen-warning") {
+                DarkBudgetNotice(text = frozenWarning, isError = true)
+            }
+        }
         item(key = "editor-notice") {
             controller.notice?.let { notice ->
-                DarkBudgetNotice(text = notice, isError = controller.noticeIsError)
+                if (notice != frozenWarning) {
+                    DarkBudgetNotice(text = notice, isError = controller.noticeIsError)
+                }
             }
         }
         item(key = "editor-card") {
@@ -597,6 +607,7 @@ private fun DarkBudgetEditorPanel(
                 val fieldShape = RoundedCornerShape(12.dp)
                 val fieldEditable =
                     controller.canEdit(entry) &&
+                        !controller.editingFrozen &&
                         !controller.submitting &&
                         !controller.loading &&
                         !amountMasked &&
@@ -669,6 +680,23 @@ private fun DarkBudgetEditorPanel(
                         color = colors.signal,
                         fontSize = 12.sp,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                    )
+                }
+                if (controller.editingFrozen) {
+                    Text(
+                        text = DARK_BUDGET_FROZEN_RECONCILE_HINT,
+                        color = colors.ink2,
+                        fontSize = 12.sp,
+                    )
+                    DarkBudgetActionButton(
+                        text = DARK_BUDGET_FROZEN_RELOAD_ACTION,
+                        onClick = onRetryLoad,
+                        enabled = !controller.submitting && !controller.loading,
+                    )
+                    DarkBudgetActionButton(
+                        text = DARK_BUDGET_RECONCILE_FROZEN_ACTION,
+                        onClick = onReconcileFrozen,
+                        enabled = controller.reconcileEnabled && !amountMasked,
                     )
                 }
                 Row(

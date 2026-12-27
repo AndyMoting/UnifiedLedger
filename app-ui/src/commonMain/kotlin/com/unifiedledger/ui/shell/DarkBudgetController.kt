@@ -112,6 +112,8 @@ internal class DarkBudgetController(
     private var localFrozenScopes: Set<String> = emptySet()
     private var pendingReadback: PendingReadback? = null
     private var loadRequestId = 0L
+    private var readGeneration = 0L
+    private var authoritativeReadGeneration = -1L
 
     init {
         syncFrozenScopes()
@@ -119,6 +121,29 @@ internal class DarkBudgetController(
 
     val editingFrozen: Boolean
         get() = editing?.let { entry -> budgetScopeKey(entry.scope) in frozenScopes } == true
+
+    /**
+     * Persistent explanation derived from [editingFrozen] rather than a transient notice, so
+     * reopening the editor or clearing a notice can never hide why submission is paused.
+     */
+    val frozenWarning: String?
+        get() = if (editingFrozen) DARK_BUDGET_SUBMISSION_FROZEN_MESSAGE else null
+
+    /** Explicit reconciliation is available only after an authoritative config read succeeded. */
+    val reconcileEnabled: Boolean
+        get() =
+            editing != null &&
+                editingFrozen &&
+                !submitting &&
+                !loading &&
+                available &&
+                state != null &&
+                loadError == null &&
+                authoritativeReadGeneration == readGeneration
+
+    /** Alias kept alongside [reconcileEnabled] for callers that phrase it as a predicate. */
+    val canReconcileFrozen: Boolean
+        get() = reconcileEnabled
 
     val available: Boolean
         get() = gateway?.budgetAvailable == true
@@ -249,10 +274,33 @@ internal class DarkBudgetController(
         noticeIsError = false
     }
 
+    /**
+     * Explicit user reconciliation of one frozen scope after inspecting the reloaded current
+     * setting. Loading, reopening the editor or a successful readback never calls this
+     * automatically, so the uncertainty guard survives until the user confirms it.
+     */
+    fun reconcileFrozenScope(): Boolean {
+        val entry = editing ?: return false
+        if (!reconcileEnabled) return false
+        val key = budgetScopeKey(entry.scope)
+        if (key !in frozenScopes) return false
+        localFrozenScopes = localFrozenScopes - key
+        unknownFreezeHolder?.resolve(freezeLedgerId, freezeRecoveryGeneration, freezeMonth, entry.scope)
+        syncFrozenScopes()
+        editorError = null
+        pendingReadback = null
+        notice = DARK_BUDGET_FROZEN_RECONCILED_MESSAGE
+        noticeIsError = false
+        return true
+    }
+
     suspend fun load() {
         val requestId = ++loadRequestId
+        val requestGeneration = readGeneration
         loading = true
         loadError = null
+        // Any earlier read is no longer authoritative once a new read is in flight.
+        authoritativeReadGeneration = -1L
         // Never expose the previous (possibly stale) configuration while an authoritative reload
         // is in flight: an Accepted write's readback can invalidate every old revision.
         state = null
@@ -294,6 +342,9 @@ internal class DarkBudgetController(
             is DarkBudgetEditorStateResult.Loaded -> {
                 state = result.state
                 loadError = null
+                if (requestGeneration == readGeneration) {
+                    authoritativeReadGeneration = requestGeneration
+                }
                 editing?.let { current ->
                     state?.entryFor(current.scope)?.let { refreshed -> editing = refreshed }
                 }
@@ -338,9 +389,7 @@ internal class DarkBudgetController(
                         limitMinorUnits = draft.minorUnits,
                         expectedRevision = entry.revision,
                         onDispatchUncertain = {
-                            freezeScope(entry.scope)
-                            notice = DARK_BUDGET_WRITE_UNKNOWN_MESSAGE
-                            noticeIsError = true
+                            markUncertainDispatch(entry.scope)
                         },
                     )
                 } catch (cancelled: CancellationException) {
@@ -384,9 +433,7 @@ internal class DarkBudgetController(
                         scope = entry.scope,
                         expectedRevision = entry.revision,
                         onDispatchUncertain = {
-                            freezeScope(entry.scope)
-                            notice = DARK_BUDGET_WRITE_UNKNOWN_MESSAGE
-                            noticeIsError = true
+                            markUncertainDispatch(entry.scope)
                         },
                     )
                 } catch (cancelled: CancellationException) {
@@ -479,6 +526,22 @@ internal class DarkBudgetController(
         localFrozenScopes = localFrozenScopes + key
         unknownFreezeHolder?.freeze(freezeLedgerId, freezeRecoveryGeneration, freezeMonth, scope)
         syncFrozenScopes()
+    }
+
+    /**
+     * A dispatched write whose outcome is unknown freezes the scope and invalidates the pre-write
+     * read. Reconciliation stays disabled until a fresh authoritative read succeeds after this
+     * point; merely clearing [submitting] must never expose the stale pre-write configuration.
+     */
+    private fun markUncertainDispatch(scope: BudgetScope) {
+        freezeScope(scope)
+        readGeneration += 1
+        authoritativeReadGeneration = -1L
+        state = null
+        loadError = null
+        pendingReadback = PendingReadback.Unknown(DARK_BUDGET_WRITE_UNKNOWN_MESSAGE)
+        notice = DARK_BUDGET_WRITE_UNKNOWN_MESSAGE
+        noticeIsError = true
     }
 
     private fun completePendingReadbackAfterSuccess() {

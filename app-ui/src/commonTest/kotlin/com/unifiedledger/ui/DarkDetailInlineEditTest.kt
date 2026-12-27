@@ -19,6 +19,7 @@ import com.unifiedledger.ui.shell.darkDetailInlineEditingAllowed
 import com.unifiedledger.ui.shell.darkDetailInlineFieldEditable
 import com.unifiedledger.ui.shell.darkDetailInlineRoute
 import com.unifiedledger.ui.shell.darkDetailOpenCategoryPickerOnLoad
+import com.unifiedledger.ui.shell.darkDetailSystemBackInvoke
 import com.unifiedledger.ui.shell.darkInlineAmountInput
 import com.unifiedledger.ui.shell.darkInlineAmountMinorUnits
 import com.unifiedledger.ui.shell.darkInlineAmountValid
@@ -341,6 +342,26 @@ class DarkDetailInlineEditTest {
         assertEquals(
             "12.34",
             darkDetailInlineAmountDisplay(draft = "12.34", masked = false, focused = false),
+        )
+    }
+
+    @Test
+    fun systemBackAlwaysRoutesThroughTheRootRecordHandlerWhenRegistered() {
+        assertFalse(darkDetailSystemBackInvoke(recordHandler = null, isNested = false))
+        assertTrue(darkDetailSystemBackInvoke(recordHandler = null, isNested = true))
+        var invocations = 0
+        val recordHandler = {
+            invocations += 1
+            true
+        }
+        assertTrue(darkDetailSystemBackInvoke(recordHandler, isNested = false))
+        assertTrue(darkDetailSystemBackInvoke(recordHandler, isNested = true))
+        assertEquals(2, invocations)
+        assertFalse(
+            darkDetailSystemBackInvoke(
+                recordHandler = { false },
+                isNested = false,
+            ),
         )
     }
 }

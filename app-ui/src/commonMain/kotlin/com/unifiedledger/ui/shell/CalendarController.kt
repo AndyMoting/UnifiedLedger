@@ -83,6 +83,7 @@ internal class CalendarController(
     initialSelectedDate: LocalDate? = null,
     initialMode: CalendarDisplayMode = CalendarDisplayMode.EXPENSE,
     initialCurrencyCode: String? = null,
+    initialCurrencyPrecision: Int? = null,
 ) {
     var ledgerId: LedgerId? = initialLedgerId
         private set
@@ -104,7 +105,13 @@ internal class CalendarController(
         private set
     var dayReloadKey by mutableStateOf(0)
         private set
-    private var pendingCurrencyCode: String? = initialCurrencyCode
+
+    // The user's currency preference lives separately from the active axis currency: an empty
+    // axis clears the active currency without losing the preference for a later non-empty axis.
+    var preferredCurrencyCode by mutableStateOf(initialCurrencyCode)
+        private set
+    var preferredCurrencyPrecision by mutableStateOf(initialCurrencyPrecision)
+        private set
     private var monthEpoch = 0L
     private var monthSequence = 0L
     private var dayEpoch = 0L
@@ -136,8 +143,21 @@ internal class CalendarController(
 
     fun selectCurrency(newCurrency: CurrencyUnit) {
         val currentAxis = axis
-        if (currentAxis.isNotEmpty() && newCurrency !in currentAxis) return
+        if (newCurrency !in currentAxis) return
+        preferredCurrencyCode = newCurrency.code
+        preferredCurrencyPrecision = newCurrency.precision
         currency = newCurrency
+    }
+
+    /** True when this controller already holds the authoritative settled read for the identity. */
+    fun isReadyMonth(
+        expectedLedgerId: LedgerId?,
+        expectedRecoveryGeneration: Long,
+        expectedMonth: YearMonth,
+    ): Boolean {
+        if (ledgerId != expectedLedgerId || recoveryGeneration != expectedRecoveryGeneration || month != expectedMonth) return false
+        val ready = monthResult as? CalendarMonthResult.Ready ?: return false
+        return ready.view.month == expectedMonth && (expectedLedgerId == null || ready.view.ledgerId == expectedLedgerId)
     }
 
     fun selectDate(date: LocalDate) {
@@ -215,7 +235,8 @@ internal class CalendarController(
         selectedDate = null
         dayPage = CalendarDayPage.Empty
         currency = null
-        pendingCurrencyCode = null
+        preferredCurrencyCode = null
+        preferredCurrencyPrecision = null
         monthReloadKey += 1
         dayReloadKey += 1
     }
@@ -353,16 +374,22 @@ internal class CalendarController(
     }
 
     private fun reconcileCurrency(newAxis: List<CurrencyUnit>) {
-        val restoredCode = pendingCurrencyCode
-        pendingCurrencyCode = null
         val current = currency
-        val candidate =
+        val preferred =
+            calendarResolveAxisCurrency(
+                axis = newAxis,
+                code = preferredCurrencyCode,
+                precision = preferredCurrencyPrecision,
+            )
+        currency =
             when {
-                current != null && (newAxis.isEmpty() || current in newAxis) -> current
-                restoredCode != null && newAxis.isNotEmpty() -> newAxis.firstOrNull { unit -> unit.code == restoredCode }
-                else -> null
+                newAxis.isEmpty() -> null
+                // An explicit code+precision preference outranks a fallback currency that merely
+                // happens to remain in the new axis (and therefore used to block restoration).
+                preferred != null -> preferred
+                current != null && current in newAxis -> current
+                else -> newAxis.firstOrNull()
             }
-        currency = if (newAxis.isEmpty()) candidate else candidate ?: newAxis.firstOrNull()
     }
 
     private fun isCurrentMonthRequest(

@@ -271,7 +271,7 @@ class LedgerLeaseCalendarGateway(
                                             window = view.window,
                                             rows =
                                                 page.rows.map { row ->
-                                                    darkLedgerEntryItem(row, snapshotView, catalog)
+                                                    darkCalendarEntryItem(row, snapshotView, catalog)
                                                 },
                                             totalCount = view.totalCount,
                                             nextCursor = page.nextCursor,
