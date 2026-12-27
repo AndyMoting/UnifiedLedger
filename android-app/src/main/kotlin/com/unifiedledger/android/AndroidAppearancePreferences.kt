@@ -37,6 +37,7 @@ class AndroidAppearancePreferences(
     private var reducedMotionValue: Boolean by mutableStateOf(store.getBoolean(KEY_REDUCED_MOTION, false))
     private var hapticFeedbackValue: Boolean by mutableStateOf(store.getBoolean(KEY_HAPTIC_FEEDBACK, true))
     private var soundFeedbackValue: Boolean by mutableStateOf(store.getBoolean(KEY_SOUND_FEEDBACK, false))
+    private var dashboardLayoutValue: String? by mutableStateOf(store.getString(KEY_DASHBOARD_LAYOUT, null))
     private val cardFaces =
         mutableStateMapOf<String, String>().apply {
             store.all.forEach { (key, value) ->
@@ -89,6 +90,17 @@ class AndroidAppearancePreferences(
         store.edit().putBoolean(KEY_SOUND_FEEDBACK, enabled).apply()
     }
 
+    override fun dashboardLayout(): String? = dashboardLayoutValue
+
+    override fun setDashboardLayout(encoded: String?) {
+        dashboardLayoutValue = encoded
+        if (encoded == null) {
+            store.edit().remove(KEY_DASHBOARD_LAYOUT).apply()
+        } else {
+            store.edit().putString(KEY_DASHBOARD_LAYOUT, encoded).apply()
+        }
+    }
+
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
     override fun setAccountCardFace(
@@ -116,6 +128,7 @@ class AndroidAppearancePreferences(
         const val KEY_REDUCED_MOTION: String = "appearance.reducedMotion"
         const val KEY_HAPTIC_FEEDBACK: String = "appearance.hapticFeedback"
         const val KEY_SOUND_FEEDBACK: String = "appearance.soundFeedback"
+        const val KEY_DASHBOARD_LAYOUT: String = "insights.dashboardLayout"
         const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
     }
 }

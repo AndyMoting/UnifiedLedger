@@ -65,6 +65,7 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.ui.shell.DarkBudgetReadState
+import com.unifiedledger.ui.shell.DarkInsightsAssetsResult
 import com.unifiedledger.ui.shell.DarkInsightsGateway
 import com.unifiedledger.ui.shell.DarkInsightsReadEnvelope
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
@@ -480,10 +481,15 @@ internal fun darkInsightsOwnerWithRecordedLeaseDepths(
 internal class DarkInsightsFakeGateway(
     var isAvailable: Boolean = true,
     var isTrendAvailable: Boolean? = null,
+    var isAssetsAvailable: Boolean? = null,
 ) : DarkInsightsGateway {
     override val available: Boolean get() = isAvailable
 
     override val trendAvailable: Boolean get() = isTrendAvailable ?: isAvailable
+
+    override val assetsAvailable: Boolean get() = isAssetsAvailable ?: isAvailable
+
+    override var ledgerId: LedgerId? = null
 
     val reportPeriods = mutableListOf<P806Period>()
     val reportResults = ArrayDeque<DarkInsightsReportResult>()
@@ -496,9 +502,15 @@ internal class DarkInsightsFakeGateway(
     var budgetFailure: Throwable? = null
     var readGeneration: Int? = null
     var currentGeneration: Int? = null
+    var assetsReadGeneration: Int? = null
     var reportHandler: (suspend (P806Period) -> DarkInsightsReportResult)? = null
     var trendHandler: (suspend (List<YearMonth>) -> DarkInsightsTrendResult)? = null
     var budgetHandler: (suspend (YearMonth) -> DarkBudgetReadState)? = null
+    var assetsHandler: (suspend () -> DarkInsightsAssetsResult)? = null
+    var assetsFailure: Throwable? = null
+    var assetsResult: DarkInsightsAssetsResult = DarkInsightsAssetsResult.Unavailable
+    var assetsCallCount: Int = 0
+        private set
 
     override val runtimeGeneration: Int? get() = currentGeneration
 
@@ -541,5 +553,18 @@ internal class DarkInsightsFakeGateway(
         DarkInsightsReadEnvelope(
             generation = readGeneration ?: currentGeneration,
             value = loadMonthBudget(month),
+        )
+
+    override suspend fun loadAssets(): DarkInsightsAssetsResult {
+        assetsCallCount += 1
+        assetsHandler?.let { return it() }
+        assetsFailure?.let { throw it }
+        return assetsResult
+    }
+
+    override suspend fun loadAssetsForLanding(): DarkInsightsReadEnvelope<DarkInsightsAssetsResult> =
+        DarkInsightsReadEnvelope(
+            generation = assetsReadGeneration ?: readGeneration ?: currentGeneration,
+            value = loadAssets(),
         )
 }

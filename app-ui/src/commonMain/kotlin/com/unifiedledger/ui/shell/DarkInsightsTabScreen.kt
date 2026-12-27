@@ -26,12 +26,11 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806PeriodKind
+import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.datetime.YearMonth
 import kotlin.time.Clock
-
-private const val DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE = "洞察数据暂时不可用，请稍后重试"
 
 /** The single authoritative header title for the Insights tab (large header and compact chrome). */
 internal const val QUIET_INSIGHTS_HEADER_TITLE: String = "收支洞察"
@@ -51,6 +50,7 @@ internal fun DarkInsightsTabScreen(
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
+    val preferences = LocalAppearancePreferences.current
     val listState = rememberLazyListState()
     val collapseProgress =
         remember(listState) {
@@ -69,27 +69,39 @@ internal fun DarkInsightsTabScreen(
         }
     }
     val controller =
-        remember(insightsGateway) {
-            DarkInsightsController(insightsGateway, initialSelectedMonth = requestedMonth)
+        remember(insightsGateway, preferences) {
+            DarkInsightsController(
+                insightsGateway,
+                initialSelectedMonth = requestedMonth,
+                initialLayout = loadDashboardLayout(preferences),
+            )
         }
     val latestOnRequestedMonthChange = rememberUpdatedState(onRequestedMonthChange)
+    val requestedMonthEcho = remember(controller) { DarkInsightsRequestedMonthEcho() }
     LaunchedEffect(controller, requestedMonth) {
-        controller.restoreSelectedMonth(requestedMonth)
+        requestedMonthEcho.consumeExternal(requestedMonth)?.let { month ->
+            controller.restoreSelectedMonth(month)
+        }
     }
     LaunchedEffect(controller, controller.selectedMonth) {
-        latestOnRequestedMonthChange.value(controller.selectedMonth)
+        val selectedMonth = controller.selectedMonth
+        requestedMonthEcho.onReported(selectedMonth)
+        latestOnRequestedMonthChange.value(selectedMonth)
     }
     val fallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
-    var budgetReloadNonce by remember(controller) { mutableStateOf(0) }
-    LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce) {
-        controller.loadReport()
-    }
+    var showDashboardEditor by remember(controller) { mutableStateOf(false) }
     val resolvedMonth = controller.resolvedMonth
-    val openBudgetSheet: () -> Unit = {
-        resolvedMonth?.let { month -> onOpenBudget(month) }
+    val reportReadNeeded = controller.reportReadNeeded
+    val trendReadNeeded = controller.trendReadNeeded
+    val budgetReadNeeded = controller.budgetReadNeeded
+    val assetsReadNeeded = controller.assetsReadNeeded
+    val selectedTheme = controller.selectedTheme
+    val isAssetsTheme = selectedTheme == DashboardTheme.ASSETS
+    LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce, reportReadNeeded) {
+        if (reportReadNeeded) controller.loadReport(dataVersion, reuseLoaded = true)
     }
-    LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce, resolvedMonth, budgetReloadNonce) {
-        controller.loadBudget()
+    LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce, resolvedMonth, controller.budgetReloadNonce, budgetReadNeeded) {
+        if (budgetReadNeeded) controller.loadBudget(dataVersion, reuseLoaded = true)
     }
     LaunchedEffect(
         controller,
@@ -98,11 +110,17 @@ internal fun DarkInsightsTabScreen(
         controller.reloadNonce,
         controller.trendReloadNonce,
         resolvedMonth,
+        trendReadNeeded,
     ) {
-        controller.loadTrend()
+        if (trendReadNeeded) controller.loadTrend(dataVersion, reuseLoaded = true)
     }
-    val reportLoading = controller.reportLoading
-    val reportResult = controller.reportResult
+    LaunchedEffect(controller, dataVersion, controller.assetsReloadNonce, assetsReadNeeded) {
+        if (assetsReadNeeded) controller.loadAssets(dataVersion, reuseLoaded = true)
+    }
+    val openBudgetSheet: () -> Unit = {
+        resolvedMonth?.let { month -> onOpenBudget(month) }
+    }
+    val openDashboardEditor: () -> Unit = { showDashboardEditor = true }
     val isYear = controller.selectedKind == P806PeriodKind.YEAR
     val stepperLabel =
         darkInsightsStepperLabel(
@@ -151,64 +169,59 @@ internal fun DarkInsightsTabScreen(
                         progress = { collapseProgress.value },
                         modifier = Modifier.weight(1f),
                     )
-                    DarkInsightsPeriodSelector(
-                        selectedKind = controller.selectedKind,
-                        onSelectKind = controller::selectKind,
-                    )
+                    if (!isAssetsTheme) {
+                        DarkInsightsPeriodSelector(
+                            selectedKind = controller.selectedKind,
+                            onSelectKind = controller::selectKind,
+                            yearEnabled = selectedTheme != DashboardTheme.BUDGET,
+                        )
+                    }
                 }
             }
-            item(key = "insights-period-stepper") {
-                DarkInsightsPeriodStepper(
-                    label = stepperLabel,
-                    previousLabel = if (isYear) "上一年" else "上一月",
-                    nextLabel = if (isYear) "下一年" else "下一月",
-                    enabled = controller.stepperAvailable,
-                    onPrevious = { controller.stepPeriod(-1) },
-                    onNext = { controller.stepPeriod(1) },
+            item(key = "insights-theme-selector") {
+                DarkInsightsThemeSelector(
+                    selectedTheme = selectedTheme,
+                    onSelectTheme = controller::selectTheme,
                 )
             }
-            if (reportLoading || reportResult == null) {
-                item(key = "insights-loading") {
-                    DarkInsightsMessageCard(text = "正在读取洞察…")
-                }
-            } else {
-                when (val result = reportResult) {
-                    is DarkInsightsReportResult.Unavailable ->
-                        item(key = "insights-unavailable") {
-                            if (controller.reportSurfaceAvailable) {
-                                DarkInsightsFailedCard(
-                                    message = DARK_INSIGHTS_TEMPORARY_UNAVAILABLE_MESSAGE,
-                                    onRetry = controller::retry,
-                                )
-                            } else {
-                                DarkInsightsMessageCard(text = DARK_INSIGHTS_REPORT_UNAVAILABLE_MESSAGE)
-                            }
-                        }
-                    is DarkInsightsReportResult.Failed ->
-                        item(key = "insights-failed") {
-                            DarkInsightsFailedCard(
-                                message = result.message,
-                                onRetry = controller::retry,
+            item(key = "insights-period-stepper") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (isAssetsTheme) Arrangement.End else Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!isAssetsTheme) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            DarkInsightsPeriodStepper(
+                                label = stepperLabel,
+                                previousLabel = if (isYear) "上一年" else "上一月",
+                                nextLabel = if (isYear) "下一年" else "下一月",
+                                enabled = controller.stepperAvailable,
+                                onPrevious = { controller.stepPeriod(-1) },
+                                onNext = { controller.stepPeriod(1) },
                             )
                         }
-                    is DarkInsightsReportResult.Empty ->
-                        darkInsightsReportItems(
-                            controller = controller,
-                            data = result.data,
-                            showMonthly = resolvedMonth != null,
-                            onManageBudget = openBudgetSheet,
-                            onRetryBudget = { budgetReloadNonce += 1 },
-                        )
-                    is DarkInsightsReportResult.Ready ->
-                        darkInsightsReportItems(
-                            controller = controller,
-                            data = result.data,
-                            showMonthly = resolvedMonth != null,
-                            onManageBudget = openBudgetSheet,
-                            onRetryBudget = { budgetReloadNonce += 1 },
-                        )
+                    }
+                    DarkInsightsEditBoardButton(onClick = openDashboardEditor)
                 }
             }
+            darkInsightsThemeItems(
+                controller = controller,
+                onEditDashboard = openDashboardEditor,
+                onManageBudget = openBudgetSheet,
+                onRetryBudget = controller::retryBudget,
+            )
+        }
+        if (showDashboardEditor) {
+            DarkDashboardEditSheet(
+                initialLayout = controller.layout,
+                onDismiss = { showDashboardEditor = false },
+                onSave = { nextLayout ->
+                    controller.updateLayout(nextLayout)
+                    saveDashboardLayout(preferences, nextLayout)
+                    showDashboardEditor = false
+                },
+            )
         }
     }
 }

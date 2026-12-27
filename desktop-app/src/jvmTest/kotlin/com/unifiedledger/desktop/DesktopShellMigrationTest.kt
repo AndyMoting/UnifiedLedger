@@ -19,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -165,6 +166,47 @@ class DesktopShellMigrationTest {
         assertEquals(UiStylePreset.IOS, restored.stylePreset())
         assertTrue(restored.reducedMotion())
         assertFalse(DesktopAppearancePreferences(store).amountMasked())
+    }
+
+    @Test
+    fun dashboardLayoutPreferenceRoundTripsPersistsAndStaysIsolated() {
+        val store = InMemoryPreferences()
+        val first = DesktopAppearancePreferences(store)
+        assertNull(first.dashboardLayout())
+
+        val encoded = "v1:summary=1,trend=0,category=1,budget=1"
+        first.setDashboardLayout(encoded)
+        assertEquals(encoded, first.dashboardLayout())
+        assertEquals(encoded, store.get(DesktopAppearancePreferences.KEY_DASHBOARD_LAYOUT, null))
+
+        // Other preferences are unaffected by the dashboard layout write and vice versa.
+        assertEquals(AppearanceMode.FollowSystem, first.appearance())
+        assertFalse(first.amountMasked())
+        assertEquals(UiStylePreset.IOS, first.stylePreset())
+        assertFalse(first.reducedMotion())
+        assertTrue(first.hapticFeedback())
+        assertFalse(first.soundFeedback())
+        first.setAppearance(AppearanceMode.Dark)
+        first.setAmountMasked(true)
+        assertEquals(encoded, first.dashboardLayout())
+
+        val restored = DesktopAppearancePreferences(store)
+        assertEquals(encoded, restored.dashboardLayout())
+        assertEquals(AppearanceMode.Dark, restored.appearance())
+        assertTrue(restored.amountMasked())
+
+        // Clearing removes the key instead of persisting a literal "null".
+        restored.setDashboardLayout(null)
+        assertNull(restored.dashboardLayout())
+        assertNull(store.get(DesktopAppearancePreferences.KEY_DASHBOARD_LAYOUT, null))
+        assertNull(DesktopAppearancePreferences(store).dashboardLayout())
+
+        // A separate preference store never shares this layout.
+        val other = DesktopAppearancePreferences(InMemoryPreferences())
+        assertNull(other.dashboardLayout())
+        other.setDashboardLayout("v1:budget=0")
+        assertNull(DesktopAppearancePreferences(store).dashboardLayout())
+        assertEquals("v1:budget=0", other.dashboardLayout())
     }
 
     @Test
