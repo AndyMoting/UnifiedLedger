@@ -291,6 +291,115 @@ class QuietGlassMotionTest {
     }
 
     @Test
+    fun cancelAbandonsQuickReleaseAndReturnsToRest() {
+        val motion = QuietGlassButtonMotion()
+        motion.begin()
+        advanceFrame(motion)
+        advanceFrame(motion)
+        assertTrue(motion.pressure < QUIET_QUICK_TAP_THRESHOLD)
+        motion.release()
+        assertTrue(motion.isAnimating, "a quick tap keeps its flourish until cancelled")
+        assertFalse(motion.isPressed)
+
+        motion.cancel()
+        assertFalse(motion.isPressed)
+        assertTrue(stepUntilSettled(motion), "cancel returns the spring to rest")
+        assertEquals(1f, motion.scale, 1e-4f)
+        assertEquals(0f, motion.pressure, 1e-3f)
+
+        // Releasing or cancelling at rest is a harmless no-op.
+        motion.release()
+        motion.cancel()
+        assertFalse(motion.isAnimating)
+        assertEquals(1f, motion.scale, 1e-6f)
+    }
+
+    @Test
+    fun reducedMotionCancelAndSnapKeepAStaticPressedStateWithoutSpringTravel() {
+        val motion = QuietGlassButtonMotion()
+        motion.begin()
+        advanceFrame(motion)
+        val midPressure = motion.pressure
+        assertTrue(midPressure in 0f..1f)
+
+        // Turning reduced motion on mid-press drops the spring travel but keeps the pressed state.
+        motion.snapForReducedMotion()
+        assertTrue(motion.isPressed)
+        assertEquals(1f, motion.pressure, 1e-6f)
+        assertEquals(1f + QUIET_PRESS_SWELL, motion.scale, 1e-6f)
+        assertEquals(1f + QUIET_ICON_SWELL, motion.iconScale, 1e-6f)
+        assertFalse(motion.isAnimating)
+
+        motion.cancel(reduced = true)
+        assertFalse(motion.isPressed)
+        assertEquals(0f, motion.pressure, 1e-6f)
+        assertEquals(1f, motion.scale, 1e-6f)
+        assertFalse(motion.isAnimating)
+
+        // Snapping outside a press targets rest.
+        motion.begin(reduced = true)
+        assertTrue(motion.isPressed)
+        motion.release(reduced = true)
+        motion.snapForReducedMotion()
+        assertEquals(0f, motion.pressure, 1e-6f)
+        assertEquals(1f, motion.scale, 1e-6f)
+        assertFalse(motion.isAnimating)
+    }
+
+    @Test
+    fun beginDuringQuickReleaseFlourishContinuesFromTheCurrentPosition() {
+        val motion = QuietGlassButtonMotion()
+        motion.begin()
+        advanceFrame(motion)
+        advanceFrame(motion)
+        motion.release()
+        advanceFrame(motion)
+        assertTrue(motion.isAnimating)
+        val positionBefore = motion.position
+        val velocityBefore = motion.velocity
+        assertTrue(positionBefore in 0.0..1.0)
+
+        motion.begin()
+        assertEquals(positionBefore, motion.position, 1e-12)
+        assertEquals(velocityBefore, motion.velocity, 1e-12)
+        assertTrue(motion.isPressed)
+        assertTrue(stepUntilSettled(motion))
+        assertEquals(1f + QUIET_PRESS_SWELL, motion.scale, 1e-4f)
+        assertEquals(1f, motion.pressure, 1e-4f)
+    }
+
+    @Test
+    fun settledSpringSnapsExactlyToTargetAndRestReleaseCancelAreNoOps() {
+        val motion = QuietGlassButtonMotion()
+        motion.begin()
+        assertTrue(stepUntilSettled(motion))
+        assertEquals(1.0, motion.position, 0.0)
+        assertEquals(0.0, motion.velocity, 0.0)
+        assertEquals(1f, motion.pressure, 0f)
+        assertEquals(1f + QUIET_PRESS_SWELL, motion.scale, 0f)
+
+        motion.release()
+        assertTrue(stepUntilSettled(motion))
+        assertEquals(0.0, motion.position, 0.0)
+        assertEquals(0.0, motion.velocity, 0.0)
+        assertEquals(0f, motion.pressure, 0f)
+        assertEquals(1f, motion.scale, 0f)
+        assertEquals(1f, motion.iconScale, 0f)
+        assertFalse(motion.isAnimating)
+
+        // Releasing and cancelling at rest must not disturb the exact settled scale.
+        motion.release()
+        assertFalse(motion.isAnimating)
+        assertEquals(1f, motion.scale, 0f)
+        assertEquals(0f, motion.pressure, 0f)
+        motion.cancel()
+        assertFalse(motion.isAnimating)
+        assertEquals(1f, motion.scale, 0f)
+        assertEquals(0f, motion.pressure, 0f)
+        assertEquals(0.0, motion.position, 0.0)
+    }
+
+    @Test
     fun quickEntryEntranceInterpolatesFromLiftToRest() {
         val start = quietQuickEntryEntranceState(0f)
         assertEquals(1f, start.translationFraction)

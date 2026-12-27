@@ -1,13 +1,25 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.shell.DARK_BUDGET_MASKED_STATUS_TEXT
 import com.unifiedledger.ui.shell.DARK_PRIVACY_CHART_HINT
 import com.unifiedledger.ui.shell.DARK_PRIVACY_MODE_NOTICE
+import com.unifiedledger.ui.shell.DarkBudgetProgress
+import com.unifiedledger.ui.shell.QUIET_AMOUNT_MASK_PLACEHOLDER
+import com.unifiedledger.ui.shell.QuietAmountKey
+import com.unifiedledger.ui.shell.QuietAmountRollState
 import com.unifiedledger.ui.shell.darkDisplayAmount
 import com.unifiedledger.ui.shell.darkDisplayPercent
+import com.unifiedledger.ui.shell.darkInsightsBudgetStatusText
+import com.unifiedledger.ui.shell.darkInsightsBudgetUsedText
+import com.unifiedledger.ui.shell.darkLedgerBudgetStatusText
 import com.unifiedledger.ui.shell.darkShouldRenderChartData
+import com.unifiedledger.ui.shell.quietRolledAmountText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -97,5 +109,88 @@ class DarkPrivacyMaskTest {
         assertEquals("隐私模式已开启", DARK_PRIVACY_MODE_NOTICE)
         assertTrue(DARK_PRIVACY_CHART_HINT.contains("隐藏金额"))
         assertTrue(DARK_PRIVACY_CHART_HINT.contains("点击右上角眼睛"))
+    }
+
+    @Test
+    fun midAnimationPrivacyWipeDropsOldDigitsAndSemanticsImmediately() {
+        val key = QuietAmountKey(ledgerId = "ledger-1", objectKey = "account-a", currencyCode = "CNY")
+        val rolling =
+            QuietAmountRollState
+                .settled(key, 99_999L)
+                .updated(key = key, minorUnits = 123_456L, animate = true)
+                .withProgress(0.5f)
+        assertTrue(rolling.isRolling)
+        val liveText = quietRolledAmountText(rolling, masked = false, precision = 2)
+        assertTrue(liveText.any { it in '0'..'9' }, "the unmasked roll is showing partial digits")
+
+        // Privacy turns on mid-flight: the masked surface renders only the placeholder token.
+        val maskedMidFlight = quietRolledAmountText(rolling, masked = true, precision = 2)
+        assertEquals(QUIET_AMOUNT_MASK_PLACEHOLDER, maskedMidFlight)
+        assertFalse(maskedMidFlight.any { it in '0'..'9' }, "masked mid-flight text leaked a digit")
+
+        // The pure state transition wipes the key and both endpoints so no old digits survive.
+        val wiped = rolling.updated(key = key, minorUnits = 123_456L, animate = true, hidden = true)
+        assertEquals(QuietAmountRollState.WIPED, wiped)
+        assertNull(wiped.visibleMinor())
+        assertEquals(QUIET_AMOUNT_MASK_PLACEHOLDER, quietRolledAmountText(wiped, masked = false, precision = 2))
+        assertFalse(quietRolledAmountText(wiped, masked = false, precision = 2).any { it in '0'..'9' })
+        // Already-formatted partial strings keep only the explicit sign/currency when masked.
+        assertEquals("-" + HIG_AMOUNT_MASK_TOKEN, darkDisplayAmount("-123.45", masked = true))
+
+        // Unmasking after the wipe snaps straight to the exact final value, never rolling from old digits.
+        val unmasked = wiped.updated(key = key, minorUnits = 123_456L, animate = true)
+        assertFalse(unmasked.isRolling)
+        assertEquals(123_456L, unmasked.visibleMinor())
+        assertEquals("¥1,234.56", quietRolledAmountText(unmasked, masked = false, precision = 2))
+    }
+
+    @Test
+    fun maskedBudgetStatusAndUsedCopyAreNeutralAcrossOverspentAndRemainingBudgets() {
+        val currency = CurrencyUnit("CNY", 2)
+        val remaining =
+            DarkBudgetProgress(
+                currency = currency,
+                netExpenseMinorUnits = 20_000L,
+                limitMinorUnits = 50_000L,
+                remainingMinorUnits = 30_000L,
+                overspentMinorUnits = null,
+            )
+        val overspent =
+            DarkBudgetProgress(
+                currency = currency,
+                netExpenseMinorUnits = 60_000L,
+                limitMinorUnits = 50_000L,
+                remainingMinorUnits = null,
+                overspentMinorUnits = 10_000L,
+            )
+
+        val maskedInsightsStatuses =
+            listOf(
+                darkInsightsBudgetStatusText(remaining, masked = true),
+                darkInsightsBudgetStatusText(overspent, masked = true),
+            )
+        assertEquals(listOf(DARK_BUDGET_MASKED_STATUS_TEXT, DARK_BUDGET_MASKED_STATUS_TEXT), maskedInsightsStatuses)
+        assertEquals(
+            listOf(DARK_BUDGET_MASKED_STATUS_TEXT, DARK_BUDGET_MASKED_STATUS_TEXT),
+            listOf(
+                darkLedgerBudgetStatusText(remaining, masked = true),
+                darkLedgerBudgetStatusText(overspent, masked = true),
+            ),
+        )
+        assertFalse(maskedInsightsStatuses.any { status -> status.orEmpty().any { it in '0'..'9' } })
+
+        assertNotEquals(
+            darkInsightsBudgetStatusText(remaining, masked = false),
+            darkInsightsBudgetStatusText(overspent, masked = false),
+        )
+        assertNotEquals(
+            darkLedgerBudgetStatusText(remaining, masked = false),
+            darkLedgerBudgetStatusText(overspent, masked = false),
+        )
+
+        val remainingUsed = darkDisplayAmount(darkInsightsBudgetUsedText(remaining), masked = true)
+        val overspentUsed = darkDisplayAmount(darkInsightsBudgetUsedText(overspent), masked = true)
+        assertEquals(remainingUsed, overspentUsed, "masked used lines must not reveal the budget direction")
+        assertFalse(remainingUsed.any { it in '0'..'9' })
     }
 }

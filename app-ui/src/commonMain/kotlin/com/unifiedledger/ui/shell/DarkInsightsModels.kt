@@ -356,9 +356,16 @@ internal fun darkInsightsTrendMonthLabel(month: YearMonth): String = "${month.ye
 
 internal fun darkInsightsBudgetUsedText(budget: DarkBudgetProgress): String = "已用 ${budget.usedText} / 额度 ${budget.limitText}"
 
-internal fun darkInsightsBudgetStatusText(budget: DarkBudgetProgress): String? =
-    budget.overspentText?.let { overspent -> "已超支 $overspent" }
-        ?: budget.remainingText?.let { remaining -> "剩余 $remaining" }
+internal fun darkInsightsBudgetStatusText(
+    budget: DarkBudgetProgress,
+    masked: Boolean = false,
+): String? =
+    if (masked) {
+        DARK_BUDGET_MASKED_STATUS_TEXT
+    } else {
+        budget.overspentText?.let { overspent -> "已超支 $overspent" }
+            ?: budget.remainingText?.let { remaining -> "剩余 $remaining" }
+    }
 
 // ---------------------------------------------------------------- category expansion (pure)
 

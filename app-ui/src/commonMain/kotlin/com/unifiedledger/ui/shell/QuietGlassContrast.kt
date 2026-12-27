@@ -5,8 +5,8 @@ import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.readableInk
 import ui.feice.mochi.effect.glass.MochiGlassContent
 
-/** Approximate composited tone of a Midnight Glass surface used for contrast validation. */
-internal fun quietGlassSurfaceTone(dark: Boolean): Color = if (dark) Color(0xFF191E2E) else Color(0xFFF8F8F6)
+/** Approximate composited tone of a Warm Paper glass surface used for contrast validation. */
+internal fun quietGlassSurfaceTone(dark: Boolean): Color = if (dark) Color(0xFF24231F) else Color(0xFFFAF9F5)
 
 /**
  * Glass chrome is only allowed on the iOS preset and only when an active backdrop has been

@@ -1,6 +1,7 @@
 package com.unifiedledger.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import com.unifiedledger.ui.shell.isIosLiquidGlassEnabled
 import com.unifiedledger.ui.shell.quietGlassAccentTint
@@ -12,6 +13,7 @@ import com.unifiedledger.ui.shell.quietScrollEdgeAlpha
 import com.unifiedledger.ui.shell.shouldUseGlassSurface
 import com.unifiedledger.ui.theme.darkLedgerColors
 import com.unifiedledger.ui.theme.lightLedgerColors
+import ui.feice.mochi.effect.glass.MochiGlassContent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -19,7 +21,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
- * iOS liquid-glass activation policy, scroll-edge blur ramp and adaptive Midnight Glass contrast
+ * iOS liquid-glass activation policy, scroll-edge blur ramp and adaptive Warm Paper glass contrast
  * helpers.
  */
 class QuietGlassPolicyTest {
@@ -54,9 +56,9 @@ class QuietGlassPolicyTest {
     }
 
     @Test
-    fun glassSurfaceTonesMatchMidnightGlassPalette() {
-        assertEquals(Color(0xFFF8F8F6), quietGlassSurfaceTone(false))
-        assertEquals(Color(0xFF191E2E), quietGlassSurfaceTone(true))
+    fun glassSurfaceTonesMatchWarmPaperPalette() {
+        assertEquals(Color(0xFFFAF9F5), quietGlassSurfaceTone(false))
+        assertEquals(Color(0xFF24231F), quietGlassSurfaceTone(true))
     }
 
     @Test
@@ -91,15 +93,30 @@ class QuietGlassPolicyTest {
         assertEquals(light.ink, lightProminent)
         assertAtLeastAa(lightProminent, lightSurface)
         assertAtLeastAa(darkProminent, darkSurface)
-        assertTrue(contrastRatio(lightProminent, lightSurface) >= 4.5f)
-        assertTrue(contrastRatio(darkProminent, darkSurface) >= 4.5f)
+        assertTrue(contrastRatio(lightProminent.compositeOver(lightSurface), lightSurface) >= 4.5f)
+        assertTrue(contrastRatio(darkProminent.compositeOver(darkSurface), darkSurface) >= 4.5f)
+    }
+
+    @Test
+    fun translucentLightGlassSecondaryInkIsContrastedAfterCompositing() {
+        val light = lightLedgerColors()
+        val surface = quietGlassSurfaceTone(false)
+        val rawSecondary = MochiGlassContent.secondary(dark = false)
+        assertTrue(rawSecondary.alpha < 1f, "the Mochi secondary tint is translucent")
+        val adjusted = quietGlassSecondaryTint(dark = false, ink2 = light.ink2, surface = surface)
+        val composited = adjusted.compositeOver(surface)
+        assertAtLeastAa(composited, surface)
+        assertTrue(
+            contrastRatio(rawSecondary.compositeOver(surface), surface) < 4.5f,
+            "the unadjusted translucent secondary tint must not be mistaken for AA text",
+        )
     }
 
     private fun assertAtLeastAa(
         foreground: Color,
         background: Color,
     ) {
-        val contrast = contrastRatio(foreground, background)
+        val contrast = contrastRatio(foreground.compositeOver(background), background)
         assertTrue(
             contrast >= 4.5f,
             "Expected WCAG AA contrast >= 4.5 between $foreground and $background but was $contrast",

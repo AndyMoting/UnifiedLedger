@@ -23,21 +23,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.FeedbackPolicy
+import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
+import com.unifiedledger.ui.rememberPlatformFeedbackCapabilities
+import com.unifiedledger.ui.rememberSystemReducedMotion
 import com.unifiedledger.ui.resolveUnifiedTheme
 import com.unifiedledger.ui.theme.DarkLedgerTheme
-import com.unifiedledger.ui.theme.midnightMochiColorScheme
+import com.unifiedledger.ui.theme.primaryButtonLabelColor
+import com.unifiedledger.ui.theme.unifiedMochiColorScheme
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiSegmentedDefaults
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.ios.MochiIosTheme
 import ui.feice.mochi.theme.MochiIconProvider
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ProvideMochiIcons
+import ui.feice.mochi.theme.defaultTextStyles
+import ui.feice.mochi.theme.withSerifDisplay
+import ui.feice.mochi.utils.MochiHapticProfile
 
 /** Quiet Ledger 2.0 tonal card corner radius shared by cards and settings sections. */
 val QUIET_CARD_RADIUS = 20.dp
@@ -89,6 +99,11 @@ data class QuietGlassTokens(
     val ambientBottomAnchorX: Float = 0.5f,
     val ambientBottomAnchorY: Float = 0.96f,
     val ambientBottomRadiusFactor: Float = 0.72f,
+    /** Warm terracotta ambient wash tokens replacing the old cool blue midnight glow. */
+    val ambientTopGlowLight: Color = Color(0xFFD8B6A2),
+    val ambientTopGlowDark: Color = Color(0xFF7A4A32),
+    val ambientBottomGlowLight: Color = Color(0xFFB9A997),
+    val ambientBottomGlowDark: Color = Color(0xFF5A4638),
     val controlShadowElevation: Dp = 2.dp,
     val iconButtonSize: Dp = 38.dp,
     val scrollEdgeTop: Dp = 56.dp,
@@ -100,11 +115,12 @@ internal val QuietGlassDefaults = QuietGlassTokens()
 internal expect val platformMochiIconProvider: MochiIconProvider
 
 /**
- * The Quiet Ledger Midnight Glass theme bridge over `mochi-compose` 0.7.0.
+ * The Quiet Ledger Warm Paper & Terracotta theme bridge over `mochi-compose` 0.7.0.
  *
  * Every legacy [UiStylePreset] resolves to the single unified theme: `MochiIosTheme` with glass
- * and blur enabled. The Option C Midnight Glass palette is bridged into both the Quiet Ledger
- * color tokens (`DarkLedgerTheme.colors`) and the Mochi component color scheme, and the resolved
+ * and blur enabled. The Warm Paper & Terracotta palette is bridged into both the Quiet Ledger
+ * color tokens (`DarkLedgerTheme.colors`) and the Mochi component color scheme, key display titles
+ * use the localised system serif through Mochi text styles, and the resolved
  * preset is provided through [LocalUiStylePreset] so all glass chrome stays uniformly active.
  * Native Lucide icons are supplied to every Mochi component through [ProvideMochiIcons].
  */
@@ -118,19 +134,31 @@ fun QuietLedgerTheme(
     // Preserve navigation/sheet state across style-preset switches instead of tearing down the subtree.
     val movableContent = remember { movableContentOf { latestContent() } }
     val unifiedPreset = resolveUnifiedTheme(stylePreset)
+    val mochiTextStyles = remember { defaultTextStyles().withSerifDisplay() }
+    val preferences = LocalAppearancePreferences.current
+    val systemReducedMotion = rememberSystemReducedMotion()
+    val capabilities = rememberPlatformFeedbackCapabilities()
+    val feedbackPolicy =
+        FeedbackPolicy.resolve(
+            preferences = preferences,
+            capabilities = capabilities,
+            systemReducedMotion = systemReducedMotion,
+        )
     ProvideMochiIcons(platformMochiIconProvider) {
         CompositionLocalProvider(
             LocalUiStylePreset provides unifiedPreset,
             LocalQuietStyleTokens provides quietStyleTokens(unifiedPreset),
+            LocalFeedbackPolicy provides feedbackPolicy,
         ) {
             MochiIosTheme(
                 isDark = darkTheme,
                 pureBlackDark = false,
+                textStyles = mochiTextStyles,
                 glass = true,
                 blur = true,
             ) {
                 MochiTheme(
-                    colors = midnightMochiColorScheme(darkTheme),
+                    colors = unifiedMochiColorScheme(darkTheme),
                     content = movableContent,
                 )
             }
@@ -170,7 +198,7 @@ fun QuietTonalCard(
     }
 }
 
-/** Quiet Ledger 2.0 primary action: inverted ink fill, ink-on label, zero elevation. */
+/** Quiet Ledger 2.0 primary action: terracotta fill with the paired on-primary label, zero elevation. */
 @Composable
 fun QuietPrimaryButton(
     text: String,
@@ -178,6 +206,7 @@ fun QuietPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    val colors = DarkLedgerTheme.colors
     MochiButton(
         onClick = onClick,
         modifier = modifier,
@@ -187,6 +216,7 @@ fun QuietPrimaryButton(
     ) {
         Text(
             text = text,
+            color = primaryButtonLabelColor(colors, enabled),
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -231,10 +261,12 @@ fun QuietSwitch(
     onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val hapticProfile = quietMochiHapticProfile(LocalFeedbackPolicy.current.hapticsEnabled)
     MochiSwitch(
         checked = checked,
         onCheckedChange = onCheckedChange,
         modifier = modifier,
+        hapticProfile = hapticProfile,
     )
 }
 
@@ -250,10 +282,16 @@ fun QuietSegmentedSelector(
     modifier: Modifier = Modifier,
 ) {
     val immutableItems = remember(items) { items.toImmutableList() }
+    val hapticProfile = quietMochiHapticProfile(LocalFeedbackPolicy.current.hapticsEnabled)
+    val behavior = remember(hapticProfile) { MochiSegmentedDefaults.behavior(hapticProfile = hapticProfile) }
     MochiSegmentedControl(
         items = immutableItems,
         selectedIndex = selectedIndex,
         onSelect = onSelect,
         modifier = modifier.fillMaxWidth(),
+        behavior = behavior,
     )
 }
+
+/** Maps the resolved feedback policy onto Mochi's built-in control haptics. */
+internal fun quietMochiHapticProfile(hapticsEnabled: Boolean): MochiHapticProfile = if (hapticsEnabled) MochiHapticProfile.IosLike else MochiHapticProfile.Off

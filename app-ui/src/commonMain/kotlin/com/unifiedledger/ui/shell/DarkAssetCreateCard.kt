@@ -277,6 +277,7 @@ private fun LiveCardPreview(
                 precision = currency.precision,
                 currencyCode = currency.code,
                 masked = masked,
+                objectKey = "create-account-preview",
                 integerFontSize = 24.sp,
                 decimalFontSize = 16.sp,
                 color = ink,

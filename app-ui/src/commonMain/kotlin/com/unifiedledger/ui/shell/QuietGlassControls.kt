@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -53,7 +54,12 @@ internal fun QuietGlassIconButton(
     if (shouldUseGlassSurface(preset, backdrop != null)) {
         val darkTheme = colors.bg.luminance() < 0.5f
         val interactionSource = remember { MutableInteractionSource() }
-        val motion = rememberQuietGlassButtonMotion(interactionSource, prominent = prominent)
+        val motion =
+            rememberQuietGlassButtonMotion(
+                interactionSource,
+                prominent = prominent,
+                reduced = LocalFeedbackPolicy.current.reducedMotionActive,
+            )
         Box(
             modifier =
                 modifier

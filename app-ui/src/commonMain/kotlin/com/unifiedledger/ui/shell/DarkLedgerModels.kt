@@ -115,6 +115,20 @@ data class DarkBudgetProgress(
     val overspentText: String? get() = overspentMinorUnits?.takeIf { it > 0L }?.let { presentationAmountText(it, currency) }
 }
 
+/** Neutral copy shown instead of an over-budget or remaining status while amounts are masked. */
+internal const val DARK_BUDGET_MASKED_STATUS_TEXT: String = "预算状态已隐藏"
+
+internal fun darkLedgerBudgetStatusText(
+    budget: DarkBudgetProgress,
+    masked: Boolean,
+): String? =
+    if (masked) {
+        DARK_BUDGET_MASKED_STATUS_TEXT
+    } else {
+        budget.overspentText?.let { overspent -> "已超支 $overspent" }
+            ?: budget.remainingText?.let { remaining -> "剩余 $remaining" }
+    }
+
 /**
  * Typed budget read state shared by the Ledger month summary and the Insights budget card.
  * Loading and read failure stay distinct from an honestly unconfigured ("unset") total budget,
@@ -155,6 +169,8 @@ data class DarkLedgerEntryItem(
     val amountAbsenceText: String?,
     val statisticsText: String,
     val occurredText: String,
+    /** Business kind used for the semantic row amount colour; null keeps the legacy sign fallback. */
+    val kind: TransactionKind? = null,
 ) {
     val statisticsDate: LocalDate get() = p8ReportingDay(statisticsAt)
 }
@@ -466,6 +482,7 @@ internal fun darkLedgerEntryItem(
             },
         statisticsText = projection.times.statistics.text(),
         occurredText = projection.times.occurred.text(),
+        kind = row.kind,
     )
 }
 

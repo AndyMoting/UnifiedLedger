@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiTabBar
@@ -60,6 +61,8 @@ internal fun QuietFloatingDock(
             )
         }
     val selectedIndex = DarkShellTab.entries.indexOf(selectedTab).coerceAtLeast(0)
+    val hapticProfile = quietMochiHapticProfile(LocalFeedbackPolicy.current.hapticsEnabled)
+    val tabBehavior = remember(hapticProfile) { MochiTabBarDefaults.behavior(hapticProfile = hapticProfile) }
     val tabColors =
         MochiTabBarDefaults.colors(
             selectedContent = colors.accentText,
@@ -94,6 +97,7 @@ internal fun QuietFloatingDock(
                     bottom = bottomPadding,
                 ),
         colors = tabColors,
+        behavior = tabBehavior,
         material = dockMaterial,
         windowInsets = WindowInsets(0, 0, 0, 0),
         backdrop = LocalMochiBackdrop.current,

@@ -571,6 +571,7 @@ internal fun DarkLedgerShellMainContent(
     onInsightsBackHandlerChanged: ((() -> Boolean)?) -> Unit,
     backdrop: MochiBackdrop? = null,
 ) {
+    val activeLedgerId = readGateway?.ledgerId?.value.orEmpty()
     var showCreateAccount by rememberSaveable { mutableStateOf(false) }
     var assetsCanCreate by rememberSaveable { mutableStateOf(false) }
     val tabStateHolder = rememberSaveableStateHolder()
@@ -680,6 +681,8 @@ internal fun DarkLedgerShellMainContent(
                                         DarkLedgerTabScreen(
                                             readGateway = readGateway,
                                             dataVersion = dataVersion,
+                                            ledgerId = activeLedgerId,
+                                            ledgerGenerationKey = ledgerGenerationKey,
                                             requestedMonth = ledgerRequestedMonth,
                                             onRequestedMonthChange = onRequestedMonthChange,
                                             onOpenTransaction = onOpenTransaction,
@@ -691,6 +694,7 @@ internal fun DarkLedgerShellMainContent(
                                         DarkAssetsTabScreen(
                                             readGateway = readGateway,
                                             dataVersion = dataVersion,
+                                            ledgerId = activeLedgerId,
                                             onDataChanged = onDataVersionIncrement,
                                             onSelectAccount = onSelectAccount,
                                             onOpenTransaction = onOpenTransaction,

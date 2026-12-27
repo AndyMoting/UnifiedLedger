@@ -35,6 +35,15 @@ class DesktopAppearancePreferences(
     private var stylePresetValue: UiStylePreset by mutableStateOf(
         UiStylePreset.fromStored(runCatching { store.get(KEY_STYLE_PRESET, null) }.getOrNull()),
     )
+    private var reducedMotionValue: Boolean by mutableStateOf(
+        runCatching { store.getBoolean(KEY_REDUCED_MOTION, false) }.getOrDefault(false),
+    )
+    private var hapticFeedbackValue: Boolean by mutableStateOf(
+        runCatching { store.getBoolean(KEY_HAPTIC_FEEDBACK, true) }.getOrDefault(true),
+    )
+    private var soundFeedbackValue: Boolean by mutableStateOf(
+        runCatching { store.getBoolean(KEY_SOUND_FEEDBACK, false) }.getOrDefault(false),
+    )
     private val cardFaces = mutableStateMapOf<String, String>()
 
     init {
@@ -72,6 +81,27 @@ class DesktopAppearancePreferences(
         persist { store.put(KEY_STYLE_PRESET, unified.name) }
     }
 
+    override fun reducedMotion(): Boolean = reducedMotionValue
+
+    override fun setReducedMotion(reduced: Boolean) {
+        reducedMotionValue = reduced
+        persist { store.putBoolean(KEY_REDUCED_MOTION, reduced) }
+    }
+
+    override fun hapticFeedback(): Boolean = hapticFeedbackValue
+
+    override fun setHapticFeedback(enabled: Boolean) {
+        hapticFeedbackValue = enabled
+        persist { store.putBoolean(KEY_HAPTIC_FEEDBACK, enabled) }
+    }
+
+    override fun soundFeedback(): Boolean = soundFeedbackValue
+
+    override fun setSoundFeedback(enabled: Boolean) {
+        soundFeedbackValue = enabled
+        persist { store.putBoolean(KEY_SOUND_FEEDBACK, enabled) }
+    }
+
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
     override fun setAccountCardFace(
@@ -101,6 +131,9 @@ class DesktopAppearancePreferences(
         const val KEY_APPEARANCE: String = "appearance.mode"
         const val KEY_AMOUNT_MASKED: String = "appearance.amountMasked"
         const val KEY_STYLE_PRESET: String = "appearance.stylePreset"
+        const val KEY_REDUCED_MOTION: String = "appearance.reducedMotion"
+        const val KEY_HAPTIC_FEEDBACK: String = "appearance.hapticFeedback"
+        const val KEY_SOUND_FEEDBACK: String = "appearance.soundFeedback"
         const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
 
         /** The product root: one user-scoped Preferences node per OS user. */

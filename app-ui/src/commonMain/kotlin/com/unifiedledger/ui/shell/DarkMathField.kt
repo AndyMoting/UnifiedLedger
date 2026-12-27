@@ -203,6 +203,7 @@ internal fun DarkMathField(
             precision = currency.precision,
             currencyCode = currency.code,
             masked = maskActive,
+            objectKey = "quick-entry-preview",
             integerFontSize = 34.sp,
             color = if (previewInvalid) colors.muted else colors.ink,
         )

@@ -20,12 +20,18 @@ internal const val DARK_APPEARANCE_SECTION_TITLE: String = "外观"
 internal const val DARK_APPEARANCE_FOLLOW_SYSTEM: String = "跟随系统"
 internal const val DARK_APPEARANCE_LIGHT: String = "浅色"
 internal const val DARK_APPEARANCE_DARK: String = "深色"
-internal const val DARK_STYLE_SECTION_TITLE: String = "界面风格"
 internal const val DARK_STYLE_IOS: String = "iOS"
 internal const val DARK_STYLE_DEFAULT: String = "默认"
 internal const val DARK_STYLE_NOTHING: String = "Nothing"
 internal const val DARK_PRIVACY_SECTION_TITLE: String = "金额隐私遮罩"
 internal const val DARK_PRIVACY_SECTION_SUBTITLE: String = "隐藏所有金额数字，仅保留符号与币种"
+internal const val DARK_FEEDBACK_SECTION_TITLE: String = "动态与反馈"
+internal const val DARK_REDUCED_MOTION_TITLE: String = "减弱动态效果"
+internal const val DARK_REDUCED_MOTION_SUBTITLE: String = "关闭弹簧与金额滚动，按下仍保留清晰的静态按压反馈"
+internal const val DARK_HAPTIC_FEEDBACK_TITLE: String = "触觉反馈"
+internal const val DARK_HAPTIC_FEEDBACK_SUBTITLE: String = "操作确认时轻触反馈，设备不支持时自动忽略"
+internal const val DARK_SOUND_FEEDBACK_TITLE: String = "声音反馈"
+internal const val DARK_SOUND_FEEDBACK_SUBTITLE: String = "操作确认时播放轻提示音，默认关闭"
 
 /** The three appearance choices in the spec's frozen order (FollowSystem first). */
 internal val DARK_APPEARANCE_MODES: List<AppearanceMode> =
@@ -33,13 +39,6 @@ internal val DARK_APPEARANCE_MODES: List<AppearanceMode> =
 
 internal val DARK_APPEARANCE_LABELS: List<String> =
     listOf(DARK_APPEARANCE_FOLLOW_SYSTEM, DARK_APPEARANCE_LIGHT, DARK_APPEARANCE_DARK)
-
-/** The three Quiet Ledger 2.0 style presets, default (iOS) first. */
-internal val DARK_STYLE_PRESETS: List<UiStylePreset> =
-    listOf(UiStylePreset.IOS, UiStylePreset.DEFAULT, UiStylePreset.NOTHING)
-
-internal val DARK_STYLE_LABELS: List<String> =
-    listOf(DARK_STYLE_IOS, DARK_STYLE_DEFAULT, DARK_STYLE_NOTHING)
 
 internal fun darkAppearanceLabel(mode: AppearanceMode): String =
     when (mode) {
@@ -50,14 +49,13 @@ internal fun darkAppearanceLabel(mode: AppearanceMode): String =
 
 internal fun darkAppearanceModeIndex(mode: AppearanceMode): Int = DARK_APPEARANCE_MODES.indexOf(mode).coerceAtLeast(0)
 
+/** Human-readable label for the single unified style; there is no style switcher in the settings UI. */
 internal fun darkStylePresetLabel(preset: UiStylePreset): String =
     when (preset) {
         UiStylePreset.IOS -> DARK_STYLE_IOS
         UiStylePreset.DEFAULT -> DARK_STYLE_DEFAULT
         UiStylePreset.NOTHING -> DARK_STYLE_NOTHING
     }
-
-internal fun darkStylePresetIndex(preset: UiStylePreset): Int = DARK_STYLE_PRESETS.indexOf(preset).coerceAtLeast(0)
 
 /** The one write the segmented card performs against the appearance port. */
 internal fun applyDarkAppearanceSelection(
@@ -67,20 +65,12 @@ internal fun applyDarkAppearanceSelection(
     preferences.setAppearance(mode)
 }
 
-/** The one write the style selector performs against the appearance port. */
-internal fun applyDarkStylePresetSelection(
-    preferences: AppearancePreferences,
-    preset: UiStylePreset,
-) {
-    preferences.setStylePreset(preset)
-}
-
 /**
  * The dark-shell appearance card: a borderless tonal card with one focused three-way appearance
- * selector (follow system / light / dark) backed by [LocalAppearancePreferences], plus the amount
- * privacy switch. The unified Midnight Glass theme has no style picker. The port owns the truth
- * (a snapshot read triggers recomposition); the card never keeps a second copy of the selection,
- * and every interaction writes through the port.
+ * selector (follow system / light / dark), the amount privacy switch and the reduced-motion,
+ * haptic and sound feedback switches. The unified Mochi iOS theme has no style picker. The port
+ * owns the truth (a snapshot read triggers recomposition); the card never keeps a second copy of
+ * any selection, and every interaction writes through the port.
  */
 @Composable
 internal fun DarkAppearanceSection(
@@ -91,6 +81,9 @@ internal fun DarkAppearanceSection(
     val textStyles = DarkLedgerTheme.textStyles
     val selectedMode = preferences.appearance()
     val masked = preferences.amountMasked()
+    val reducedMotion = preferences.reducedMotion()
+    val hapticFeedback = preferences.hapticFeedback()
+    val soundFeedback = preferences.soundFeedback()
     QuietTonalCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
@@ -109,29 +102,72 @@ internal fun DarkAppearanceSection(
             )
         }
         MochiHorizontalDivider(color = colors.line)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = DARK_PRIVACY_SECTION_TITLE,
-                    color = colors.ink,
-                    style = textStyles.titleMedium,
-                )
-                Text(
-                    text = DARK_PRIVACY_SECTION_SUBTITLE,
-                    color = colors.muted,
-                    style = textStyles.bodySmall,
-                )
-            }
-            QuietSwitch(
-                checked = masked,
-                onCheckedChange = { preferences.setAmountMasked(it) },
+        DarkAppearanceSwitchRow(
+            title = DARK_PRIVACY_SECTION_TITLE,
+            subtitle = DARK_PRIVACY_SECTION_SUBTITLE,
+            checked = masked,
+            onCheckedChange = { preferences.setAmountMasked(it) },
+        )
+        MochiHorizontalDivider(color = colors.line)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = DARK_FEEDBACK_SECTION_TITLE,
+                color = colors.muted,
+                style = textStyles.titleSmall,
+            )
+            DarkAppearanceSwitchRow(
+                title = DARK_REDUCED_MOTION_TITLE,
+                subtitle = DARK_REDUCED_MOTION_SUBTITLE,
+                checked = reducedMotion,
+                onCheckedChange = { preferences.setReducedMotion(it) },
+            )
+            DarkAppearanceSwitchRow(
+                title = DARK_HAPTIC_FEEDBACK_TITLE,
+                subtitle = DARK_HAPTIC_FEEDBACK_SUBTITLE,
+                checked = hapticFeedback,
+                onCheckedChange = { preferences.setHapticFeedback(it) },
+            )
+            DarkAppearanceSwitchRow(
+                title = DARK_SOUND_FEEDBACK_TITLE,
+                subtitle = DARK_SOUND_FEEDBACK_SUBTITLE,
+                checked = soundFeedback,
+                onCheckedChange = { preferences.setSoundFeedback(it) },
             )
         }
+    }
+}
+
+@Composable
+private fun DarkAppearanceSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val textStyles = DarkLedgerTheme.textStyles
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                color = colors.ink,
+                style = textStyles.titleMedium,
+            )
+            Text(
+                text = subtitle,
+                color = colors.muted,
+                style = textStyles.bodySmall,
+            )
+        }
+        QuietSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
     }
 }
