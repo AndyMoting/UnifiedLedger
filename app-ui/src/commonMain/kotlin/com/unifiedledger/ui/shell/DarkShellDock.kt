@@ -34,7 +34,7 @@ internal fun darkShellDockVisible(
 
 /**
  * Bottom-bar overlay retained as the shell's stable seam. The presentation now lives in
- * [QuietFloatingDock] (a floating liquid-glass Mochi dock with three core tabs and a standalone
+ * [QuietFloatingDock] (a floating liquid-glass Mochi dock with four core tabs and a standalone
  * circular search orb), while this wrapper preserves the existing visibility helper and
  * call-site signature.
  */

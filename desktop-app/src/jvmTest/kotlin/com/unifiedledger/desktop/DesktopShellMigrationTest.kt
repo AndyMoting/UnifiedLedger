@@ -209,6 +209,8 @@ class DesktopShellMigrationTest {
             val ledgerId = LedgerId(PRODUCT_LEDGER_ID)
             assertEquals(ledgerId, gateways.readGateway.ledgerId)
             assertEquals(ledgerId, gateways.entryGateway.currentLedgerId)
+            assertTrue(gateways.calendarGateway.available)
+            assertEquals(ledgerId, gateways.calendarGateway.ledgerId)
             assertTrue(gateways.catalogGateway.available)
             assertTrue(gateways.lendingGateway.available)
             assertFalse(gateways.readableExportGateway.available)

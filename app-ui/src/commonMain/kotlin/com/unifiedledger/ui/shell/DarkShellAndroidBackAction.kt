@@ -20,8 +20,8 @@ internal sealed interface DarkShellAndroidBackAction {
 /**
  * Pure Android Back priority: an open account flow's nested reconciliation handler wins over
  * dismissing the account flow, and the shared budget sheet handler wins over the tab/app back
- * fallback from either the Ledger or Insights tab whenever no higher-priority modal overlay (or
- * Mine) is on top.
+ * fallback on every tab except Calendar whenever no higher-priority modal overlay (or Mine) is
+ * on top. Calendar never inherits the Insights budget handler.
  */
 internal fun darkShellAndroidBackAction(
     topOverlay: DarkShellOverlay?,
@@ -37,7 +37,7 @@ internal fun darkShellAndroidBackAction(
             DarkShellAndroidBackAction.InvokeAccountNested(accountHandler)
         topOverlay != null -> DarkShellAndroidBackAction.DismissOverlay(topOverlay)
         showMine -> DarkShellAndroidBackAction.Unhandled
-        insightsHandler != null ->
+        selectedTab != DarkShellTab.CALENDAR && insightsHandler != null ->
             DarkShellAndroidBackAction.InvokeInsightsNested(insightsHandler)
         else -> DarkShellAndroidBackAction.Unhandled
     }

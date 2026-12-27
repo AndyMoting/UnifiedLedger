@@ -289,7 +289,7 @@ internal fun darkInsightsExpenseRow(
             ),
     )
 
-internal class DarkInsightsFakeReadPort : LedgerCurrentStateReadPort {
+internal open class DarkInsightsFakeReadPort : LedgerCurrentStateReadPort {
     var reportAnswer: (P806ReportRequest) -> P806SnapshotResult<P806ReportSnapshot> = {
         error("report answer not configured")
     }

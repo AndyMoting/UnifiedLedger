@@ -39,13 +39,15 @@ fun DarkLedgerShell(
     // onWriteSuccess callback, so this external hook only covers the legacy bootstrap path.
     onCatalogChanged: () -> Unit = {},
     insightsGateway: DarkInsightsGateway? = null,
+    calendarGateway: CalendarReadGateway? = null,
     reconciliationGateway: DarkReconciliationGateway? = null,
     onExit: () -> Unit = {},
     tagMerchantGateway: DarkTagMerchantGateway? = null,
     lendingGateway: DarkLendingGateway? = null,
 ) {
     val darkTheme = isDarkAppearance(LocalAppearancePreferences.current.appearance())
-    var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
+    var selectedTabName by rememberSaveable { mutableStateOf(initialTab.name) }
+    val selectedTab = darkShellTabForName(selectedTabName)
     var showMine by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showRecycleBin by rememberSaveable { mutableStateOf(false) }
@@ -148,6 +150,7 @@ fun DarkLedgerShell(
         restoreConfirmHost = restoreConfirmHost,
         catalogGateway = catalogGateway,
         insightsGateway = insightsGateway,
+        calendarGateway = calendarGateway,
         reconciliationGateway = reconciliationGateway,
         tagMerchantGateway = tagMerchantGateway,
         lendingGateway = lendingGateway,
@@ -189,7 +192,7 @@ fun DarkLedgerShell(
         pendingExternalNavigationEncoded = pendingExternalNavigationEncoded,
         accountFlowNestedBackHandler = accountFlowNestedBackHandler,
         insightsNestedBackHandler = insightsNestedBackHandler,
-        onSelectedTabChange = { selectedTab = it },
+        onSelectedTabChange = { selectedTabName = it.name },
         onShowMineChange = { showMine = it },
         onShowSearchChange = { showSearch = it },
         onShowRecycleBinChange = { showRecycleBin = it },

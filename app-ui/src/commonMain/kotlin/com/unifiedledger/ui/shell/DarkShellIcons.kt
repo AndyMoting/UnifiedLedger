@@ -22,6 +22,10 @@ internal object DarkShellIcons {
         @Composable
         get() = lucideIcon("receipt-text")
 
+    val Calendar: ImageVector
+        @Composable
+        get() = lucideIcon("calendar-days")
+
     val Assets: ImageVector
         @Composable
         get() = lucideIcon("wallet")
@@ -110,6 +114,16 @@ internal object DarkShellIcons {
         @Composable
         get() = lucideIcon("credit-card")
 }
+
+/** One tab-to-icon table so the dock and any future chrome cannot drift from the enum order. */
+@Composable
+internal fun darkShellTabIcon(tab: DarkShellTab): ImageVector =
+    when (tab) {
+        DarkShellTab.LEDGER -> DarkShellIcons.Ledger
+        DarkShellTab.CALENDAR -> DarkShellIcons.Calendar
+        DarkShellTab.INSIGHTS -> DarkShellIcons.Insights
+        DarkShellTab.ASSETS -> DarkShellIcons.Assets
+    }
 
 private val EmptyFallbackIcon: ImageVector by lazy {
     ImageVector

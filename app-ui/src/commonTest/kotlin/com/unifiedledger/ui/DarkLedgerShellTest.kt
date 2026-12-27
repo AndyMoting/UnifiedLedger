@@ -15,6 +15,7 @@ import com.unifiedledger.ui.shell.DarkShellBusyState
 import com.unifiedledger.ui.shell.DarkShellNavigation
 import com.unifiedledger.ui.shell.DarkShellOverlay
 import com.unifiedledger.ui.shell.DarkShellTab
+import com.unifiedledger.ui.shell.DarkShellTopAction
 import com.unifiedledger.ui.shell.darkDecodeExternalNavigationRequest
 import com.unifiedledger.ui.shell.darkEncodeExternalNavigationRequest
 import com.unifiedledger.ui.shell.darkEntryKindForEntryType
@@ -30,6 +31,9 @@ import com.unifiedledger.ui.shell.darkShellOverlayDismissBlocked
 import com.unifiedledger.ui.shell.darkShellOverlayRenderOrder
 import com.unifiedledger.ui.shell.darkShellShouldDeferExternalNavigation
 import com.unifiedledger.ui.shell.darkShellShouldDrainDeferredNavigation
+import com.unifiedledger.ui.shell.darkShellTabForDockIndex
+import com.unifiedledger.ui.shell.darkShellTabForName
+import com.unifiedledger.ui.shell.darkShellTopAction
 import com.unifiedledger.ui.shell.darkShellTopOverlay
 import com.unifiedledger.ui.shell.resolveDarkShellExternalNavigation
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
@@ -95,20 +99,44 @@ class DarkLedgerShellTest {
     }
 
     @Test
-    fun darkShellTabsHaveExactlyThreeEntries() {
+    fun darkShellTabsHaveExactlyFourEntriesInCurrentOrder() {
         assertEquals(
-            listOf("账本", "资产", "洞察"),
+            listOf("账本", "日历", "洞察", "资产"),
             DarkShellTab.entries.map { it.label },
         )
         assertEquals(
-            listOf("账本（占位）", "资产（占位）", "洞察（占位）"),
+            listOf("账本（占位）", "日历（占位）", "洞察（占位）", "资产（占位）"),
             DarkShellTab.entries.map { it.placeholderText },
         )
         assertEquals(
-            setOf(DarkShellTab.LEDGER, DarkShellTab.ASSETS, DarkShellTab.INSIGHTS),
+            setOf(DarkShellTab.LEDGER, DarkShellTab.CALENDAR, DarkShellTab.INSIGHTS, DarkShellTab.ASSETS),
             darkShellMineAvatarTabs,
         )
         assertFalse(DarkShellTab.entries.any { it.label == DARK_MINE_LABEL })
+    }
+
+    @Test
+    fun savedTabNamesResolveAndUnknownNamesFallBackToLedger() {
+        assertEquals(DarkShellTab.LEDGER, darkShellTabForName("LEDGER"))
+        assertEquals(DarkShellTab.CALENDAR, darkShellTabForName("CALENDAR"))
+        assertEquals(DarkShellTab.INSIGHTS, darkShellTabForName("INSIGHTS"))
+        assertEquals(DarkShellTab.ASSETS, darkShellTabForName("ASSETS"))
+        assertEquals(DarkShellTab.LEDGER, darkShellTabForName("unknown"))
+        assertEquals(DarkShellTab.LEDGER, darkShellTabForName(null))
+        assertEquals(DarkShellTab.CALENDAR, darkShellTabForDockIndex(1))
+        assertEquals(DarkShellTab.INSIGHTS, darkShellTabForDockIndex(2))
+        assertEquals(DarkShellTab.ASSETS, darkShellTabForDockIndex(3))
+        assertNull(darkShellTabForDockIndex(4))
+        assertNull(darkShellTabForDockIndex(-1))
+    }
+
+    @Test
+    fun topActionOnlyShowsQuickEntryOnLedgerAndCreateAccountOnAssetsWhenAvailable() {
+        assertEquals(DarkShellTopAction.QUICK_ENTRY, darkShellTopAction(DarkShellTab.LEDGER, assetsCanCreate = false))
+        assertEquals(DarkShellTopAction.CREATE_ACCOUNT, darkShellTopAction(DarkShellTab.ASSETS, assetsCanCreate = true))
+        assertEquals(DarkShellTopAction.NONE, darkShellTopAction(DarkShellTab.ASSETS, assetsCanCreate = false))
+        assertEquals(DarkShellTopAction.NONE, darkShellTopAction(DarkShellTab.CALENDAR, assetsCanCreate = true))
+        assertEquals(DarkShellTopAction.NONE, darkShellTopAction(DarkShellTab.INSIGHTS, assetsCanCreate = true))
     }
 
     @Test
@@ -349,6 +377,35 @@ class DarkLedgerShellTest {
         assertFalse(openCurrentMonth.showMine)
         assertFalse(openCurrentMonth.showEntrySheet)
         assertTrue(openCurrentMonth.resetLedgerMonth)
+
+        val calendarEntry =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.CALENDAR,
+                request = ExternalNavigationRequest.OpenNewEntry(EntryType.EXPENSE),
+            )
+        assertEquals(DarkShellTab.CALENDAR, calendarEntry.selectedTab)
+        assertTrue(calendarEntry.showEntrySheet)
+        val calendarImport =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.CALENDAR,
+                request = ExternalNavigationRequest.OpenImport("delivery-calendar"),
+            )
+        assertEquals(DarkShellTab.CALENDAR, calendarImport.selectedTab)
+        assertTrue(calendarImport.showMine)
+        val calendarImportTab =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.CALENDAR,
+                request = ExternalNavigationRequest.OpenImportTab,
+            )
+        assertEquals(DarkShellTab.CALENDAR, calendarImportTab.selectedTab)
+        assertTrue(calendarImportTab.showMine)
+        val calendarMonth =
+            resolveDarkShellExternalNavigation(
+                currentTab = DarkShellTab.CALENDAR,
+                request = ExternalNavigationRequest.OpenCurrentMonth,
+            )
+        assertEquals(DarkShellTab.LEDGER, calendarMonth.selectedTab)
+        assertTrue(calendarMonth.resetLedgerMonth)
     }
 
     @Test

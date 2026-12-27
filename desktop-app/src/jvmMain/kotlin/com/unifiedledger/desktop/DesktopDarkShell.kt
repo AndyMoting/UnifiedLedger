@@ -39,6 +39,7 @@ import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkLedgerShell
 import com.unifiedledger.ui.shell.DarkPendingOperationsHost
 import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
+import com.unifiedledger.ui.shell.LedgerLeaseCalendarGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkBackupRestoreGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkCatalogGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
@@ -61,6 +62,7 @@ internal class DesktopDarkShellGateways(
     val backupRestoreGateway: LedgerLeaseDarkBackupRestoreGateway,
     val catalogGateway: LedgerLeaseDarkCatalogGateway,
     val insightsGateway: LedgerLeaseDarkInsightsGateway,
+    val calendarGateway: LedgerLeaseCalendarGateway,
     val tagMerchantGateway: LedgerLeaseDarkTagMerchantGateway,
     val lendingGateway: LedgerLeaseDarkLendingGateway,
     val reconciliationGateway: LedgerLeaseDarkReconciliationGateway,
@@ -115,6 +117,7 @@ internal fun desktopDarkShellGateways(
                 leaseScope = leaseScope,
                 onWriteSuccess = onWriteSuccess,
             ),
+        calendarGateway = LedgerLeaseCalendarGateway(leaseScope = leaseScope),
         tagMerchantGateway =
             LedgerLeaseDarkTagMerchantGateway(
                 leaseScope = leaseScope,
@@ -203,6 +206,7 @@ internal fun DesktopDarkLedgerShell(
         pendingOperationsHost = pendingOperationsHost,
         catalogGateway = gateways.catalogGateway,
         insightsGateway = gateways.insightsGateway,
+        calendarGateway = gateways.calendarGateway,
         reconciliationGateway = gateways.reconciliationGateway,
         tagMerchantGateway = gateways.tagMerchantGateway,
         lendingGateway = gateways.lendingGateway,

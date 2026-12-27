@@ -29,9 +29,9 @@ private val QUIET_DOCK_HORIZONTAL_PADDING = 16.dp
 private val QUIET_DOCK_ACTION_ICON_SIZE = 22.dp
 
 /**
- * Floating liquid-glass bottom navigation dock: a translucent three-tab capsule (`账本`, `资产`,
- * `洞察`) plus Mochi's built-in circular `trailingAction` search orb on the exact same horizontal
- * axis and glass surface, matching Cungen's floating-dock silhouette.
+ * Floating liquid-glass bottom navigation dock: a translucent four-tab capsule (`账本`, `日历`,
+ * `洞察`, `资产`) plus Mochi's built-in circular `trailingAction` search orb on the exact same
+ * horizontal axis and glass surface, matching Cungen's floating-dock silhouette.
  */
 @Composable
 internal fun QuietFloatingDock(
@@ -48,17 +48,25 @@ internal fun QuietFloatingDock(
             style = MochiGlassStyle.Regular,
             tint = Color.White.copy(alpha = if (darkTheme) 0.07f else 0.14f),
         )
-    val ledgerIcon = DarkShellIcons.Ledger
-    val assetsIcon = DarkShellIcons.Assets
-    val insightsIcon = DarkShellIcons.Insights
+    val ledgerIcon = darkShellTabIcon(DarkShellTab.LEDGER)
+    val calendarIcon = darkShellTabIcon(DarkShellTab.CALENDAR)
+    val insightsIcon = darkShellTabIcon(DarkShellTab.INSIGHTS)
+    val assetsIcon = darkShellTabIcon(DarkShellTab.ASSETS)
     val searchIcon = DarkShellIcons.Search
     val items =
-        remember(ledgerIcon, assetsIcon, insightsIcon) {
-            persistentListOf(
-                MochiTabItem(label = DarkShellTab.LEDGER.label, icon = ledgerIcon),
-                MochiTabItem(label = DarkShellTab.ASSETS.label, icon = assetsIcon),
-                MochiTabItem(label = DarkShellTab.INSIGHTS.label, icon = insightsIcon),
-            )
+        remember(ledgerIcon, calendarIcon, insightsIcon, assetsIcon) {
+            val iconsByTab =
+                mapOf(
+                    DarkShellTab.LEDGER to ledgerIcon,
+                    DarkShellTab.CALENDAR to calendarIcon,
+                    DarkShellTab.INSIGHTS to insightsIcon,
+                    DarkShellTab.ASSETS to assetsIcon,
+                )
+            val configured =
+                DarkShellTab.entries.map { tab ->
+                    MochiTabItem(label = tab.label, icon = iconsByTab.getValue(tab))
+                }
+            persistentListOf(*configured.toTypedArray())
         }
     val selectedIndex = DarkShellTab.entries.indexOf(selectedTab).coerceAtLeast(0)
     val hapticProfile = quietMochiHapticProfile(LocalFeedbackPolicy.current.hapticsEnabled)
@@ -85,7 +93,7 @@ internal fun QuietFloatingDock(
         }
     MochiTabBar(
         selectedIndex = selectedIndex,
-        onSelect = { index -> DarkShellTab.entries.getOrNull(index)?.let(onSelectTab) },
+        onSelect = { index -> darkShellTabForDockIndex(index)?.let(onSelectTab) },
         items = items,
         textOnly = false,
         modifier =

@@ -102,5 +102,16 @@ class DarkShellNestedBackTest {
             )
         assertSame(budgetBackHandler, assetsNested.handler)
         assertEquals(true, assetsNested.handler())
+        // The calendar tab never inherits the Insights budget handler.
+        assertEquals(
+            DarkShellAndroidBackAction.Unhandled,
+            darkShellAndroidBackAction(
+                topOverlay = null,
+                showMine = false,
+                selectedTab = DarkShellTab.CALENDAR,
+                accountNestedBackHandler = null,
+                insightsNestedBackHandler = budgetBackHandler,
+            ),
+        )
     }
 }
