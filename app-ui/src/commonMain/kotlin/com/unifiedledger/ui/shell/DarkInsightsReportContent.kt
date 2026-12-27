@@ -1,12 +1,16 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 /**
@@ -50,9 +54,19 @@ private fun LazyListScope.darkInsightsModuleItems(
         }
         return
     }
+    val periodVisibleModules = controller.periodVisibleModules
+    if (periodVisibleModules.isEmpty()) {
+        item(key = "insights-period-hint") {
+            DarkInsightsPeriodHintCard(
+                onSwitchToMonth = { controller.selectKind(P806PeriodKind.MONTH) },
+                onEditDashboard = onEditDashboard,
+            )
+        }
+        return
+    }
     when (controller.selectedTheme) {
         DashboardTheme.OVERVIEW -> {
-            for (module in visibleModules) {
+            for (module in periodVisibleModules) {
                 when (module) {
                     DashboardModule.SUMMARY -> darkInsightsSummarySlot(controller)
                     DashboardModule.TREND -> darkInsightsTrendSlot(controller)
@@ -63,12 +77,12 @@ private fun LazyListScope.darkInsightsModuleItems(
         DashboardTheme.EXPENSE,
         DashboardTheme.INCOME,
         -> {
-            if (DashboardModule.CATEGORY in visibleModules) {
+            if (DashboardModule.CATEGORY in periodVisibleModules) {
                 darkInsightsCategorySlot(controller)
             }
         }
         DashboardTheme.BUDGET -> {
-            if (DashboardModule.BUDGET in visibleModules) {
+            if (DashboardModule.BUDGET in periodVisibleModules) {
                 item(key = "insights-budget") {
                     DarkInsightsBudgetSection(
                         budgetLoading = controller.budgetLoading,
@@ -225,5 +239,41 @@ private fun DarkInsightsNoModulesCard(onEditDashboard: () -> Unit) {
             onClick = onEditDashboard,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun DarkInsightsPeriodHintCard(
+    onSwitchToMonth: () -> Unit,
+    onEditDashboard: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    DarkInsightsCard {
+        Text(
+            text = "当前周期暂无可显示的模块",
+            color = colors.ink2,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = "已显示的模块仅支持按月查看，可切回月视图或编辑看板。",
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuietSurfaceButton(
+                text = "切回月",
+                onClick = onSwitchToMonth,
+                modifier = Modifier.weight(1f),
+            )
+            QuietSurfaceButton(
+                text = "编辑看板",
+                onClick = onEditDashboard,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }

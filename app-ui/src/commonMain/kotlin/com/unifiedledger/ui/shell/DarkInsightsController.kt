@@ -129,17 +129,25 @@ internal class DarkInsightsController(
     val visibleModules: List<DashboardModule>
         get() = layout.visibleModulesFor(selectedTheme)
 
+    /** Visible modules that can render for the selected period; empty in year mode for trend-only. */
+    val periodVisibleModules: List<DashboardModule>
+        get() = dashboardPeriodVisibleModules(visibleModules, selectedKind)
+
+    /** True when the theme has visible modules but none of them support the selected period. */
+    val periodHintNeeded: Boolean
+        get() = visibleModules.isNotEmpty() && periodVisibleModules.isEmpty()
+
     /** Shared report read is needed only by a visible summary/category module. */
     val reportReadNeeded: Boolean
-        get() = visibleModules.any { module -> module == DashboardModule.SUMMARY || module == DashboardModule.CATEGORY }
+        get() = periodVisibleModules.any { module -> module == DashboardModule.SUMMARY || module == DashboardModule.CATEGORY }
 
     /** Trend is a module-exclusive read; hidden or non-overview themes never load it. */
     val trendReadNeeded: Boolean
-        get() = visibleModules.any { module -> module == DashboardModule.TREND }
+        get() = periodVisibleModules.any { module -> module == DashboardModule.TREND }
 
     /** Budget is a module-exclusive read; hidden budget never reads the monthly budget. */
     val budgetReadNeeded: Boolean
-        get() = visibleModules.any { module -> module == DashboardModule.BUDGET }
+        get() = periodVisibleModules.any { module -> module == DashboardModule.BUDGET }
 
     /** Assets theme exclusively reads current asset balances; it never triggers report reads. */
     val assetsReadNeeded: Boolean

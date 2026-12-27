@@ -406,6 +406,7 @@ data class DarkAssetAccountItem(
     val active: Boolean,
     val currency: CurrencyUnit,
     val minorUnits: Long,
+    val kind: AccountKind = AccountKind.ASSET,
 ) {
     val displayName: String get() = if (active) name else "$name（已停用）"
     val balanceText: String get() = presentationAmountText(minorUnits, currency)
@@ -880,6 +881,7 @@ private fun darkAssetAccountItem(
         active = account.active,
         currency = balance?.currency ?: account.currency,
         minorUnits = balance?.displayMinorUnits ?: 0L,
+        kind = account.kind,
     )
 }
 

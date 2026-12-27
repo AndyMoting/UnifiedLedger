@@ -55,6 +55,23 @@ private val ACCOUNT_FLOW_TOP_BAR_HEIGHT = 52.dp
 
 internal fun darkAccountFlowCountText(totalCount: Int): String = "共 $totalCount 条账户变动"
 
+/**
+ * Refreshes an open account-flow snapshot from the authoritative balance projection by stable
+ * account id. A failed read, a ledger change, or a missing account keeps the current snapshot so
+ * the header degrades gracefully instead of blanking or binding a different account.
+ */
+internal fun darkRefreshAccountSnapshot(
+    current: DarkAssetAccountItem,
+    data: DarkAssetsData?,
+    ledgerUnchanged: Boolean = true,
+): DarkAssetAccountItem {
+    if (!ledgerUnchanged || data == null) return current
+    val refreshed =
+        data.assetAccounts.firstOrNull { it.accountId == current.accountId }
+            ?: data.liabilityAccounts.firstOrNull { it.accountId == current.accountId }
+    return refreshed ?: current
+}
+
 internal fun darkAccountFlowOpenTransaction(
     item: DarkAccountPostingItem,
     onOpenTransaction: (TransactionId) -> Unit,

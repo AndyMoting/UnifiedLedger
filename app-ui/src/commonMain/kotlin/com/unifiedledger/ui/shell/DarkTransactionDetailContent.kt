@@ -269,6 +269,7 @@ internal fun DarkDetailContent(
             receipt = receipt,
             onRetry = onRetryVersionHistory,
             onOpenRelated = onOpenRelatedTransaction,
+            navigationEnabled = actionsEnabled,
         )
         DarkDetailRelatedSection(
             records = receipt.relatedRecords,
@@ -279,6 +280,7 @@ internal fun DarkDetailContent(
             onToggle = { relatedExpanded = !relatedExpanded },
             onRetry = resolvedHistoryUi.onRetryRelatedRecords,
             onOpenRelated = onOpenRelatedTransaction,
+            navigationEnabled = actionsEnabled,
         )
         DarkDetailMerchantHistorySection(
             merchantId = receipt.merchantId,
@@ -292,6 +294,7 @@ internal fun DarkDetailContent(
             onLoadMore = resolvedHistoryUi.onLoadMoreMerchantHistory,
             onRetryAccumulation = resolvedHistoryUi.onRetryMerchantAccumulation,
             onOpenTransaction = onOpenRelatedTransaction,
+            navigationEnabled = actionsEnabled,
         )
         val editOrigin = detail.editOrigin
         val hasVersionHistory = detail.versionHistory.isNotEmpty() || detail.versionHistoryError != null

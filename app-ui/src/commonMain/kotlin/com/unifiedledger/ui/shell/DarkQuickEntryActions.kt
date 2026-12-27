@@ -139,6 +139,7 @@ internal fun darkQuickEntrySelectKindAction(
             draftState.interestText = cleared.interestText
             draftState.kind = next
             draftState.kindEdited = true
+            val prefillAccountId = controller.prefillAccountId
             val selection =
                 darkQuickEntryRevalidateSelection(
                     options = options,
@@ -146,10 +147,11 @@ internal fun darkQuickEntrySelectKindAction(
                     selectedCategoryId = draftState.selectedCategoryId,
                     sourceAccountId = draftState.sourceAccountId,
                     destinationAccountId = cleared.destinationAccountId,
+                    prefillAccountId = prefillAccountId,
                 )
             draftState.selectedCategoryId = selection.categoryId
             draftState.sourceAccountId = selection.sourceAccountId
             draftState.destinationAccountId = if (next == DarkEntryKind.TRANSFER) selection.destinationAccountId else null
-            message.value = null
+            message.value = darkQuickEntrySelectionNotice(options, next, selection, prefillAccountId)
         }
     }

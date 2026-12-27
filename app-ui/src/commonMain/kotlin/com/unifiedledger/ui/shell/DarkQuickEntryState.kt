@@ -65,6 +65,18 @@ internal fun darkQuickEntryAccounts(
         else -> options.accounts
     }
 
+internal const val DARK_QUICK_ENTRY_PREFILL_ACCOUNT_UNAVAILABLE_NOTICE: String = "所选账户不可用于当前记账类型，请重新选择账户"
+
+/** True when the caller supplied an explicit prefill account that is not selectable for [kind]. */
+internal fun darkQuickEntryPrefillAccountUnavailable(
+    options: DarkEntryOptions,
+    kind: DarkEntryKind,
+    prefillAccountId: AccountId?,
+): Boolean {
+    val candidate = prefillAccountId?.value ?: return false
+    return darkQuickEntryAccounts(options, kind).none { it.accountId.value == candidate }
+}
+
 /** Returns the initial prefilled source account only when it is selectable for the entry kind. */
 internal fun darkQuickEntryInitialSourceAccountId(
     options: DarkEntryOptions,
@@ -80,6 +92,21 @@ internal data class DarkQuickEntrySelection(
     val sourceAccountId: String?,
     val destinationAccountId: String?,
 )
+
+/**
+ * Notice for a selection that stayed unset because the caller's explicit prefill account is not
+ * selectable for [kind]. A manual account choice or an available prefill produces no notice.
+ */
+internal fun darkQuickEntrySelectionNotice(
+    options: DarkEntryOptions,
+    kind: DarkEntryKind,
+    selection: DarkQuickEntrySelection,
+    prefillAccountId: AccountId?,
+): String? {
+    if (selection.sourceAccountId != null) return null
+    if (!darkQuickEntryPrefillAccountUnavailable(options, kind, prefillAccountId)) return null
+    return DARK_QUICK_ENTRY_PREFILL_ACCOUNT_UNAVAILABLE_NOTICE
+}
 
 internal data class DarkQuickEntryTypeScopedFields(
     val selectedCounterpartyId: String? = null,
@@ -151,17 +178,21 @@ internal fun darkQuickEntryRevalidateSelection(
     selectedCategoryId: String?,
     sourceAccountId: String?,
     destinationAccountId: String?,
+    prefillAccountId: AccountId? = null,
 ): DarkQuickEntrySelection {
     val accounts = darkQuickEntryAccounts(options, kind)
+    val selectedSource = sourceAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
+    val prefilledSource = prefillAccountId?.let { pref -> accounts.firstOrNull { it.accountId == pref }?.accountId?.value }
     val source =
-        sourceAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
-            ?: accounts.firstOrNull()?.accountId?.value
+        selectedSource
+            ?: prefilledSource
+            ?: if (prefillAccountId == null) accounts.firstOrNull()?.accountId?.value else null
     val destinationFallback =
         accounts.firstOrNull { it.accountId.value != source }?.accountId?.value
             ?: accounts.firstOrNull()?.accountId?.value
     val destination =
         destinationAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
-            ?: destinationFallback
+            ?: if (source == null) null else destinationFallback
     val categories = darkQuickEntryActiveCategories(options, kind)
     val category =
         selectedCategoryId?.takeIf { id -> categories.any { it.categoryId.value == id } }

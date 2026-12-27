@@ -112,6 +112,7 @@ internal fun DarkTransactionDetailSheet(
     onBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
 ) {
     var trail by remember(transactionId) { mutableStateOf<List<TransactionId>>(emptyList()) }
+    val categoryPickerOnLoadGate = remember(transactionId) { DarkDetailCategoryPickerOnLoadGate() }
     val recordBackHandlerSlot = remember { DarkDetailNestedBackHandlerSlot() }
     val currentTransactionId = darkDetailNavigationCurrent(transactionId, trail)
     val openRelated: (TransactionId) -> Unit = { target ->
@@ -161,6 +162,7 @@ internal fun DarkTransactionDetailSheet(
             onEditAnnotations = onEditAnnotations,
             onOpenRouteReplacement = onOpenRouteReplacement,
             openCategoryPickerOnLoad = openCategoryPickerOnLoad && trail.isEmpty(),
+            categoryPickerOnLoadGate = categoryPickerOnLoadGate,
             ledgerGenerationKey = ledgerGenerationKey,
             onOpenRelatedTransaction = openRelated,
             isNestedRecord = trail.isNotEmpty(),
@@ -189,6 +191,7 @@ private fun DarkTransactionRecordSheet(
     onEditAnnotations: (TransactionId) -> Unit = {},
     onOpenRouteReplacement: (TransactionId) -> Unit = {},
     openCategoryPickerOnLoad: Boolean = false,
+    categoryPickerOnLoadGate: DarkDetailCategoryPickerOnLoadGate,
     ledgerGenerationKey: Int = 0,
     onOpenRelatedTransaction: (TransactionId) -> Unit = {},
     isNestedRecord: Boolean = false,
@@ -214,7 +217,6 @@ private fun DarkTransactionRecordSheet(
     val inlineState = remember(transactionId) { DarkDetailInlineState() }
     var categoryPickerOpen by remember { mutableStateOf(false) }
     var categoryPickerSelection by remember { mutableStateOf<CategoryId?>(null) }
-    var categoryPickerOnLoadConsumed by remember { mutableStateOf(false) }
     val latestOnSubmittingChange = rememberUpdatedState(onSubmittingChange)
     val submittingTracker =
         remember {
@@ -249,12 +251,14 @@ private fun DarkTransactionRecordSheet(
         }
     val scope = rememberCoroutineScope()
     val anySubmitting = voidController.submitting || editController.submitting
+    val anyRechecking = voidController.rechecking || editController.rechecking
+    val interactionLocked = anySubmitting || anyRechecking
     val voidUnresolved = voidController.unknownRequestId != null
     val editUnresolved = editController.unknownRequestId != null
     val editBlockedByVoid = voidController.submitting || voidUnresolved
     val voidBlockedByEdit = editController.submitting || editUnresolved
     val loadedDetail = detail
-    val actionsEnabled = darkDetailActionsEnabled(anySubmitting, voidUnresolved, editUnresolved)
+    val actionsEnabled = darkDetailActionsEnabled(anySubmitting, voidUnresolved, editUnresolved, anyRechecking)
     val inlinePendingRecovery = unresolvedOperations?.pendingEdit(ledgerIdForStore, transactionId) != null
     val annotationAvailable = tagMerchantGateway?.annotationAvailable == true
     val loadedVersion = loadedDetail?.editOrigin?.currentVersionId ?: loadedDetail?.currentVersionId
@@ -302,8 +306,7 @@ private fun DarkTransactionRecordSheet(
         inlinePendingRecovery,
         isNestedRecord,
     ) {
-        if (
-            !categoryPickerOnLoadConsumed &&
+        val openPicker =
             darkDetailOpenCategoryPickerOnLoad(
                 openCategoryPickerOnLoad = openCategoryPickerOnLoad,
                 detail = loadedDetail,
@@ -311,8 +314,7 @@ private fun DarkTransactionRecordSheet(
                 pendingRecovery = inlinePendingRecovery,
                 isNestedRecord = isNestedRecord,
             )
-        ) {
-            categoryPickerOnLoadConsumed = true
+        if (categoryPickerOnLoadGate.consumeIfAllowed(openPicker)) {
             categoryPickerSelection = loadedDetail?.editOrigin?.categoryId
             categoryPickerOpen = true
             editController.clearMessage()
@@ -470,7 +472,7 @@ private fun DarkTransactionRecordSheet(
         }
     }
     val dismissDetailOrCancelInline: () -> Unit = {
-        when (darkDetailDismissStep(anySubmitting, inlineState.isEditing, categoryPickerOpen)) {
+        when (darkDetailDismissStep(interactionLocked, inlineState.isEditing, categoryPickerOpen)) {
             DarkDetailDismissStep.IGNORE_SUBMITTING -> Unit
             DarkDetailDismissStep.CANCEL_INLINE_EDIT -> {
                 inlineState.cancel()
@@ -498,7 +500,7 @@ private fun DarkTransactionRecordSheet(
             ) {
                 DarkDetailTopBar(
                     onDismiss = dismissDetailOrCancelInline,
-                    enabled = !anySubmitting,
+                    enabled = !interactionLocked,
                     isNested = isNestedRecord,
                 )
             }
@@ -609,7 +611,9 @@ private fun DarkTransactionRecordSheet(
                             onOpenCategoryPicker = openCategoryPicker,
                             historyUi = historyUi,
                             onRetryVersionHistory = retryVersionHistory,
-                            onOpenRelatedTransaction = onOpenRelatedTransaction,
+                            onOpenRelatedTransaction = { target ->
+                                if (actionsEnabled) onOpenRelatedTransaction(target)
+                            },
                         )
                     }
                     loading -> DarkDetailPlainMessage(text = "正在读取交易详情…")

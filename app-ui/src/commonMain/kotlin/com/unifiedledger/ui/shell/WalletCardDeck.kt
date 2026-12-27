@@ -156,7 +156,7 @@ internal fun WalletCardDeck(
         )
     val main = layout.main ?: return
     val mainId = main.account.accountId
-    val visibleIds = layout.visibleCards.map { it.account.accountId }
+    val cycleIds = layout.cycleAccountIds
     val customizeTarget = accounts.firstOrNull { it.account.accountId == customizeTargetId }
     val focusRequester = remember { FocusRequester() }
     val feedbackGate = remember(policy) { WalletDeckSelectionFeedback(policy) }
@@ -279,7 +279,7 @@ internal fun WalletCardDeck(
                         if (direction == null) {
                             false
                         } else {
-                            walletDeckKeyboardSelection(visibleIds, mainId, direction)?.let { target ->
+                            walletDeckKeyboardSelection(cycleIds, mainId, direction)?.let { target ->
                                 confirmSelection(target, WalletDeckGestureSource.KEYBOARD)
                             }
                             true
@@ -294,7 +294,7 @@ internal fun WalletCardDeck(
                         listOf(
                             CustomAccessibilityAction("上一张卡") {
                                 walletDeckAccessibilitySelection(
-                                    visibleIds,
+                                    cycleIds,
                                     mainId,
                                     WalletDeckCycleDirection.PREVIOUS,
                                 )?.let { target ->
@@ -304,7 +304,7 @@ internal fun WalletCardDeck(
                             },
                             CustomAccessibilityAction("下一张卡") {
                                 walletDeckAccessibilitySelection(
-                                    visibleIds,
+                                    cycleIds,
                                     mainId,
                                     WalletDeckCycleDirection.NEXT,
                                 )?.let { target ->

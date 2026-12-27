@@ -1,11 +1,13 @@
 package com.unifiedledger.ui
 
+import androidx.compose.runtime.mutableStateOf
 import com.unifiedledger.application.EntryExpressionCode
 import com.unifiedledger.application.EntryExpressionEvaluator
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.Money
+import com.unifiedledger.ui.shell.DARK_QUICK_ENTRY_PREFILL_ACCOUNT_UNAVAILABLE_NOTICE
 import com.unifiedledger.ui.shell.DarkEntryAccountOption
 import com.unifiedledger.ui.shell.DarkEntryAmountPreview
 import com.unifiedledger.ui.shell.DarkEntryCategoryOption
@@ -19,12 +21,15 @@ import com.unifiedledger.ui.shell.DarkEntrySubmitRequest
 import com.unifiedledger.ui.shell.DarkEntrySubmitResult
 import com.unifiedledger.ui.shell.DarkExpressionDraft
 import com.unifiedledger.ui.shell.DarkExpressionKey
+import com.unifiedledger.ui.shell.DarkQuickEntryDraftState
 import com.unifiedledger.ui.shell.capDarkEntryNote
 import com.unifiedledger.ui.shell.darkExpressionErrorMessage
 import com.unifiedledger.ui.shell.darkQuickEntryHasUnsavedInput
 import com.unifiedledger.ui.shell.darkQuickEntryInitialKind
 import com.unifiedledger.ui.shell.darkQuickEntryInitialSourceAccountId
+import com.unifiedledger.ui.shell.darkQuickEntryPrefillAccountUnavailable
 import com.unifiedledger.ui.shell.darkQuickEntryRevalidateSelection
+import com.unifiedledger.ui.shell.darkQuickEntrySelectKindAction
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -54,6 +59,36 @@ class DarkQuickEntryTest {
         )
 
     private fun pressAll(vararg keys: DarkExpressionKey): DarkExpressionDraft = keys.fold(DarkExpressionDraft()) { draft, key -> draft.press(key) }
+
+    private fun draftState(
+        kind: DarkEntryKind,
+        sourceAccountId: String? = null,
+        destinationAccountId: String? = null,
+        selectedCategoryId: String? = null,
+    ): DarkQuickEntryDraftState =
+        DarkQuickEntryDraftState(
+            kindState = mutableStateOf(kind),
+            expressionState = mutableStateOf(""),
+            noteState = mutableStateOf(""),
+            selectedCategoryIdState = mutableStateOf(selectedCategoryId),
+            sourceAccountIdState = mutableStateOf(sourceAccountId),
+            destinationAccountIdState = mutableStateOf(destinationAccountId),
+            selectedOriginalTransactionIdState = mutableStateOf(null),
+            selectedCounterpartyIdState = mutableStateOf(null),
+            selectedInterestCategoryIdState = mutableStateOf(null),
+            interestTextState = mutableStateOf(""),
+            selectedTagIdsState = mutableStateOf(emptySet()),
+            selectedMerchantIdState = mutableStateOf(null),
+            associationExpandedState = mutableStateOf(false),
+            counterpartyExpandedState = mutableStateOf(false),
+            newCounterpartyNameState = mutableStateOf(""),
+            refundPickerExpandedState = mutableStateOf(false),
+            kindEditedState = mutableStateOf(false),
+            categoryEditedState = mutableStateOf(false),
+            accountEditedState = mutableStateOf(false),
+            counterpartyEditedState = mutableStateOf(false),
+            associationEditedState = mutableStateOf(false),
+        )
 
     private class FakeDarkEntryGateway(
         private var currentOptions: DarkEntryOptions,
@@ -574,6 +609,77 @@ class DarkQuickEntryTest {
             )
         assertEquals("a2", fromSecondSource.sourceAccountId)
         assertEquals("a1", fromSecondSource.destinationAccountId)
+    }
+
+    @Test
+    fun kindSwitchKeepsUnavailableExplicitPrefillUnsetAndShowsNoticeAcrossExpenseIncomeTransfer() {
+        val unavailablePrefill = AccountId("card-1")
+        val controller = DarkEntryController(FakeDarkEntryGateway(options), prefillAccountId = unavailablePrefill)
+        val transitions =
+            listOf(
+                DarkEntryKind.EXPENSE to DarkEntryKind.INCOME,
+                DarkEntryKind.INCOME to DarkEntryKind.TRANSFER,
+                DarkEntryKind.TRANSFER to DarkEntryKind.EXPENSE,
+            )
+        for ((previous, next) in transitions) {
+            val draftState = draftState(kind = previous)
+            val message = mutableStateOf<String?>("陈旧提示")
+            darkQuickEntrySelectKindAction(
+                controller = controller,
+                options = options,
+                draftState = draftState,
+                message = message,
+                writeBusy = false,
+            )(next)
+            assertEquals(next, draftState.kind)
+            assertTrue(
+                darkQuickEntryPrefillAccountUnavailable(options, next, controller.prefillAccountId),
+                "the fixture prefill must be unavailable for $next",
+            )
+            assertNull(
+                draftState.sourceAccountId,
+                "switching $previous -> $next must not select the first eligible account",
+            )
+            assertNull(draftState.destinationAccountId)
+            assertEquals(DARK_QUICK_ENTRY_PREFILL_ACCOUNT_UNAVAILABLE_NOTICE, message.value)
+        }
+    }
+
+    @Test
+    fun kindSwitchStillHonorsAvailablePrefillAndManualAccountWithoutNotice() {
+        val controller = DarkEntryController(FakeDarkEntryGateway(options), prefillAccountId = AccountId("a2"))
+        val draftState = draftState(kind = DarkEntryKind.EXPENSE, sourceAccountId = "a2", selectedCategoryId = "c1")
+        val message = mutableStateOf<String?>("旧错误")
+        val onSelectKind =
+            darkQuickEntrySelectKindAction(
+                controller = controller,
+                options = options,
+                draftState = draftState,
+                message = message,
+                writeBusy = false,
+            )
+
+        onSelectKind(DarkEntryKind.INCOME)
+        assertEquals("a2", draftState.sourceAccountId)
+        assertNull(draftState.destinationAccountId)
+        assertNull(message.value)
+
+        onSelectKind(DarkEntryKind.TRANSFER)
+        assertEquals("a2", draftState.sourceAccountId)
+        assertEquals("a1", draftState.destinationAccountId)
+        assertNull(message.value)
+
+        val manualDraft = draftState(kind = DarkEntryKind.EXPENSE, sourceAccountId = "a1")
+        val manualMessage = mutableStateOf<String?>(null)
+        darkQuickEntrySelectKindAction(
+            controller = DarkEntryController(FakeDarkEntryGateway(options), prefillAccountId = AccountId("card-1")),
+            options = options,
+            draftState = manualDraft,
+            message = manualMessage,
+            writeBusy = false,
+        )(DarkEntryKind.INCOME)
+        assertEquals("a1", manualDraft.sourceAccountId)
+        assertNull(manualMessage.value)
     }
 
     @Test

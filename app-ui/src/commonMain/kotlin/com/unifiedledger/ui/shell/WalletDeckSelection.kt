@@ -181,6 +181,16 @@ internal data class WalletDeckLayout(
     val displayOrder: List<WalletCardAccount>
         get() = visibleCards
 
+    /** Visible accounts in stable source order, before the active card is promoted to the top. */
+    val cycleOrder: List<WalletCardAccount>
+        get() {
+            val visibleIds = visibleCards.mapTo(HashSet()) { it.account.accountId }
+            return allAccounts.filter { it.account.accountId in visibleIds }
+        }
+
+    val cycleAccountIds: List<AccountId>
+        get() = cycleOrder.map { it.account.accountId }
+
     val totalHeightDp: Int
         get() = if (main == null) 0 else WALLET_DECK_MAIN_CARD_HEIGHT_DP + headers.sumOf { it.heightDp }
 

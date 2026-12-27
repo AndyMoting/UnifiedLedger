@@ -81,6 +81,7 @@ internal data class WalletDeckGestureContext(
     val rotateStepDistance: Float = WALLET_DECK_ROTATE_STEP_DISTANCE,
     val expandThreshold: Float = WALLET_DECK_EXPAND_THRESHOLD,
     val reservedRegions: List<WalletDeckReservedRegion> = emptyList(),
+    val cycleAccountIds: List<AccountId> = visibleAccountIds,
 ) {
     fun zoneAtY(y: Float): WalletDeckGestureCardZone? = cardZones.firstOrNull { it.contains(y) }
 
@@ -144,6 +145,7 @@ internal fun walletDeckGestureContext(
             }
     return WalletDeckGestureContext(
         visibleAccountIds = layout.visibleCards.map { it.account.accountId },
+        cycleAccountIds = layout.cycleAccountIds,
         activeAccountId = activeAccountId,
         cardZones = zones,
         deckWidth = deckWidth,
@@ -436,14 +438,14 @@ private fun reducePressMove(
 
 /**
  * Computes the final settled account for a horizontal rotation from the release offset. Swiping
- * left advances through the visible cards; swiping right goes back; both wrap cyclically and
- * hidden accounts are never targets.
+ * left advances through the visible accounts in stable source order; swiping right goes back;
+ * both wrap cyclically and hidden accounts are never targets.
  */
 internal fun walletDeckRotateTarget(
     context: WalletDeckGestureContext,
     offsetX: Float,
 ): AccountId? {
-    val ids = context.visibleAccountIds
+    val ids = context.cycleAccountIds
     if (ids.size <= 1) return null
     if (abs(offsetX) < context.rotateThreshold) return null
     val activeIndex = ids.indexOf(context.activeAccountId).let { if (it < 0) 0 else it }
@@ -458,7 +460,7 @@ private fun positiveMod(
     modulus: Int,
 ): Int = ((value % modulus) + modulus) % modulus
 
-/** Cycles through visible accounts with the same result for keyboard and accessibility input. */
+/** Cycles through visible accounts in stable source order for keyboard and accessibility input. */
 internal fun walletDeckCycleSelection(
     visibleAccountIds: List<AccountId>,
     activeAccountId: AccountId?,

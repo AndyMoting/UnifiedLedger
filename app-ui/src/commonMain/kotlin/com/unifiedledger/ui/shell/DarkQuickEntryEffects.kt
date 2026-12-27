@@ -2,6 +2,7 @@ package com.unifiedledger.ui.shell
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.CoroutineScope
 
 internal fun darkQuickEntryActivityState(
@@ -42,6 +43,7 @@ internal fun DarkQuickEntrySelectionEffect(
     refundState: DarkRefundCandidateState,
     controller: DarkEntryController,
     scope: CoroutineScope,
+    message: MutableState<String?>? = null,
 ) {
     LaunchedEffect(options, kind) {
         val selection =
@@ -51,6 +53,7 @@ internal fun DarkQuickEntrySelectionEffect(
                 selectedCategoryId = draftState.selectedCategoryId,
                 sourceAccountId = draftState.sourceAccountId,
                 destinationAccountId = draftState.destinationAccountId,
+                prefillAccountId = controller.prefillAccountId,
             )
         if (draftState.sourceAccountId != selection.sourceAccountId) draftState.sourceAccountId = selection.sourceAccountId
         if (kind == DarkEntryKind.TRANSFER) {
@@ -61,6 +64,16 @@ internal fun DarkQuickEntrySelectionEffect(
             draftState.destinationAccountId = null
         }
         if (draftState.selectedCategoryId != selection.categoryId) draftState.selectedCategoryId = selection.categoryId
+        if (message != null && message.value == null) {
+            val notice =
+                darkQuickEntrySelectionNotice(
+                    options = options,
+                    kind = kind,
+                    selection = selection,
+                    prefillAccountId = controller.prefillAccountId,
+                )
+            if (notice != null) message.value = notice
+        }
         if (kind == DarkEntryKind.COLLECT) {
             val nextInterest =
                 draftState.selectedInterestCategoryId?.takeIf { id -> options.interestCategories.any { it.categoryId.value == id } }

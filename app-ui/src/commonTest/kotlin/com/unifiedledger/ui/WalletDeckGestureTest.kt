@@ -395,6 +395,51 @@ class WalletDeckGestureTest {
     }
 
     @Test
+    fun repeatedCyclingUsesStableSourceOrderAcrossRecomposition() {
+        val accounts = cards(listOf("A", "B", "C"))
+        var active = AccountId("A")
+        val nextTargets = mutableListOf<AccountId>()
+        repeat(6) {
+            val layout = walletDeckLayout(accounts, active)
+            assertEquals(listOf(AccountId("A"), AccountId("B"), AccountId("C")), layout.cycleAccountIds)
+            val keyboard = walletDeckKeyboardSelection(layout.cycleAccountIds, active, WalletDeckCycleDirection.NEXT)!!
+            val accessibility = walletDeckAccessibilitySelection(layout.cycleAccountIds, active, WalletDeckCycleDirection.NEXT)!!
+            val gestureContext =
+                walletDeckGestureContext(
+                    layout = layout,
+                    activeAccountId = active,
+                    pxPerDp = 1f,
+                    deckWidth = 800f,
+                )
+            val swipe = walletDeckRotateTarget(gestureContext, -160f)!!
+            assertEquals(keyboard, accessibility)
+            assertEquals(keyboard, swipe)
+            nextTargets += keyboard
+            active = keyboard
+        }
+        assertEquals(
+            listOf(AccountId("B"), AccountId("C"), AccountId("A"), AccountId("B"), AccountId("C"), AccountId("A")),
+            nextTargets,
+        )
+
+        // Active B is promoted visually to [B, A, C], but cycling stays on the stable source order.
+        val activeB = walletDeckLayout(accounts, AccountId("B"))
+        assertEquals(
+            listOf(AccountId("B"), AccountId("A"), AccountId("C")),
+            activeB.displayOrder.map { it.account.accountId },
+        )
+        assertEquals(listOf(AccountId("A"), AccountId("B"), AccountId("C")), activeB.cycleAccountIds)
+        assertEquals(
+            AccountId("A"),
+            walletDeckKeyboardSelection(activeB.cycleAccountIds, AccountId("B"), WalletDeckCycleDirection.PREVIOUS),
+        )
+        assertEquals(
+            AccountId("C"),
+            walletDeckKeyboardSelection(activeB.cycleAccountIds, AccountId("B"), WalletDeckCycleDirection.NEXT),
+        )
+    }
+
+    @Test
     fun columnLayoutSlotsStackContiguouslyBelowTheMainCardForGestureZones() {
         val layout = walletDeckLayout(cards(listOf("A", "B", "C")), AccountId("A"))
         assertEquals(listOf(178 to 242, 242 to 306), layout.headers.map { it.topDp to it.bottomDp })

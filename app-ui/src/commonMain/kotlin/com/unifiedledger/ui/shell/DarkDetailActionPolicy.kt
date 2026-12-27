@@ -25,7 +25,8 @@ internal fun darkDetailActionsEnabled(
     anySubmitting: Boolean,
     voidUnresolved: Boolean,
     editUnresolved: Boolean,
-): Boolean = !anySubmitting && !voidUnresolved && !editUnresolved
+    anyRechecking: Boolean = false,
+): Boolean = !anySubmitting && !voidUnresolved && !editUnresolved && !anyRechecking
 
 /** Shared dismiss order for the top-bar Back button and Android system Back on a detail record. */
 internal enum class DarkDetailDismissStep {
@@ -113,3 +114,19 @@ internal fun darkDetailOpenCategoryPickerOnLoad(
         detail.editCategoryOptions.isNotEmpty() &&
         actionsEnabled &&
         !pendingRecovery
+
+/**
+ * One-shot gate for the swipe-to-category picker: the root record consumes it at most once, so an
+ * internal related-record switch (nested push and back) can never re-open the picker on reload.
+ */
+internal class DarkDetailCategoryPickerOnLoadGate {
+    private var consumed: Boolean = false
+
+    val isConsumed: Boolean get() = consumed
+
+    fun consumeIfAllowed(allowed: Boolean): Boolean {
+        if (consumed || !allowed) return false
+        consumed = true
+        return true
+    }
+}

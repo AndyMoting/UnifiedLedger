@@ -60,5 +60,11 @@ kotlin {
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
+
+        jvmTest.dependencies {
+            // Headless Compose scene tests for pointer/keyboard/accessibility activation
+            // need the desktop Skiko runtime on the JVM test classpath.
+            implementation(compose.desktop.currentOs)
+        }
     }
 }

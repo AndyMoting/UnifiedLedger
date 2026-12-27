@@ -316,7 +316,10 @@ internal fun darkDetailMerchantHistorySummaryText(
     }
 
 /** The current transaction is already open; its history row must not expose a dead button. */
-internal fun darkDetailMerchantHistoryRowClickable(isCurrentTransaction: Boolean): Boolean = !isCurrentTransaction
+internal fun darkDetailMerchantHistoryRowClickable(
+    isCurrentTransaction: Boolean,
+    navigationEnabled: Boolean = true,
+): Boolean = !isCurrentTransaction && navigationEnabled
 
 internal fun darkDetailNavigationCurrent(
     rootTransactionId: TransactionId,

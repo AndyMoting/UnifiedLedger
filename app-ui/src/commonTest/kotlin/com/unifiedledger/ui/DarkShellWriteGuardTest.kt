@@ -5,6 +5,7 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.ui.shell.DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
+import com.unifiedledger.ui.shell.DarkDetailCategoryPickerOnLoadGate
 import com.unifiedledger.ui.shell.DarkDetailLeg
 import com.unifiedledger.ui.shell.DarkImportActivityState
 import com.unifiedledger.ui.shell.DarkMineController
@@ -204,6 +205,26 @@ class DarkShellWriteGuardTest {
         assertFalse(darkDetailActionsEnabled(anySubmitting = true, voidUnresolved = false, editUnresolved = false))
         assertFalse(darkDetailActionsEnabled(anySubmitting = false, voidUnresolved = true, editUnresolved = false))
         assertFalse(darkDetailActionsEnabled(anySubmitting = false, voidUnresolved = false, editUnresolved = true))
+        assertFalse(
+            darkDetailActionsEnabled(
+                anySubmitting = false,
+                voidUnresolved = false,
+                editUnresolved = false,
+                anyRechecking = true,
+            ),
+        )
+    }
+
+    @Test
+    fun categoryPickerOnLoadGateConsumesOnceAcrossInternalRecordSwitch() {
+        val gate = DarkDetailCategoryPickerOnLoadGate()
+        assertFalse(gate.consumeIfAllowed(allowed = false))
+        assertFalse(gate.isConsumed)
+        assertTrue(gate.consumeIfAllowed(allowed = true))
+        assertTrue(gate.isConsumed)
+        // A nested related record switch and a return to the root never re-trigger the picker.
+        assertFalse(gate.consumeIfAllowed(allowed = true))
+        assertFalse(gate.consumeIfAllowed(allowed = true))
     }
 
     // ---------------------------------------------------------------- Mine card order + restore guard
