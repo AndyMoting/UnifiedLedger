@@ -13,7 +13,7 @@
   - 界面层统一至 Maven Central `io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`，支持 `UiStylePreset`（`IOS` 默认/失败关闭、`DEFAULT`、`NOTHING`）× 浅/深/跟随系统，并清退旧第三方 Compose 组件库、`io.github.kyant0:backdrop`、`hig/*` 与 `P503App`（`D-378`）。
   - Desktop 端退役独立旧外壳，统一接入 `DarkLedgerShell` 与 `java.util.prefs.Preferences` 外观持久化（`D-379`）。
   - 修复 4 项真机问题：可读/备份导出成功提示语不再混入残留警告（`D-380`）、账本月份选择器移除 `▾` 字符改用矢量箭头图标、账本行副标题移除尾部「统计 ...」噪声、转账导入确认改用 `TransferFlowFormalFactory.dynamic(catalog)` 失败关闭式解析观测账户（`D-381`）。
-  - Wave 3 正在推进：Wallet 叠层卡包、全链路隐私金额掩码、分阶段导入预览进度与官方文档/测试同步。
+  - Wave 3 正在推进：本分支新增收支日历与四 Tab 外壳（账本 / 日历 / 洞察 / 资产，`D-383`），接入只读日历网关、控制器、页面与双端组合根；Wallet 叠层卡包、全链路隐私金额掩码、分阶段导入预览进度与官方文档/测试同步继续推进中。
 - schema 当前为 `v43`，迁移文件 `1.sqm`～`42.sqm`（`v1 -> v43`）。全部 12 个 RG case 已在 `golden/rules-v2/` 发布。
 
 ## 验证证据
@@ -39,7 +39,7 @@
 
 ## 唯一下一步
 
-在 Quiet Ledger 2.0（`DarkLedgerShell` + `mochi-compose` 0.7.0，`D-378`–`D-381`）基线上完成 Wave 3 各项交付（Wallet 叠层卡包、全链路隐私金额掩码、分阶段导入预览进度），并开展真机端到端验证。设备视觉证据未取得前仍不记视觉 PASS。
+在 Quiet Ledger 2.0（`DarkLedgerShell` + `mochi-compose` 0.7.0，`D-378`–`D-383`）基线上完成 Wave 3 各项交付（Wallet 叠层卡包、全链路隐私金额掩码、分阶段导入预览进度、四 Tab 外壳与收支日历的端到端验证），并开展真机端到端验证。设备视觉证据未取得前仍不记视觉 PASS。
 
 ## 历史
 

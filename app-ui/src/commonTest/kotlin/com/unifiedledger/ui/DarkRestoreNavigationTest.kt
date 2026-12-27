@@ -4,7 +4,11 @@ import com.unifiedledger.application.EntryType
 import com.unifiedledger.application.ImportCandidateId
 import com.unifiedledger.application.ImportFormatId
 import com.unifiedledger.application.ImportRequestId
+import com.unifiedledger.application.P806CalendarView
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.ui.shell.CalendarController
+import com.unifiedledger.ui.shell.CalendarMonthResult
+import com.unifiedledger.ui.shell.CalendarReadResult
 import com.unifiedledger.ui.shell.DARK_RESTORE_ENTRY_BUSY_BLOCKED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_RESTORE_ENTRY_DRAFT_BLOCKED_MESSAGE
 import com.unifiedledger.ui.shell.DARK_RESTORE_ENTRY_UNKNOWN_BLOCKED_MESSAGE
@@ -32,14 +36,41 @@ import com.unifiedledger.ui.shell.launchGuardedMineLeave
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DarkRestoreNavigationTest {
+    @Test
+    fun calendarControllerRejectsAPreviousLedgerGenerationMonthResult(): Unit =
+        runBlocking {
+            val month = YearMonth(2026, 11)
+            val staleResponse = CompletableDeferred<CalendarReadResult<P806CalendarView>>()
+            val gateway = CalendarFakeGateway()
+            gateway.monthAnswer = { _ -> staleResponse.await() }
+            val controller = CalendarController(gateway, initialRecoveryGeneration = 1L, initialMonth = month)
+            val job = launch { controller.loadMonth() }
+            yield()
+            controller.updateIdentity(
+                newLedgerId = darkInsightsOtherLedgerId,
+                newRecoveryGeneration = 2L,
+            )
+            assertEquals(darkInsightsOtherLedgerId, controller.ledgerId)
+            assertEquals(2L, controller.recoveryGeneration)
+
+            staleResponse.complete(
+                CalendarReadResult.Ready(calendarViewWithCurrencies(month, listOf(darkInsightsCny))),
+            )
+            job.join()
+            assertIs<CalendarMonthResult.Loading>(controller.monthResult)
+        }
+
     @Test
     fun backAndLeaveGuardsBlockWhileBackupOrRestoreIsBusy() =
         runBlocking {

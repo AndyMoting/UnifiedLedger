@@ -57,6 +57,7 @@ import com.unifiedledger.ui.shell.DarkLedgerReadGateway
 import com.unifiedledger.ui.shell.DarkLedgerShell
 import com.unifiedledger.ui.shell.DarkPendingOperationsHost
 import com.unifiedledger.ui.shell.DarkVoidRequestSnapshotProvider
+import com.unifiedledger.ui.shell.LedgerLeaseCalendarGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkBackupRestoreGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkCatalogGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
@@ -229,6 +230,10 @@ class MainActivity : ComponentActivity() {
                                 onWriteSuccess = { holder?.invalidateAllWidgets() },
                             )
                         }
+                    val calendarGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseCalendarGateway(leaseScope = activeLedger)
+                        }
                     val tagMerchantGateway =
                         remember(activeLedger) {
                             LedgerLeaseDarkTagMerchantGateway(
@@ -280,6 +285,7 @@ class MainActivity : ComponentActivity() {
                         // LedgerLeaseDarkCatalogGateway.onWriteSuccess exactly once.
                         onCatalogChanged = { holder?.invalidateAllWidgets() },
                         insightsGateway = insightsGateway,
+                        calendarGateway = calendarGateway,
                         reconciliationGateway = reconciliationGateway,
                         tagMerchantGateway = tagMerchantGateway,
                         lendingGateway = lendingGateway,
